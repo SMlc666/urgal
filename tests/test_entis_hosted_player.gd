@@ -656,7 +656,7 @@ static func _write_named_modal_fixture(path: String, mode: String) -> void:
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((title_poll - code.size() - 6) & 0xffffffff)
 	var config_at := 0x1200
-	var keep_title := mode in ["named-modals-retained-title", "named-modals-nested-config"]
+	var keep_title := mode in ["named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic-retained"]
 	var load_call := (PackedByteArray() if keep_title else _csx_clear_roots()) + _csx_attach_root("continue", 2 if keep_title else 1)
 	load_call += _story_field("named_load", "fLoad", _csx_int(0 if mode == "named-modals-save" else -1))
 	load_call += _csx_data("named_load") + _csx_call("run", 1, true)
@@ -733,6 +733,11 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/></page>'
 		for page: String in ["ID_PAGE_CONFIG", "ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
 			xml += '<page id="%s" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/>' % page
+			if scenario.begins_with("named-modals-dynamic") and page != "ID_PAGE_SAVE":
+				xml += '<button id="ID_GENERATED_TOGGLE" style="demo" x="120" y="30"/>'
+				xml += '<button id="ID_GENERATED_RADIO" style="demo" x="215" y="65"/>'
+				if scenario == "named-modals-dynamic-duplicate":
+					xml += '<button id="ID_GENERATED_TOGGLE" style="demo" x="285" y="30"/>'
 			if bgm and page == "ID_PAGE_CONFIG":
 				var rail := '<scroll_bar id="ID_VOL_BGM" style="demo_rail" x="%d" y="%d" width="258" height="24"/>'
 				xml += rail % [33 if scenario == "story-config-bgm-relocated" else 118, 47]
@@ -789,7 +794,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
 		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
 		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
-	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
+	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return

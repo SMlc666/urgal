@@ -310,7 +310,7 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
             wire = {"scene": fields["scene"]} if fields["selection"] == "none" else fields
             return hy_port._hy_pointer_state(wire, rhythm_entry=hy_rhythm_entry)["fields"] == fields
     elif entis_named_modal:
-        adapter, events = entis_port.ENTIS_NAMED_MODAL_ADAPTER, entis_port._ENTIS_NAMED_MODAL_EVENTS
+        adapter, events = entis_port.ENTIS_NAMED_MODAL_ADAPTER, entis_port._ENTIS_NAMED_MODAL_RECORDING_EVENTS
         launcher, options = entis_port.start_entis_authored_input_port, {"named_modal": True}
         initial = {"scene": "title", "modal_depth": 0, "modal_kind": "none"}
 

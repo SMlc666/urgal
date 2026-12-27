@@ -69,7 +69,8 @@ func _run() -> void:
 	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
-	var named := options == PackedStringArray(["--owned-named-modal"])
+	var dynamic_named := options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal"])
+	var named := dynamic_named or options == PackedStringArray(["--owned-named-modal"])
 	var story_bgm := options == PackedStringArray(["--owned-story-bgm"])
 	var story_config := story_bgm or options == PackedStringArray(["--owned-story-config"])
 	var story := named or story_config or local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
@@ -102,6 +103,8 @@ func _run() -> void:
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
 		var session: OWNED_INPUT = NAMED_INPUT.new(launcher, false, true) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config, story_bgm)
+		if dynamic_named:
+			(session as NAMED_INPUT).dynamic_modal_buttons = true
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		if story_config:
 			codes = codes.merged({"M": "story_config"})
@@ -116,8 +119,17 @@ func _run() -> void:
 			await process_frame
 			var view := session.observe()
 			if not view.is_empty() and view.state.scene == "title" and not view.candidates.is_empty():
-				step = await WIRE.serve(session, args[1], PREFIX, codes, mapper,
-					Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
+				if dynamic_named:
+					# The current dynamic catalog's bounded ordinal is the existing
+					# shared owned protocol, as in Hy/Siglus. No new action table.
+					var post := func(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+						return receipt.get("command", {}) if receipt.accepted.begins_with("b.") else {}
+					step = await WIRE.serve(session, args[1], PREFIX, {}, mapper,
+						Callable(), Callable(), PackedStringArray(), action_limit, {}, timing,
+						Callable(), post, false, Callable(), true, true)
+				else:
+					step = await WIRE.serve(session, args[1], PREFIX, codes, mapper,
+						Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
 				break
 		if story and not named and not local_choices and not story_config:
 			catalog_reason = session.catalog_reason

@@ -83,6 +83,16 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
     timeout --kill-after=5s 120s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_recorded_named_modal_scope
 
+# Live discovered technical button identities use the same ordinary
+# modal command route. Each generated right lane consumes actual GUI
+# commands, including duplicate refusal and known comparison evidence.
+for method in test_named_modal_discovered_buttons_consume_actual_command_fields \
+              test_named_modal_duplicate_technical_identity_is_not_a_pointer_offer \
+              test_named_modal_command_difference_survives_shared_explorer; do
+    URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
+        timeout --kill-after=5s 120s python3 -B -m unittest -v "test_compare.EntisGeneratedPortChannelTests.$method"
+done
+
 # The owned Start/continuation successors use real generated CSX, message
 # projection and negative controls. Each test method has its own deadline:
 # one cumulative 120s cap killed later layouts on a slower hosted runner.

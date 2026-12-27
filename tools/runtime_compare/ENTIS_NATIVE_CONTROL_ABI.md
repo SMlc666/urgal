@@ -851,6 +851,65 @@ Any missing mapping, scope, lifetime or successor
 in the actual original remains partial.
 
 
+## Discover ordinary owned modal EButton commands
+
+Actual original-led Config and Load runs observed dozens of live
+enabled typed EButtons that were excluded solely by the old Title
+alias list. A named modal is already independently classified from its
+actual retained interpreter lineage and reciprocal Window/queue. Its
+current locked ESprite traversal can now nominate any visible enabled
+native EButton whose bounded technical leaf descriptor is unique
+within that owned tree and whose actual hit dimensions give a valid
+interior point. A bounded SHA-256 technical identity, encoded as
+`b.` plus 62 hex characters, fits the existing common action-name limit.
+The full raw leaf remains local. Duplicate identities (even when one
+candidate has no verified point), unverified facets, invalid projection
+and catalog overflow remain unsupported; no arbitrary duplicate or
+unverified leaf can authorize a gesture.
+
+The ordinary pointer receiver still requires the true native hover,
+hit, committed held-state-six down and matched normal release.
+Its current modal action lease is independent of the already
+accepted Title ancestry. The actual `0x5b718` producer record must match
+the selected bounded leaf and same owned queue, and its full typed
+command record must survive actual `0x5bebb` pop, the original
+`0x48663` copyback and the native outer callback return. The real
+notification and parameter are not presumed to be zero. A fresh
+locked empty named-modal view after the actual callback may remain
+in the same independently observed modal, or a genuine old modal
+Leave may re-enter the same retained Title. Missing copyback, retired
+or wrong owner, stale generation, guessed nested modal or other
+unverified successor never grants a completed command trace.
+
+The independent named Godot profile uses the same authored modal
+surface/projection helper as its earlier passive catalog. It derives
+the opaque action identity from its own current live technical
+sprite leaf, sends the ordinary viewport pointer event, and binds
+the exact owned queue sequence, source Sprite, current GetCommand
+frame and typed consumed output. A fresh normal projected successor
+is independently required. The original producer does not supply
+the port's action IDs or coordinates. Both sides compare the
+actual consumed `entis.command` record (leaf SHA-256, full ID SHA-256,
+signed native notification and parameter), never raw IDs or memory.
+The dynamically parked catalog already used by the Hy/Siglus
+profiles supplies bounded ordinals through the common transport.
+Historical named semantic recordings retain their existing two
+event profile and cannot dispatch a new dynamic action without a
+corresponding technical receipt.
+
+Asset-free original Gum callbacks exercise two consecutive ordinary
+dynamic commands in both Config and Load and both same/distinct
+native Window owners, with actual producer/pop/copyback and normal
+held/release, plus duplicate, wrong leaf/full/parameter/notification,
+unobserved callback closure, old modal/Title retirement and stale
+lease negatives. Independently generated real Godot 4.7 Config/Load
+forms expose their two new actual buttons, consume both through the
+normal viewport, and return the real typed command records. A
+duplicated raw ID is absent while its unrelated uniquely owned
+button remains usable. These are generated/source proofs, not a
+claim of acceptance or setting-value, rendering, timing or media
+parity in the commercial original.
+
 ## Use the common original-led explorer without a common engine ABI
 
 The independent Entis profile can implement the existing generic

@@ -315,16 +315,40 @@ static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary
 		return {}
 	var vm := player.vm as CsxVMReader
 	var window := vm.native_ui_host_window()
-	var pending := vm.native_modal_surfaces(vm.call_stack[-2])
-	var seen := {}
+	var catalog := modal_control_targets(player, window, vm.native_modal_surfaces(vm.call_stack[-2]))
+	if catalog.is_empty():
+		return {}
 	var aliases: Array[Array] = []
+	for row: Dictionary in catalog.rows:
+		if row.target.is_empty():
+			continue
+		if row.leaf.length() > 96 or row.full.length() > 96:
+			return {}
+		var alias := [row.leaf, row.full]
+		if aliases.has(alias) or aliases.size() >= MODAL_CATALOG_ALIAS_LIMIT:
+			return {}
+		aliases.append(alias)
+	if aliases.is_empty() or _modal_catalog_owner(player, scene) != owner:
+		return {}
+	aliases.sort_custom(func(a: Array, b: Array) -> bool: return a[1] < b[1] if a[0] == b[0] else a[0] < b[0])
+	return {"scene": scene, "commands": aliases}
+
+
+# Read the actual owned modal's visible enabled authored controls. Retain
+# eligible-but-unprojectable rows so a duplicate technical leaf cannot be
+# turned into an arbitrary gesture. The existing legacy catalog projects
+# only qualified targets; the independent named explorer uses the same read.
+static func modal_control_targets(player: Variant, window: CsxHostClass.HostWindow, surfaces: Array) -> Dictionary:
+	var pending := surfaces.duplicate()
+	var seen := {}
+	var rows: Array[Dictionary] = []
 	while not pending.is_empty():
 		var sprite := pending.pop_back() as CsxHostClass.HostSprite
 		if sprite == null or sprite.get_root_window() != window or seen.size() >= MODAL_CATALOG_SPRITE_LIMIT:
 			return {}
 		var id := sprite.get_instance_id()
 		if seen.has(id):
-			continue # A modal can declare overlapping surface subtrees.
+			continue
 		seen[id] = true
 		if pending.size() + sprite.children.size() > MODAL_CATALOG_SPRITE_LIMIT:
 			return {}
@@ -332,6 +356,8 @@ static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary
 		if not sprite.is_button or sprite.btn_id.is_empty() or not sprite.is_effectively_input_enabled() \
 				or not sprite._allows_sprite_hit() or not player._can_deliver_native_sprite_input(sprite):
 			continue
+		var row := {"leaf": sprite.btn_id, "full": sprite.full_btn_id, "target": []}
+		rows.append(row)
 		var wrapper: Variant = player.host_sprite_controls.get(id)
 		if not is_instance_valid(wrapper) or not wrapper is Control or not player.is_ancestor_of(wrapper):
 			continue
@@ -342,17 +368,9 @@ static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary
 		var sprite_ref := button.get("sprite_ref") as WeakRef
 		if sprite_ref == null or sprite_ref.get_ref() != sprite:
 			return {}
-		# Use both native fields; different qualified controls may share strID.
-		if sprite.btn_id.length() > 96 or sprite.full_btn_id.length() > 96:
-			return {}
-		var alias := [sprite.btn_id, sprite.full_btn_id]
-		if aliases.has(alias) or aliases.size() >= MODAL_CATALOG_ALIAS_LIMIT:
-			return {}
-		aliases.append(alias)
-	if aliases.is_empty() or _modal_catalog_owner(player, scene) != owner:
-		return {}
-	aliases.sort_custom(func(a: Array, b: Array) -> bool: return a[1] < b[1] if a[0] == b[0] else a[0] < b[0])
-	return {"scene": scene, "commands": aliases}
+		var point := button.get_global_transform_with_canvas() * (button.size * 0.5)
+		row.target = [button.get_instance_id(), id, point]
+	return {"rows": rows}
 
 
 # Conservative on-screen interior sample, not proof of actual GUI picking.
