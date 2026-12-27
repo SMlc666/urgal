@@ -573,6 +573,27 @@ original keyboard delivery or script/renderer parity.
 
 ### A pressed-count read is not a command consumption
 
+`OpenFilter` can also succeed before its W owns a Q. At `0x450ac7` it
+parks F in `W+0x588` instead of attaching it. Native Window creation
+later takes that pending F and calls `0x405be0` or `0x405c30`
+(`0x446a20/0x446a31` and `0x446bcf/0x446bef`), then clears the pending
+slot. No second script Open callback is required. The pinned path
+uses the earlier successful typed Open and its exact completed map
+generation, the expected native create-to-attach call/return, and
+the completed reciprocal W/Q/R/N binding. A real HWND is required
+at the later live getter, not presumed at attachment entry. The
+actual W must have consumed the pending F by that time.
+
+An object with only a loaded map, a never-returned attach, a wrong
+receiver, missing W/Q links or a still-pending pointer is not a
+keyboard receiver. Native replacement/detach, Window teardown,
+CloseFilter, destruction and map changes retire the deferred
+generation even if the same addresses appear again. This branch
+does not use arbitrary other native attachment APIs. The ordinary
+matching Win32 key down/up, native positive conditional and flush,
+and independent successor all remain required below. No actual
+original Cancel has been claimed from this source branch.
+
 `GetJoyButtonPushed` (`0x51310`) validates one or two explicit Int
 arguments. ECX is F and the first native stack argument is the
 interpreter (saved EDI); `0x5135c–0x51369` passes the requested index,
