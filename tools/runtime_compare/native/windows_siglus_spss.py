@@ -20,6 +20,7 @@ from compare import Refused, _stream, accepted_action, scene_state
 from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 from native.normal_launch_bridge import _ENV, _already_owned_job, _physical, _read_only_image, _image_identity
 from native.siglus_normal_launch import WindowsMetadata, _image
+from native.siglus_proc1_contract import valid_source
 from native.windows_game_input import DWORD, _Rect, _user, foreground_owned_client, press_owned_siglus_enter
 from native.windows_yosuga_inline import FRIDA_VERSION
 from owned_explorer_pipe import _isolated_env
@@ -30,6 +31,7 @@ SIGLUS_ORIGINAL_IDENTITY = {"adapter": "siglus_spss_native_owned", "fingerprint"
 SIGLUS_ORIGINAL_EVENTS = {"scene.ready": {"fields": {"scene": "str"}},
                           "action.accepted": {"fields": {"name": "str"}}}
 SCRIPT = Path(__file__).with_name("siglus_spss_wait.js")
+PROC1_SCRIPT = Path(__file__).with_name("siglus_proc1_source.js")
 SCOPES = frozenset(("hard_decide", "message_key_wait", "native_selbtn"))
 _MAX_SERIAL = 2**53 - 1
 _RPC_SECONDS = 2.0
@@ -52,7 +54,7 @@ def _keys(value, *names):
 
 def _snapshot(packet):
     """Closed numeric source wire; no pointer, text, or raw frame can enter traces."""
-    _require(_keys(packet, "view", "visit", "enter_gate", "native_proc") and _int(packet["visit"]))
+    _require(_keys(packet, "view", "visit", "enter_gate", "native_proc", "native_proc1") and _int(packet["visit"]))
     v = packet["view"]
     _require(_keys(v, "schema", "scope", "generation", "native_receipt",
                    "native_enter_ready", "native_selection", "native_frame")
@@ -123,7 +125,10 @@ def _snapshot(packet):
     if scope in SCOPES and proc is not None:
         _require(proc["type"] == _PROC_TYPES[scope] and proc["visit"] == visit
                  and proc["origin"] == "known" and proc["generation"] == gen)
-    return v, visit, gate, proc
+    source = packet["native_proc1"]
+    _require(source is None or (proc is not None and proc["type"] == 1
+                                and scope == "unobserved" and valid_source(source)))
+    return v, visit, gate, proc, source
 
 
 def _client(pid):
@@ -168,7 +173,7 @@ class SiglusOriginal:
         self.summary = {"scope": "unobserved", "scope_settled": False, "enter_ready": False, "candidate_count": 0,
                         "unmapped_slot_count": 0, "hover_observed": False,
                         "gpu_composite_observed": False, "host_enter_available": False, "host_actions": 0,
-                        "native_proc": None}
+                        "native_proc": None, "native_proc1": None}
 
     def _rpc(self, name, *args, seconds=_RPC_SECONDS):
         if self.broken or self.failed.is_set() or not self.alive() or seconds <= 0:
@@ -187,8 +192,8 @@ class SiglusOriginal:
 
     def _read(self, seconds):
         try:
-            v, visit, gate, proc = _snapshot(self._rpc("live_sample", seconds=min(seconds, _RPC_SECONDS)))
-            self._observe_proc(proc)
+            v, visit, gate, proc, source = _snapshot(self._rpc("live_sample", seconds=min(seconds, _RPC_SECONDS)))
+            self._observe_proc(proc, source)
         except Refused:
             self.broken = True
             raise
@@ -208,7 +213,7 @@ class SiglusOriginal:
             self.summary["gpu_composite_observed"] = True
         return v, visit, gate
 
-    def _observe_proc(self, proc):
+    def _observe_proc(self, proc, source):
         # Two independently closed visits of the same native type and
         # provenance are useful even when no semantic action is admitted.
         # For a known generation, require the actual same generation ID.
@@ -221,6 +226,15 @@ class SiglusOriginal:
             if key == prior[0] and proc["visit"] > prior[1]:
                 self.summary["native_proc"] = {"type": key[0], "origin": key[1],
                                                "generation_observed": key[2] > 0}
+                if key[0] != 1:
+                    self.summary["native_proc1"] = None
+                elif source is not None:
+                    old = self.summary["native_proc1"]
+                    # Preserve the last actual marker on the same decoded
+                    # source, never transfer it to a different route.
+                    if (old is None or source["hit"] or not old["hit"] or
+                            any(source[k] != old[k] for k in source if k != "hit")):
+                        self.summary["native_proc1"] = dict(source)
         self._proc_prior = key, proc["visit"]
 
     @staticmethod
@@ -418,7 +432,8 @@ def start_siglus_original(profile, target, pin, *, job, progress=lambda _: None,
                         progress("siglus_native_attach")
                         session = device.attach(process.pid)
                         session.on("detached", lambda *_: failed.set())
-                        script = session.create_script(SCRIPT.read_text(encoding="utf-8"))
+                        script = session.create_script(PROC1_SCRIPT.read_text(encoding="utf-8") + "\n" +
+                                                       SCRIPT.read_text(encoding="utf-8"))
                         script.on("message", lambda *_: failed.set())
                         script.load()
                         _require(not failed.is_set() and alive(), "adapter_unavailable")

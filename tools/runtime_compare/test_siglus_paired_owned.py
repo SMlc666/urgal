@@ -184,10 +184,10 @@ class PairControls(unittest.TestCase):
         report = {'scope': 'native_selbtn', 'scope_settled': True, 'enter_ready': False,
                   'host_enter_available': False, 'candidate_count': 3, 'unmapped_slot_count': 1,
                   'hover_observed': False, 'gpu_composite_observed': True, 'host_actions': 0,
-                  'native_proc': {'type': 15, 'origin': 'known', 'generation_observed': True}}
+                  'native_proc': {'type': 15, 'origin': 'known', 'generation_observed': True}, 'native_proc1': None}
         scalar = _native_report(report)
         self.assertEqual(scalar, 'native_scope=native_selbtn settled=1 enter=0 host_enter=0 candidates=3 '
-                                'unmapped=1 hover=0 gpu_submit=1 host_actions=0 proc_type=15 proc_origin=known proc_gen=1')
+                                'unmapped=1 hover=0 gpu_submit=1 host_actions=0 proc_type=15 proc_origin=known proc_gen=1 proc1_flow=none')
         value = ('semantic=not_run left=native_selbtn right=hard_decide edges=0 closed=0 matched=0 '
                  'differing=0 frontier=1 first=adapter_error ' + scalar + ' original_phase=siglus_native_scope_ready '
                  'port_phase=port_offer both_owned_live=1 visual=not_run audio=not_run')
@@ -203,15 +203,29 @@ class PairControls(unittest.TestCase):
                          {'type': True, 'origin': 'known', 'generation_observed': False}):
             with self.assertRaises(Refused):
                 _native_report({**report, 'native_proc': bad_proc})
-        for proc, suffix in ((None, 'proc_type=unobserved proc_origin=unobserved proc_gen=0'),
+        for proc, suffix in ((None, 'proc_type=unobserved proc_origin=unobserved proc_gen=0 proc1_flow=none'),
                              ({'type': 14, 'origin': 'unmapped', 'generation_observed': False},
-                              'proc_type=14 proc_origin=unmapped proc_gen=0')):
+                              'proc_type=14 proc_origin=unmapped proc_gen=0 proc1_flow=none')):
             scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
                                      'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': proc})
             self.assertTrue(scalar.endswith(suffix))
             unknown_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
             self.assertTrue(valid_pair_result(unknown_value))
             self.assertFalse(pair_observed(unknown_value))
+        source = {'load': 0x63a4be, 'branch': 0x63a4c7, 'handler': 0x63a4c9,
+                  'site': 0x63a4ca, 'target': 0x650010, 'reason': 'call', 'hit': True}
+        raw = {'type': 1, 'origin': 'unwitnessed', 'generation_observed': False}
+        scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
+                                 'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': raw,
+                                 'native_proc1': source})
+        self.assertTrue(scalar.endswith('proc_type=1 proc_origin=unwitnessed proc_gen=0 '
+                                        'proc1_flow=63a4be_63a4c7_63a4c9_63a4ca_650010_1_call'))
+        flow_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
+        self.assertTrue(valid_pair_result(flow_value))
+        self.assertFalse(pair_observed(flow_value))
+        for bad_flow in (flow_value.replace('63a4be', '63a46f'), flow_value.replace('650010', '1'),
+                         flow_value.replace('_1_call', '_1_title'), flow_value.replace('proc_type=1 ', 'proc_type=14 ')):
+            self.assertFalse(valid_pair_result(bad_flow))
         for bad in ({**report, 'candidate_count': 17}, {**report, 'host_actions': True},
                     {**report, 'scope': 'unknown'}, {**report, 'raw': 'forbidden'},
                     {**report, 'scope': 'hard_decide'}, {**report, 'host_enter_available': True}):

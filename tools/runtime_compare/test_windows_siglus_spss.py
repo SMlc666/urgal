@@ -32,7 +32,7 @@ def receipt(scope="hard_decide", generation=1, attempt=1, *, attribution="host_t
 
 
 def sample(scope="hard_decide", generation=1, visit=1, *, ready=None, gate=True,
-           consume=None, selector=None, frame=None, proc=None):
+           consume=None, selector=None, frame=None, proc=None, proc1=None):
     if scope == "unobserved":
         generation = visit = 0
     if ready is None:
@@ -43,7 +43,12 @@ def sample(scope="hard_decide", generation=1, visit=1, *, ready=None, gate=True,
     return {"view": {"schema": 1, "scope": scope, "generation": generation,
                      "native_receipt": consume, "native_enter_ready": ready,
                      "native_selection": selector, "native_frame": frame},
-            "visit": visit, "enter_gate": dict(GATE) if gate and ready else None, "native_proc": proc}
+            "visit": visit, "enter_gate": dict(GATE) if gate and ready else None, "native_proc": proc, "native_proc1": proc1}
+
+
+def proc1_source(hit=True):
+    return {"load": 0x63a4be, "branch": 0x63a4c7, "handler": 0x63a4c9,
+            "site": 0x63a4ca, "target": 0x650010, "reason": "call", "hit": hit}
 
 
 class Clock:
@@ -111,7 +116,7 @@ class SourceWireTests(unittest.TestCase):
     def test_exact_native_shapes_and_bounded_incomplete_selection(self):
         for scope in ("hard_decide", "message_key_wait"):
             row = sample(scope)
-            v, visit, gate, proc = original._snapshot(row)
+            v, visit, gate, proc, source = original._snapshot(row)
             self.assertEqual((v["scope"], visit, gate), (scope, 1, GATE))
         selector = {"generation": 2, "candidate_mask": 5, "hit_checked_mask": 5,
                     "actual_hit_slot": 2, "unmapped_slot_count": 1, "catalog_complete": False,
@@ -119,7 +124,7 @@ class SourceWireTests(unittest.TestCase):
                                    {"slot": 2, "rect": None, "hit_mode": "unavailable"}]}
         frame = {"sequence": 1, "layer": "gpu_backbuffer_composite", "scope": "scaled_final_composite",
                  "presentation": "unobserved"}
-        v, visit, gate, proc = original._snapshot(sample("native_selbtn", 2, 9, consume=receipt(),
+        v, visit, gate, proc, source = original._snapshot(sample("native_selbtn", 2, 9, consume=receipt(),
                                                     selector=selector, frame=frame))
         self.assertEqual((v["native_frame"], v["native_selection"], visit, gate), (frame, selector, 9, None))
         original._snapshot(sample("unobserved", consume=receipt()))
@@ -128,7 +133,7 @@ class SourceWireTests(unittest.TestCase):
 
     def test_direct_native_proc_is_independent_of_admitted_scope(self):
         row = sample("unobserved", proc={"type": 14, "visit": 2, "origin": "unmapped", "generation": 0})
-        v, visit, gate, proc = original._snapshot(row)
+        v, visit, gate, proc, source = original._snapshot(row)
         self.assertEqual((v["scope"], visit, gate, proc), ("unobserved", 0, None, row["native_proc"]))
         for changed in ({"type": 53}, {"type": True}, {"visit": 0}, {"origin": "title"}, {"generation": 1}, {"ptr": 1}):
             malformed = deepcopy(row)
@@ -141,10 +146,26 @@ class SourceWireTests(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "^explore_view$"):
                 original._snapshot(malformed)
 
+    def test_type_one_source_only_joins_actual_closed_unobserved_proc(self):
+        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0}
+        row = sample("unobserved", proc=proc, proc1=proc1_source())
+        v, visit, gate, raw, source = original._snapshot(row)
+        self.assertEqual((v["scope"], visit, gate, raw, source),
+                         ("unobserved", 0, None, proc, proc1_source()))
+        for changed in ({"load": 0x63a46f}, {"site": 0x63b657}, {"target": 1},
+                        {"reason": "title"}, {"handler": 0}, {"bytes": "not_allowed"},
+                        {"hit": 1}, {"target": 0}):
+            bad = proc1_source()
+            bad.update(changed)
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(sample("unobserved", proc=proc, proc1=bad))
+        with self.assertRaisesRegex(Refused, "^explore_view$"):
+            original._snapshot(sample(proc1=proc1_source()))
+
     def test_optional_direct_proc_does_not_gate_existing_proven_scope(self):
         row = sample()
         row["native_proc"] = None
-        v, visit, gate, proc = original._snapshot(row)
+        v, visit, gate, proc, source = original._snapshot(row)
         self.assertEqual((v["scope"], visit, gate, proc), ("hard_decide", 1, GATE, None))
 
     def test_unknown_fields_types_or_unproved_receipts_refuse_closed_wire(self):
@@ -217,6 +238,23 @@ class OwnedWaitTests(unittest.TestCase):
         self.assertEqual(src.host_calls, [])
         self.assertEqual(src.arm_calls, [])
 
+
+    def test_type_one_source_marker_never_admits_unknown_actions(self):
+        def row(visit, hit):
+            return sample("unobserved", proc={"type": 1, "visit": visit, "origin": "unwitnessed", "generation": 0},
+                          proc1=proc1_source(hit))
+        src = GeneratedNative(row(1, False))
+        src.queue = [row(1, False), row(2, True), row(3, False)]
+        owner = src.session()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize(.5)
+        self.assertEqual(owner.summary["native_proc"],
+                         {"type": 1, "origin": "unwitnessed", "generation_observed": False})
+        self.assertEqual(owner.summary["native_proc1"], proc1_source())
+        self.assertEqual(owner.summary["scope"], "unobserved")
+        self.assertEqual(owner.actions, {})
+        self.assertEqual(src.arm_calls, [])
+        self.assertEqual(src.host_calls, [])
 
     def test_optional_proc_missing_throughout_does_not_block_native_action(self):
         src = GeneratedNative()

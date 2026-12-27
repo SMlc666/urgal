@@ -148,6 +148,7 @@
     let enterEdge = null, windowVisit = null;
     let selectionStart=null, selectionCycle=null, selectionCatalog=null;
     let render = null, frameSerial = 0, frameReceipt = null;
+    let procOneFlow=null, procOneStatic=null, procOneSeedCount=0, procOneSeedKey=null;
     const u32 = a => ptr(a).readU32(), u8 = a => ptr(a).readU8();
     const reg = (inv, r) => inv.context[r].toUInt32();
     const ret = inv => inv.returnAddress.toUInt32();
@@ -228,6 +229,84 @@
         listeners.push(Interceptor.attach(ptr(address),
             {onEnter: guarded(enter), onLeave: guarded(leave)}));
     }
+    // Source-only reverse of the actually observed original proc type 1.
+    // Capture bounded original scheduler instructions before inline hooks
+    // modify them, then seed pointer identity at its actual dispatch loop.
+    // An independently executed marker confirms the isolated type-1 path.
+    function prepareProcOne(m) {
+        try {
+            if(typeof SiglusProcOneSource==='undefined'||typeof Instruction==='undefined')return null;
+            const p=SiglusProcOneSource, text=p.textSection(m);
+            if(!text)return null;
+            const decode=a=>{
+                if(!p.inCode(a)||a+15>p.END)return null;
+                const r=Process.findRangeByAddress(ptr(a));
+                if(!r||r.protection!=='r-x'||a+15>r.base.toUInt32()+r.size)return null;
+                const i=Instruction.parse(ptr(a));
+                return {address:i.address.toUInt32(),next:i.next.toUInt32(),mnemonic:i.mnemonic,operands:i.operands};
+            };
+            const map=p.capture(decode);
+            if(!map.has(p.LOOP))return null;
+            const targetInText=a=>a>=text.start&&a<text.end;
+            return {p,map,targetInText,staticFlow:p.resolve(map,{},targetInText)};
+        }catch(_){return null;}
+    }
+    function markProcOne(plan,flow,flush=false) {
+        const marker=flow.target?flow.site:flow.handler;
+        if(!marker||marker===plan.p.LOOP||!plan.map.has(marker))return;
+        try {
+            listeners.push(Interceptor.attach(ptr(marker),function () {
+                try {
+                    if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
+                    const now=core(),s=sched.procOne;
+                    if(s&&currentScheduler(this,now)&&s.flow===flow&&
+                            same(s.core,now)&&s.core.end===now.end)s.hit=true;
+                }catch(_){}
+            }));
+            if(flush)Interceptor.flush();
+        }catch(_){}
+    }
+    function installProcOne(plan) {
+        if(!plan)return;
+        const {p,map,targetInText,staticFlow}=plan;
+        if(staticFlow.handler) {
+            // Prefer an independent source load: it needs only the existing
+            // scheduler entry and one actual code marker, not a loop hook.
+            procOneStatic=staticFlow;markProcOne(plan,staticFlow);return;
+        }
+        try {
+            listeners.push(Interceptor.attach(ptr(p.LOOP),function () {
+                try {
+                    if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
+                    const c=core();
+                    if(!currentScheduler(this,c)||c.type!==1||sched.procOne)return;
+                    // Only equality with the already verified native
+                    // owner/proc pointers may seed abstract registers.
+                    // No raw register value is retained or exported.
+                    const seeds={};
+                    for(const r of p.REGS){
+                        const x=reg(this,r);
+                        if(x===c.proc)seeds[r]='proc';
+                        else if(x===c.owner)seeds[r]='owner';
+                    }
+                    const key=JSON.stringify(seeds);
+                    if(procOneFlow&&key!==procOneSeedKey&&procOneFlow.handler) {
+                        // A changed register provenance may not borrow an
+                        // old inferred path. Confirm the same source again.
+                        if(JSON.stringify(p.resolve(map,seeds,targetInText))!==JSON.stringify(procOneFlow))return;
+                    }
+                    if(!procOneFlow) {
+                        procOneSeedCount++;procOneSeedKey=key;
+                        procOneFlow=p.resolve(map,seeds,targetInText);
+                        markProcOne(plan,procOneFlow,true);
+                    }
+                    sched.procOne={core:c,flow:procOneFlow,hit:false};
+                    // A later genuine visit may supply a missing live seed.
+                    if(!procOneFlow.handler&&procOneSeedCount<3)procOneFlow=null;
+                }catch(_){}
+            }));
+        }catch(_){}
+    }
     function installHooks() {
         // Same-address owner reinitialization cannot revive a lease.
         hook(OWNER_CONSTRUCT, function () { retire(); frameReset(); }, function () {});
@@ -238,6 +317,7 @@
             if (!c || ret(this) !== 0x639934 || reg(this, 'ecx') !== c.owner) { retire(); return; }
             this.s = sched = {owner:c.owner, thread:this.threadId, bad:false, observed:null,
                 poll:null, message:null, candidate:null, completed:null, enterRoute:null};
+            if(c.type===1&&procOneStatic)sched.procOne={core:c,flow:procOneStatic,hit:false};
         }, function () {
             const s = this.s;
             if (!s || sched !== s) return;
@@ -247,6 +327,8 @@
                     const observed = a && s.observed === a ? a : null;
                     last = {time:Date.now(), core:c, scope:observed, thread:s.thread, enterRoute:s.enterRoute,
                         procCreation:creations.get(c.depth),procGeneration:a?a.generation:0,
+                        procOne:s.procOne&&same(s.procOne.core,c)&&s.procOne.core.end===c.end?
+                            {...s.procOne.flow,hit:s.procOne.hit}:null,
                         visit:++visitSerial};
                     if (s.completed) receipt = {time:last.time, value:s.completed};
                 }
@@ -969,7 +1051,7 @@
     }
     function detach() {
         for (const h of listeners.reverse()) { try { h.detach(); } catch (_) {} }
-        listeners = []; installed = false;messageExtra=null;
+        listeners = []; installed = false;messageExtra=null;procOneFlow=null;procOneStatic=null;procOneSeedCount=0;procOneSeedKey=null;
         retire(); frameReset(); sched = null;
     }
     function matches(a, hex) {
@@ -1001,9 +1083,11 @@
                 // was missed at attach; it may have another origin.
                 if(procEvidence) {
                     const creation=creations.get(c.depth), generation=a?a.generation:0;
-                    if(creation===last.procCreation && generation===last.procGeneration)
+                    if(creation===last.procCreation && generation===last.procGeneration) {
                         procEvidence.value={type:c.type,visit:last.visit,
                             origin:creation&&same(creation.core,c)?creation.origin:'unwitnessed',generation};
+                        if(c.type===1)procEvidence.source=last.procOne;
+                    }
                 }
                 return view;
             } catch (_) { retire(); return unknown(); }
@@ -1024,13 +1108,14 @@
                 // Optional documented Win32 message metadata, only used
                 // for a separately armed ordinary host injection.
                 bindMessageExtra();
-                installHooks(); installEnterHooks(); installSelectorHooks(); installRenderHooks();
+                const procOnePlan=prepareProcOne(m);
+                installHooks(); installEnterHooks(); installSelectorHooks(); installRenderHooks(); installProcOne(procOnePlan);
                 Interceptor.flush(); installed = true; return true;
             } catch (_) { detach(); return false; }
         },
         sample(_data) { return snapshot(); },
         liveSample(_data) {
-            const procEvidence={value:null}, view=snapshot(procEvidence);
+            const procEvidence={value:null,source:null}, view=snapshot(procEvidence);
             let enterGate=null;
             if (view.native_enter_ready) bindMessageExtra();
             if (messageExtra && view.native_enter_ready) {
@@ -1040,7 +1125,8 @@
                         enterGate={hwnd:w.hwnd,thread:last.thread};
                 }catch(_){enterGate=null;}
             }
-            return {view,visit:last&&view.scope!=='unobserved'?last.visit:0,enter_gate:enterGate,native_proc:procEvidence.value};
+            return {view,visit:last&&view.scope!=='unobserved'?last.visit:0,enter_gate:enterGate,
+                native_proc:procEvidence.value,native_proc1:procEvidence.source};
         },
         armEnter(generation,hwnd,downTag,upTag,_data) {
             try{return armEnter(generation,hwnd,downTag,upTag);}
