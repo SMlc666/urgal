@@ -21,7 +21,7 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook, click, controlClick, storyRelease, vmDispatch, timerId=0, clock=10000;
+let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, timerId=0, clock=10000;
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
@@ -51,6 +51,8 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             storyRelease=callbacks;
         } else if (site===0x424b14) {
             vmDispatch=callbacks;
+        } else if (site===0x4d82e4) {
+            controlMove=callbacks;
         } else if (site===0x4d4b20) {
             controlClick=callbacks;
         } else if (site===0x443070) {
@@ -138,6 +140,16 @@ if (out.ready) for (const call of sample.calls) {
         click.onEnter.call(invocation);
         load(button.between || []);
         if (!button.unclosed) click.onLeave.call(invocation);
+    }
+    for (const move of call.controlMoves || []) {
+        load(move.before || []);
+        const y=Buffer.alloc(4);y.writeInt32LE(move.y);
+        load([[move.esp+4,[...y]]]);
+        const invocation={context:{eax:ptr(move.root),ecx:ptr(move.x),esp:ptr(move.esp)},
+            threadId:move.thread,returnAddress:ptr(move.caller)};
+        controlMove.onEnter.call(invocation);
+        load(move.between || []);
+        if (!move.unclosed) controlMove.onLeave.call(invocation,ptr(move.consumed===false?0:1));
     }
     for (const control of call.controlClicks || []) {
         load(control.before || []);
@@ -2216,9 +2228,10 @@ class HyTitleActionHostTests(unittest.TestCase):
 
 # Two unrelated generated Delphi receiver types; the first has two fields
 # sharing an actual method address. No stock form or EXE enters this test.
-_CTL = (0x4d4b20, 0x4dc0b4, 0x4d88d0, 0x4d8d6f)
+_CTL = (0x4d4b20, 0x4dc0b4, 0x4d88d0, 0x4d8d6f, 0x4d82e4, 0x416d55)
 _CTL_BYTES = [bytes.fromhex(k) for k in (
-    '536683b8b2000000007410', '8a904801000084d27405e85d8affff', 'ff5230', 'ff5230')]
+    '536683b8b2000000007410', '8a904801000084d27405e85d8affff', 'ff5230', 'ff5230', '558bec83c4f0535657',
+    '8b55b8528b4dd88b81d80400008b4db48a55bce877150c00')]
 FORM_A, FORM_B, FORM_PANEL_B, CTRL_ON_B, FORM_B_MEMBERS = range(0x730000, 0x735000, 0x1000)
 VMT_A, VMT_B = 0x58d000, 0x58e000
 SHARED_HANDLER, OTHER_HANDLER = 0x421000, 0x421100
@@ -2272,8 +2285,21 @@ def _ctl_click(sender=FREE, **overrides):
     return dict({'sender':sender,'esp':STACK,'caller':0x4dc0c3,'thread':17}, **overrides)
 
 
-def _ctl_pump(*rows, clicks=(), **knobs):
-    return dict(census_call(*rows, **knobs), controlClicks=clicks)
+def _ctl_move(x, y, **overrides):
+    return dict(dict(root=ROOT,x=x,y=y,esp=STACK+0x80,caller=0x416D6D,thread=17),**overrides)
+
+
+def _ctl_pump(*rows, clicks=(), moves=None, during=(), afterClick=(), **knobs):
+    if moves is None:
+        # The historical fixture marked an intended move with two rendered
+        # cursor fields. Emit the actual queued root move in the fixture;
+        # no production hit reads those fields. Explicit moves=() is no move.
+        before_close = dict(knobs.get('between', ()))
+        if HYP+0x32c in before_close and HYP+0x330 in before_close:
+            x,y = (struct.unpack('<i',bytes(before_close[p]))[0] for p in (HYP+0x32c,HYP+0x330))
+            moves = (_ctl_move(x,y,between=knobs['between']),)
+    return dict(census_call(*rows, **knobs), controlClicks=clicks, controlMoves=moves or (),
+                during=during, afterClick=afterClick)
 
 
 @unittest.skipUnless(shutil.which('node'), 'Node is required for native pump controls')
@@ -2295,11 +2321,11 @@ class HyControlCatalogTests(unittest.TestCase):
                 between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),)), _ctl_rpc('controlClickResult'),
             _ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
             _ctl_rpc('watchControlClick',1,'tfixtureb.third'), _ctl_rpc('watchControlClick',2,'tfixtureb.third'),
-            _ctl_pump(), _ctl_pump(between=self._third_hit),
+            _ctl_pump(), _ctl_rpc('controlPoint',2), _ctl_pump(between=self._third_hit),
             _ctl_pump((STACK+4,u32(0x4d8d72)), clicks=(_ctl_click(CTRL_ON_B),)),
             _ctl_rpc('controlClickResult'))
         self.assertTrue(got['ready'])
-        self.assertEqual(got['sites'], [0x4d4b20,PUMP])
+        self.assertEqual(got['sites'], [0x4d4b20,0x4d82e4,PUMP])
         self.assertEqual(got['messages'], [])
         self.assertEqual(got['returns'], [True,
             {'generation':1,'candidates':['tfixturea.alpha','tfixturea.beta'],'catalog_complete':False},
@@ -2307,8 +2333,94 @@ class HyControlCatalogTests(unittest.TestCase):
             {'id':'tfixturea.beta','generation':1,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'},True,
             {'generation':2,'candidates':['tfixtureb.third'],'catalog_complete':False},False,True,
+            {'generation':2,'point':[51,48],'window':444},
             {'id':'tfixtureb.third','generation':2,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'}])
+
+    def test_point_and_root_move_waiters_resolve_from_closed_pump_not_poll_gap(self):
+        # A busy original need not have any available inter-pump RPC slot.
+        pre = (_ctl_rpc('requestControlView'),_ctl_pump(),
+               _ctl_rpc('watchControlClick',1,'tfixturea.beta'))
+        route = ((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(FREE)))
+        got = self.run_controls(*pre,
+            _ctl_pump(during=[_ctl_rpc('controlPoint',1),_ctl_rpc('controlPoint',1,1000)],
+                      afterClick=[_ctl_rpc('controlPoint',1)]),
+            {'checkpoint':True},
+            _ctl_pump(during=[_ctl_rpc('controlHit',1),_ctl_rpc('controlHit',1,1000)],
+                      moves=(_ctl_move(88,55,before=((HYP+0x388,u32(2)),),
+                                             between=route+((HYP+0x388,u32(1)),)),),
+                      between=((HYP+0x388,u32(0)),),
+                      afterClick=[_ctl_rpc('controlHit',1)]),
+            {'checkpoint':True},_ctl_pump(clicks=(_ctl_click(),)),_ctl_rpc('controlClickResult'))
+        r=got['returns']
+        self.assertEqual(r[:6],[True,True,None,{'generation':1,'point':[88,55],'window':444},None,
+             {'pending':0,'replies':[True,True,None,{'generation':1,'point':[88,55],'window':444},None]}])
+        self.assertEqual(r[6:9],[False,True,False])
+        self.assertEqual(r[9]['pending'],0)
+        self.assertEqual(r[-1]['status'],'native_click_observed')
+
+    def test_root_move_requires_new_closed_exact_route_after_grant(self):
+        route=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(FREE)))
+        arm=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('watchControlClick',1,'tfixturea.beta'),
+             _ctl_pump(),_ctl_rpc('controlPoint',1))
+        for moves in ((),(_ctl_move(87,55),),(_ctl_move(88,55,root=PANEL),),
+                      (_ctl_move(88,55,caller=0x4d83da),),(_ctl_move(88,55,thread=18),),
+                      (_ctl_move(88,55,consumed=False),),(_ctl_move(88,55,unclosed=True),),
+                      (_ctl_move(88,55),_ctl_move(87,55))):
+            with self.subTest(moves=moves):
+                r=self.run_controls(*arm,_ctl_pump(moves=moves),_ctl_rpc('controlHit',1),
+                    _ctl_pump(clicks=(_ctl_click(),)),_ctl_rpc('controlClickResult'),rows=route)['returns']
+                self.assertEqual(r[-2:],[False,None])
+        # Even an exact move before the point leaves the generation cannot
+        # license a later gesture. A later unrelated route revokes the hit.
+        r=self.run_controls(*arm[:-1],_ctl_pump(moves=(_ctl_move(88,55),)),arm[-1],
+            _ctl_pump(),_ctl_rpc('controlHit',1),rows=route)['returns']
+        self.assertFalse(r[-1])
+        r=self.run_controls(*arm,_ctl_pump(moves=(_ctl_move(88,55),)),_ctl_rpc('controlHit',1),
+            _ctl_pump(moves=(_ctl_move(87,55),)),_ctl_rpc('controlHit',1),
+            _ctl_pump(clicks=(_ctl_click(),)),_ctl_rpc('controlClickResult'),rows=route)['returns']
+        self.assertEqual(r[-3:],[True,False,None])
+
+    def test_root_move_entry_binding_must_match_even_if_restored_before_return(self):
+        route=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(FREE)))
+        arm=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('watchControlClick',1,'tfixturea.beta'),
+             _ctl_pump(),_ctl_rpc('controlPoint',1))
+        for at,bad,good in ((FREE+0xc,u32(99),u32(21)),
+                            (FREE+0xb0,u32(OTHER_HANDLER),u32(SHARED_HANDLER)),
+                            (FREE+0xb4,u32(FORM_B),u32(FORM_A)),
+                            (HYP+0x14c,u32(445),u32(444)),
+                            (OWNER+8,u32(18),u32(17))):
+            with self.subTest(at=at):
+                r=self.run_controls(*arm,_ctl_pump(moves=(_ctl_move(88,55,
+                    before=((at,bad),),between=route+((at,good),)),)),_ctl_rpc('controlHit',1),
+                    _ctl_pump(clicks=(_ctl_click(),)),_ctl_rpc('controlClickResult'))['returns']
+                self.assertEqual(r[-2:],[False,None])
+        # The same true binding, but not yet selected at the entry, is
+        # ordinary hover and must still be admitted at real closure.
+        r=self.run_controls(*arm,_ctl_pump(moves=(_ctl_move(88,55,between=route),)),
+            _ctl_rpc('controlHit',1))['returns']
+        self.assertTrue(r[-1])
+
+    def test_expired_closed_wait_never_delivers_late_point_or_hit(self):
+        pre=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('watchControlClick',1,'tfixturea.beta'))
+        route=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(FREE)))
+        r=self.run_controls(*pre,_ctl_rpc('controlPoint',1,20),{'advance':21},
+            _ctl_pump(),{'checkpoint':True},_ctl_pump(moves=(_ctl_move(88,55),)),
+            _ctl_rpc('controlHit',1),_ctl_rpc('controlPoint',1),
+            _ctl_rpc('controlHit',1,20),{'advance':21},_ctl_pump(moves=(_ctl_move(88,55),)),
+            {'checkpoint':True},rows=route)['returns']
+        self.assertIsNone(r[2])
+        self.assertEqual(r[3]['pending'],0)
+        self.assertFalse(r[4]) # expired point never reached host
+        self.assertEqual(r[5],{'generation':1,'point':[88,55],'window':444})
+        self.assertFalse(r[6]) # expired hit request not answered late
+        self.assertEqual(r[7]['pending'],0)
+        # A native closed terminal refusal resolves the actual waiter.
+        r=self.run_controls(*pre,_ctl_pump(during=[_ctl_rpc('controlPoint',1,1000)],
+            between=((FREE+0xc,u32(22)),)),{'checkpoint':True},
+            _ctl_rpc('controlPoint',2),_ctl_rpc('controlHit',2))['returns']
+        self.assertEqual(r[2],{'generation':1,'refused':'arm_close_changed'})
+        self.assertEqual(r[-2:],[None,False])
 
     def test_missing_or_stale_binding_does_not_offer(self):
         for updates in (((FREE + 0x148,[0]),), ((FREE + 0x25,[0]),), ((FREE + 0x27,[0]),), ((FREE + 0xb0,u32(OTHER_HANDLER)),),
@@ -2459,7 +2571,7 @@ class HyControlCatalogTests(unittest.TestCase):
             with self.subTest(change=change):
                 got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
                     _ctl_rpc('watchControlClick',1,'tsavemenu.closebutton'),_ctl_pump(),
-                    _ctl_pump(between=hit),_ctl_rpc('controlHit',1),
+                    _ctl_rpc('controlPoint',1),_ctl_pump(between=hit),_ctl_rpc('controlHit',1),
                     _ctl_pump(clicks=(_ctl_click(close,before=(change,)),)),_ctl_rpc('controlClickResult'),
                     rows=rows,projection=True)['returns']
                 self.assertEqual(got[-2:],[True,None])
@@ -2637,18 +2749,19 @@ class HyControlCatalogTests(unittest.TestCase):
             {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'}])
 
-    def test_already_hovered_native_selected_button_gets_closed_idle_hit(self):
+    def test_already_hovered_requires_new_closed_queued_move(self):
         _decor,init=self.animated_title()
         hover=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
                (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
         r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
             _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),_ctl_pump(),
             _ctl_rpc('controlPoint',1),_ctl_rpc('controlHit',1),_ctl_pump(),
+            _ctl_rpc('controlHit',1),_ctl_pump(moves=(_ctl_move(70,51),)),
             _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
             _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
             rows=init+list(hover),projection=True)['returns']
         self.assertEqual(r[3:],[
-            {'generation':1,'point':[70,51],'window':444},False,True,None,
+            {'generation':1,'point':[70,51],'window':444},False,False,True,None,
             {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'}])
 
@@ -2658,12 +2771,13 @@ class HyControlCatalogTests(unittest.TestCase):
                (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
         r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
             _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),_ctl_pump(),
-            _ctl_pump((START+0x54,u32(START)),between=((START+0x54,u32(0)),)),
+            _ctl_rpc('controlPoint',1),_ctl_pump((START+0x54,u32(START)),moves=(_ctl_move(70,51),),
+                between=((START+0x54,u32(0)),)),
             _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
-            _ctl_pump(),_ctl_rpc('controlHit',1),
+            _ctl_pump(moves=(_ctl_move(70,51),)),_ctl_rpc('controlHit',1),
             _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
             rows=init+list(hover),projection=True)['returns']
-        self.assertEqual(r[3:],[False,None,True,
+        self.assertEqual(r[3:],[{'generation':1,'point':[70,51],'window':444},False,None,True,
             {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'}])
 
@@ -2851,8 +2965,9 @@ class HyStoryCatalogTests(unittest.TestCase):
 
     def watch_story(self):
         return (_ctl_rpc('watchControlClick',2,_STORY_ID),_ctl_pump(),_ctl_rpc('controlPoint',2),
-            _ctl_pump(between=((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(_STORY_PANEL)),
-                (HYP+0x32c,u32(252)),(HYP+0x330,u32(318)))),
+            _ctl_pump(moves=(_ctl_move(252,318,before=((HYP+0x388,u32(2)),),
+                between=((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(_STORY_PANEL)),
+                         (HYP+0x388,u32(1)))),),between=((HYP+0x388,u32(0)),)),
             _ctl_rpc('controlHit',2))
 
     def release_dispatch(self, *, stale=False, no_dispatch=False, unclosed=False, same_pc=False):
@@ -2878,7 +2993,7 @@ class HyStoryCatalogTests(unittest.TestCase):
                 got=self.run_catalog(*self.title_to_story(),*self.watch_story(),self.release_dispatch(same_pc=same_pc),
                     _ctl_rpc('controlClickResult'),_ctl_pump(),_ctl_rpc('controlClickResult'),
                     _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
-                self.assertEqual(got['sites'],[0x424b14,0x436acc,0x4d4b20,PUMP])
+                self.assertEqual(got['sites'],[0x424b14,0x436acc,0x4d4b20,0x4d82e4,PUMP])
                 self.assertEqual(got['messages'],[])
                 r=got['returns']
                 self.assertEqual(r[1]['state'],{'scene':'title','selection':'none'})
@@ -2892,6 +3007,16 @@ class HyStoryCatalogTests(unittest.TestCase):
                 self.assertEqual(r[13],{'id':_STORY_ID,'generation':2,'status':'native_advance_observed',
                     'host_attributed':False,'successor':'observed'})
                 self.assertEqual(r[14:],[True,dict(story,generation=3)])
+
+    def test_story_move_entry_must_be_same_wait_even_if_restored_before_return(self):
+        for at,bad,good in ((_STORY_AVG+0x55,[2],[3]),(_STORY_AVG+0x81,[1],[0])):
+            with self.subTest(at=at):
+                got=self.run_catalog(*self.title_to_story(),*self.watch_story()[:3],
+                    _ctl_pump(moves=(_ctl_move(252,318,before=((HYP+0x388,u32(2)),(at,bad)),
+                        between=((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(_STORY_PANEL)),
+                                 (HYP+0x388,u32(1)),(at,good))),),between=((HYP+0x388,u32(0)),)),
+                    _ctl_rpc('controlHit',2))
+                self.assertFalse(got['returns'][-1])
 
     def test_story_reveal_auto_and_stale_dispatch_remain_unknown(self):
         for rows in (((_STORY_AVG+0x55,[2]),),((_STORY_AVG+0x81,[1]),)):

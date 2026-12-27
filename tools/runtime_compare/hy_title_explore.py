@@ -189,12 +189,18 @@ class OriginalControlCatalog:
         counts[key] = min(65535, counts.get(key, 0) + 1)
         raise Refused(reason)
 
-    def _wait_rpc(self, method, *args, timeout, boolean=False, operation=None):
+    def _wait_rpc(self, method, *args, timeout, boolean=False, operation=None, closed_wait=False):
         operation = method if operation is None else operation
         deadline = monotonic() + timeout
         while self._alive() and monotonic() < deadline:
             try:
-                value = self.waiter.request_call(getattr(self.api, method), *args, seconds=deadline - monotonic())
+                remaining=deadline-monotonic()
+                # Native Promise resolves at the genuinely closed pump. Leave
+                # a small host deadline margin so no new RPC outlives it.
+                if closed_wait and remaining<=.05:
+                    break
+                supplied=(*args,min(1200,int(remaining*1000)-25)) if closed_wait else args
+                value = self.waiter.request_call(getattr(self.api, method), *supplied, seconds=remaining)
             except TitleOfferHostDeadline:
                 # A deadline reached inside the synchronous waiter is the
                 # same bounded operation timeout as the outer loop reaching
@@ -272,7 +278,7 @@ class OriginalControlCatalog:
         generation, identity = self.bound["generation"], self.names[name]
         self.spent = True
         self._wait_rpc("watch_control_click", generation, identity, timeout=1.5, boolean=True)
-        grant = self._wait_rpc("control_point", generation, timeout=1.5)
+        grant = self._wait_rpc("control_point", generation, timeout=1.5, closed_wait=True)
         if type(grant) is dict and "refused" in grant:
             if (grant.keys() != {"generation", "refused"}
                     or type(grant["generation"]) is not int or grant["generation"] != generation
@@ -289,7 +295,7 @@ class OriginalControlCatalog:
 
         def before_press():
             try:
-                self._wait_rpc("control_hit", generation, timeout=1.5, boolean=True)
+                self._wait_rpc("control_hit", generation, timeout=1.5, boolean=True, closed_wait=True)
                 # No earlier native Click may be credited to this gesture.
                 return (self.waiter.request_call(self.api.control_click_result, seconds=.25) is None
                         and self._alive())
@@ -341,11 +347,15 @@ def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None)
     def alive():
         return not (live.overflow.is_set() or live.detached.is_set() or not live.inbox.empty())
 
-    def await_rpc(method, *args, seconds, boolean=False):
+    def await_rpc(method, *args, seconds, boolean=False, closed_wait=False):
         deadline = monotonic() + seconds
         while alive() and monotonic() < deadline:
             try:
-                value = waiter.request_call(getattr(api, method), *args, seconds=deadline-monotonic())
+                remaining=deadline-monotonic()
+                if closed_wait and remaining<=.05:
+                    break
+                supplied=(*args,min(1200,int(remaining*1000)-25)) if closed_wait else args
+                value = waiter.request_call(getattr(api, method), *supplied, seconds=remaining)
             except TitleOfferHostDeadline:
                 note(method + "_rpc_deadline")
                 # An uncancellable RPC cannot be followed by another.
@@ -388,7 +398,7 @@ def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None)
     def hit():
         nonlocal hit_failure
         try:
-            if await_rpc("opening_skip_hit", 1, seconds=1.5, boolean=True) is not True:
+            if await_rpc("opening_skip_hit", 1, seconds=1.5, boolean=True, closed_wait=True) is not True:
                 hit_failure = "hover_unobserved"
                 return False
             note("hover_observed")

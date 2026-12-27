@@ -407,17 +407,19 @@ closed arm view may update a center that moved since the preceding
 offer; the old location is never sent. A later observed selected-center change retires that
 armed pointer even if its center subsequently returns; a new view, not
 an old hit, is needed. The story/VM witness below remains unchanged. A clipped
-center is not a hit: an
-independently observed native hit route and matching client cursor,
-closed in a subsequent idle pump, are required. An already matching
-native idle hover also qualifies: the current selected point, binding
-and independent catalog are rechecked; no old callback can authorize
-the gesture. A held input cannot create this idle-hit receipt. No method is
-called or input submitted by this producer. Only the requested distinct
+center is not a hit. A fresh ordinary queued root move of the same
+generation must carry the granted client point, complete normally, and
+establish the actual native hit route in a closed idle pump. The exact
+selected binding, point and independent catalog remain current: an
+already-hovered button or a previously rendered cursor cannot establish
+the new receipt without that ordinary move. A held input, recursive
+child dispatch, wrong point/owner/thread, later different move or
+unclosed callback cannot authorize the gesture. No method is called
+or input submitted by this producer. Only the requested distinct
 Sender/receiver/field/method on the ordinary release stack with closed
 bridge and pump yields `native_click_observed`.
 
-The **existing** `controlPoint(generation)` returns null while the current
+The **existing** `controlPoint(generation[,waitMs])` returns null while the current
 arm is pending, the unchanged point/window grant on a closed valid arm,
 or just `{generation, refused}` if the native gate **retired that exact
 watch before delivering its point**. Finite refusal enums are
@@ -431,11 +433,61 @@ existing pending arm can recover from, an outstanding unclosed pump,
 and an expired host-side waiting deadline without a native terminal
 proof are **not** promoted to one of these reasons. A consumed generation
 cannot regain a point, newer requests clear the old refusal, and a
-delivered point is not retargeted. No additional hook, raw pointer or
-source-data output; no alteration of the selected binding, point-stability,
-hover closure or ordinary callback receipt. The previous raw stock run
-reported four point timeouts, but could not distinguish actual native
-retirement from pending; only a later actual run can identify its gate.
+delivered point is not retargeted. No raw pointer or source-data output;
+no alteration of selected binding, point-stability or ordinary callback
+receipt.
+
+### Ordinary queued root move and bounded native closure
+
+Static analysis of that same exact pinned executable establishes
+TGameForm's published FormMouseMove `416F9C`: it copies the client X/Y
+arguments into a type-zero event and calls `416A44`. This normal queue
+copies the event fields into the 24-byte record array at +358/count
++388. The ordinary `416B80` queue drain uses the type-zero branch
+`416D55–416D6D`: root from Hypatia+4D8 in EAX, original client X in ECX,
+client Y at stack+4 when calling `4D82E4` at `416D68`. The native picker
+`4D7B6C` and subsequent actual +58 selection write (`4D839D`) establish
+the real hit path; the enclosing root routine returns its boolean
+result in AL. Recursive child invocations have different direct return
+sites (`4D83DA`, `4D8373`), not the root return `416D6D`. One inline
+observer on the pinned normal routine uses that exact direct caller,
+owner, root, thread, point and selected binding both at exact move
+entry and return, then the existing closed owner pump. A move can
+begin before its hit path is selected, but a changed sender/receiver
+or WAIT that restores the old value before return is not this
+generation's move. No artificial move or private method call. The
+queue may still contain other normal events during root dispatch.
+The private story move projection admits only that in-flight queue,
+retaining its full WAIT/binding/capture witness; the public view and
+enclosing closed pump still require empty-queue qualification.
+
+Hypatia+32C/+330 are **drawn cursor origins**, not queued mouse
+coordinates: `419CDA` GetCursorPos, `419CEC` ScreenToClient and the
+cursor drawing path `419680` adjust those fields by -15 for cursor
+index +328 >=4. Startup movie explicitly hides the cursor (see
+[opening contract](HY_STARTUP_DISMISS_WIRE.md)); its ordinary queue
+still receives real mouse coordinates. The common observer therefore
+does not infer a hit from those drawn fields, or require rendering to
+continue. Its genuine input receipt is independent of cursor drawing.
+
+The normal supervisor `41F0E0–41F12F` repeatedly invokes the pump
+`4167E4` at `41F11E`. The pump may wait in WaitForSingleObject(100 ms)
+(`41682D`) or Sleep(3 ms) (`416836`) while handling ordinary work.
+Polling the private point/hit RPC only between pumps can miss these
+short gaps repeatedly. The existing opt-in raw point/hit requests
+can now wait up to a bounded 1500 ms for the exact generation at native
+closure, using the same Promise-at-close mechanism as the existing
+legacy title waiting. The host keeps its previous 1.5-second deadline
+and passes a smaller bounded wait, rather than widening acceptance.
+An expired waiter does not deliver or retarget a point; no result can
+be published while the underlying owner pump is unclosed. The earlier
+actual run #680 recorded five point and one hit timeouts and seven
+opening hover refusals; this source explains the flawed observation
+mechanisms, not which dynamic failure occurred on every visit.
+Generated fixtures test an RPC issued inside the active pump, expired
+waiters, wrong/old/recursive/unreturned moves and stale rendered cursor
+values. Actual ordinary native callback and successor validation
+remain required.
 
 These are partial typed pointer candidates and a passive native callback
 receipt (`host_attributed=false`, `successor=unobserved`), not input

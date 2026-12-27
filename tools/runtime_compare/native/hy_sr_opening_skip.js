@@ -2,6 +2,7 @@
 'use strict';
 function hySrOpeningSkip() {
     let pump=null, snapshot=null, watch=null, receipt=null, spent=false;
+    const hitWait=hySrClosedWait(false);
     const movieVmt=0x589fd8;
     function same(a,b) { return !!a && !!b && sameFields(a.witness,b.witness); }
     function read(ctx,held=false) {
@@ -40,9 +41,7 @@ function hySrOpeningSkip() {
         if (r-l<3||b-t<3) return null;
         const point=[Math.floor((l+r)/2),Math.floor((t+b)/2)];
         if (point[0]<=0||point[0]>=639||point[1]<=0||point[1]>=479) return null;
-        const shift=u32(hyp+0x328)>=4?15:0;
-        const hit=(u32(hyp+0x32c)|0)+shift===point[0]
-            && (u32(hyp+0x330)|0)+shift===point[1] && u32(root+0x58)===panel;
+        const hit=u32(root+0x58)===panel;
         return {ctx,movie,root,panel,window,point,origin:[x,y],hit,
             witness:[hyp,thread,owner,movie,root,panel,window,x,y,width,height,begin,end,...members]};
     }
@@ -53,7 +52,7 @@ function hySrOpeningSkip() {
         if (!data(movieFrame,8) || movieFrame<=frame || u32(movieFrame+4)!==0x41fbe5) return null;
         return {hyp,thread,owner:boundGlobal(OWNER_SLOT,OWNER_GLOBAL)};
     }
-    function revoke(){snapshot=null;watch=null;spent=true;}
+    function revoke(){snapshot=null;watch=null;spent=true;hitWait.finish(1,false);}
     function queueEnter(call) {
         if (spent) return null;
         if (pump) {revoke();return null;}
@@ -63,7 +62,7 @@ function hySrOpeningSkip() {
             const a=ctx&&read(ctx);
             if (!a) {snapshot=null;if(watch)revoke();return null;}
             if(watch&&!same(a,watch)) {revoke();return null;}
-            return pump={ctx,a,watch,returned:false,entered:false,bad:false};
+            return pump={ctx,a,watch,returned:false,entered:false,move:null,moveSeen:false,bad:false};
         } catch (_) {snapshot=null;if(watch)revoke();return null;}
     }
     function queueLeave(q) {
@@ -82,8 +81,13 @@ function hySrOpeningSkip() {
             if(spent)return;
             const b=read(q.ctx);
             if (!same(q.a,b)||watch&&!same(watch,b)) {snapshot=null;if(watch)revoke();return;}
+            if(q.move){revoke();return;}
             snapshot={...b,closed:Date.now()};
-            if(watch)watch.hit=b.hit&&q.a.hit;
+            if(watch){
+                if(!b.hit)watch.hit=false;
+                else if(q.moveSeen)watch.hit=true;
+                if(watch.hit)hitWait.finish(1,true);
+            }
         } catch (_) {snapshot=null;if(watch)revoke();}
     }
     return {
@@ -128,7 +132,31 @@ function hySrOpeningSkip() {
             if(spent||pump||watch||!snapshot||Date.now()-snapshot.closed>500)return null;
             watch={...snapshot,hit:false};return {generation:1,point:watch.point,window:watch.window};
         },
-        hit(generation){return generation===1&&!pump&&!spent&&!!watch?.hit&&!!snapshot&&Date.now()-snapshot.closed<=500;},
+        moveEnter(event) {
+            const q=pump,w=watch;
+            if(!q||!w||q.watch!==w||spent||q.bad)return null;
+            w.hit=false;q.moveSeen=false;
+            if(q.move){q.bad=true;return null;}
+            if(!event||event.thread!==w.ctx.thread||event.root!==w.root||!sameFields(event.point,w.point))return null;
+            try {
+                if(!same(read(q.ctx),w))return null;
+                return q.move={q,w};
+            }catch(_){q.bad=true;return null;}
+        },
+        moveLeave(proof,thread,consumed) {
+            const q=proof?.q,w=proof?.w;
+            if(!q||q!==pump||q.move!==proof)return;
+            q.move=null;
+            try {
+                const a=read(q.ctx);
+                if(!q.bad&&w===watch&&thread===w.ctx.thread&&consumed&&same(a,w)&&a.hit)q.moveSeen=true;
+            }catch(_){q.bad=true;}
+        },
+        hit(generation,waitMs=null){
+            const immediate=generation===1&&!pump&&!spent&&!!watch?.hit&&!!snapshot&&Date.now()-snapshot.closed<=500;
+            if(immediate||waitMs===null||generation!==1||spent||!watch)return immediate;
+            return hitWait.wait(generation,waitMs);
+        },
         result(generation){return generation===1&&!pump?receipt:null;}
     };
 }

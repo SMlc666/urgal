@@ -23,22 +23,42 @@ function ptr(p){
   function read(n){const b=Array.from({length:n},(_,i)=>mem.get(p+i));if(b.some(x=>x===undefined))throw Error('unreadable');return Buffer.from(b);}
   return {toUInt32:()=>p,readU8:()=>read(1)[0],readU32:()=>read(4).readUInt32LE(),readByteArray:read};
 }
-let time=1000;
-const scope={ptr,Date:{now:()=>time},rpc:{},Interceptor:{attach(p,h){hooks.set(p.toUInt32(),h);return {};}},send:()=>{throw Error('unexpected send');}};
+let time=1000,id=0;const timers=new Map();
+const scope={ptr,Date:{now:()=>time},rpc:{},
+  setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(i){timers.delete(i);},Interceptor:{attach(p,h){hooks.set(p.toUInt32(),h);return {};}},send:()=>{throw Error('unexpected send');}};
 load(input.rows);
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8')+'\n'+fs.readFileSync(process.argv[2],'utf8')
  + '\nconst opening=hySrOpeningSkip();rpc.exports.generated=opening;',scope);
 const a=scope.rpc.exports.generated;
+(async()=>{
 const out={installed:a.install()};
-if(!out.installed){console.log(JSON.stringify(out));process.exit(0);}
+if(!out.installed){console.log(JSON.stringify(out));return;}
 const hook=hooks.get(0x416b80),callback=hooks.get(0x442b28);
 function queue(){return {threadId:17,context:{eax:ptr(0x710000),ebp:ptr(0x750000)},returnAddress:ptr(0x41b619)};}
 function closed(){const q=queue();hook.onEnter.call(q);hook.onLeave.call(q);}
 closed();out.offer=a.offer();
-if(!out.offer){console.log(JSON.stringify(out));process.exit(0);}
+if(!out.offer){console.log(JSON.stringify(out));return;}
 load(input.afterOffer||[]);
-closed();out.hit=a.hit(1);
-if(!out.hit){console.log(JSON.stringify(out));process.exit(0);}
+const hoverQueue=queue();hook.onEnter.call(hoverQueue);
+let waiting;
+if(input.wait) {
+    waiting=a.hit(1,1000).then(v=>out.waited=v);
+    out.beforeMoveClose=a.hit(1);
+}
+if (!input.noMove) {
+    load(input.moveBefore||[]);
+    const move=a.moveEnter({root:input.moveRoot||0x730000,thread:17,point:input.movePoint||[320,240]});
+    load(input.moveBetween||[]);
+    if(!input.unclosedMove)a.moveLeave(move,17,!input.unconsumedMove);
+}
+if(input.expired)time+=1001;
+hook.onLeave.call(hoverQueue);out.hit=a.hit(1);
+if(input.wait) {
+    for(const timer of [...timers.values()])timer();
+    await waiting;
+    out.pending=timers.size;
+}
+if(!out.hit){console.log(JSON.stringify(out));return;}
 const q=queue();hook.onEnter.call(q);
 load(input.held);
 const h={threadId:17,context:{eax:ptr(0x720000),edx:ptr(input.sender||0x740000),ecx:ptr(input.button||0),esp:ptr(0x760000)},returnAddress:ptr(0x4d4c1f)};
@@ -50,6 +70,7 @@ load(input.beforeClose||[]);
 hook.onLeave.call(q);
 out.result=a.result(1);out.stale=a.result(2);out.repeat=a.offer();
 console.log(JSON.stringify(out));
+})().catch(err=>{console.error(err);process.exitCode=1;});
 """
 
 
@@ -69,7 +90,7 @@ def fixture():
         word(p,g);word(g,obj)
     word(owner,0x584824);word(owner+8,17)
     word(hyp,0x58369c);word(hyp+0x4d8,root);word(hyp+0x14c,444)
-    byte(hyp+0x2d8,2);word(hyp+0x32c,320);word(hyp+0x330,240)
+    byte(hyp+0x2d8,2);word(hyp+0x328,0xffffffff);word(hyp+0x32c,24);word(hyp+0x330,30)
     word(movie,0x589fd8);word(movie+0x50,panel);byte(movie+0x60,1);byte(movie+0x8c,1)
     for p in (root,panel):
         word(p,0x5c9d20);byte(p+0x24,1);byte(p+0x25,1);byte(p+0x27,1)
@@ -114,6 +135,25 @@ class HyStartupDismissNativeTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(self.run_case(rows=bad)["offer"])
         self.assertFalse(self.run_case(rows=[(0x41fbe0,[0])])["installed"])
+
+    def test_hidden_render_cursor_and_prior_route_do_not_supply_fresh_move(self):
+        self.assertTrue(self.run_case()["hit"])
+        for defect in ({"noMove":True},{"unclosedMove":True},{"unconsumedMove":True},
+                       {"moveRoot":0x740000},{"movePoint":[319,240]},
+                       {"moveBefore":[(0x7400e4,u32(0x710000))],"moveBetween":[(0x7400e4,u32(0x720000))]}):
+            with self.subTest(defect=defect):
+                self.assertFalse(self.run_case(**defect)["hit"])
+
+    def test_opening_hover_waits_for_the_actual_queue_close(self):
+        r=self.run_case(wait=True)
+        self.assertFalse(r['beforeMoveClose'])
+        self.assertTrue(r['waited'])
+        self.assertEqual(r['pending'],0)
+        for defect in ({'noMove':True}, {'unclosedMove':True}, {'expired':True}):
+            with self.subTest(defect=defect):
+                got=self.run_case(wait=True,**defect)
+                self.assertFalse(got['waited'])
+                self.assertEqual(got['pending'],0)
 
     def test_stale_geometry_or_unclosed_or_wrong_down_never_dismisses(self):
         self.assertFalse(self.run_case(afterOffer=[(0x740068,u32(1))])["hit"])

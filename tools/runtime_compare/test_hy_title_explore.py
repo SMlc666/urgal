@@ -1615,11 +1615,13 @@ class GeneratedControlRPC:
         self.armed = (generation, identity)
         return True
 
-    def control_point(self, generation):
+    def control_point(self, generation, wait_ms=None):
+        assert wait_ms is None or 1 <= wait_ms <= 1500
         # Runtime-provided candidate point deliberately differs per generation.
         return {"generation": generation, "point": [81 + generation, 44 + generation], "window": 99}
 
-    def control_hit(self, generation):
+    def control_hit(self, generation, wait_ms=None):
+        assert wait_ms is None or 1 <= wait_ms <= 1500
         return self.fault != "hit" and self.armed is not None and self.armed[0] == generation
 
     def control_click_result(self):
@@ -2149,7 +2151,7 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                         reason = "explore_view" if accepted else "explore_action_receipt"
                         with self.assertRaisesRegex(Refused, "^" + reason + "$"), left.actions["album"]():
                             self.fail("terminal refusal authorized a pointer")
-                        point.assert_called_once_with(1)
+                        point.assert_called_once_with(1, 1200)
                 label = grant["refused"] if accepted else "invalid"
                 self.assertEqual(diagnostic["control_refusals"], {"control_point_" + label: 1})
                 self.assertEqual(rpc.clicks, [])
