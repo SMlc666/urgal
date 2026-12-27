@@ -423,7 +423,8 @@ void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, c
     // Godot's JSON representation uses floating-point numeric values.
     constexpr uint64_t max_exact_json = (uint64_t{1} << 53) - 1;
     if (ext->observe_input(inst->core_instance, &observation) != URGAL_CORE_OK ||
-        observation.struct_size != sizeof(observation) || observation.frame_index == 0 ||
+        (observation.struct_size != sizeof(observation) &&
+         observation.struct_size != URGAL_INPUT_OBSERVATION_V1_PREFIX_SIZE) || observation.frame_index == 0 ||
         observation.frame_index != inst->frame_index || observation.scope > URGAL_INPUT_SCOPE_MESSAGE_KEY ||
         (observation.offers & ~offers) ||
         (observation.scope == URGAL_INPUT_SCOPE_UNOBSERVED && (observation.offers || observation.wait_sequence)) ||
@@ -442,7 +443,15 @@ void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, c
         ",\"scope\":" + std::to_string(observation.scope) + ",\"offers\":" + std::to_string(observation.offers) +
         ",\"wait_sequence\":" + std::to_string(observation.wait_sequence) +
         ",\"consumed\":" + std::to_string(observation.consumed) +
-        ",\"consumed_wait_sequence\":" + std::to_string(observation.consumed_wait_sequence) + "}";
+        ",\"consumed_wait_sequence\":" + std::to_string(observation.consumed_wait_sequence);
+    // Old cores return the exact V1 prefix. An invalid/absent optional tail
+    // is unknown and must not invalidate the qualified V1 input observation.
+    if (observation.struct_size == sizeof(observation) && observation.runtime_reserved == 0 &&
+        observation.runtime_activity <= URGAL_INPUT_ACTIVITY_MAX && observation.proc_generation <= max_exact_json) {
+        value += ",\"runtime_activity\":" + std::to_string(observation.runtime_activity) +
+                 ",\"proc_generation\":" + std::to_string(observation.proc_generation);
+    }
+    value += "}";
     set_return_string(r_ret, value);
 }
 

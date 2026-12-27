@@ -50,7 +50,9 @@ size rules and exported entry point. The optional first tail is usable
 only after base size, tail version and callback validation. The C ABI
 and `UrgalCoreHost.observe_input_json()` expose only bounded numeric
 signals. The empty string represents unavailable capability/evidence,
-and scope zero represents no admitted wait, **not** termination. Scope 2 adds no fields to the existing ABI and supplies no pointer offer.
+and scope zero represents no admitted wait, **not** termination. Scope 2 supplies no pointer offer.
+
+The input record also has an optional, size-checked V1 activity tail. Its original 40-byte prefix remains valid in both directions; an old core/caller has no activity evidence. A full tail carries a bounded `runtime_activity` and the actual native `proc_generation`, not a scene name, instruction offset, or input identity. Activity comes from positive public `VmWait` state, genuine pending host procedure kind, exact native GROUP ownership, or actual VM halt. Multiple known wait facts are mixed/unknown; a private unclassified runtime poll remains unadmitted. The ordinary profile uses this only to qualify its bounded no-offer refusal. A positive wait refusal reads the current completed native step of that exact core owner even if no complete framebuffer was submitted. Progress requires an increasing native proc counter across adjacent completed native steps of that same owner, not an elapsed-time guess or a cross-process comparison. Visual omission remains unverified, never a passed visual domain. A wait, host procedure, progress observation, or unknown/legacy tail is never an action, termination, or equality receipt.
 
 ## Generated controls
 

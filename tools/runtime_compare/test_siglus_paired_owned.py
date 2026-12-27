@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from compare import load_profile, Refused, scene_state
 from adapters.siglus_port import (SIGLUS_AUTHORED_ADAPTER, SIGLUS_SEMANTIC_EVENTS,
-                                  start_siglus_authored_port)
+                                  SIGLUS_RUNTIME_ACTIVITY_REFUSALS, start_siglus_authored_port)
 from run_siglus_paired_owned import (_compare_pair, _copy_install, _tree_size, _summary, _native_report,
                                      pair_observed, valid_pair_result)
 from run_siglus_inner_direct import _run_worker, run_pair
@@ -151,6 +151,17 @@ class PairControls(unittest.TestCase):
                 else:
                     self.assertIn('semantic=diff', value)
                     self.assertTrue(pair_observed(value))
+
+    def test_bounded_runtime_activity_is_never_a_closed_or_equal_pair(self):
+        for phase in SIGLUS_RUNTIME_ACTIVITY_REFUSALS:
+            value = ('semantic=not_run left=unobserved right=unobserved edges=0 closed=0 '
+                     'matched=0 differing=0 frontier=1 first=adapter_unavailable '
+                     'native_report=not_observed original_phase=not_started '
+                     f'port_phase={phase} both_owned_live=1 visual=not_run audio=not_run')
+            self.assertTrue(valid_pair_result(value), phase)
+            self.assertFalse(pair_observed(value), phase)
+            self.assertFalse(valid_pair_result(value.replace('semantic=not_run','semantic=pass')))
+        self.assertFalse(valid_pair_result(value.replace(f'port_phase={phase}', 'port_phase=private_scene_content')))
 
     def test_closed_window_count_and_unknown_media(self):
         report = {'status': 'not_run', 'results': [

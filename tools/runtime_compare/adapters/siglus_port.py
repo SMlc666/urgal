@@ -31,12 +31,36 @@ SIGLUS_NATIVE_EVENTS = {
 # proof mandatory locally; the shared trace then contains semantics only.
 SIGLUS_SEMANTIC_EVENTS = {name: SIGLUS_NATIVE_EVENTS[name] for name in
                           ("scene.ready", "action.accepted")}
+SIGLUS_RUNTIME_ACTIVITY_REFUSALS = frozenset({
+    "port_offer_runtime_host_return_menu",
+    "port_offer_runtime_host_restart_scene",
+    "port_offer_runtime_host_end_game",
+    "port_offer_runtime_host_proc_unadmitted",
+    "port_offer_runtime_modal",
+    "port_offer_runtime_message_reveal",
+    "port_offer_runtime_message_key_unadmitted",
+    "port_offer_runtime_key_wait_unadmitted",
+    "port_offer_runtime_mwnd_animation",
+    "port_offer_runtime_time_wait",
+    "port_offer_runtime_frame_wait",
+    "port_offer_runtime_audio_wait",
+    "port_offer_runtime_event_wait",
+    "port_offer_runtime_movie_wait",
+    "port_offer_runtime_quake_wait",
+    "port_offer_runtime_wipe_wait",
+    "port_offer_runtime_continuous_unadmitted",
+    "port_offer_runtime_poll_unadmitted",
+    "port_offer_runtime_pending_return",
+    "port_offer_runtime_mixed_unknown",
+    "port_offer_runtime_menu_transition",
+    "port_offer_runtime_proc_progress",
+})
 _OFFER_REFUSALS = frozenset({"port_boot", "port_offer", "port_game_close",
                             "port_offer_no_frame", "port_offer_cpu_omits", "port_offer_core_unavailable",
                             "port_offer_render_mode_unadmitted",
                             "port_offer_native_snapshot_unverified", "port_offer_scope_unstable",
                             "port_offer_scope_unobserved", "port_offer_scope_unobserved_with_omissions",
-                            "port_offer_vm_halted", "port_offer_group_unadmitted"})
+                            "port_offer_vm_halted", "port_offer_group_unadmitted"}) | SIGLUS_RUNTIME_ACTIVITY_REFUSALS
 _REFUSALS = {
     "offer": _OFFER_REFUSALS,
     "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),

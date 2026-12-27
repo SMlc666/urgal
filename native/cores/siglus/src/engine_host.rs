@@ -380,6 +380,92 @@ impl SiglusRuntime {
         self.menu_return.is_some() || self.vm.ctx.globals.syscom.pending_proc.is_some()
     }
 
+    fn observe_runtime_activity(&self) -> u32 {
+        use crate::abi::*;
+        let ctx = &self.vm.ctx;
+        // The host procedure owns the VM even if an old script wait remains.
+        if let Some(request) = ctx.globals.syscom.pending_proc.as_ref() {
+            return match request.kind {
+                SyscomPendingProcKind::ReturnToMenu => URGAL_INPUT_ACTIVITY_HOST_RETURN_MENU,
+                SyscomPendingProcKind::RestartScene => URGAL_INPUT_ACTIVITY_HOST_RESTART_SCENE,
+                SyscomPendingProcKind::EndGame => URGAL_INPUT_ACTIVITY_HOST_END_GAME,
+                SyscomPendingProcKind::ReturnToSel
+                | SyscomPendingProcKind::Save
+                | SyscomPendingProcKind::Load
+                | SyscomPendingProcKind::QuickSave
+                | SyscomPendingProcKind::QuickLoad
+                | SyscomPendingProcKind::BacklogLoadCall
+                | SyscomPendingProcKind::BacklogLoad
+                | SyscomPendingProcKind::MsgBack
+                | SyscomPendingProcKind::OpenSyscomMenu
+                | SyscomPendingProcKind::OpenSave
+                | SyscomPendingProcKind::OpenLoad
+                | SyscomPendingProcKind::OpenConfig
+                | SyscomPendingProcKind::OpenConfigDialog => {
+                    URGAL_INPUT_ACTIVITY_HOST_PENDING_OTHER
+                }
+            };
+        }
+        if self.menu_return.is_some() {
+            return URGAL_INPUT_ACTIVITY_HOST_RETURN_TRANSITION;
+        }
+        if self.vm.is_halted() {
+            return URGAL_INPUT_ACTIVITY_HALTED;
+        }
+        if ctx.observe_group_wait_identity().is_some() {
+            return URGAL_INPUT_ACTIVITY_GROUP_WAIT;
+        }
+        // These are existing public VmWait facts. Do not call a poll or script
+        // pump while observing, nor infer a private wait type from its last proc.
+        let w = &ctx.wait;
+        let mwnd_animation = w.mwnd_animation_waiting();
+        let message_key = w.message_key_waiting();
+        let mut active = URGAL_INPUT_ACTIVITY_UNKNOWN;
+        for (present, kind) in [
+            (w.system_modal_active(), URGAL_INPUT_ACTIVITY_MODAL),
+            (
+                w.message_reveal_waiting(),
+                URGAL_INPUT_ACTIVITY_MESSAGE_REVEAL,
+            ),
+            (message_key, URGAL_INPUT_ACTIVITY_MESSAGE_KEY),
+            (
+                w.waiting_for_key() && !message_key,
+                URGAL_INPUT_ACTIVITY_KEY_WAIT,
+            ),
+            (mwnd_animation, URGAL_INPUT_ACTIVITY_MWND_ANIMATION),
+            (
+                w.until.is_some() && !mwnd_animation,
+                URGAL_INPUT_ACTIVITY_TIME_WAIT,
+            ),
+            (w.until_frame.is_some(), URGAL_INPUT_ACTIVITY_FRAME_WAIT),
+            (w.audio.is_some(), URGAL_INPUT_ACTIVITY_AUDIO_WAIT),
+            (w.event.is_some(), URGAL_INPUT_ACTIVITY_EVENT_WAIT),
+            (w.movie.is_some(), URGAL_INPUT_ACTIVITY_MOVIE_WAIT),
+            (w.quake.is_some(), URGAL_INPUT_ACTIVITY_QUAKE_WAIT),
+            (w.wipe, URGAL_INPUT_ACTIVITY_WIPE_WAIT),
+        ] {
+            if present {
+                if active != URGAL_INPUT_ACTIVITY_UNKNOWN {
+                    return URGAL_INPUT_ACTIVITY_MIXED;
+                }
+                active = kind;
+            }
+        }
+        if active != URGAL_INPUT_ACTIVITY_UNKNOWN {
+            return active;
+        }
+        if w.needs_continuous_frame() {
+            return URGAL_INPUT_ACTIVITY_OTHER_CONTINUOUS;
+        }
+        if w.pending_value.is_some() {
+            return URGAL_INPUT_ACTIVITY_PENDING_RETURN;
+        }
+        if w.needs_runtime_poll() {
+            return URGAL_INPUT_ACTIVITY_OTHER_POLL;
+        }
+        URGAL_INPUT_ACTIVITY_UNKNOWN
+    }
+
     fn queue_menu_return(&mut self, after_tick: bool) -> Result<()> {
         let Some(request) = self.vm.ctx.globals.syscom.pending_proc.as_ref() else {
             return Ok(());
@@ -1328,6 +1414,9 @@ impl EngineHost {
             frame_index,
             wait_sequence: 0,
             consumed_wait_sequence: 0,
+            runtime_activity: rt.observe_runtime_activity(),
+            runtime_reserved: 0,
+            proc_generation: rt.vm.proc_generation(),
         };
         if let Some(wait) = wait {
             result.scope = match wait.scope {

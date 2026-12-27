@@ -83,6 +83,8 @@ struct Frame {
     frame: u64,
     progress_bits: Option<u32>,
     hard_wait: bool,
+    runtime_activity: u32,
+    proc_generation: u64,
     emote: bool,
     textures: u32,
 }
@@ -163,6 +165,9 @@ impl Instance {
                 frame_index: 0,
                 wait_sequence: 0,
                 consumed_wait_sequence: 0,
+                runtime_activity: 0,
+                runtime_reserved: 0,
+                proc_generation: 0,
             };
             assert_eq!(
                 (self.api.observe_input.unwrap())(self.ptr, &mut observation),
@@ -177,6 +182,8 @@ impl Instance {
                 frame: step.frame_index,
                 progress_bits,
                 hard_wait: observation.scope == URGAL_INPUT_SCOPE_HARD_DECIDE,
+                runtime_activity: observation.runtime_activity,
+                proc_generation: observation.proc_generation,
                 emote: commands.contains("\"emote_sprite\""),
                 textures,
             }

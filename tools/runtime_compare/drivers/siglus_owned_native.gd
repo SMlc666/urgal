@@ -12,6 +12,33 @@ const GROUP_FLAG := "--owned-group-v1"
 const WAIT_MS := 15_000
 const STARTUP_WAIT_MS := 75_000
 const BITS := {"advance_key": 1, "advance_pointer": 2}
+# Numeric runtime activity is an optional existing observation tail; these
+# names are refusals only, never admitted scopes or portable generation IDs.
+const RUNTIME_ACTIVITY_PHASES := {
+	1: "port_offer_vm_halted",
+	2: "port_offer_runtime_host_return_menu",
+	3: "port_offer_runtime_host_restart_scene",
+	4: "port_offer_runtime_host_end_game",
+	5: "port_offer_runtime_host_proc_unadmitted",
+	6: "port_offer_runtime_modal",
+	7: "port_offer_runtime_message_reveal",
+	8: "port_offer_runtime_message_key_unadmitted",
+	9: "port_offer_runtime_key_wait_unadmitted",
+	10: "port_offer_runtime_mwnd_animation",
+	11: "port_offer_runtime_time_wait",
+	12: "port_offer_runtime_frame_wait",
+	13: "port_offer_runtime_audio_wait",
+	14: "port_offer_runtime_event_wait",
+	15: "port_offer_runtime_movie_wait",
+	16: "port_offer_runtime_quake_wait",
+	17: "port_offer_runtime_wipe_wait",
+	18: "port_offer_runtime_continuous_unadmitted",
+	19: "port_offer_runtime_poll_unadmitted",
+	20: "port_offer_group_unadmitted",
+	21: "port_offer_runtime_pending_return",
+	22: "port_offer_runtime_mixed_unknown",
+	23: "port_offer_runtime_menu_transition",
+}
 var launcher: UrgalLauncher
 var engine: UrgalSiglusEngine
 var fb: UrgalFramebuffer
@@ -23,6 +50,11 @@ var startup_submissions := 0
 var startup_omissions := 0
 var startup_native_snapshots := 0
 var startup_candidates := 0
+var startup_activity_owner := 0
+var startup_activity_frame := -1
+var startup_activity_kind := -1
+var startup_activity_generation := -1
+var startup_proc_progress := false
 var enable_group := false
 
 
@@ -65,6 +97,56 @@ func _submitted(sequence: int, stamp: int, image: Image) -> void:
 			"group_unadmitted": group.get("scope", 0) == 4}
 
 
+# The existing native observation is a closed step on this owned core, even
+# when the CPU renderer omitted pixels. It can explain a refusal, not qualify
+# an action or visual state. No script pump, input, framebuffer or extra hook.
+func _closed_runtime_activity() -> Dictionary:
+	if not _owned():
+		return {}
+	var owner: Object = engine.core_host
+	var frame := int(owner.call("get_frame_index"))
+	if frame <= 0:
+		return {}
+	var row := NativeObservation.read_input(owner, frame)
+	if row.is_empty() or not row.has("runtime_activity") or not row.has("proc_generation") \
+			or row.consumed != 0 or not _owned() or engine.core_host != owner \
+			or int(owner.call("get_frame_index")) != frame:
+		return {}
+	return {"owner": owner.get_instance_id(), "row": row}
+
+
+func _record_runtime_activity(closed: Dictionary) -> void:
+	if closed.is_empty():
+		# Old ABI or no completed current step: no activity evidence.
+		startup_activity_owner = 0
+		startup_activity_frame = -1
+		startup_activity_kind = -1
+		startup_activity_generation = -1
+		startup_proc_progress = false
+		return
+	var owner := int(closed.owner)
+	var row: Dictionary = closed.row
+	var frame := int(row.frame)
+	var activity := int(row.runtime_activity)
+	var generation := int(row.proc_generation)
+	if owner == startup_activity_owner and frame == startup_activity_frame:
+		if activity != startup_activity_kind or generation != startup_activity_generation:
+			# Two contradictory reads of the same closed step do not establish
+			# a valid native observation or a baseline for later progression.
+			_record_runtime_activity({})
+		return # Re-reading one completed step is not progress.
+	var contiguous := owner == startup_activity_owner and startup_activity_frame >= 0 \
+		and frame == startup_activity_frame + 1
+	# Only increasing real native boundaries on adjacent closed steps of this
+	# same owner indicate progression. No elapsed-time or cross-process guess.
+	startup_proc_progress = contiguous and activity == startup_activity_kind \
+		and generation > startup_activity_generation
+	startup_activity_owner = owner
+	startup_activity_frame = frame
+	startup_activity_kind = activity
+	startup_activity_generation = generation
+
+
 func _current() -> bool:
 	return _owned() and not sample.is_empty() and sample.sequence == fb.perf_submit_sequence \
 		and sample.frame == int(engine.core_host.call("get_frame_index"))
@@ -72,6 +154,8 @@ func _current() -> bool:
 
 func _next_frame(prior: int, deadline: int, contiguous: bool) -> Dictionary:
 	while _owned() and Time.get_ticks_msec() < deadline:
+		if startup_open:
+			_record_runtime_activity(_closed_runtime_activity())
 		if _current() and sample.frame > prior:
 			return sample if not contiguous or sample.frame == prior + 1 else {}
 		await process_frame # launcher._process runs naturally; never drive a synthetic tick.
@@ -171,18 +255,29 @@ func _startup_reason() -> String:
 		return "port_offer_core_unavailable"
 	if engine.resolved_render_mode != engine.RENDER_MODE_CPU_FRAMEBUFFER:
 		return "port_offer_render_mode_unadmitted"
-	if startup_submissions == 0:
-		return "port_offer_no_frame"
-	if startup_omissions == startup_submissions:
-		return "port_offer_cpu_omits"
-	if startup_native_snapshots == 0:
-		return "port_offer_native_snapshot_unverified"
 	if _current() and sample.halted:
 		return "port_offer_vm_halted"
 	if _current() and sample.group_unadmitted:
 		return "port_offer_group_unadmitted"
 	if startup_candidates > 0:
 		return "port_offer_scope_unstable"
+	var closed := _closed_runtime_activity()
+	_record_runtime_activity(closed)
+	if not closed.is_empty():
+		# A repeatedly authored FRAME/DISP wait can be active work, not one
+		# stalled wait. Only a new actual proc boundary proves that distinction.
+		if startup_proc_progress and startup_activity_kind in [0, 12]:
+			return "port_offer_runtime_proc_progress"
+		if startup_activity_kind in RUNTIME_ACTIVITY_PHASES:
+			return RUNTIME_ACTIVITY_PHASES[startup_activity_kind]
+	# Unknown/legacy current activity retains the existing visual-specific
+	# refusal. Positive native activity never certifies those visual domains.
+	if startup_submissions == 0:
+		return "port_offer_no_frame"
+	if startup_omissions == startup_submissions:
+		return "port_offer_cpu_omits"
+	if startup_native_snapshots == 0:
+		return "port_offer_native_snapshot_unverified"
 	return "port_offer_scope_unobserved" if startup_omissions == 0 else "port_offer_scope_unobserved_with_omissions"
 
 

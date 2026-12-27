@@ -368,6 +368,24 @@ pub fn write_siglus_returnmenu_fixture(dir: &Path, target_warning: bool) -> io::
     fs::write(dir.join("Gameexe.ini"), b"#SCREEN_SIZE=160,120\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",0\n#LOAD.WIPE=0,96\n")
 }
 
+/// Genuine authored DISP loop. Every submitted frame crosses a native proc
+/// boundary but the program never offers input, for progression observation.
+pub fn write_siglus_activity_progress_fixture(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    code.line(1).command(&[codes::ELM_GLOBAL_DISP], &[]);
+    code.0.push(cd::GOTO);
+    code.word(0);
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &[]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        b"#SCREEN_SIZE=160,120\n#START_SCENE=\"start\",0\n#MENU_SCENE=\"start\",0\n",
+    )
+}
+
 /// Ordinary front-stage GROUP.SEL, with two independent generated real buttons.
 /// No scripted driver or test hooks execute inside the compiled scene.
 pub fn write_siglus_group_startup_fixture(
@@ -1093,12 +1111,12 @@ pub fn write_siglus_raster_fixture(dir: &Path) -> io::Result<()> {
 
 /// Ordinary VM create -> draw -> free using the generated plain E-mote PSB.
 pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
-    write_siglus_emote_fixture_variant(dir, false, false)
+    write_siglus_emote_fixture_variant(dir, false, false, false)
 }
 
 /// The same authored scene requesting stateful E-mote alpha hit readback.
 pub fn write_siglus_emote_hit_fixture(dir: &Path) -> io::Result<()> {
-    write_siglus_emote_fixture_variant(dir, true, false)
+    write_siglus_emote_fixture_variant(dir, true, false, false)
 }
 
 /// Ordinary startup: real initial CPU frames, a short generated E-mote
@@ -1106,13 +1124,20 @@ pub fn write_siglus_emote_hit_fixture(dir: &Path) -> io::Result<()> {
 /// CPU compositor explicitly marks omitted, then a real input wait.
 /// The next admitted native scope must be rediscovered, not inferred from a gap.
 pub fn write_siglus_emote_startup_gap_fixture(dir: &Path) -> io::Result<()> {
-    write_siglus_emote_fixture_variant(dir, false, true)
+    write_siglus_emote_fixture_variant(dir, false, true, false)
+}
+
+/// Real closed TIMEWAIT while every stateful alpha-hit E-mote frame remains
+/// truthfully CPU-omitted. Tests runtime refusal independent of visual proof.
+pub fn write_siglus_activity_omitted_wait_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_emote_fixture_variant(dir, true, false, true)
 }
 
 fn write_siglus_emote_fixture_variant(
     dir: &Path,
     hit_test: bool,
     startup_gap: bool,
+    hold_omitted: bool,
 ) -> io::Result<()> {
     use codes::*;
     let data = dir.join("dat");
@@ -1161,7 +1186,13 @@ fn write_siglus_emote_fixture_variant(
     }
     code.command(
         &[ELM_GLOBAL_TIMEWAIT],
-        &[if startup_gap { 120 } else { 48 }],
+        &[if hold_omitted {
+            120_000
+        } else if startup_gap {
+            120
+        } else {
+            48
+        }],
     );
     code.command(
         &[
