@@ -680,9 +680,26 @@ class HostInputFilter extends RefCounted:
 				# delta is "down"). Its own outputs decide the action.
 				return {"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}
 			if key_name.begins_with("code:"):
-				var button_code := key_name.trim_prefix("code:").to_int()
-				if button_code > 0:
-					return {"device": "mouse", "key": button_code}
+				var numeric := key_name.trim_prefix("code:")
+				var button_code := 0
+				if numeric.to_upper().ends_with("H"):
+					var digits := numeric.left(-1)
+					if digits.is_valid_hex_number():
+						button_code = digits.hex_to_int()
+				elif numeric.is_valid_int():
+					button_code = numeric.to_int()
+				# The original mouse mapping records native codes, not the
+				# Godot MouseButton enumeration. A native middle button is 4;
+				# wheel pulses are 0x26/0x28 (negative/positive delta).
+				var button := 0
+				match button_code:
+					1: button = MOUSE_BUTTON_LEFT
+					2: button = MOUSE_BUTTON_RIGHT
+					4: button = MOUSE_BUTTON_MIDDLE
+					0x26: button = MOUSE_BUTTON_WHEEL_DOWN
+					0x28: button = MOUSE_BUTTON_WHEEL_UP
+				if button > 0:
+					return {"device": "mouse", "key": button}
 		return {}
 
 	## Convert a platform edge into the unique authored filter query.
