@@ -55,7 +55,7 @@ func _run() -> void:
 	cfg.set_slider_value("auto_delay", 1234)
 	_expect(is_equal_approx(cfg.get_auto_advance_delay(), 37.0 / 30.0), "native AUTO tick truncation")
 	_panel()
-	_runtime_option()
+	await _runtime_option()
 	print("Hy AutoSkipWait failures=", _failures)
 	quit(0 if _failures == 0 else 1)
 
@@ -144,11 +144,15 @@ func _panel() -> void:
 	player.config_state.set_slider_value("auto_delay", 1000)
 	player._process(0.75)
 	player.advance_or_confirm()
-	_expect(vm.pc == 2 and is_zero_approx(player.avg_auto_accum), "manual advance resets elapsed AUTO time at next wait")
+	_expect(vm.pc == 2 and not player.avg_auto_mode and is_zero_approx(player.avg_auto_accum),
+		"manual advance cancels Auto and resets elapsed time at the next wait")
+	player._process(1.3)
+	_expect(vm.pc == 2, "cancelled Auto cannot consume the next wait")
+	player.avg_auto_mode = true
 	player._process(0.3)
-	_expect(vm.pc == 2, "new wait does not inherit 750ms from prior line")
+	_expect(vm.pc == 2, "re-enabled Auto does not inherit 750ms from the prior line")
 	player._process(0.701)
-	_expect(vm.pc == 4, "new wait advances after its own full second")
+	_expect(vm.pc == 4 and player.avg_auto_mode, "scheduled Auto still advances after its own full second")
 	player.free()
 
 
@@ -248,7 +252,7 @@ func _boundary(p: KogadoHyMainPlayer, deltas: Array, label: String) -> void:
 
 func _hold_controls(p: KogadoHyMainPlayer) -> void:
 	var auto := p.surface_renderer.subwin_rect("MesAuto").get_center()
-	for action in ["hide", "disable", "voice"]:
+	for action in ["hide", "disable"]:
 		_start_auto(p)
 		var vm := p.engine.vm
 		p._process(0.1)
@@ -266,31 +270,99 @@ func _hold_controls(p: KogadoHyMainPlayer) -> void:
 			p._process(0.3)
 			_expect(not p.avg_auto_mode, "ordinary Auto release really disables the scheduler")
 			_click(p, auto)
-		else:
-			# Dummy audio has a genuine active voice. Normal Auto does
-			# not invent a voice gate or cut it like explicit Skip.
-			var sample := AudioStreamWAV.new()
-			var pcm := PackedByteArray()
-			pcm.resize(22050)
-			sample.data = pcm
-			var voice := p.audio_mgr.voice_player
-			voice.stream = sample
-			voice.play()
-			_expect(voice.playing, "test voice transport is actually active")
 		p._process(0.1 - 0.000001)
 		p._process(0.0)
 		_expect(vm.waiting_click and vm.message_buffer == "A", "no new elapsed time leaks through " + action)
 		p._process(0.000001)
-		_expect(vm.message_buffer == "B" and (action != "voice" or p.audio_mgr.voice_player.playing),
-			"existing elapsed ownership and voice transport retained: " + action)
-	_start_auto(p)
-	p._process(0.15)
-	_click(p, PANE) # Manual early advance must reset this wait's clock and compensation.
-	p._process(0.0)
-	p._process(0.2 - 0.000001)
-	_expect(p.engine.vm.waiting_click and p.engine.vm.message_buffer == "B", "manual early advance gives the next wait a fresh budget")
-	p._process(0.000001)
-	_expect(p.engine.vm.message_buffer == "C", "new wait reaches the same configured boundary independently")
+		_expect(vm.message_buffer == "B" and p.avg_auto_mode, "existing elapsed ownership retained: " + action)
+
+
+func _ordinary_confirm(p: KogadoHyMainPlayer, pointer: bool) -> void:
+	if pointer:
+		_click(p, PANE)
+	else:
+		Isolation.authored_key(p, KEY_ENTER, true)
+		Isolation.authored_key(p, KEY_ENTER, false)
+
+
+func _manual_controls(p: KogadoHyMainPlayer, src: StoryFixture) -> void:
+	var skip := p.surface_renderer.subwin_rect("MesSkip").get_center()
+	for pointer: bool in [true, false]:
+		for mode in ["auto", "skip"]:
+			_start_auto(p)
+			if mode == "skip":
+				_click(p, skip)
+			_expect(p.avg_skip_mode == (mode == "skip") and p.avg_auto_mode == (mode == "auto"),
+				"real button action selects the requested mode")
+			_ordinary_confirm(p, pointer)
+			p._process(0.0) # Closed instant reveal reaches its authored next wait.
+			var vm := p.engine.vm
+			_expect(vm.waiting_click and vm.message_buffer == "B" and vm.authored_text_was_read,
+				"actual manual confirm consumes exactly the current already-read wait")
+			_expect(not p.avg_auto_mode and not p.avg_skip_mode and p.avg_auto_accum == 0.0,
+				"normal %s turns off %s at a click wait" % ["pointer" if pointer else "Enter", mode])
+			p._process(0.3)
+			_expect(vm.waiting_click and vm.message_buffer == "B", "manual confirm cannot leave scheduled advance")
+
+	# The same ordinary controls fill a real unfinished reveal without
+	# also consuming the next wait or retaining the automatic mode.
+	src.bytes = _option_story_bytes(false, true)
+	for pointer: bool in [true, false]:
+		_start_auto(p)
+		p._process(0.201)
+		var vm := p.engine.vm
+		_expect(vm.revealing_text and vm.message_buffer == "B" and p.avg_auto_mode,
+			"scheduled Auto reaches an actual unfinished reveal and stays selected")
+		_ordinary_confirm(p, pointer)
+		_expect(vm.waiting_click and not vm.revealing_text and vm.message_buffer == "B"
+			and not p.avg_auto_mode, "normal confirm cancels Auto during reveal without crossing next wait")
+		p._process(0.3)
+		_expect(vm.waiting_click and vm.message_buffer == "B", "newly finished reveal remains at its wait")
+	src.bytes = _option_story_bytes(false)
+
+
+func _silent_sample(seconds: float) -> AudioStreamWAV:
+	# Hand-authored silence solely for exercising the real playback state.
+	var sample := AudioStreamWAV.new()
+	var pcm := PackedByteArray()
+	sample.mix_rate = 22050
+	pcm.resize(roundi(sample.mix_rate * seconds))
+	sample.data = pcm
+	return sample
+
+
+func _voice_hold(p: KogadoHyMainPlayer) -> void:
+	var voice := p.audio_mgr.voice_player
+	var se := p.audio_mgr.se_player
+	for natural_end: bool in [false, true]:
+		_start_auto(p)
+		var vm := p.engine.vm
+		p._process(0.1)
+		var sample := _silent_sample(0.35)
+		voice.stream = sample
+		voice.play()
+		_expect(voice.playing, "test voice transport is actually active")
+		p._process(0.5)
+		_expect(vm.waiting_click and vm.message_buffer == "A" and p.avg_auto_mode
+			and is_equal_approx(p.avg_auto_accum, 0.1) and voice.playing,
+			"natural Auto neither consumes nor charges elapsed ticks nor cuts active voice")
+		if natural_end:
+			var deadline := Time.get_ticks_msec() + 1500
+			while voice.playing and Time.get_ticks_msec() < deadline:
+				await process_frame
+		else:
+			p.audio_mgr.stop_voice()
+		_expect(not voice.playing and voice.stream == sample, "real playback ended while assigned resource remains")
+		se.stream = _silent_sample(0.35)
+		se.play()
+		p._process(0.1 - 0.000001)
+		p._process(0.0)
+		_expect(vm.waiting_click and vm.message_buffer == "A", "ended voice resumes only the remaining Auto budget")
+		p._process(0.000001)
+		p._process(0.0)
+		_expect(vm.waiting_click and vm.message_buffer == "B" and p.avg_auto_mode and se.playing,
+			"Auto resumes after finished voice, independent SE does not block or get cut")
+		se.stop()
 
 
 func _runtime_option() -> void:
@@ -329,6 +401,8 @@ func _runtime_option() -> void:
 		_boundary(p, deltas, "200ms %dHz" % hz)
 	_boundary(p, [0.2 - 0.000001, 0.0, 0.000001], "200ms 1us short plus zero")
 	_hold_controls(p)
+	_manual_controls(p, src)
+	await _voice_hold(p)
 	_set_from_option(p, 500)
 	_boundary(p, [TICK / 2, TICK / 4, TICK * 1.25, 0.0, TICK * 2.25, TICK * 3.5,
 		TICK, TICK * 5, TICK * 1.25], "500ms jitter")
@@ -346,13 +420,14 @@ func _runtime_option() -> void:
 	p.free()
 
 
-func _option_story_bytes(wet: bool) -> PackedByteArray:
+func _option_story_bytes(wet: bool, slow_second := false) -> PackedByteArray:
 	var builder := SlotFixture.new()
 	var data := builder.make_script().slice(0, 66)
 	builder.free()
 	# Authored instant A; WAIT; clear and output B; WAIT; clear and output C; WAIT.
 	var ops := ("0100000000004500" + ("01000400000069006a00" if wet else "")
 		+ "010001000000400049004200" + ("6b00" if wet else "")
+		+ ("0100640000004500" if slow_second else "")
 		+ "010002000000400049004200010003000000400049000f00").hex_decode()
 	var strings := PackedByteArray([3, 0, 65, 3, 0, 66, 3, 0, 67])
 	data.encode_u32(32, 14 + ops.size())
