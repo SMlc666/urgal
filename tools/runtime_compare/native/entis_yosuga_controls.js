@@ -239,7 +239,11 @@
                 // identities, not a hand-authored list of modal commands.
                 // The complete raw ID remains local to the profile.
                 let leaf=null;
-                if(state.scene==='front_modal'&&units>0&&units<=128&&native(u32(node+0x12c),0x129518)){
+                // EButton constructor c6410 -> b80f0 -> 58490
+                // initializes its owned Sprite ID as 129708 at 5849a.
+                // 129518 is the script's temporary lexical descriptor,
+                // not the live Sprite ID written by setter 586c0.
+                if(state.scene==='front_modal'&&units>0&&units<=128&&native(u32(node+0x12c),0x129708)){
                     try{leaf=descriptor(node+0x12c,true);}catch(_){}
                 }
                 let alias = state.scene==='title' && [8,9,11].includes(units)

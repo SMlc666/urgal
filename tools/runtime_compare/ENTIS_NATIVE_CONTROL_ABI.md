@@ -105,6 +105,23 @@ above are complete x86 entries with ordinary relocatable prologues
 and ECX as the actual subject/parent facet. Only bounded validated
 technical control IDs are needed; no arbitrary script strings.
 
+The live EButton base constructor chain `0xc6410 -> 0xb80f0 ->
+0x58490` installs **`0x129708`** at Sprite+0x12c (`0x5849a`),
+then clears pointer/length/capacity. Form XML assignment calls the
+same normal setter at `0xbee12`; script SetSpriteID uses it at
+`0x8d687`. `0x586c0` reads the live descriptor +0x0 and invokes its
+allocator slot +0x10 at `0x58710`. That exact slot in `0x129708`
+points to `0x39e0`, which allocates/resizes the UTF-16 storage and
+writes the +4 data pointer and +0xc capacity, not the descriptor
+vtable. `0x129518` is a distinct temporary script string (e.g. stack
+assignment at `0x8d639` with allocator `0xd470`); a live Sprite's
+destructor instead transitions to `0x1294e8` and `0x1294c0`. None
+of these other types qualifies as the live Sprite ID. The wrong
+lexical type check made the original-led #736 modal census reject
+every native EButton before it could offer an action. The corrected
+generated fixture uses the actual constructor type, not a shared
+string stand-in.
+
 For the first admitted classes, native Q and W facets have the
 above vtables. EButtonSprite constructor `0xc6532` sets
 `0x12daa8`; its +4 class getter is `0xc6390`.
