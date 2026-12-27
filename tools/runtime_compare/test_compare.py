@@ -2109,6 +2109,182 @@ class ExplorationTests(unittest.TestCase):
                       r["frontier"])
 
 
+class CoveragePriorityTests(unittest.TestCase):
+    """Exercise actual explorer scheduling with independent generated sessions."""
+
+    def run_graph(self, graph, *, aliases=None, variants=None, extra=None, no_close=(),
+                  gaps=None, measured=False, **options):
+        aliases, variants, extra, gaps = aliases or {}, variants or {}, extra or {}, gaps or {}
+        events = {"fixture.ready": {"fields": {"scene": "str", "variant": "int"}},
+                  "action.accepted": {"fields": {"name": "str"}}}
+        if measured:
+            events.update({"fixture.sample": {"fields": {"origin": "str", "value": "str"}},
+                           "fixture.media_done": {"fields": {"status": "str"}}})
+        profile = load_profile(stream({"schema": 1, "id": "generated.coverage",
+            "left": {"adapter": "fixture_original", "fingerprint": "coverage-left"},
+            "right": {"adapter": "fixture_port", "fingerprint": "coverage-right"},
+            "events": events, "route": [{"expect": "fixture.ready"}]}))
+        self.executed, self.teardown = [], []
+
+        def ready(node):
+            return {"event": "fixture.ready", "t_us": 0,
+                    "fields": {"scene": aliases.get(node, node), "variant": variants.get(node, 0)}}
+
+        @contextmanager
+        def start(side):
+            probe = self
+
+            class Session:
+                def __init__(self):
+                    self.header = {"schema": 1, **profile[side], "status": "ready"}
+                    self.node, self.path = "shelf", ()
+                    registry = {act for choices in (*graph.values(), *extra.values()) for act in choices}
+                    self.actions = {act: partial(self.act, act) for act in registry}
+
+                def observe(self):
+                    offered = [*graph[self.node], *extra.get((side, self.node), ())]
+                    return {"state": ready(self.node), "enabled": offered,
+                            "terminal": not offered, "catalog_complete": True}
+
+                @contextmanager
+                def act(self, action):
+                    # A port-only offer must never be sent to either session.
+                    probe.assertIn(action, graph[self.node])
+                    node = self.node
+                    self.node = graph[node][action]
+                    self.path += (action,)
+                    probe.executed.append((side, self.path))
+                    interior = []
+                    if measured:
+                        gap = gaps.get((side, node, action))
+                        if gap != "domain":
+                            interior.append({"event": "fixture.sample", "t_us": 0,
+                                "fields": {"origin": "meter", "value": "unverified" if gap else "reported"}})
+                        interior.append({"event": "fixture.media_done", "t_us": 0,
+                                         "fields": {"status": "unverified" if gap == "domain" else "observed"}})
+                    yield stream(self.header, _accepted_action(action), *interior,
+                                 ready(self.node), {"end": True})
+
+            peer = Session()
+            try:
+                yield peer
+            finally:
+                self.teardown.append((side, peer.path))
+                if side == "right" and peer.path in no_close:
+                    raise Refused("explore_action_receipt")
+
+        return explore(profile, partial(start, "left"), partial(start, "right"),
+                       report_extra_actions=True, **options)
+
+    def test_new_coverage_beats_a_return_loop_without_hiding_the_frontier(self):
+        graph = {"shelf": {"enter_loop": "loop", "open_branch": "branch"},
+                 "loop": {"back": "shelf"}, "branch": {"open_panel": "panel"},
+                 "panel": {"inspect": "done"}, "done": {}}
+        loop_path = ("enter_loop", "back")
+        fresh = ("open_branch", "open_panel", "inspect")
+        old = self.run_graph(graph, max_edges=5)
+        self.assertNotIn(fresh, [r["path"] for r in old["results"]])
+        result = self.run_graph(graph, max_edges=5, fair_branches=True)
+        self.assertEqual(result["results"][-1], {"path": fresh, "status": "pass", "first": None})
+        self.assertEqual(result["status"], "not_run")
+        self.assertEqual(result["frontier"], [
+            {"path": (*loop_path, "enter_loop"), "kind": "edge_limit"},
+            {"path": (*loop_path, "open_branch"), "kind": "edge_limit"},
+        ])
+        self.assertEqual(self.executed[-2:], [("left", fresh), ("right", fresh)])
+        self.assertEqual(self.teardown[-2:], [("right", fresh), ("left", fresh)])
+
+    def test_forty_five_control_catalog_covers_more_distinct_positive_offers(self):
+        # Independently reached copies of a settings view have the full same
+        # typed state and catalog. The finite budget must still be original led.
+        parents = ("a_menu", "b_menu", "c_menu")
+        controls = tuple(f"control_{i:02d}" for i in range(45))
+        graph = {"shelf": {name: name for name in parents}}
+        aliases = {}
+        for name in parents:
+            config = name + "_panel"
+            graph[name] = {"settings": config}
+            graph[config] = dict.fromkeys(controls, config)
+            aliases[config] = "settings"
+        preferred = self.run_graph(graph, aliases=aliases, max_edges=64, fair_branches=True)
+        def visited(report):
+            return {r["path"][-1] for r in report["results"]
+                    if r["path"] and r["path"][-1] in controls}
+        self.assertGreaterEqual(len(visited(preferred)), 40)  # The old fair scheduler covered 20.
+        covered_contexts = {r["path"][0] for r in preferred["results"]
+                            if r["path"] and r["path"][-1] in controls}
+        self.assertEqual(covered_contexts, set(parents))
+        self.assertEqual(len(preferred["results"]), 65)
+        self.assertEqual(preferred["status"], "not_run")
+        self.assertTrue(any(row["kind"] == "edge_limit" for row in preferred["frontier"]))
+
+    def test_periodic_breadth_turn_attempts_an_actual_repeated_context(self):
+        graph = {"shelf": {"enter_loop": "loop", "open_branch": "branch"},
+                 "loop": {"back": "shelf"}, "branch": {"first": "one"},
+                 "one": {"second": "two"}, "two": {"third": "three"},
+                 "three": {"fourth": "four"}, "four": {"fifth": "done"}, "done": {}}
+        result = self.run_graph(graph, max_edges=8, fair_branches=True)
+        deep = ("open_branch", "first", "second", "third", "fourth")
+        repeat = ("enter_loop", "back", "enter_loop")
+        self.assertEqual([r["path"] for r in result["results"]][-2:], [deep, repeat])
+        self.assertEqual(result["results"][-1]["status"], "pass")
+        self.assertIn({"path": (*deep, "fifth"), "kind": "edge_limit"}, result["frontier"])
+        self.assertEqual(self.executed[-2:], [("left", repeat), ("right", repeat)])
+
+    def test_same_name_never_merges_structured_state_catalog_or_hidden_context(self):
+        graph = {"shelf": {"a_open": "main", "b_open": "other", "c_open": "variant"},
+                 "main": {"inspect": "done"}, "other": {"inspect": "reveal"},
+                 "variant": {"inspect": "done"}, "reveal": {"hidden": "done"}, "done": {}}
+        aliases = dict.fromkeys(("main", "other", "variant"), "panel")
+        for control in ("state", "catalog"):
+            selected = {key: dict(value) for key, value in graph.items()}
+            if control == "catalog":
+                selected["variant"]["special"] = "done"
+            options = {"aliases": aliases, "variants": {"variant": 7} if control == "state" else {},
+                       "extra": {("right", "reveal"): {"port_only": "done"}}, "fair_branches": True}
+            with self.subTest(control=control):
+                bounded = self.run_graph(selected, max_edges=5, **options)
+                fresh = ("c_open", "inspect")
+                repeated = ("b_open", "inspect")
+                self.assertEqual(bounded["results"][-1]["path"], fresh)
+                self.assertIn({"path": repeated, "kind": "edge_limit"}, bounded["frontier"])
+                self.assertEqual(bounded["status"], "not_run")
+
+                expanded = self.run_graph(selected, max_edges=9, **options)
+                outcomes = {row["path"]: row for row in expanded["results"]}
+                self.assertEqual(outcomes[repeated]["first"], {
+                    "kind": "extra_enabled_actions", "side": "right", "actions": ["port_only"]})
+                self.assertEqual(outcomes[(*repeated, "hidden")]["status"], "pass")
+                self.assertEqual(expanded["status"], "diff")
+                self.assertTrue(any(path == (*repeated, "hidden") for _, path in self.executed))
+                self.assertFalse(any("port_only" in path for _, path in self.executed))
+
+    def test_only_closed_windows_and_independently_observed_domains_count(self):
+        graph = {"shelf": {"a_open": "first", "b_open": "second", "c_open": "same_second",
+                            "d_open": "same_first"},
+                 **{node: {"inspect": "done"} for node in ("first", "second", "same_second", "same_first")},
+                 "done": {}}
+        aliases = {"first": "modes_one", "same_first": "modes_one",
+                   "second": "modes_two", "same_second": "modes_two"}
+        earlier, repeat = ("a_open", "inspect"), ("d_open", "inspect")
+        for missing in ("close", "domain", "payload"):
+            options = {}
+            if missing == "close":
+                options["no_close"] = (earlier,)
+            else:
+                options.update(measured=True, gaps={("right", "first", "inspect"): missing},
+                    optional_event_domains={"fixture.media_done": ("fixture.sample",)},
+                    aligned_payload_keys={"fixture.sample": ("origin",)},
+                    unverified_payload_fields={"fixture.sample": ("value",)})
+            with self.subTest(missing=missing):
+                result = self.run_graph(graph, aliases=aliases, max_edges=7, fair_branches=True, **options)
+                outcomes = {row["path"]: row for row in result["results"]}
+                self.assertEqual(outcomes[earlier]["status"], "not_run")
+                self.assertEqual(result["results"][-1], {"path": repeat, "status": "pass", "first": None})
+                self.assertIn({"path": ("c_open", "inspect"), "kind": "edge_limit"}, result["frontier"])
+                self.assertEqual(result["status"], "not_run")
+
+
 # Both fixtures exercise the same framing, not the same authored profile.
 _ENTIS_CHANNEL = TitleChannel(
     b"ENTIS_TITLE_CHANNEL_V1 ", "tests/test_entis_hosted_player.gd", "--generated-entis-title-channel-v1",
@@ -2527,6 +2703,65 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 @unittest.skipUnless(_CHANNEL_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
                      "requires the actual staged Entis codec")
 class EntisGeneratedStorySuccessorTests(unittest.TestCase):
+    def test_new_entis_modal_depth_precedes_an_already_seen_title_context(self):
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        profile = load_profile(stream({"schema": 1, "id": "entis_native_coverage_priority",
+            "left": {"adapter": "generated_source", "fingerprint": "entis-coverage-left"},
+            "right": {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree},
+            "events": {"scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
+                       "action.accepted": {"fields": {"name": "str"}}},
+            "route": [{"expect": "scene.ready"}]}))
+        # These are independently authored generated expectations. Both
+        # depth-one waits have the same observed state/catalog, but an
+        # ordinary Cancel closes Config and advances Load into a new popup.
+        graph = {"title": {"config": "config", "continue": "load"},
+                 "config": {"cancel_request": "title"}, "load": {"cancel_request": "popup"},
+                 "popup": {"cancel_request": "title"}}
+        depths = {"title": 0, "config": 1, "load": 1, "popup": 2}
+
+        class Reference:
+            header = _channel_header(profile, "left")
+            node = "title"
+
+            def __init__(self):
+                self.actions = {act: partial(self.act, act) for offers in graph.values() for act in offers}
+
+            def observe(self):
+                depth = depths[self.node]
+                return {"state": {"event": "scene.ready", "t_us": 0,
+                                  "fields": {"scene": "front_modal" if depth else "title",
+                                             "modal_depth": depth}},
+                        "enabled": sorted(graph[self.node]), "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, action):
+                self.node = graph[self.node][action]
+                yield stream(self.header, _accepted_action(action), self.observe()["state"], {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        children = []
+
+        @contextmanager
+        def right():
+            with start_entis_authored_input_port(self.godot, profile, game,
+                                               port_tree=tree, project=project) as port:
+                children.append(port)
+                yield port
+
+        with _stage_entis_fixture(self, "both") as (project, game):
+            report = explore(profile, left, right, fair_branches=True, continuous=True,
+                             report_extra_actions=True, max_edges=5, max_depth=3)
+        novel = ("continue", "cancel_request", "cancel_request")
+        self.assertEqual(report["results"][-1]["path"], novel, report)
+        self.assertEqual(report["results"][-1]["action_window_status"], "pass", report)
+        self.assertIn({"path": ("config", "cancel_request", "config"), "kind": "edge_limit"}, report["frontier"])
+        self.assertEqual(children[-1].history, list(novel))
+        children[-1].verify_retained_close()
+
     def test_original_led_named_profile_accepts_live_story_wait_not_just_start_command(self):
         from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS, _entis_named_modal_state
 
@@ -3290,6 +3525,52 @@ class HyPointerCatalogContractTests(unittest.TestCase):
 
 @unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
 class HyGeneratedPortChannelTests(unittest.TestCase):
+    def test_new_hy_album_page_scope_precedes_an_already_seen_title_context(self):
+        from hashlib import sha256
+        from adapters.hy_port import start_hy_authored_control_identity_port
+        from test_hy_title_explore import GeneratedControlRPC
+        import hy_title_explore as hy
+
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        profile = hy.title_profile("1" * 40, control_identity=True)
+        title, album1, album2 = ("title", "none"), ("album", "page_1"), ("album", "page_2")
+        song = ("song_select", "SR01")
+        album, free_play = "ttitlemenu.btnalbum", "ttitlemenu.btnfreeplay"
+        album_exit, page_two, free_exit = "talbummenu.exitbtn", "talbummenu.pagebtn2", "tsongselectmenu.btnexit"
+        offers = {title: {album: album1, free_play: song}, album1: {album_exit: title, page_two: album2},
+                  album2: {album_exit: title}, song: {free_exit: title}}
+        children = []
+
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            with patch.object(hy, "foreground_owned_client", return_value=99), \
+                    patch.object(hy, "tap_owned_client", side_effect=rpc.tap), patch.object(hy, "sleep"):
+                waiter = hy.ClosedOfferWaiter()
+                try:
+                    yield hy.OriginalControlCatalog(rpc.live(), profile, waiter)
+                finally:
+                    self.assertTrue(waiter.reap_after_close())
+
+        @contextmanager
+        def right():
+            with start_hy_authored_control_identity_port(self.godot, profile, game, port_tree="1" * 40,
+                    dfm_source_sha=sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest(),
+                    project=project) as port:
+                children.append(port)
+                yield port
+
+        with _stage_hy_fixture(self, system="identity_full") as (project, game):
+            report = explore(profile, left, right, fair_branches=True, continuous=True,
+                             report_extra_actions=True, prune_unpaired_actions=True,
+                             max_edges=6, max_depth=3)
+        novel = (album, page_two, album_exit)
+        self.assertEqual(report["results"][-1]["path"], novel, report)
+        self.assertEqual(report["results"][-1]["action_window_status"], "pass", report)
+        self.assertIn({"path": (album, album_exit, album), "kind": "edge_limit"}, report["frontier"])
+        self.assertEqual(children[-1].history, list(novel))
+        children[-1].verify_retained_close()
+
     def setUp(self):
         self.profile = _hy_generated_profile()
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)

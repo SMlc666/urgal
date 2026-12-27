@@ -343,6 +343,30 @@ class ContinuousOwnedSelection(unittest.TestCase):
             with self.assertRaises(Refused), port.act(first):
                 self.fail("unknown scope accepted a stale action")
 
+    def test_new_native_wait_precedes_repeating_an_already_seen_selector_context(self):
+        one = selbtn_frontier_profile()
+        profile = load_profile(_stream({**one, "id": "siglus_native_coverage_priority",
+                                        "left": one["right"]}))
+        children = []
+
+        @contextmanager
+        def start():
+            with _generated_port(self.godot, self.generator, profile, "siglus_selbtn_continuous") as port:
+                children.append(port)
+                yield port
+
+        report = explore(profile, start, start, max_edges=6, max_depth=3,
+                         fair_branches=True, continuous=True, report_extra_actions=True)
+        last = report["results"][-1]
+        self.assertEqual(last["path"][:2], ("select_choice_0", "select_choice_1"), report)
+        self.assertIn(last["path"][-1], ("advance_key", "advance_pointer"), report)
+        self.assertEqual(last["action_window_status"], "pass", report)
+        self.assertIn({"path": ("select_choice_2", "select_choice_3"), "kind": "edge_limit"}, report["frontier"])
+        self.assertEqual(report["status"], "not_run", report)
+        for port in children[-2:]:
+            self.assertEqual(port.history, list(last["path"]))
+            port.verify_retained_close()
+
     def test_shared_left_led_pair_continues_one_real_offer_per_wait(self):
         one = selbtn_frontier_profile()
         profile = load_profile(_stream({**one, "id": "siglus_selbtn_continuous_pair_v1",

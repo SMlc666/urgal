@@ -65,7 +65,8 @@ an action, even if its profile names one.
 
 `explore(profile, start_left, start_right)` is a Python API for a trusted
 test harness. Unlike the fixed-route CLI, it discovers enabled semantic
-actions from the reference's observed state and follows them breadth-first.
+actions from the reference's observed state and follows them breadth-first
+by default.
 The launcher supplies fresh sessions for each branch. An empty catalog
 must attest a terminal state or explicitly mark the nonterminal catalog
 as incomplete in the opt-in mode below. The adapters verify their
@@ -98,12 +99,20 @@ are limited to admitted reference branches and declared signals, not all
 possible paths, renderer parity or real-time cadence. Port-only actions
 are not independently explored.
 
-The optional `fair_branches` scheduler keeps breadth-first depth but
-alternates already discovered parents, so one large control catalog
-cannot exhaust the run before other parents' children are visited. A
-bounded tuple of prior `frontier_hints` prioritizes only paths and
-prefixes freshly discovered by this run: it supplies no new offer,
-prior acceptance, command, state, or trusted replay checkpoint. Existing
+The optional `fair_branches` scheduler favors actions without closed
+evidence for the exact observed typed source state and enabled offer
+catalogs. Partial observations keep independently unverified domains
+eligible for earlier coverage. Within that priority, prefer fewer
+closed windows, then shorter paths and parent rotation. Every fourth
+action slot falls back to breadth and parent rotation so new scopes do
+not crowd out shallower repeat contexts. The shared scheduler never
+deduplicates an action, calls an unsupported offer, or certifies an
+unvisited path. Identical source views may still
+hide different effects or successors, so each attempted path has its
+own strict replay, action comparison, and teardown. A bounded tuple of
+prior `frontier_hints` prioritizes only paths and prefixes freshly
+discovered by this run: it supplies no new offer, prior acceptance,
+command, state, or trusted replay checkpoint. Existing
 strict prefix replay and retained close checks still apply. An optional
 monotonic `time_budget_seconds` stops new pairs and ordinary replay or
 retained actions after the budget, finishing the current operation and
