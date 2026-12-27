@@ -55,7 +55,14 @@ function fixture(opts={}) {
             [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000']])bytes(B+site,Buffer.from(hex,'hex'));
     }
     word(B+0x12abbc+0x1c,B+0x46240);
-    if(opts.filter) {word(B+0x129664+0x10,B+0x42c0);word(B+0x12b248+0x10,B+0x4c90);word(B+0x129eb0+7*4,B+0x1c5d0);}
+    if(opts.filter) {
+        word(B+0x129664+0x10,B+0x42c0);word(B+0x12b248+0x10,B+0x4c90);
+        word(B+0x12b248+0x18,B+0x5a20);word(B+0x129eb0+7*4,B+0x1c5d0);
+        for(const [site,hex] of [[0x5be0,'568b742408578bf9'],[0x5c30,'538b5c24085657'],
+            [0x5a20,'8b515833c0'],[0x5ca0,'538bd95533ed'],[0x46a20,'e8bbf1fbff'],
+            [0x46bcf,'e80cf0fbff'],[0x46a31,'e8faf1fbff'],[0x46bef,'e83cf0fbff']])
+            bytes(B+site,Buffer.from(hex,'hex'));
+    }
     const EXIT=0x132000;
     for (const node of [Q,W,PANEL,A,C,EXIT]) zero(node,0x600);
     function sprite(n,v,parent,children,{visible=1,enabled=1,x=0,y=0,ox=0,oy=0,
@@ -278,7 +285,9 @@ function fixture(opts={}) {
     const FILTER=0x380000, NF=FILTER+0x1c, RF=0x381000, BANK_ARRAY=0x382000,
           BANK=0x383000, MAP_ARRAY=0x384000, KEY_ROW=0x385000, DEST=0x386000,
           EVENT=0x387000, INPUT=0x388000, RET_INT=0x389000, INDEX=5, SLOT=BANK+INDEX*4;
-    function nativeFilter({alias=false,duplicate=false,wrongKey=false,wrongOwner=false,noMap=false,otherThread=false,lexical=false,distinct=false,storyInput=false,key="escape",bothKeys=false}={}) {
+    function nativeFilter({alias=false,duplicate=false,wrongKey=false,wrongOwner=false,noMap=false,
+        otherThread=false,lexical=false,distinct=false,storyInput=false,key="escape",bothKeys=false,
+        deferred=false,mode=1,deferFault=''}={}) {
         filterLexical=lexical;filterDistinct=distinct;filterStory=storyInput;filterVK={escape:0x1b,enter:0x0d,space:0x20}[key];
         if(lexical&&!storyInput)lexicalModal([3,4,5],[6,6,7]);
         zero(FILTER,0x564);zero(RF,0x100);zero(BANK,0x90);
@@ -296,10 +305,38 @@ function fixture(opts={}) {
         // different-thread mutation invalidates that transaction.
         site(0x6f10,{ecx:NF},otherThread?2:1);
         leave(0x5fc0,load,noMap?1:0);
-        const open=enter(0x509e0,{ecx:FILTER},[CTX],0,2);
-        word(FILTER+0x504,0x529c68);word(FILTER+0x508,1);word(FILTER+0x520,distinct?ALT_W:W);word(FILTER+0x55c,1);
+        const open=deferFault==='loadedOnly'?null:enter(0x509e0,{ecx:FILTER},[deferFault==='foreignContext'?ALT_CTX:CTX],0,2);
+        word(FILTER+0x504,0x529c68);word(FILTER+0x508,1);word(FILTER+0x520,distinct?ALT_W:W);word(FILTER+0x55c,mode);
+        if(deferred){
+            assert.equal(distinct,true);
+            zero(ALT_W,0x600);word(ALT_W,B+0x12ae60);
+            word(ALT_W+0x588,deferFault==='foreignParked'?FILTER+4:FILTER);
+            if(open)leave(0x509e0,open,deferFault==='failedOpen'?1:0);
+            if(deferFault==='closeBeforeAttach')site(0x50b20,{ecx:FILTER});
+            if(deferFault==='windowRecycled')site(0x46c10,{ecx:ALT_W});
+            return;
+        }
         word(NF+4,RF);word(RF,0x529664);word(RF+4,distinct?ALT_HWND:HWND);word(RF+8,wrongOwner?NF+4:NF);word((distinct?ALT_Q:Q)+0x170,RF);
         leave(0x509e0,open);
+    }
+    function completeDeferredFilter({mode=1,deferFault='',lateHwnd=false}={}) {
+        word(RF,0x529664);word(RF+4,lateHwnd?0:ALT_HWND);word(ALT_Q+0x170,RF);
+        if(mode===1)word(ALT_W+0x558,RF);
+        const rva=mode===1?0x5be0:0x5c30,caller=mode===1?0x46bd4:0x46bf4,arg=mode===1?RF:ALT_Q;
+        const attach=deferFault==='noAttach'||!hooks.has(rva)?null:
+            enter(rva,{ecx:deferFault==='foreignFilter'?NF+4:NF},
+                [deferFault==='foreignTarget'?arg+4:arg],
+                B+(deferFault==='foreignCaller'?0x50aba:caller),2);
+        if(deferFault==='mapRebuiltDuringAttach')site(0x6f10,{ecx:NF},2);
+        if(deferFault==='foreignWindowOnReturn')word(FILTER+0x520,W);
+        word(NF+4,RF);word(RF+8,deferFault==='brokenReciprocal'?NF+4:NF);
+        if(mode===2){word(NF+8,ALT_Q);word(ALT_Q+0x1b4,deferFault==='brokenDirect'?NF+4:NF);}
+        if(attach&&deferFault!=='openAttach')leave(rva,attach,deferFault==='failedAttach'?1:0);
+        if(deferFault==='foreignWindowOnReturn')word(FILTER+0x520,ALT_W);
+        if(deferFault!=='pendingNotConsumed')word(ALT_W+0x588,0);
+        if(lateHwnd)word(RF+4,ALT_HWND);
+        if(deferFault==='nativeDetached'&&hooks.has(0x5a20))site(0x5a20,{ecx:NF});
+        if(deferFault==='lowerDetached'&&hooks.has(0x5ca0))site(0x5ca0,{ecx:NF});
     }
     function filterPc(name,resume) {
         // The actual Get/Flush method calls are technical generated
@@ -473,11 +510,12 @@ function fixture(opts={}) {
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,storyScene,storyReveal,
         storyOutput,clearStoryOutput,hideStoryOutput,
-        nativeFilter,filterGet,filterEvent,filterFlush,afterFilterPoll,afterStoryPoll,
+        nativeFilter,completeDeferredFilter,filterGet,filterEvent,filterFlush,afterFilterPoll,afterStoryPoll,
+        detachDeferredFilter:(direct)=>site(direct?0x5ca0:0x5a20,{ecx:NF}),
         mutateFilter:()=>site(0x6f10,{ecx:NF}),filterClose:()=>site(0x50b20,{ecx:FILTER}),
         openCallback,closeCallback,pollHelper,copyback,ALT_CTX,ALT_W,ALT_Q,ALT_HWND,
-        newModalOwner:()=>{
-            zero(ALT_Q,0x600);zero(ALT_W,0x600);
+        newModalOwner:(keepWindow=false)=>{
+            zero(ALT_Q,0x600);if(!keepWindow)zero(ALT_W,0x600);
             sprite(ALT_Q,0x12ac08,0,[ALT_S]);sprite(ALT_S,0x12ad50,ALT_Q,[]);
             word(ALT_Q+0x16c,B+0x12abbc);word(ALT_Q+0x1b8,ALT_W);
             word(ALT_Q+0x180,ALT_MUTEX);word(ALT_W,B+0x12ae60);word(ALT_W+0x55c,ALT_Q);
@@ -974,12 +1012,20 @@ for (const fault of ['peek','noCopy','wrongFull']) {
     assert.notEqual(f.rpc.controlsresult(view.generation),'accepted',fault);
 }
 function modalFilter(opts={}) {
-    const action=opts.action??'config',f=fixture({filter:true,action}),gen=consumeTitle(f,action);
-    if(opts.lexical)f.lexicalModal([3,4,5],[6,6,7]);else f.scene(true);
-    if(opts.distinct){f.newModalOwner();f.poll(true,{q:f.ALT_Q,w:f.ALT_W});f.modalMessage();}
+    const action=opts.action??'config';
+    const f=fixture({filter:true,action,attachFailure:opts.deferInstallFailure?0x5ca0:undefined});
+    const gen=consumeTitle(f,action);
+    if(opts.lexical)f.lexicalModal([3,4],[6,7]);else f.scene(true);
+    if(opts.deferred)f.nativeFilter(opts); // The actual modal W does not yet own Q.
+    if(opts.distinct){
+        f.newModalOwner(opts.deferred);
+        if(opts.deferred)f.completeDeferredFilter(opts);
+        f.poll(true,{q:f.ALT_Q,w:f.ALT_W});f.modalMessage();
+    }
     else {f.poll();f.msg(0xf);}
     assert.equal(f.rpc.controlsresult(gen),'accepted');
-    f.nativeFilter(opts);f.filterGet(0,opts);f.afterFilterPoll();return f;
+    if(!opts.deferred)f.nativeFilter(opts);
+    f.filterGet(0,opts);f.afterFilterPoll();return f;
 }
 for(const lexical of [false,true])for(const action of ['config','continue'])for(const distinct of [false,true]) {
     const f=modalFilter({lexical,action,distinct}),view=f.snap();
@@ -998,6 +1044,34 @@ for(const lexical of [false,true])for(const action of ['config','continue'])for(
 }
 for(const fault of ['alias','duplicate','wrongKey','wrongOwner','noMap','otherThread','wrongIndex','wrongBranch','wrongValue','noPredicate']){
     const f=modalFilter({[fault]:true});assert.deepEqual(f.snap().offers,[],fault);
+}
+for(const action of ['config','continue'])for(const mode of [1,2])for(const lateHwnd of [false,true]) {
+    const f=modalFilter({action,mode,lateHwnd,lexical:true,distinct:true,deferred:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'escape'}],'closed native deferred attachment');
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1);f.filterFlush();
+    assert.equal(f.rpc.controlsresult(view.generation),'consumed');
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.equal(f.rpc.controlsresult(view.generation),'accepted');
+    assert.deepEqual(f.snap().state,{scene:'title',modal_depth:0,modal_kind:'none'});
+}
+for(const deferFault of ['loadedOnly','failedOpen','foreignContext','foreignParked','noAttach','foreignFilter',
+    'foreignTarget','foreignCaller','openAttach','failedAttach','brokenReciprocal','brokenDirect',
+    'mapRebuiltDuringAttach','foreignWindowOnReturn','pendingNotConsumed','closeBeforeAttach',
+    'windowRecycled','nativeDetached','lowerDetached']){
+    const f=modalFilter({lexical:true,distinct:true,deferred:true,mode:2,deferFault});
+    assert.deepEqual(f.snap().offers,[],deferFault);
+}
+assert.deepEqual(modalFilter({distinct:true,deferred:true,noMap:true}).snap().offers,[]);
+assert.deepEqual(modalFilter({distinct:true,deferred:true,deferInstallFailure:true}).snap().offers,[]);
+assert.deepEqual(modalFilter({deferInstallFailure:true}).snap().offers,[{name:'cancel_request',key:'escape'}]);
+for(const directDetach of [true,false]){
+    const f=modalFilter({distinct:true,deferred:true,mode:2}),view=f.snap();
+    f.detachDeferredFilter(directDetach);
+    f.filterGet(0);f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),false);
 }
 {
     const f=modalFilter({lexical:true,retireAfterRead:true});

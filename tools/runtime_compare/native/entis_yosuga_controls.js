@@ -377,6 +377,7 @@
         const observed = snapshot?.w === w || lastPoll?.w === w;
         if (lastPoll?.w === w) lastPoll = null;
         for(const [n,b] of filterOwners) if(b.w===w) retireFilter(n);
+        for(const [n,p] of deferredFilters) if(p.w===w) retireFilter(n);
         for (const [thread,p] of polls)
             if (p.state?.w === w) polls.delete(thread);
         if (attempt?.successor?.w===w) attempt.successor.retired=true;
@@ -484,22 +485,42 @@
     const MAX_FILTERS=64;
     const filterMaps=new Map(), filterOwners=new Map(), filterReads=new Map(), mapEpochs=new Map(),
         filterLoads=new Map(), filterOuter=new Map(), keyEvents=new Map(), filterEvents=new Map(), flushes=new Map();
-    let filterIdle=null, filterEpoch=0, filterAvailable=false;
+    const deferredFilters=new Map();
+    let filterIdle=null, filterEpoch=0, filterAvailable=false, deferredAvailable=false;
     const sameFilter=(a,b)=>a && b && a.f===b.f && a.n===b.n && a.w===b.w && a.q===b.q &&
         a.r===b.r && a.hwnd===b.hwnd && a.ctx===b.ctx && a.epoch===b.epoch;
     function filterClass(n) {
         if (!bounded(n-0x1c,0x564) || u32(n-0x1c)!==FVT || u32(n)!==NVT) throw Error();
         return n-0x1c;
     }
-    function filterReceiver(f,ctx,epoch) {
+    function filterOpenTarget(f) {
         const n=f+0x1c;
         if (filterClass(n)!==f || !native(u32(f+0x504),0x129c68) || u32(f+0x508)!==1) throw Error();
-        const w=u32(f+0x520), q=u32(w+0x55c), r=u32(q+0x170), mode=u32(f+0x55c);
+        const w=u32(f+0x520),mode=u32(f+0x55c);
+        if(!bounded(w,0x58c)||u32(w)!==WVT||![1,2].includes(mode))throw Error();
+        return {f,n,w,mode};
+    }
+    function filterReceiver(f,ctx,epoch,attaching=false) {
+        const {n,w,mode}=filterOpenTarget(f);
+        const q=u32(w+0x55c),r=u32(q+0x170);
         if (qOwner(q)!==w || !bounded(r,0x14) || u32(r)!==RVT ||
-            u32(n+4)!==r || u32(r+8)!==n || !u32(r+4) ||
+            u32(n+4)!==r || u32(r+8)!==n || (!attaching&&!u32(r+4)) ||
             !(mode===1 && !u32(n+8) && !u32(q+0x1b4) ||
               mode===2 && u32(n+8)===q && u32(q+0x1b4)===n)) throw Error();
         return {f,n,w,q,r,hwnd:u32(r+4),ctx,epoch};
+    }
+    function liveDeferred(p) {
+        return deferredFilters.get(p.n)===p&&mapEpochs.get(p.n)===p.mapEpoch&&filterMaps.get(p.n)===p.map;
+    }
+    function claimDeferredFilter(f,ctx) {
+        const n=f+0x1c,p=deferredFilters.get(n),s=lastPoll;
+        if(!p?.attached||p.ctx!==ctx||!liveDeferred(p)||!validTime(s)||
+            s.ctx!==ctx||s.q!==p.attached.q||s.w!==p.w||u32(p.w+0x588)||
+            filterOwners.size>=MAX_FILTERS||filterOpenTarget(f).mode!==p.mode)return null;
+        const b=filterReceiver(f,ctx,++filterEpoch);
+        if(b.q!==p.attached.q||b.r!==p.attached.r)return null;
+        b.deferred=true;deferredFilters.delete(n);filterOwners.set(n,b);
+        return b;
     }
     function ownedFilter(binding) {
         if (!sameFilter(filterOwners.get(binding.n),binding) ||
@@ -544,6 +565,7 @@
     }
     function retireFilter(n, dropMap=false) {
         filterOwners.delete(n);
+        deferredFilters.delete(n);
         if (dropMap) {filterMaps.delete(n);if(mapEpochs.has(n)||mapEpochs.size<MAX_FILTERS)mapEpochs.set(n,++filterEpoch);}
         if (filterIdle?.binding.n===n) {filterIdle=null;invalidate();}
         // A closed source filter is not proof that the physical release or
@@ -728,7 +750,16 @@
             listen(0x509e0,{
                 onEnter(args){try{this.f=reg(this,'ecx');filterClass(this.f+0x1c);this.ctx=args[0].toUInt32();retireFilter(this.f+0x1c);}catch(_){this.f=null;}},
                 onLeave(result){try {
-                    if(this.f===null||result.toInt32()!==0 || filterOwners.size>=MAX_FILTERS || !filterMaps.has(this.f+0x1c)) return;
+                    if(this.f===null||result.toInt32()!==0||filterOwners.size>=MAX_FILTERS)return;
+                    const t=filterOpenTarget(this.f),map=filterMaps.get(t.n),mapEpoch=mapEpochs.get(t.n);
+                    if(!map)return;
+                    if(deferredAvailable&&!u32(t.w+0x55c)&&u32(t.w+0x588)===t.f&&
+                        !u32(t.n+4)&&!u32(t.n+8)&&Number.isInteger(mapEpoch)&&
+                        bounded(this.ctx,0xc0)&&deferredFilters.size<MAX_FILTERS){
+                        // Open can succeed before the Window creates Q.
+                        // This is not yet a working input receiver.
+                        deferredFilters.set(t.n,{...t,ctx:this.ctx,map,mapEpoch,attached:null});return;
+                    }
                     const b=filterReceiver(this.f,this.ctx,++filterEpoch);filterOwners.set(b.n,b);
                 } catch (_) {}}
             });
@@ -777,7 +808,8 @@
                     }catch(_){failKey();}}
             });
             listen(0x51310,{
-                onEnter(args){try {const f=reg(this,'ecx'),ctx=args[0].toUInt32(),b=filterOwners.get(f+0x1c);
+                onEnter(args){try {const f=reg(this,'ecx'),ctx=args[0].toUInt32(),
+                    b=filterOwners.get(f+0x1c)??claimDeferredFilter(f,ctx);
                     if(!b || b.ctx!==ctx)return;const scope=inputScope(b), resume=methodCall(ctx,GET_PUSHED);
                     if(!scope||resume===null)return;
                     const mappings=filterMaps.get(b.n)?.filter(m=>m.scene===scope.scene);
@@ -852,6 +884,51 @@
             Interceptor.flush();installed.push(...hooks);filterAvailable=true;
         } catch (_) {let clean=true;for(const h of hooks)try{h.detach();}catch(_){clean=false;}
             filterAvailable=false;if(!clean)throw Error();}
+    }
+    function installDeferredFilter() {
+        // The same typed F may be parked in W+0x588 by a normal
+        // successful OpenFilter, then attached by native Window creation.
+        // Keep this optional branch independent of the immediate Open.
+        const paths=[
+            [1,0x5be0,'568b742408578bf9',[[0x46a20,'e8bbf1fbff'],[0x46bcf,'e80cf0fbff']]],
+            [2,0x5c30,'538b5c24085657',[[0x46a31,'e8faf1fbff'],[0x46bef,'e83cf0fbff']]]
+        ];
+        const hooks=[];
+        try{
+            if(!filterAvailable||!native(u32(NVT+0x18),0x5a20)||!matches(BASE+0x5a20,'8b515833c0')||
+                !matches(BASE+0x5ca0,'538bd95533ed')||
+                !paths.every(([,rva,head,sites])=>matches(BASE+rva,head)&&sites.every(([where,call])=>matches(BASE+where,call))))return;
+            const listen=(rva,h)=>hooks.push(Interceptor.attach(ptr(BASE+rva),h));
+            for(const [mode,rva,,sites] of paths)listen(rva,{
+                onEnter(args){try{
+                    const n=reg(this,'ecx'),p=deferredFilters.get(n);
+                    if(!p||p.attached||p.mode!==mode||!liveDeferred(p)||
+                        !sites.some(([where])=>native(this.returnAddress.toUInt32(),where+5))||
+                        u32(p.w+0x588)!==p.f||u32(n+4)||u32(n+8))return;
+                    const t=filterOpenTarget(p.f),q=u32(t.w+0x55c),r=u32(q+0x170),bound=args[0].toUInt32();
+                    if(t.w!==p.w||t.mode!==mode||qOwner(q)!==p.w||!bounded(r,0x14)||u32(r)!==RVT||
+                        (mode===1?(bound!==r||u32(p.w+0x558)!==r):bound!==q))return;
+                    this.deferred={p,q,r};
+                }catch(_){}},
+                onLeave(result){try{
+                    const a=this.deferred;
+                    if(!a||result.toInt32()!==0||!liveDeferred(a.p)||u32(a.p.w+0x588)!==a.p.f||
+                        filterOpenTarget(a.p.f).mode!==mode)return;
+                    const b=filterReceiver(a.p.f,a.p.ctx,0,true);
+                    if(b.q===a.q&&b.r===a.r)a.p.attached={q:a.q,r:a.r};
+                }catch(_){}}
+            });
+            // Either ordinary lower detach invalidates a queued/attached
+            // receipt, even if the same addresses appear again.
+            for(const rva of [0x5a20,0x5ca0])listen(rva,function(){
+                const n=reg(this,'ecx');
+                if(deferredFilters.has(n)||filterOwners.get(n)?.deferred)retireFilter(n);
+            });
+            Interceptor.flush();installed.push(...hooks);deferredAvailable=true;
+        }catch(_){
+            let clean=true;for(const hook of hooks)try{hook.detach();}catch(_){clean=false;}
+            if(!clean)throw Error();
+        }
     }
     function installStoryOutput() {
         const vt=BASE+0x12c5a8, hooks=[];
@@ -1169,6 +1246,7 @@
             installStage='flush';
             Interceptor.flush();
             installInputFilter();
+            installDeferredFilter();
             installStoryOutput();
             return 'ready';
         } catch (_) {
