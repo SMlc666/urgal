@@ -89,6 +89,10 @@ fn run() -> Result<(), String> {
             )
             .map_err(|err| format!("failed to write Siglus startup fixture: {err}"))?
         }
+        "siglus_returnmenu_startup" => {
+            urgal_siglus_core::fixture::write_siglus_returnmenu_fixture(&dir, false)
+                .map_err(|err| format!("failed to write ordinary returnmenu fixture: {err}"))?
+        }
         "siglus_explore" | "siglus_explore_short" | "siglus_explore_silent" => {
             write_siglus_explore_fixture(
                 &dir,
@@ -162,7 +166,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_boot_menu|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit|_startup_gap]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_boot_menu|siglus_returnmenu_startup|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit|_startup_gap]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

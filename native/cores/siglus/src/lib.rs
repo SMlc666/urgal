@@ -2320,6 +2320,202 @@ mod tests {
     }
 
     #[test]
+    fn siglus_ordinary_returnmenu_fades_persists_and_restarts_authored_menu() {
+        use crate::abi::{
+            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+        };
+        use crate::fixture::write_siglus_returnmenu_fixture;
+        for with_save in [false, true] {
+            let dir = TempDir::new("ordinary-returnmenu");
+            let save = TempDir::new("ordinary-returnmenu-save");
+            write_siglus_returnmenu_fixture(&dir.0, false).unwrap();
+            let source = [
+                fs::read(dir.0.join("Scene.pck")).unwrap(),
+                fs::read(dir.0.join("Gameexe.ini")).unwrap(),
+            ];
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let save_root = CString::new(save.0.to_str().unwrap()).unwrap();
+            let mut desc = make_create_desc(root.as_ptr());
+            if with_save {
+                desc.save_root_utf8 = save_root.as_ptr();
+            }
+            desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+            // SAFETY: Both paths live throughout the owner-thread host lifetime.
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            let pixel = |host: &EngineHost, frame| {
+                let lease = host.framebuffer_lease(frame);
+                let view = lease.view;
+                assert_eq!((view.width, view.height), (160, 120));
+                // SAFETY: This point is inside the retained complete 160x120 framebuffer.
+                let pixels = unsafe { core::slice::from_raw_parts(view.pixels, view.byte_len) };
+                let pos = 16 * view.stride_bytes as usize + 16 * 4;
+                [pixels[pos], pixels[pos + 1], pixels[pos + 2]]
+            };
+            let first = host.step(16_000).unwrap();
+            assert_eq!(host.siglus_test_position(), (Some("entry"), 1, false));
+            let red = pixel(&host, first.frame_index);
+            assert_eq!(red, [224, 32, 64]);
+            assert_eq!(
+                host.siglus_test_pending_return(),
+                None,
+                "host must consume the exact authored RETURNMENU request"
+            );
+            assert_eq!(
+                host.siglus_test_wipe(),
+                None,
+                "old scene is presented before game-end wipe starts"
+            );
+            assert_eq!(
+                host.observe_input().unwrap().scope,
+                URGAL_INPUT_SCOPE_UNOBSERVED
+            );
+            assert_eq!(save.0.join("global.sav").exists(), with_save);
+            assert_eq!(save.0.join("config.sav").exists(), with_save);
+            let mut progress = Vec::new();
+            let mut wipe_pixels = Vec::new();
+            let mut restarted = false;
+            let mut ready = false;
+            for _ in 0..14 {
+                let step = host.step(16_000).unwrap();
+                let pos = host.siglus_test_position();
+                assert_ne!(
+                    pos,
+                    (Some("entry"), 2, false),
+                    "host skipped the authored procedure boundary"
+                );
+                assert_eq!(host.siglus_test_pending_return(), None);
+                if let Some((ty, duration, amount)) = host.siglus_test_wipe() {
+                    assert_eq!((ty, duration), (0, 96));
+                    progress.push(amount);
+                    wipe_pixels.push(pixel(&host, step.frame_index));
+                    assert_eq!(pos, (Some("entry"), 1, false));
+                    assert_eq!(
+                        host.observe_input().unwrap().scope,
+                        URGAL_INPUT_SCOPE_UNOBSERVED
+                    );
+                }
+                if pos == (Some("title"), -1, false) {
+                    restarted = true;
+                    assert_eq!(
+                        host.observe_input().unwrap().scope,
+                        URGAL_INPUT_SCOPE_UNOBSERVED
+                    );
+                }
+                if pos == (Some("title"), 7, false) {
+                    assert!(
+                        restarted,
+                        "normal return must present a restart frame before menu script"
+                    );
+                    assert_eq!(pixel(&host, step.frame_index), [64, 32, 224]);
+                    assert_eq!(
+                        host.observe_input().unwrap().scope,
+                        URGAL_INPUT_SCOPE_HARD_DECIDE
+                    );
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(progress.len() >= 3 && progress.windows(2).all(|w| w[0] <= w[1]));
+            assert!(progress.windows(2).any(|w| w[0] < w[1]));
+            assert!(
+                wipe_pixels.windows(2).any(|w| w[0] != w[1]),
+                "actual submitted pixels did not fade"
+            );
+            assert!(restarted && ready);
+            assert!(
+                !dir.0.join("savedata").exists(),
+                "game directory must stay unchanged"
+            );
+            assert_eq!(
+                source,
+                [
+                    fs::read(dir.0.join("Scene.pck")).unwrap(),
+                    fs::read(dir.0.join("Gameexe.ini")).unwrap()
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn siglus_ordinary_target_restart_warning_is_not_a_menu_return() {
+        use crate::fixture::write_siglus_returnmenu_fixture;
+        use siglus_scene_vm::runtime::globals::SyscomPendingProcKind;
+        let dir = TempDir::new("ordinary-target-warning");
+        write_siglus_returnmenu_fixture(&dir.0, true).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: Generated fixture path is NUL-terminated and stays alive.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        for _ in 0..4 {
+            host.step(16_000).unwrap();
+            assert_eq!(host.siglus_test_position(), (Some("entry"), 1, false));
+            assert_eq!(
+                host.siglus_test_pending_return(),
+                Some((SyscomPendingProcKind::RestartScene, true))
+            );
+            assert_eq!(host.siglus_test_wipe(), None);
+            assert_eq!(
+                host.observe_input().unwrap().scope,
+                crate::abi::URGAL_INPUT_SCOPE_UNOBSERVED
+            );
+        }
+        assert!(!dir.0.join("savedata").exists());
+    }
+
+    #[test]
+    fn siglus_normal_returnmenu_keeps_existing_owned_global_and_config_save() {
+        use crate::fixture::write_siglus_returnmenu_fixture;
+        use siglus_scene_vm::original_save::with_host_save_dir;
+        use siglus_scene_vm::runtime::{
+            CommandContext,
+            forms::{codes, syscom},
+        };
+        let dir = TempDir::new("ordinary-existing-save-game");
+        let save = TempDir::new("ordinary-existing-save-root");
+        write_siglus_returnmenu_fixture(&dir.0, false).unwrap();
+        // Only generated data, using the same upstream normal save writer.
+        let mut seeded = CommandContext::new(dir.0.clone());
+        seeded
+            .globals
+            .int_lists
+            .get_mut(&(codes::ELM_GLOBAL_G as u32))
+            .unwrap()[7] = 123;
+        let mut cfg = syscom::config_state_for_save(&seeded);
+        cfg.message_speed = 31;
+        cfg.sound_user_volume[0] = 87;
+        syscom::apply_config_dialog_state(&mut seeded, cfg);
+        with_host_save_dir(&save.0, || syscom::write_global_save(&seeded));
+        assert!(save.0.join("global.sav").is_file());
+        assert!(save.0.join("config.sav").is_file());
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let save_root = CString::new(save.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.save_root_utf8 = save_root.as_ptr();
+        // SAFETY: Both fixture paths are NUL-terminated and remain live.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        assert_eq!(
+            host.siglus_test_save_markers(),
+            (123, 31, 87),
+            "ordinary startup must load the existing owned save before any local restart"
+        );
+        for _ in 0..12 {
+            host.step(16_000).unwrap();
+        }
+        assert_eq!(host.siglus_test_position(), (Some("title"), 7, false));
+        assert_eq!(host.siglus_test_save_markers(), (123, 31, 87));
+        let mut reopened = CommandContext::new(dir.0.clone());
+        with_host_save_dir(&save.0, || syscom::load_global_save(&mut reopened)).unwrap();
+        let cfg = syscom::config_state_for_save(&reopened);
+        assert_eq!(
+            reopened.globals.int_lists[&(codes::ELM_GLOBAL_G as u32)][7],
+            123
+        );
+        assert_eq!((cfg.message_speed, cfg.sound_user_volume[0]), (31, 87));
+        assert!(!dir.0.join("savedata").exists());
+    }
+
+    #[test]
     fn siglus_normal_start_respects_authored_menu_label() {
         use crate::fixture::write_siglus_boot_fixture;
         let config = b"#SCREEN_SIZE=320,240\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",1\n";
