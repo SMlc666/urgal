@@ -2418,6 +2418,80 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 @unittest.skipUnless(_CHANNEL_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
                      "requires the actual staged Entis codec")
 class EntisGeneratedStorySuccessorTests(unittest.TestCase):
+    def test_original_led_named_profile_accepts_live_story_wait_not_just_start_command(self):
+        from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS, _entis_named_modal_state
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_story_generated",
+            "left": {"adapter": "generated_native_story_wait", "fingerprint": "generated-story-contract"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+        story = _entis_named_modal_state({"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"})
+
+        # Independent semantic oracle, never reading the generated port's
+        # scene/texture or choosing from its offers. Ordinary native Start
+        # consumption on the real generated port must close a fresh wait.
+        class Reference:
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+            state = title
+
+            def __init__(self):
+                self.actions = {"new_game": self.start}
+                self.advances = 0
+
+            def observe(self):
+                return {"state": self.state, "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def start(self):
+                self.state = story
+                self.actions = {"advance": self.advance}
+                yield stream(self.header, _accepted_action("new_game"), self.state, {"end": True})
+
+            @contextmanager
+            def advance(self):
+                self.advances += 1
+                self.actions = {"advance": self.advance} if self.advances < 2 else {}
+                yield stream(self.header, _accepted_action("advance"), self.state, {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        for layout in ("story-advance", "story-unready"):
+            with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game):
+                children = []
+
+                @contextmanager
+                def right():
+                    with start_entis_authored_input_port(self.godot, profile, game,
+                             port_tree=tree, project=project, named_modal=True) as port:
+                        self.assertIn("new_game", port.observe()["enabled"])
+                        children.append(port)
+                        yield port
+
+                report = explore(profile, left, right, max_edges=3, max_depth=3, report_extra_actions=True)
+                self.assertEqual(report["status"], "not_run", report) # incomplete native actions/catalog
+                paths = [(), ("new_game",)]
+                if layout == "story-advance":
+                    paths += [("new_game", "advance"), ("new_game", "advance", "advance")]
+                self.assertEqual([r["path"] for r in report["results"]], paths, report)
+                edge = report["results"][-1]
+                if layout == "story-advance":
+                    for row in report["results"][1:]:
+                        self.assertEqual(row["action_window_status"], "pass", report)
+                    settled, = [child for child in children if child.history == ["new_game", "advance", "advance"]]
+                    self.assertEqual(settled.state, story)
+                    self.assertEqual(settled.proc.returncode, 0)
+                else:
+                    self.assertEqual(edge["first"], {"kind": "explore_action_receipt", "side": "right"}, report)
+                    self.assertNotIn("action_window_status", edge)
+
     @staticmethod
     def _menu_ready(scene):
         return {"event": "entis.story_menu_ready", "t_us": 0,

@@ -44,6 +44,8 @@ func _snapshot() -> Dictionary:
 		# namesake found for the first time after a command.
 		_title_root_ref = weakref(_vm.call_stack[-2])
 		return observed
+	if observed.get("scope") == &"story_wait":
+		return observed
 	var owner := _projected_owner()
 	var kind := _named_kind(owner)
 	var depth := _named_modal_depth(owner)

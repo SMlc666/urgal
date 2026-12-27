@@ -18,8 +18,8 @@ class _KeyInput(C.Structure):
     _fields_ = [("type", C.c_uint32), ("payload", _Payload)]
 
 
-def tap_owned_escape(pid, *, window, before_press, api=None, wait=sleep):
-    """Fixed Title Config cancel, never select or focus another window."""
+def _tap_owned_key(pid, *, window, before_press, vk, api=None, wait=sleep, check_unheld=False):
+    """Send one ordinary bounded key pair, never select/focus another window."""
     u = _user() if api is None else api
 
     def owned():
@@ -30,15 +30,23 @@ def tap_owned_escape(pid, *, window, before_press, api=None, wait=sleep):
                 and (rect.left, rect.top, rect.right, rect.bottom) == (0, 0, 800, 600))
 
     def send(up):
-        keyboard = _KeyInput(1, _Payload(key=_Key(vk=0x1b, flags=2 if up else 0)))
+        keyboard = _KeyInput(1, _Payload(key=_Key(vk=vk, flags=2 if up else 0)))
         return u.SendInput(1, C.cast(C.byref(keyboard), C.POINTER(_Input)), C.sizeof(keyboard)) == 1
+
+    def unheld():
+        return not check_unheld or not any(u.GetAsyncKeyState(candidate) & 0x8000
+                                          for candidate in (vk, 0x10, 0x11, 0x12, 0x5b, 0x5c))
 
     if not owned():
         return "native_input_foreground_refused"
+    if not unheld():
+        return "native_input_key_held_refused"
     if not before_press():
         return "native_input_unexpected_prior_event"
     if not owned():
         return "native_input_foreground_refused"
+    if not unheld():
+        return "native_input_key_held_refused"
     if not send(False):
         return "native_input_down_refused"
     try:
@@ -46,3 +54,17 @@ def tap_owned_escape(pid, *, window, before_press, api=None, wait=sleep):
     finally:
         released = send(True)
     return None if released and owned() else "native_input_up_unverified"
+
+def tap_owned_escape(pid, *, window, before_press, api=None, wait=sleep, check_unheld=False):
+    """The historical normal Escape pair has identical behavior."""
+    return _tap_owned_key(pid, window=window, before_press=before_press, vk=0x1b,
+                          api=api, wait=wait, check_unheld=check_unheld)
+
+
+def tap_owned_story_key(pid, *, window, key, before_press, api=None, wait=sleep):
+    """Only the current verified physical Enter/Space lease can use this."""
+    if type(key) is not str or key not in ("enter", "space"):
+        return "native_input_key_refused"
+    return _tap_owned_key(pid, window=window, before_press=before_press,
+                          vk={"enter": 0x0d, "space": 0x20}[key],
+                          api=api, wait=wait, check_unheld=True)

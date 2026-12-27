@@ -72,9 +72,9 @@ def _entis_input_state(state, *, story_successor=False):
 def _entis_named_modal_state(state):
     if type(state) is not dict or state.keys() != {"scene", "modal_depth", "modal_kind"}:
         raise Refused("explore_settlement")
-    row = _entis_input_state({k: state[k] for k in ("scene", "modal_depth")})
+    row = _entis_input_state({k: state[k] for k in ("scene", "modal_depth")}, story_successor=True)
     kind = state["modal_kind"]
-    if type(kind) is not str or kind not in (("none",) if state["scene"] == "title" else ("config", "load")):
+    if type(kind) is not str or kind not in (("none",) if state["scene"] in ("title", "story_wait") else ("config", "load")):
         raise Refused("explore_settlement")
     row["fields"]["modal_kind"] = kind
     return row
@@ -114,7 +114,7 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
         raise Refused("explore_state")
     extras = ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ()
     args = (str(game), *extras)
-    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor else _ENTIS_INPUT_CODES
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor or named_modal else _ENTIS_INPUT_CODES
     parse = (_entis_named_modal_state if named_modal else
              partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state)
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",

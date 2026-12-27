@@ -1,6 +1,7 @@
 """Asset-free tests of the native Entis adapter and common explorer integration."""
 from contextlib import contextmanager
 from copy import deepcopy
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -107,6 +108,15 @@ class EntisNativeControlsTests(unittest.TestCase):
     def test_snapshot_schema_never_exports_pid_hwnd_or_coordinates(self):
         rpc = RPC()
         session = native(rpc)
+        # Independently bounded new action and successor state. A Story
+        # wait itself does not authorize legacy/unverified advance input.
+        start = rpc.controlssnapshot() | {"offers": [{"name": "new_game", "x": 137, "y": 249}]}
+        self.assertEqual(_snapshot(start)[3], {"new_game": (137,249)})
+        story = {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}
+        self.assertEqual(_snapshot(start | {"state": story, "offers": []})[2], _entis_named_modal_state(story))
+        for bad in (start | {"state": story}, start | {"state": story | {"modal_kind": "config"}, "offers": []}):
+            with self.assertRaises(Refused):
+                _snapshot(bad)
         self.assertEqual(session.observe(),
                          {"state": _entis_named_modal_state(TITLE), "enabled": ["config"],
                           "terminal": False, "catalog_complete": False})
@@ -126,6 +136,94 @@ class EntisNativeControlsTests(unittest.TestCase):
             with background.actions["config"]():
                 self.fail("background observation must not authorize input")
         self.assertEqual(rpc.requests, [])
+
+    def test_modal_filter_ordinary_escape_is_leased_and_requires_closed_successor(self):
+        for failure in (None, "permit", "receipt", "stale", "foreground"):
+            class ModalRPC(RPC):
+                def __init__(self):
+                    super().__init__();self.state,self.enabled=CONFIG,["cancel_request"]
+                def controlssnapshot(self):
+                    row=super().controlssnapshot()
+                    if self.state==CONFIG:row["offers"]=[{"name":"cancel_request","key":"escape"}]
+                    return row
+                def controlskeypermit(self, gen):
+                    return gen==self.gen and failure!="permit"
+            rpc=ModalRPC();requests=[]
+            def escape(pid, *, window, before_press, check_unheld):
+                self.assertEqual((pid,window,check_unheld),(12,7,True))
+                requests.append("escape")
+                if not before_press():return "key_refused"
+                rpc.phase="refused" if failure=="receipt" else "accepted"
+                rpc.gen+=1;rpc.state,rpc.enabled=TITLE,["config"]
+                return None
+            session=native(rpc,foreground=8 if failure=="foreground" else 7)
+            session.escape=escape
+            session.tap=lambda *args,**kwargs: self.fail("keyboard offer used coordinate pointer")
+            view=session.observe();self.assertEqual(view["enabled"],["cancel_request"])
+            action=session.actions["cancel_request"]
+            if failure=="stale":rpc.gen+=1
+            if failure:
+                with self.assertRaises(Refused), action():self.fail("unqualified key produced accepted trace")
+                self.assertEqual(requests,[] if failure in ("stale","foreground") else ["escape"])
+            else:
+                with action() as wire:
+                    self.assertEqual([json.loads(line) for line in wire][1:3],
+                                     [accepted_action("cancel_request"),_entis_named_modal_state(TITLE)])
+                self.assertEqual(requests,["escape"])
+        row=RPC().controlssnapshot()
+        for bad in ({"name":"cancel_request","key":"enter"},{"name":"cancel_request","x":1,"y":1},
+                    {"name":"config","key":"escape"}):
+            with self.assertRaises(Refused):_snapshot(row|{"state":CONFIG,"offers":[bad]})
+        with self.assertRaises(Refused):_snapshot(row|{"offers":[{"name":"cancel_request","key":"escape"}]})
+
+
+    def test_story_key_lease_accepts_only_bound_ordinary_input_and_fresh_wait(self):
+        story = {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}
+        for key in ("enter", "space"):
+            for failure in (None, "wrong_generation", "unqualified"):
+                class StoryRPC(RPC):
+                    def __init__(self):
+                        super().__init__()
+                        self.state, self.enabled = story, ["advance"]
+
+                    def controlssnapshot(self):
+                        return super().controlssnapshot() | {"offers": [{"name": "advance", "key": key}]}
+
+                    def controlskeypermit(self, gen):
+                        return gen == self.gen
+
+                rpc = StoryRPC()
+                sent = []
+
+                def ordinary(_pid, *, window, key, before_press):
+                    self.assertEqual(window, 7)
+                    self.assertTrue(before_press())
+                    sent.append(key)
+                    rpc.phase = "refused" if failure == "unqualified" else "accepted"
+                    if failure != "wrong_generation":
+                        rpc.gen += 1
+                    return None
+
+                session = native(rpc)
+                session.story_key = ordinary
+                session.tap = lambda *args, **kwargs: self.fail("keyboard offer used coordinate input")
+                session.escape = lambda *args, **kwargs: self.fail("advance used unqualified Escape")
+                self.assertEqual(session.observe()["enabled"], ["advance"])
+                if failure:
+                    with self.assertRaises(Refused), session.actions["advance"]():
+                        self.fail("unqualified Story successor")
+                else:
+                    with session.actions["advance"]() as wire:
+                        self.assertEqual([json.loads(line) for line in wire][1:3],
+                                         [accepted_action("advance"), _entis_named_modal_state(story)])
+                self.assertEqual(sent, [key])
+        row = RPC().controlssnapshot()
+        for state, offer in ((TITLE, {"name": "advance", "key": "enter"}),
+                             (CONFIG, {"name": "advance", "key": "space"}),
+                             (story, {"name": "advance", "key": "escape"}),
+                             (story, {"name": "advance", "x": 20, "y": 20})):
+            with self.assertRaises(Refused):
+                _snapshot(row | {"state": state, "offers": [offer]})
 
     def test_old_callback_cannot_click_new_generation(self):
         rpc = RPC()
@@ -377,6 +475,71 @@ class EntisNativeControlsTests(unittest.TestCase):
         action = next(r for r in result["results"] if r["path"] == ("config",))
         self.assertEqual(action["action_window_status"], "pass")
         self.assertTrue(any(rpc.requests == [(1, "config", 7)] for rpc in starts))
+
+
+    def test_common_explorer_discovers_qualified_modal_return_from_left(self):
+        starts = []
+        class ModalRPC(RPC):
+            def controlssnapshot(self):
+                row = super().controlssnapshot()
+                if self.state == CONFIG:
+                    row["offers"] = [{"name": "cancel_request", "key": "escape"}]
+                return row
+            def controlskeypermit(self, gen):
+                return gen == self.gen
+
+        @contextmanager
+        def left(profile, _game, *, report_catalog, progress):
+            rpc = ModalRPC()
+            session = native(rpc)
+            starts.append(rpc)
+            def escape(_pid, *, window, before_press, check_unheld):
+                self.assertEqual((window, check_unheld), (7, True))
+                self.assertTrue(before_press())
+                rpc.phase = "accepted"
+                rpc.gen += 1
+                rpc.state, rpc.enabled = TITLE, ["config"]
+                return None
+            session.escape = escape
+            yield session
+            report_catalog(list(session.catalog.values()))
+
+        @contextmanager
+        def right(_godot, profile, _game, *, port_tree, named_modal):
+            class Port:
+                header = {"schema": 1, **profile["right"], "status": "ready"}
+                state = TITLE
+
+                def observe(self):
+                    self.actions = {"config": self.config} if self.state == TITLE else {"cancel_request": self.cancel}
+                    return {"state": _entis_named_modal_state(self.state), "enabled": list(self.actions),
+                            "terminal": False, "catalog_complete": False}
+
+                @contextmanager
+                def config(self):
+                    self.state = CONFIG
+                    yield _stream(self.header, accepted_action("config"),
+                                  _entis_named_modal_state(self.state), {"end": True})
+
+                @contextmanager
+                def cancel(self):
+                    self.state = TITLE
+                    yield _stream(self.header, accepted_action("cancel_request"),
+                                  _entis_named_modal_state(self.state), {"end": True})
+
+            port = Port()
+            port.observe()
+            yield port
+
+        with patch("compare_entis_owned._import_owned_port", return_value=None), \
+             patch("native.windows_entis_controls.start_entis_original_controls", left), \
+             patch("compare_entis_owned.start_entis_authored_input_port", right):
+            result, code = _native_control_explore(None, None, None, "1" * 40)
+        self.assertEqual(code, 3)
+        self.assertEqual(next(row for row in result["results"] if row["path"] == ("config", "cancel_request"))["action_window_status"], "pass")
+        self.assertTrue(any(rpc.requests == [(1, "config", 7), (2, "cancel_request", 7)] for rpc in starts))
+        self.assertTrue(any(row["scene"] == "config" and row["known_offers"] == 1
+                            for row in result["left_catalog"]["samples"]))
 
 
 if __name__ == "__main__":

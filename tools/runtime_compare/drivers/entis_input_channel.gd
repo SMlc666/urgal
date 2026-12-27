@@ -72,7 +72,7 @@ func _run() -> void:
 	var named := options == PackedStringArray(["--owned-named-modal"])
 	var story_bgm := options == PackedStringArray(["--owned-story-bgm"])
 	var story_config := story_bgm or options == PackedStringArray(["--owned-story-config"])
-	var story := story_config or local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
+	var story := named or story_config or local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
 	if args.size() < 3 or (not options.is_empty() and not timing and not story and not named) \
 			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
@@ -101,7 +101,7 @@ func _run() -> void:
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config, story_bgm)
+		var session: OWNED_INPUT = NAMED_INPUT.new(launcher, false, true) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config, story_bgm)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		if story_config:
 			codes = codes.merged({"M": "story_config"})
@@ -119,7 +119,7 @@ func _run() -> void:
 				step = await WIRE.serve(session, args[1], PREFIX, codes, mapper,
 					Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
 				break
-		if story and not local_choices and not story_config:
+		if story and not named and not local_choices and not story_config:
 			catalog_reason = session.catalog_reason
 		session.detach_story()
 	launcher.stop_game()

@@ -445,6 +445,277 @@ return remains unqualified, not silently flattened. The corrected
 actual original/port run remains required before declaring either real
 edge equal.
 
+## Generic Story wait after a native title command
+
+The existing authored technical command inventory identifies the remaining
+fresh-title button IDs as `ID_START` and `ID_EXITGAME` (see
+[CSX runtime notes](../../apps/entis/godot_port/docs/csx-notes.md) and
+`native_form_page_smoke.gd`). These are not assumed to be the two unmapped
+live buttons in any particular original run. The earlier independent
+original Start trace observed the actual `ScenarioLoop` call commit at
+`0x8f83` with continuation `0x251eb` (Windows run 8, recorded in
+[the native anchor notes](ENTIS_NATIVE_ANCHOR.md#reusable-inline-event-families)).
+Neither proves that the present live tree contains the expected IDs.
+
+The original-led profile now discovers `new_game` only from the actual
+qualified EButtonSprite `ID_START` in its current native tree, and requires
+the nearest actual named live `Starting` frame beneath `Title` (Title return
+`0x25196`) as an additional lease. Ordinary pointer hit, down, release,
+matching producer/consumer IDs, real low-byte queue pop, copyback and
+callback closure are unchanged. `ID_EXITGAME` has no independently
+qualified confirmation/termination successor, so it stays unmapped.
+The existing two-command legacy diagnostic remains unchanged.
+
+The previous first-dialogue observer hard-coded one scenario, one
+Hitret callsite, and a fixed first-page context. This candidate uses the
+source-backed native frame semantics rather than the port's adjacent
+logical frame assumptions. The reusable source
+relation is instead the native Window.GetCommand helper already hooked,
+whose actual caller is the authored `AdvScreen::hitret` polling wrapper
+at continuation `0x14c9d`. Its direct `Hitret`→`AdvScreen::hitret`
+continuation is `0x28345`. The *current* Hitret frame's typed saved
+continuation must follow a mode-5 one-argument call to Hitret (the same
+technical opcode/name signature documented at `0xbb5594` in the historical
+anchor). The exact retained `Starting` frame must now own an active
+nearest named `ScenarioLoop` above it, with fresh-Start return `0x251eb`
+and the actual preceding call encoding. The bounded native lexical walker
+described above skips only genuine empty-name scope frames, whose depths
+are not saved return addresses. Named scenario/helper frames have real
+typed strictly ordered saved continuations; their active caller ancestry
+does not require a scene name, known dialogue site, or specific script
+callee. The native Leave entry must actually retire the accepted Title
+frame after command consumption. That legitimate Title return is not a
+modal lineage failure; a Story transfer separately requires the same
+Starting frame to remain live. Retiring the Starting frame or any already
+bound persistent ScenarioLoop/Hitret/helper wait identity invalidates its
+lease even if the same numeric allocation address reappears.
+No scenario arguments or dialogue buffer are read or published.
+
+Reuse the actual same-`AdvScreen`/`MessageFrame`/`MessageSprite` ownership
+and the native reveal-vector counters +0x738/+0x74c from
+[the compiled source relation](ENTIS_NATIVE_ANCHOR.md#candidate-first-authored-manual-dialogue-wait),
+not a screenshot or wall-clock delay. After the fully consumed title
+command, accept `story_wait` only on closed idle-helper observations of
+same-instance positive pending→fully revealed with prompt active,
+monotonically and without generation/owner change. The fresh locked
+empty view must match the independently qualified native W/Q and actual
+callback receiver, with old mixed/recycled or replaced owners rejected.
+An empty, already-raised, early-raised, stale or changed reveal cannot
+certify readiness. The prior observed empty original latch is still
+unqualified; this extension does not assume it has been solved.
+Existing modal title lineage checks remain independent; a live poll,
+not the selected action, classifies a Story or Config/Load successor.
+
+The existing named port profile includes its separately witnessed
+ordinary Start and current Story wait projection, and accepts those
+same bounded state fields. Its authored input-filter advance offer
+is not proof of a corresponding native original input offer. The
+original catalog conservatively exposes only an independently qualified
+Story keyboard advance from the real live input-filter reception and
+consuming predicate below. Modal cancel is likewise not an EButton
+command; do not label an Escape key as accepted solely from re-entry.
+The common explorer traverses only the left's discovered actions and
+keeps unknown catalogs partial. A paired `story_wait` would establish
+only semantic readiness, not text equality, pixels, frame pacing,
+audio, general dialogue advance, or complete game parity.
+
+Generated native-hook controls use non-opening scenario/caller returns,
+optional intervening helpers, same and different native successors,
+wrong Starting/ScenarioLoop/Hitret/receiver/owner and stale or empty
+reveal negatives. The existing real generated Godot fixture exercises
+ordinary Start with a healthy and an unready Story under the same named
+profile. These are generated/source checks; actual original coverage
+requires a real subsequent owner/main run.
+
+## Native input-filter source: keyboard and manual-wait acceptance
+
+The exact pinned executable was re-admitted via bounded ZIP64 directory
+and sole executable-member HTTP 206 ranges, not a full game download.
+The connected file metadata retained the admitted archive size and SHA;
+only 646,104 bytes of directory/local-member metadata and compressed
+executable data were read (including the two initial 22-byte end
+records). The 1,445,944-byte expanded executable matched the independently
+pinned SHA and member CRC. No other archive member was opened, and the
+executable was removed after this static instruction walk. The facts
+below concern technical runtime methods only. They are not actual
+original keyboard delivery or script/renderer parity.
+
+### Receiver, mapping, and ordinary Win32 event path
+
+| Compiled site (RVA, not an object offset) | Exact technical relation |
+| --- | --- |
+| `0x148430`, `0x129908`, `0x157820`, `0x50350`, `0x50720–0x50822` | InputFilter method-name array and registration/dispatch: callback table starts `0x157828`, each row {code, this adjustment} at stride eight. GetJoyButtonPushed index 9 → `0x51310`, FlushJoyButtonPushed index 10 → `0x513c0`; both have zero this adjustment. OpenFilter index 2 → `0x509e0`, CloseFilter index 3 → `0x50b20`. |
+| `0x50129–0x5019f` | Script InputFilter F is 0x564 bytes with complete class vtable `0x12b270`; embedded native filter N=F+0x1c has vtable `0x12b248`. F+0x504 is a typed reference `0x129c68`, tag 1, payload F+0x520. |
+| `0x50a71–0x50ac5`, `0x970b0`, `0x46d30` | OpenFilter binds the actual Window script object (W) in F+0x520 through the typed reference setter; the validated Window accessor returns W+0x55c (Q). F+0x55c is open mode 1 or 2. Q's secondary facet +0x18 (`0x7b30`) reads its +4 pointer, i.e. Q+0x170=Win32 wrapper R. |
+| `0x5be0–0x5c20`, `0x59f0` | Ordinary mode 1 clears Q+0x1b4 and attaches N to R: R+8=N; N+4=R via N virtual +0x14. For a qualified ordinary owner require the reciprocal links; do not treat the old N address alone as enough. |
+| `0x5c30–0x5c90`, `0x5b020` | Direct mode 2 additionally sets N+8=Q and Q+0x1b4=N, under Q's real mutex. R+8 and N+4 still reciprocate. Mixed or unqualified mode/owner relationships must remain unknown. |
+| `0x42c0–0x431c` | Actual Win32 wrapper R (vtable `0x129664`, +0x10 callback `0x42c0`) enters the wrapper critical section R+0x14, builds the normal event record {HWND, msg, wparam, lparam, ...}, and calls R+8 filter's virtual +0x10. N virtual +0x10 is `0x4c90`. This route occurs **before** Q's existing `0x5b050` message hook and can consume the event without reaching it. Do not try to prove keyboard events by the existing EButton/Q hit receipt. |
+| `0x4e24–0x4eb6`, `0x4ed8–0x4f54` | The native filter builds the technical input triple (type 0, device 0, Win32 virtual key with modifier flags) for WM_KEYDOWN/UP and WM_SYSKEYDOWN/UP. It calls `0x5710` with the actual down flag. N+0x4cc stores modifier state; a no-modifier keyboard action must not silently select a chord mapping. |
+| `0x4a57`, `0x5774`, `0xc600–0xc6b0`, `0xba10–0xba74` | The sorted mapping vector starts N+0x14 (vtable `0x1296d8`), array N+0x18, length N+0x1c; row keys are signed numeric {type, device, code} at +0/+4/+8 plus wide descriptor +0xc. Match only the verified empty descriptor for ordinary keys. The actual output pointer is row+0x1c, with the same record layout. No unbounded string or other mapping contents need to be read out. The native lookup under N+0x4d0 follows remappings in `0x5799–0x57d0` at most 16 times. A simple direct keyboard→logical button mapping is qualified only if unique and the output is not another alias key. |
+| `0x588e–0x58d1`, `0x5b87–0x5bc0` | Final logical button record has type 2, bank/device +4 and button index +8 in 0..35. Native N+0x2c/+0x30 is a vector of 0x90-byte banks (36 dwords each); the event writes the exact bank/index at `0x58d1`. Down increments the low 31-bit press count and ORs bit31 (held), Up clears only bit31. This is actual receipt when tied to the same ordinary R/HWND event, N/filter generation, selected bank/index and prior state (unheld count zero), not an inferred key from an observed script outcome. |
+| `0x5fc0–0x646e`, `0x5850–0x5906`, `0x6f10–0x710a`, `0x7110–0x7291` | Real map load detaches first, clears/rebuilds sorted rows under actual N critical section and returns 0 on success at `0x6487`; the delete path detaches and clears. AddFilter/RemoveFilter dispatch `0x517c0`/`0x51aa0` to the real mutation routines `0x6f10`/`0x7110`, with N+0x4d0 critical-section entry `0x6f3d`/`0x7139`, leave `0x70f0`/`0x727b`. Cache only a completely observed map generation from actual detached load completion or a locked mutation, not arbitrary concurrent reads. A mutation, delete/close, or owner destruction retires a previously bound offer. |
+| `0x50b20–0x50b55`, `0x5ca0–0x5d1a`, `0x4b00–0x4b63`, `0x4fd30` | CloseFilter clears the F+0x504 reference, detaches N/R, clears F+0x55c; the complete F destructor enters `0x4fd30`, called by its deleting wrapper `0x56ed0`. Do not infer that an address surviving CloseFilter has a fresh empty counter. A retired filter cannot supply a new input lease without independent reopened lifetime/map/idle evidence. |
+
+### A pressed-count read is not a command consumption
+
+`GetJoyButtonPushed` (`0x51310`) validates one or two explicit Int
+arguments. ECX is F and the first native stack argument is the
+interpreter (saved EDI); `0x5135c–0x51369` passes the requested index,
+then device/bank (default 0) to `0x7950` with ECX=N. This native helper
+only reads the current slot and masks `0x7fffffff` at `0x7975`.
+It has **no side effects**. The callback writes exactly this result
+into a typed VM Int (vtable `0x129da0`, tag 4, payload +0x1c) at
+`0x5139d`, and pushes it at `0x513a0 → 0x19340 → 0xa3510`.
+The actual stack push stores the allocated object at value-stack
+array/count (`ctx+0x30/+0x34`), not the native return EAX. Require a
+successful callback close and the actual top typed value/depth/frame;
+no source read or synthetic event can certify consumption by itself.
+
+A genuine subsequent **script predicate consumption** can be witnessed
+without a fixed script callsite. The VM's opcode dispatcher `0x1906e`
+uses handler table `0x129eb0`; opcode 7 selects `0x1c5d0`. The dispatcher
+has already advanced the cursor over the opcode byte. The conditional
+handler `0x1c5d6–0x1c5ef` reads condition byte and signed relative
+branch target, advances the cursor over those five bytes, then pops
+actual VM value at `0x1c5f5 → 0xa3540`. The native typed truth helper
+`0x406d0` returns 0 for nonzero Int, 6 for zero. The true condition
+branch (`condition != 0`) or false condition branch (`condition == 0`)
+updates the live VM cursor at `0x1c634` when the actual comparison
+selects it. The primitive must verify that the exact previously
+pushed Int is on top of the same current interpreter frame, that the
+actual opcode 7 immediately consumes it, that the stack count drops
+by one, and that the real handler returns normally with the actual
+selected continuation. Read at most the technical opcode/operand,
+never game strings. If the actual script stores, transforms or passes
+this value through another function before a branch, that is a different
+unverified path, not a reason to forge immediate predicate consumption.
+
+`FlushJoyButtonPushed` (`0x513c0`) is independent: its optional second
+argument defaults to -1 at `0x513f8`. At `0x5140d–0x5141a` the native
+helper `0x7990` receives bank first and index second, unlike Get's
+argument order. It clears the low31 press count but preserves held
+bit31; an unsigned index >=36 includes wildcard all-bank-slots.
+Observe the exact target slot before/after this actual script-driven
+flush, tied to the previously accepted count and real predicate, never
+invoke the guest helper or clear counters on the assistant's behalf.
+A native read+later arbitrary reset is not sufficient without the exact
+current typed predicate/owner and independent fresh semantic successor.
+The host's normal release may race the consuming predicate/flush;
+require either the actual same-filter key-up clearing held state, or
+an independently understood actual close/lifetime path that cannot
+leak stale press counts into a future offer. Do not assume a detached
+filter's counter or held bit became zero.
+
+This establishes a direct successor strategy for native Config/Load
+cancel and Story advance in the same Entis profile: bind an ordinary
+keyboard mapping to the actual live filter attached to the owned
+Window, require a zero idle query/typed waiting context, real matched
+keypress count and typed positive predicate consumption, real
+script-driven flush or verified retirement, and a newly settled native
+successor (Title re-entry, actually classified different modal, or a
+fresh Story wait/frame/reveal generation). Do not map a native getter
+alone to a command, prescribe a destination or invent the Escape/Enter
+mapping. The existing normal owned Escape input can be reused only
+when the live mapping and query actually qualify. The source candidate uses this evidence to offer only a
+qualified modal Escape as `cancel_request`. It admits a unique
+direct numeric physical Escape mapping only after a real detached,
+successful mapping load and subsequent reciprocal filter open.
+A live map mutation, filter/window retirement, or an unsupported
+mapping alias makes the offer unavailable; it never invents the
+logical button number. Eligibility requires an actual same-modal
+zero getter and closed immediate typed conditional, then a fresh
+locked owned Window observation. The optional filter hook group
+is independent of the existing EButton path; installation failure
+leaves that action unknown.
+
+The host sends the existing ordinary owned Escape pair only for
+the exact generation lease, with no modifier or Escape already held.
+The actual owned wrapper/filter callbacks must produce the matched
+logical count, close both down and up, and the same modal must read
+that positive count, immediately execute the selected conditional
+branch and flush it through the real script/native method. A fresh
+Title view under the original retained script/frame lineage, plus
+the actual native Leave retirement of the modal frame, is independently
+required; neither a consumed predicate nor a zeroed count alone
+predicts a destination. The actual current native getter/conditional
+scope can include empty lexical frames beneath or above the named
+modal. Only the named frames' boundaries are read as return PCs;
+the exact current top frame and boundary remain in-process for the
+getter, direct conditional branch, and flush callback closures.
+A real Leave of any in-flight predicate frame retires that pending
+receipt, even if its address is reused. Retiring the modal too early
+or the accepted Title at any time refuses the input lease. A filter retiring before the
+release/flush receipt, a transformed predicate, non-direct mapping,
+or separately unknown successor remains partial. The generated
+production-hook fixtures exercise this complete narrow closure and
+negative gates; no real title Exit, native modal Cancel, or Story
+Advance acceptance has yet been established.
+
+### A subsequent Story wait requires a genuine new native lifetime
+
+The same source-bound InputFilter bridge now admits `advance` only
+when a *live* map contains a unique direct unmodified physical Enter
+or Space mapping, the current independently settled Story wait
+actually queries that exact logical bank/index, and a real zero
+getter's immediate typed conditional has closed. Neither key is
+assumed to be present in the original. The current Story getter must
+retain the actual named Starting/ScenarioLoop/scenario/Hitret/
+AdvScreen::hitret identities and typed saved boundaries of the
+previous independently observed wait. Above that wait only native
+empty-name lexical scopes are recognized; an unrelated named overlay
+or helper remains unverified. The current native MessageFrame and
+MessageSprite owner and complete prompt remain necessary before the
+input predicate. A physical alias mapping or keyboard-only input
+from an unrelated window cannot become an offer.
+
+The same ordinary owned host key-pair helper sends only the actual
+leased Enter or Space, with no held selected key or modifier. The
+actual matched wrapper/filter/translation must commit the native
+press counter and close down and up. The actual current script must
+read that positive count, consume the exact typed Int in its immediate
+conditional handler, and clear the native count through its own
+closed flush. A transformed predicate or unproved close-before-release
+remains unknown.
+
+Advance is **not** proven by a second identical ready scene or by a
+successful key input. After the matched native translator has committed the press and the
+actual script predicate/flush has closed, the existing native Leave
+hook must witness retirement of the old AdvScreen::hitret wait frame.
+The native script can perform these operations before the UI thread
+finishes its ordinary key callback or receives physical KeyUp. That
+ordering may arm the independent next pending wait; no action is
+accepted until both of the same actual ordinary down/up callbacks
+have closed, including the flush-preserved held bit clearing on up.
+A detached filter before that release still remains unverified. The same Starting and ScenarioLoop
+must remain live. The successor is then independently classified
+from a new actual typed GetCommand poll and named wait ancestry,
+with a fresh positive pending-to-fully-revealed native prompt and
+fresh locked empty owned Window. It has a new local wait generation
+derived from that real old-frame retirement; reused numeric frame,
+message or caller addresses alone cannot certify it. A genuinely
+different reciprocal Window/queue may qualify; half-reused or
+retired same-owner pairs, a retired replacement wait, an already
+raised/empty prompt, changed reveal count or missing lock cannot.
+No subsequent key becomes eligible until another actual live zero
+query proves the new wait's offer.
+
+Generated production callbacks cover two consecutive complete Story
+advances on the same owned session, Enter and Space mappings, same
+or independent native receivers, native anonymous scope ancestry,
+identical recycled frame addresses with real wait retirement, real
+different and refused retired/recycled native Window pairs. They
+cover script consumption/Leave while the ordinary key is still held
+and the independently observed later physical release, and reject
+foreign named query scope, unavailable or aliased mapping, other physical key, stale in-flight lexical predicate, absent
+release/flush/old Leave, retiring Starting or the new wait, and
+already-ready replacement. An actual generated Godot named-modal
+session independently follows the same common explorer through Start
+and two successive advances; these generated fixtures are not proof
+that the original runtime exposes either physical key or accepts a
+Story advance. Any missing mapping, scope, lifetime or successor
+in the actual original remains partial.
+
+
 ## Use the common original-led explorer without a common engine ABI
 
 The independent Entis profile can implement the existing generic
@@ -483,8 +754,9 @@ codec preparation and independent named-modal Godot session. The
 shared `compare.explore` selects the original's current offers, not a
 scenario list; the first bounded run explores title and up to two
 observed ordinary button edges. There is no fixed title click point.
-The original profile knows two existing technical IDs (`ID_CONFIG`
-and `ID_CONTINUE`), with live tree-derived candidate geometry and a
+The original profile originally mapped two technical IDs (`ID_CONFIG`
+and `ID_CONTINUE`); `ID_START` is independently admitted only with
+the stronger Story lineage described above. Live tree-derived candidate geometry and a
 true native hit/down/up gate. Full command ID is matched between the
 actual producer and consumer internally; neither the string nor memory
 addresses/geometry/handles appear in comparison output. The next
@@ -492,8 +764,10 @@ existing typed title/modal poll is classified independently of the
 action, after the native callback and copyback close. A failure or
 unknown state cannot produce a completed action trace.
 
-The current right named-modal session does not qualify source-driven
-Start/Story advance, so these are deliberately not guessed. Partial
+The right named profile now qualifies the existing independently observed
+Start/Story wait. The prospective native modal Escape path above
+and prospective native Story advance require all their independent
+receipt gates; Exit confirmation remains unqualified, so these are deliberately not guessed. Partial
 catalog observations from the closed original session separate
 unmapped eligible buttons, unverified subtrees, and other visible
 enabled structural leaves (not asserted to be controls). These

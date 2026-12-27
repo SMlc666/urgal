@@ -6,6 +6,10 @@
     const QVT = BASE + 0x12ac08, WVT = BASE + 0x12ae60;
     const BUTTON = BASE + 0x12daa8, MSGVT = BASE + 0x12abbc;
     const ALIASES = new Map(TITLE_COMMANDS.map(([name, size, hex]) => [hex.slice(0, size*4), name]));
+    // Existing authored Title command ID, independently matched against
+    // the live EButtonSprite and actual queue producer/consumer. The legacy
+    // diagnostic's two-command profile remains unchanged.
+    ALIASES.set('490044005f0053005400410052005400','new_game');
     const MAX_NODES = 384, MAX_DEPTH = 16, FRESH_MS = 1000;
     const byte = a => new Uint8Array(ptr(a).readByteArray(1))[0];
     const i32 = a => u32(a) | 0;
@@ -39,12 +43,15 @@
                 signature: [leaf, full, u32(address + 0x24), u32(address + 0x28)].join(':')};
     }
     function successorRefusal(ctx, reason) {
-        if (attempt?.consumed && !attempt.completed && !attempt.failed && attempt.ctx===ctx)
+        const advancing=activeStoryAdvance();
+        if(advancing?.waitRetired&&!advancing.failed&&advancing.binding.ctx===ctx)
+            advancing.successorProblem=reason;
+        else if(attempt?.consumed&&!attempt.completed&&!attempt.failed&&attempt.ctx===ctx)
             attempt.successorProblem=reason;
         throw Error();
     }
     function typedState(ctx, q, callback) {
-        let scene=null, key, titleKey, w, modalFrame=null;
+        let scene=null,key,titleKey,w,modalFrame=null,modalOwner=null,starter=null,story=null,storyEpoch=0;
         // 0x484a0 receives the actual native W in ECX and the interpreter
         // as its first stack argument (saved in EDI). Its two helper
         // callers load W+0x55c; bind the reciprocal Q to that receiver,
@@ -55,40 +62,65 @@
             successorRefusal(ctx,'successor_callback_unverified');
         if (windowPoll(ctx, {continuation: TITLE_POLL})) {
             scene = {scene:'title', modal_depth:0, modal_kind:'none'};
-            titleKey=titleFrameKey(ctx);
-            key=titleOwner(ctx,q);
+            const title=nativeTitleFrame(ctx);
+            titleKey=[ctx,title.frame,title.boundary].join(':');
+            key=[ctx,q,title.frame,title.boundary].join(':');
+            starter=titleStarting(ctx,title);
         } else {
             // The immediate typed modal caller must retain the accepted
             // persistent Title frame. Its *own* actual native W/Q is
             // separately proved above. A script modal need not reuse the
             // title's native Window; neither identity implies the other.
-            if (!attempt?.consumed || attempt.failed || attempt.titleFrameRetired || attempt.ctx!==ctx)
+            if (!attempt?.consumed || attempt.failed || attempt.ctx!==ctx)
                 successorRefusal(ctx,'successor_lineage_unverified');
             titleKey=attempt.titleKey;
-            let modal;
-            try { modal=titleModalPoll(ctx,titleKey); }
-            catch (error) {
-                const reason=['successor_modal_poll_unverified','successor_modal_frame_unverified'].includes(error.message)
-                    ?error.message:'successor_lineage_unverified';
-                successorRefusal(ctx,reason);
+            let owner;
+            // Classify the actual live successor. A normal Story transfer
+            // leaves Title, but the previously accepted Starting frame
+            // must remain live independently of that returned Title.
+            if (windowPoll(ctx,{continuation:DIALOGUE_POLL_CONTINUATION})) {
+                if(!attempt.titleFrameRetired||attempt.starterRetired)
+                    successorRefusal(ctx,'successor_lineage_unverified');
+                try {story=storyWaitPoll(ctx,q,attempt.starter);}
+                catch (_) {successorRefusal(ctx,'successor_lineage_unverified');}
+                if(!story)successorRefusal(ctx,'successor_lineage_unverified');
+                scene={scene:'story_wait',modal_depth:0,modal_kind:'none'};
+                const advancing=activeStoryAdvance();
+                if(advancing?.waitRetired) {
+                    if(advancing.failed||!keyScriptConsumed(advancing))
+                        successorRefusal(ctx,'successor_lineage_unverified');
+                    storyEpoch=advancing.nextEpoch;
+                } else storyEpoch=attempt.storyEpoch;
+                owner=[story.key,story.scenario,storyEpoch].join(':');
+            } else {
+                if(attempt.titleFrameRetired)successorRefusal(ctx,'successor_lineage_unverified');
+                let modal;
+                try {modal=titleModalPoll(ctx,titleKey);}
+                catch(error) {
+                    const reason=['successor_modal_poll_unverified','successor_modal_frame_unverified'].includes(error.message)
+                        ? error.message:'successor_lineage_unverified';
+                    successorRefusal(ctx,reason);
+                }
+                scene={scene:'front_modal',modal_depth:1,modal_kind:modal.scene};
+                owner=modal.owner;modalFrame=modal.frame;modalOwner=modal.owner;
             }
-            modalFrame=modal.frame;
-            const same=w===attempt.w && q===attempt.q;
-            const distinct=w!==attempt.w && q!==attempt.q;
-            // A genuinely distinct modal pair has its own reciprocal and
-            // active callback proof. Neither a half-recycled pair nor the
-            // retired title's same numeric W/Q qualifies without creation.
-            if (same && attempt.ownerRetired)
-                successorRefusal(ctx,'successor_owner_retired');
-            if (!same && !distinct)
-                successorRefusal(ctx,'successor_owner_unverified');
-            scene={scene:'front_modal',modal_depth:1,modal_kind:modal.scene};
-            key=[titleKey,modal.owner,w,q].join(':');
-            const prior=attempt.modal;
-            if (prior && (prior.retired || prior.q!==q || prior.w!==w || prior.key!==key))
-                successorRefusal(ctx,'successor_owner_unverified');
+            const advancing=scene.scene==='story_wait'?activeStoryAdvance():null;
+            const target=advancing?.waitRetired?advancing:attempt;
+            key=[titleKey,owner,w,q].join(':');
+            const prior=target.successor;
+            if(prior) {
+                if(prior.retired||prior.q!==q||prior.w!==w||prior.key!==key)
+                    successorRefusal(ctx,'successor_owner_unverified');
+            } else {
+                const same=w===target.w&&q===target.q,distinct=w!==target.w&&q!==target.q;
+                // A fresh successor can retain its actual live native pair
+                // or independently prove an entirely distinct reciprocal
+                // pair; a half-recycled or retired same pair never qualifies.
+                if(same&&target.ownerRetired)successorRefusal(ctx,'successor_owner_retired');
+                if(!same&&!distinct)successorRefusal(ctx,'successor_owner_unverified');
+            }
         }
-        return {q,w,ctx,key,titleKey,modalFrame,state:scene};
+        return {q,w,ctx,key,titleKey,modalFrame,modalOwner,starter,story,storyEpoch,state:scene};
     }
     function baseSprite(node) {
         const vt = u32(node);
@@ -166,7 +198,7 @@
             return point;
         } catch (_) { return null; }
     }
-    function tree(q, state) {
+    function tree(q, state, starter) {
         const seen = new Set(), found = new Map();
         const coverage = {unmapped_buttons:0, unverified_subtrees:0, other_leaves:0};
         function visit(node, parent, depth, ancestors) {
@@ -182,8 +214,12 @@
                 const units=u32(node+0x134);
                 // Unknown ID lengths do not need a memory read. All values
                 // remain internal, and an unmapped button is not a route.
-                const alias = state.scene==='title' && [9,11].includes(units)
+                let alias = state.scene==='title' && [8,9,11].includes(units)
                     ? ALIASES.get(descriptor(node+0x12c)) : null;
+                // Do not make Start runnable without the independently
+                // retained owning Starting frame. Unknown Exit/other IDs
+                // remain in coverage rather than becoming guessed routes.
+                if (alias==='new_game' && !starter) alias=null;
                 if (alias) {
                     // Actual native hit extent and full parent transforms
                     // nominate the click point. Only a real hit/dispatch
@@ -216,6 +252,7 @@
     }
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
+    let keyAttempt=null;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -237,16 +274,47 @@
     };
     function invalidate() { snapshot = null; ++generation; }
     function refuse() { invalidate(); if (attempt) attempt.failed = true; }
+    function activeStoryAdvance(){
+        return keyAttempt?.name==='advance'&&!keyAttempt.completed?keyAttempt:null;
+    }
+    function keyScriptConsumed(a){return a.downNative&&a.predicate&&a.flushed;}
+    function keyReceiptClosed(a){return a.down&&a.up&&keyScriptConsumed(a);}
     function noteIdle(state) {
-        if (state.state.scene==='front_modal') {
+        if (state.state.scene!=='title') {
+            const advancing=state.story?activeStoryAdvance():null;
+            const target=advancing?.waitRetired?advancing:attempt;
             // This is the first *closed* typed idle helper, not merely a
-            // candidate on entry. Lease its exact modal Window and frame.
-            if (!attempt.modal)
-                attempt.modal={q:state.q,w:state.w,key:state.key,frame:state.modalFrame,retired:false};
-            attempt.successorProblem=null;
+            // candidate on entry. Lease the exact successor Window/frame.
+            if (!target.successor)
+                target.successor={q:state.q,w:state.w,key:state.key,retired:false,
+                    frames:state.story?.frames??[state.modalFrame]};
+            if (state.story) {
+                // The prompt latch alone is not a new text generation.
+                // Require a real positive same-instance reveal progression
+                // within this wait, never a first already-raised/empty latch.
+                const {shown,total,revealed}=state.story, prior=target.reveal;
+                if (!total || revealed>total || (prior && (prior.invalid || total!==prior.total || revealed<prior.last ||
+                    (shown && revealed!==total) || (prior.ready && !shown)))) {
+                    if (prior) {prior.invalid=true; prior.ready=false;}
+                    lastPoll=null; invalidate();
+                    target.successorProblem='successor_story_unready'; return;
+                }
+                if (!prior && !shown && revealed<total)
+                    target.reveal={total,last:revealed,ready:false};
+                else if (prior) {
+                    prior.last=revealed;
+                    prior.ready=shown && revealed===total;
+                }
+                if (!target.reveal?.ready) {
+                    lastPoll=null; invalidate();
+                    target.successorProblem='successor_story_unready'; return;
+                }
+            }
+            target.successorProblem=null;
         }
         if (lastPoll && (state.q!==lastPoll.q || state.w!==lastPoll.w ||
-            state.ctx!==lastPoll.ctx || state.key!==lastPoll.key)) invalidate();
+            state.ctx!==lastPoll.ctx || state.key!==lastPoll.key ||
+            state.starter?.key!==lastPoll.starter?.key)) invalidate();
         lastPoll={...state,time:Date.now()};
     }
     function retireWindow(w) {
@@ -255,12 +323,16 @@
         // lifetime, even if an allocator subsequently recycles both pointers.
         const observed = snapshot?.w === w || lastPoll?.w === w;
         if (lastPoll?.w === w) lastPoll = null;
+        for(const [n,b] of filterOwners) if(b.w===w) retireFilter(n);
         for (const [thread,p] of polls)
             if (p.state?.w === w) polls.delete(thread);
-        if (attempt?.modal?.w===w) attempt.modal.retired=true;
-        if (attempt?.w === w && !attempt.completed) {
+        if (attempt?.successor?.w===w) attempt.successor.retired=true;
+        const advancing=activeStoryAdvance();
+        if(advancing?.w===w)advancing.ownerRetired=true;
+        if(advancing?.successor?.w===w)advancing.successor.retired=true;
+        if (attempt?.w === w) {
             attempt.ownerRetired=true;
-            if (!attempt.consumed) refuse();
+            if (!attempt.consumed && !attempt.completed) refuse();
             else if (observed) invalidate();
         } else if (observed) invalidate();
     }
@@ -276,18 +348,29 @@
             const count=u32(ctx+0x64), frames=u32(ctx+0x60);
             if(!count||count>128||!bounded(frames,count*4))return;
             const frame=u32(frames+(count-1)*4);
+            filterFrameLeave(ctx,frame);
             const namesFrame=state=>state?.ctx===ctx &&
-                (Number(state.titleKey.split(':')[1])===frame||state.modalFrame===frame);
+                ((state.state.scene!=='story_wait'&&Number(state.titleKey.split(':')[1])===frame)||
+                 state.starter?.frame===frame||state.modalFrame===frame||state.story?.frames.includes(frame));
             const observed=namesFrame(snapshot)||namesFrame(lastPoll);
             if(namesFrame(lastPoll))lastPoll=null;
             for(const [thread,p] of polls)if(namesFrame(p.state))polls.delete(thread);
             if(attempt?.ctx===ctx&&!attempt.completed) {
-                if(Number(attempt.titleKey.split(':')[1])===frame) {
+                if(!attempt.titleFrameRetired&&Number(attempt.titleKey.split(':')[1])===frame) {
                     attempt.titleFrameRetired=true;
-                    if(!attempt.consumed)refuse();
-                    else {attempt.successorProblem='successor_lineage_unverified';invalidate();}
+                    if(!attempt.consumed)refuse();else invalidate();
                 }
-                if(attempt.modal?.frame===frame) {attempt.modal.retired=true;invalidate();}
+                if(attempt.starter?.frame===frame) {
+                    attempt.starterRetired=true;
+                    if(!attempt.consumed)refuse();else invalidate();
+                }
+            }
+            if(attempt?.ctx===ctx&&attempt.successor?.frames.includes(frame)) {
+                attempt.successor.retired=true;invalidate();
+            }
+            const advancing=activeStoryAdvance();
+            if(advancing?.binding.ctx===ctx&&advancing.successor?.frames.includes(frame)) {
+                advancing.successor.retired=true;invalidate();
             }
             if(observed)invalidate();
         } catch (_) {refuse();}
@@ -295,15 +378,19 @@
     function current() {
         return !retired && validTime(lastPoll) && validTime(snapshot) &&
             snapshot.key === lastPoll.key && snapshot.q === lastPoll.q &&
-            snapshot.w === lastPoll.w && snapshot.ctx === lastPoll.ctx ? snapshot : null;
+            snapshot.w === lastPoll.w && snapshot.ctx === lastPoll.ctx &&
+            snapshot.starter?.key===lastPoll.starter?.key ? snapshot : null;
     }
     function bindings(offers) {
         return JSON.stringify(offers.map(o => [o.name,o.node,o.chain,o.x,o.y]));
     }
     function lockedSnapshot(message) {
         if (!validTime(lastPoll) || lastPoll.q !== message.q || lastPoll.w !== qOwner(message.q)) return;
-        const {offers,coverage} = tree(message.q,lastPoll.state);
-        const signature = bindings(offers) + JSON.stringify(coverage);
+        const {offers,coverage} = tree(message.q,lastPoll.state,lastPoll.starter);
+        const keyOffer=filterOffer({...lastPoll,hwnd:message.hwnd});
+        if (keyOffer) offers.push(keyOffer);
+        const signature = bindings(offers.filter(o=>!o.key)) + JSON.stringify(coverage) +
+            JSON.stringify(keyOffer?keyOfferIdentity(keyOffer):[]);
         if (!snapshot || snapshot.key !== lastPoll.key || snapshot.q !== message.q ||
             snapshot.hwnd !== message.hwnd || snapshot.signature !== signature) ++generation;
         snapshot = {...lastPoll, hwnd:message.hwnd, offers, coverage, signature, generation,
@@ -316,6 +403,386 @@
             m.q === attempt.q && m.hwnd === attempt.hwnd && m.x===attempt.x && m.y===attempt.y ? m : null;
     }
 
+    // Actual native InputFilter is independent of the EButton dispatch.
+    // The normal Window wrapper calls its attached filter before Q. No
+    // script command insertion, dynamic guest calls or fixed button index.
+    const FVT=BASE+0x12b270, NVT=BASE+0x12b248, RVT=BASE+0x129664;
+    // The only host keyboard actions supported here. The live native
+    // filter map and real query determine whether either physical key
+    // actually drives the current semantic action.
+    const KEYS=[[0x1b,'escape','front_modal'],[0x0d,'enter','story_wait'],[0x20,'space','story_wait']];
+    const MAX_FILTERS=64;
+    const filterMaps=new Map(), filterOwners=new Map(), filterReads=new Map(), mapEpochs=new Map(),
+        filterLoads=new Map(), filterOuter=new Map(), keyEvents=new Map(), filterEvents=new Map(), flushes=new Map();
+    let filterIdle=null, filterEpoch=0, filterAvailable=false;
+    const sameFilter=(a,b)=>a && b && a.f===b.f && a.n===b.n && a.w===b.w && a.q===b.q &&
+        a.r===b.r && a.hwnd===b.hwnd && a.ctx===b.ctx && a.epoch===b.epoch;
+    function filterClass(n) {
+        if (!bounded(n-0x1c,0x564) || u32(n-0x1c)!==FVT || u32(n)!==NVT) throw Error();
+        return n-0x1c;
+    }
+    function filterReceiver(f,ctx,epoch) {
+        const n=f+0x1c;
+        if (filterClass(n)!==f || !native(u32(f+0x504),0x129c68) || u32(f+0x508)!==1) throw Error();
+        const w=u32(f+0x520), q=u32(w+0x55c), r=u32(q+0x170), mode=u32(f+0x55c);
+        if (qOwner(q)!==w || !bounded(r,0x14) || u32(r)!==RVT ||
+            u32(n+4)!==r || u32(r+8)!==n || !u32(r+4) ||
+            !(mode===1 && !u32(n+8) && !u32(q+0x1b4) ||
+              mode===2 && u32(n+8)===q && u32(q+0x1b4)===n)) throw Error();
+        return {f,n,w,q,r,hwnd:u32(r+4),ctx,epoch};
+    }
+    function ownedFilter(binding) {
+        if (!sameFilter(filterOwners.get(binding.n),binding) ||
+            !sameFilter(filterReceiver(binding.f,binding.ctx,binding.epoch),binding)) throw Error();
+        return binding;
+    }
+    function slot(binding, bank, index) {
+        ownedFilter(binding);
+        const n=binding.n, count=u32(n+0x30), array=u32(n+0x2c);
+        if (!(bank>=0 && bank<count && count<=64 && index>=0 && index<36) || !bounded(array,count*4)) throw Error();
+        const cells=u32(array+bank*4);
+        if (!bounded(cells,0x90)) throw Error();
+        return cells+index*4;
+    }
+    function numericMapping(n) {
+        // Source load finishes while detached. No guest method call or
+        // arbitrary string payload read. Only one unique direct empty-key
+        // terminal physical mapping is admitted; alias chains stay unknown.
+        filterClass(n);
+        if (u32(n+4) || u32(n+8) || !native(u32(n+0x14),0x1296d8)) throw Error();
+        const array=u32(n+0x18), count=u32(n+0x1c), capacity=u32(n+0x20);
+        if (!count || count>256 || count>capacity || !bounded(array,count*4)) throw Error();
+        const rows=[];
+        for(let i=0;i<count;++i) {
+            const row=u32(array+i*4);
+            if (!bounded(row,0x20)) throw Error();
+            rows.push({row,code:[u32(row),u32(row+4),u32(row+8)]});
+        }
+        const same=(a,b)=>a.every((value,i)=>value===b[i]);
+        const empty=r=>native(u32(r+0xc),0x129708) && u32(r+0x14)===0;
+        const mappings=[];
+        for(const [vk,key,scene] of KEYS) {
+            const matched=rows.filter(x=>same(x.code,[0,0,vk]));
+            if(matched.length!==1)continue;
+            const row=matched[0].row,output=u32(row+0x1c);
+            if(!bounded(output,0x1c)||!empty(row)||!empty(output))continue;
+            const dest=[u32(output),u32(output+4),u32(output+8)];
+            if(dest[0]!==2||dest[1]>=64||dest[2]>=36||rows.some(x=>same(x.code,dest)))continue;
+            mappings.push({vk,key,scene,bank:dest[1],index:dest[2]});
+        }
+        return mappings.length?mappings:null;
+    }
+    function retireFilter(n, dropMap=false) {
+        filterOwners.delete(n);
+        if (dropMap) {filterMaps.delete(n);if(mapEpochs.has(n)||mapEpochs.size<MAX_FILTERS)mapEpochs.set(n,++filterEpoch);}
+        if (filterIdle?.binding.n===n) {filterIdle=null;invalidate();}
+        // A closed source filter is not proof that the physical release or
+        // the logical count were cleared. Only complete existing receipts
+        // survive its close; every other case is explicitly unknown.
+        if (keyAttempt?.binding.n===n && !keyAttempt.completed &&
+            !(keyAttempt.down && keyAttempt.up && keyAttempt.predicate && keyAttempt.flushed)) keyAttempt.failed=true;
+    }
+    function storyInputScope(binding,s) {
+        const st=s.story,ctx=binding.ctx,depth=u32(ctx+0x64),frames=u32(ctx+0x60),used=u32(ctx+0x34);
+        if(!st||!attempt?.completed||attempt.starterRetired||attempt.successor?.retired||
+            depth<2||depth>128||!bounded(frames,depth*4)||used>4096)return null;
+        const lineage=st.lineage,wait=lineage[lineage.length-1];
+        let index=-1;
+        for(let i=0;i<depth;++i)if(u32(frames+i*4)===wait.frame) {
+            if(index!==-1)return null;index=i;
+        }
+        if(index<1||!native(u32(wait.frame),0x12cc54)||u32(wait.frame+0x3c)!==wait.boundary||
+            used<=wait.boundary+3||typedContinuation(ctx,wait.boundary)!==wait.resume)return null;
+        const seen=new Set([wait.frame]);
+        let child={...wait,index};
+        for(let i=lineage.length-2;i>=0;--i) {
+            const earlier=nativeNamedParent(ctx,child.index,child.boundary,seen),expected=lineage[i];
+            if(earlier.frame!==expected.frame||earlier.boundary!==expected.boundary||
+                typedContinuation(ctx,earlier.boundary)!==expected.resume)return null;
+            child=earlier;
+        }
+        if(child.index!==attempt.starter.index||child.frame!==attempt.starter.frame)return null;
+        // A direct wait query may run in actual empty lexical scopes. A
+        // different named overlay/helper is not presumed to be Advance.
+        let top=wait.frame,boundary=wait.boundary;
+        for(let i=index+1;i<depth;++i){
+            const frame=namedObject(u32(frames+i*4),0x52cc54,0x40),next=u32(frame+0x3c);
+            if(seen.has(frame)||next<boundary||next>used||!native(u32(frame+0x2c),0x129518)||
+                u32(frame+0x34)!==0)return null;
+            seen.add(frame);top=frame;boundary=next;
+        }
+        const view=dialogueWaitView(ctx,binding.q,st.owner,st.scenario),a=activeStoryAdvance();
+        // The actual query and positive branch belong to the currently
+        // ready native wait, not to a guessed key/scene. The real flush
+        // after a consumed predicate may legitimately have lowered the
+        // prompt latch; the same typed owner still has to be live.
+        if(view.key!==st.key||(!a?.predicate&&(!view.shown||!view.total||view.revealed!==view.total)))return null;
+        return {scene:'story_wait',key:s.key,titleKey:s.titleKey,ctx,top,boundary,frames:[...seen],
+            waitFrame:st.waitFrame,starterFrame:st.starterFrame,loopFrame:st.loopFrame,storyEpoch:s.storyEpoch};
+    }
+    function inputScope(binding) {
+        ownedFilter(binding);
+        const s=lastPoll;
+        if(!validTime(s)||s.ctx!==binding.ctx||s.q!==binding.q||s.w!==binding.w)return null;
+        if(s.state.scene==='story_wait')return storyInputScope(binding,s);
+        if(s.state.scene!=='front_modal'||!s.modalOwner||
+            attempt?.titleFrameRetired||attempt?.successor?.retired)return null;
+        const [modal,mb,mr]=s.modalOwner.split(':').map(Number),
+              [expectedCtx,title,tb]=s.titleKey.split(':').map(Number);
+        const ctx=binding.ctx,depth=u32(ctx+0x64),frames=u32(ctx+0x60),used=u32(ctx+0x34);
+        if(expectedCtx!==ctx||depth<2||depth>128||!bounded(frames,depth*4)||used>4096||mb>used)return null;
+        let modalIndex=-1;
+        for(let i=0;i<depth;++i)if(u32(frames+i*4)===modal) {
+            if(modalIndex!==-1)return null;modalIndex=i;
+        }
+        if(modalIndex<1||modal!==s.modalFrame||!native(u32(modal),0x12cc54)||
+            u32(modal+0x3c)!==mb||typedContinuation(ctx,mb)!==mr||
+            wideCompare(modal+0x2c,s.state.modal_kind==='config'?'ConfigWindow::run':'LoadSaveWindow::run'))return null;
+        const seen=new Set([modal]),parent=nativeNamedParent(ctx,modalIndex,mb,seen);
+        if(parent.frame!==title||parent.boundary!==tb||wideCompare(title+0x2c,'Title')||
+            typedContinuation(ctx,tb)!==TITLE_RETURN_TO_STARTING)return null;
+        // Unlike the logical port stack, actual native anonymous blocks
+        // can appear in the active getter/conditional's current frame
+        // chain. Validate their depths, never read them as return values.
+        let top=modal,boundary=mb;
+        for(let i=modalIndex+1;i<depth;++i) {
+            const frame=namedObject(u32(frames+i*4),BASE+0x12cc54,0x40),next=u32(frame+0x3c);
+            if(seen.has(frame)||next<boundary||next>used||!native(u32(frame+0x2c),0x129518))return null;
+            if(u32(frame+0x34)>0) {
+                if(next<=boundary)return null;
+                typedContinuation(ctx,next);
+            }
+            seen.add(frame);top=frame;boundary=next;
+        }
+        return {scene:s.state.scene,key:s.key,titleKey:s.titleKey,modalFrame:modal,titleFrame:title,ctx,top,boundary,frames:[...seen]};
+    }
+    function filterFrameLeave(ctx,frame) {
+        // A read is leased to its exact actual current frame through the
+        // immediate conditional; any real Leave (including empty scope)
+        // invalidates a not-yet-closed predicate or callback.
+        for(const [thread,q] of filterReads)if(q.b.ctx===ctx&&q.scope.frames.includes(frame))filterReads.delete(thread);
+        for(const [thread,q] of filterOuter)if(q.b.ctx===ctx&&q.scope.frames.includes(frame))filterOuter.delete(thread);
+        for(const [thread,f] of flushes)if(f.a.binding.ctx===ctx&&f.scope.frames.includes(frame))flushes.delete(thread);
+        const i=filterIdle,a=keyAttempt;
+        if(i?.binding.ctx===ctx&&[i.scope.titleFrame,i.scope.modalFrame,i.scope.waitFrame,i.scope.starterFrame,i.scope.loopFrame].includes(frame)) {
+            filterIdle=null;invalidate();
+        }
+        if(a?.binding.ctx===ctx&&!a.completed) {
+            if(a.name==='advance') {
+                if(frame===a.scope.starterFrame||frame===a.scope.loopFrame)a.failed=true;
+                if(frame===a.scope.waitFrame&&!a.waitRetired) {
+                    if(keyScriptConsumed(a))a.waitRetired=true;else a.failed=true;
+                    filterIdle=null;invalidate();
+                }
+            } else {
+                if(frame===a.scope.titleFrame)a.failed=true;
+                if(frame===a.scope.modalFrame) {
+                    if(keyScriptConsumed(a))a.modalRetired=true;else a.failed=true;
+                    invalidate();
+                }
+            }
+        }
+    }
+    const GET_PUSHED='4700650074004a006f00790042007500740074006f006e00500075007300680065006400';
+    const FLUSH_PUSHED='46006c007500730068004a006f00790042007500740074006f006e00500075007300680065006400';
+    function methodCall(ctx,name) {
+        const image=scriptImage(ctx), resume=contextPc(ctx), units=name.length/4;
+        const prefix='0802', length=(units.toString(16).padStart(2,'0'))+'000000';
+        return [2,3].some(argc=>resume>=10+units*2 &&
+            matches(image+resume-10-units*2,prefix+argc.toString(16).padStart(2,'0')+'000000'+length+name)) ? resume : null;
+    }
+    function topInt(ctx, expected, used) {
+        const n=u32(ctx+0x34), values=u32(ctx+0x30);
+        if (n!==used || n<1 || n>4096 || !bounded(values,n*4)) throw Error();
+        const value=u32(values+(n-1)*4);
+        if (!native(u32(value),0x129da0) || u32(value+4)!==4 || u32(value+0x1c)!==expected) throw Error();
+        return value;
+    }
+    function filterOffer(s) {
+        try {
+            const i=filterIdle;
+            if (!filterAvailable || !validTime(i) || i.scope.key!==s.key || i.binding.hwnd!==s.hwnd ||
+                s.state.scene!==i.scope.scene || i.mapping.scene!==s.state.scene ||
+                !sameFilter(filterOwners.get(i.binding.n),i.binding) ||
+                u32(slot(i.binding,i.mapping.bank,i.mapping.index))!==0) return null;
+            return {name:s.state.scene==='front_modal'?'cancel_request':'advance',key:i.mapping.key,
+                binding:i.binding,mapping:i.mapping,scope:i.scope,resume:i.resume};
+        } catch (_) {return null;}
+    }
+    function keyOfferIdentity(o) {return [o.name,o.key,o.binding.n,o.binding.epoch,o.mapping.bank,o.mapping.index,o.scope.key,o.resume];}
+    function installInputFilter() {
+        // Optional capability: a refused native filter hook never turns an
+        // unknown keyboard action into a pass or disables valid EButtons.
+        const hooks=[];
+        const listen=(rva,h)=>hooks.push(Interceptor.attach(ptr(BASE+rva),h));
+        const outer=inv=>filterOuter.get(tid(inv));
+        const failKey=()=>{if(keyAttempt && !keyAttempt.completed) keyAttempt.failed=true;};
+        try {
+            if (!native(u32(RVT+0x10),0x42c0) || !native(u32(NVT+0x10),0x4c90) ||
+                !native(u32(BASE+0x129eb0+7*4),0x1c5d0)) throw Error();
+            listen(0x5fc0,{
+                onEnter() {try {
+                    const n=reg(this,'ecx');filterClass(n);
+                    const pending=filterLoads.get(n);retireFilter(n,true);
+                    if(pending){pending.invalid=true;return;}
+                    if(filterLoads.size>=MAX_FILTERS||!mapEpochs.has(n))return;
+                    this.load={n,epoch:mapEpochs.get(n),thread:tid(this),invalid:false};
+                    filterLoads.set(n,this.load);
+                } catch (_) {}},
+                onLeave(result) {try {
+                    const l=this.load;
+                    if(!l||filterLoads.get(l.n)!==l)return;filterLoads.delete(l.n);
+                    if(l.invalid||result.toInt32()!==0||mapEpochs.get(l.n)!==l.epoch||
+                        filterMaps.size>=MAX_FILTERS)return;
+                    const map=numericMapping(l.n);if(map)filterMaps.set(l.n,map);
+                } catch (_) {}}
+            });
+            // Native map mutation/reset invalidates before change; no
+            // unsupported concurrent map read or presumed alias remapping.
+            for(const rva of [0x6f10,0x7110,0x6850]) listen(rva,function(){
+                try {const n=reg(this,'ecx');filterClass(n);
+                    const pending=filterLoads.get(n);
+                    // A real detached reload may invoke its own synchronous
+                    // mutation helpers. Its final successful return, not the
+                    // intermediate rows, is the admissible complete map.
+                    if(pending&&pending.thread===tid(this))return;
+                    if(pending)pending.invalid=true;
+                    retireFilter(n,true);
+                } catch (_) {}
+            });
+            listen(0x4fd30,function(){try{
+                const n=reg(this,'ecx')+0x1c;filterClass(n);retireFilter(n,true);
+                const pending=filterLoads.get(n);if(pending)pending.invalid=true;
+                mapEpochs.delete(n);
+            }catch(_){}});
+            listen(0x509e0,{
+                onEnter(args){try{this.f=reg(this,'ecx');filterClass(this.f+0x1c);this.ctx=args[0].toUInt32();retireFilter(this.f+0x1c);}catch(_){this.f=null;}},
+                onLeave(result){try {
+                    if(this.f===null||result.toInt32()!==0 || filterOwners.size>=MAX_FILTERS || !filterMaps.has(this.f+0x1c)) return;
+                    const b=filterReceiver(this.f,this.ctx,++filterEpoch);filterOwners.set(b.n,b);
+                } catch (_) {}}
+            });
+            listen(0x50b20,function(){try{const n=reg(this,'ecx')+0x1c;filterClass(n);retireFilter(n);}catch(_){}});
+            listen(0x42c0,{
+                onEnter(args) {
+                    const a=keyAttempt;
+                    if(!a || a.failed || a.completed || !a.permitted) return;
+                    try {
+                        const b=ownedFilter(a.binding), msg=args[0].toUInt32(), vk=args[1].toUInt32();
+                        if(reg(this,'ecx')!==b.r || ![0x100,0x101,0x104,0x105].includes(msg)) return;
+                        if(![0x100,0x101].includes(msg)||vk!==a.mapping.vk)throw Error();
+                        this.key={a,b,msg,translated:false,closed:false};keyEvents.set(tid(this),this.key);
+                    } catch (_) {failKey();}
+                },
+                onLeave(){const k=this.key;
+                    if(!k || keyEvents.get(tid(this))!==k) return;
+                    keyEvents.delete(tid(this));
+                    if(!k.translated || !k.closed || k.a!==keyAttempt || k.a.failed) {failKey();return;}
+                    if(k.msg===0x100) k.a.down=true;else k.a.up=true;
+                }
+            });
+            listen(0x4c90,{
+                onEnter(args){const k=keyEvents.get(tid(this));if(!k)return;
+                    try {const event=args[0].toUInt32();
+                        if(reg(this,'ecx')!==k.b.n || u32(event)!==k.b.hwnd ||
+                            u32(event+4)!==k.msg || u32(event+8)!==k.a.mapping.vk) throw Error();
+                        this.k=k;filterEvents.set(tid(this),k);
+                    }catch(_){failKey();}},
+                onLeave(){if(this.k && filterEvents.get(tid(this))===this.k){filterEvents.delete(tid(this));this.k.closed=true;}}
+            });
+            listen(0x5710,{
+                onEnter(args){const k=filterEvents.get(tid(this));if(!k)return;
+                    try {const input=args[0].toUInt32(), isDown=(args[1].toUInt32()&255)!==0;
+                        if(!native(this.returnAddress.toUInt32(),0x4ebb) || k.translated ||
+                            reg(this,'ecx')!==k.b.n || isDown!==(k.msg===0x100) ||
+                            u32(input)!==0 || u32(input+4)!==0 || u32(input+8)!==k.a.mapping.vk) throw Error();
+                        this.k=k;this.cell=slot(k.b,k.a.mapping.bank,k.a.mapping.index);
+                        this.before=u32(this.cell);
+                        if(isDown ? this.before!==0 || k.a.down : !(this.before>>>31) || !k.a.down) throw Error();
+                    } catch (_) {failKey();}},
+                onLeave(result){const k=this.k;if(!k || k.a.failed)return;
+                    try {const after=u32(this.cell), expected=k.msg===0x100?0x80000001:(this.before&0x7fffffff);
+                        if(!(result.toUInt32()&255) || after!==expected || slot(k.b,k.a.mapping.bank,k.a.mapping.index)!==this.cell) throw Error();
+                        k.translated=true;if(k.msg===0x100) k.a.downNative=true;
+                    }catch(_){failKey();}}
+            });
+            listen(0x51310,{
+                onEnter(args){try {const f=reg(this,'ecx'),ctx=args[0].toUInt32(),b=filterOwners.get(f+0x1c);
+                    if(!b || b.ctx!==ctx)return;const scope=inputScope(b), resume=methodCall(ctx,GET_PUSHED);
+                    if(!scope||resume===null)return;
+                    const mappings=filterMaps.get(b.n)?.filter(m=>m.scene===scope.scene);
+                    if(!mappings?.length)return;
+                    this.query={b,scope,resume,used:u32(ctx+0x34),mappings,mapping:null,count:null};
+                    filterOuter.set(tid(this),this.query);
+                }catch(_){}},
+                onLeave(result){const q=this.query;if(!q || outer(this)!==q)return;filterOuter.delete(tid(this));
+                    try {if(result.toInt32()!==0 || q.count===null || !q.mapping) return;
+                        const scope=inputScope(q.b);if(!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary||contextPc(q.b.ctx)!==q.resume)return;
+                        q.value=topInt(q.b.ctx,q.count,q.used+1);q.time=Date.now();filterReads.set(tid(this),q);
+                    }catch(_){}}
+            });
+            listen(0x7950,{
+                onEnter(args){const q=outer(this);if(!q)return;
+                    try {
+                        if(!native(this.returnAddress.toUInt32(),0x5136e)||reg(this,'ecx')!==q.b.n)return;
+                        const index=args[0].toUInt32(),bank=args[1].toUInt32(),a=keyAttempt;
+                        const mapping=q.mappings.find(m=>m.index===index&&m.bank===bank&&
+                            (!a||a.completed||a.mapping.vk===m.vk));
+                        if(!mapping||q.mapping)return;
+                        q.mapping=mapping;this.q=q;this.cell=slot(q.b,bank,index);
+                    }catch(_){}},
+                onLeave(result){try {if(this.q&&outer(this)===this.q){const state=u32(this.cell),count=state&0x7fffffff;
+                    if(result.toUInt32()===count&&(count===1||state===0))this.q.count=count;}}catch(_){}}
+            });
+            listen(0x1c5d0,{
+                onEnter(){const q=filterReads.get(tid(this));if(!q)return;filterReads.delete(tid(this));
+                    try {const ctx=q.b.ctx,pc=contextPc(ctx),image=scriptImage(ctx),scope=inputScope(q.b);
+                        if(!validTime(q)||reg(this,'ecx')!==ctx||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary||
+                            pc!==q.resume+1||topInt(ctx,q.count,q.used+1)!==q.value||byte(image+q.resume)!==7) return;
+                        const flag=byte(image+pc),rel=ptr(image+pc+1).readS32(),next=pc+5;
+                        if(![0,1].includes(flag)||!csxOffset(next+rel))return;
+                        this.branch={q,next:(q.count!==0)===(flag!==0)?next+rel:next};
+                    }catch(_){}},
+                onLeave(result){try {const x=this.branch;if(!x)return;const {q,next}=x,ctx=q.b.ctx,scope=inputScope(q.b);
+                    if(result.toInt32()!==0||contextPc(ctx)!==next||u32(ctx+0x34)!==q.used||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary)return;
+                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))filterIdle={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+                    const a=keyAttempt;
+                    if(q.count===1&&a&&!a.completed&&!a.failed&&a.downNative&&!a.predicate&&sameFilter(a.binding,q.b)&&
+                        a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume)a.predicate=true;
+                }catch(_){}}
+            });
+            listen(0x513c0,{
+                onEnter(args){const a=keyAttempt;
+                    try {
+                        if(!a||a.failed||!a.predicate||a.flushed||reg(this,'ecx')!==a.binding.f||args[0].toUInt32()!==a.binding.ctx)return;
+                        const scope=inputScope(a.binding),resume=methodCall(a.binding.ctx,FLUSH_PUSHED);
+                        if(!scope||scope.key!==a.scope.key||resume===null)return;
+                        this.flush={a,scope,resume,used:u32(a.binding.ctx+0x34),closed:false};flushes.set(tid(this),this.flush);
+                    }catch(_){}},
+                onLeave(result){const f=this.flush;if(!f||flushes.get(tid(this))!==f)return;flushes.delete(tid(this));
+                    try {
+                        if(result.toInt32()===0&&f.closed&&f.a===keyAttempt&&!f.a.failed) {
+                            const scope=inputScope(f.a.binding);
+                            if(!scope||scope.key!==f.scope.key||scope.top!==f.scope.top||scope.boundary!==f.scope.boundary||
+                                contextPc(f.a.binding.ctx)!==f.resume)throw Error();
+                            topInt(f.a.binding.ctx,1,f.used+1);f.a.flushed=true;
+                        }
+                    }catch(_){failKey();}}
+            });
+            listen(0x7990,{
+                onEnter(args){const f=flushes.get(tid(this));if(!f)return;const a=f.a;
+                    try {const index=args[1].toUInt32();if(!native(this.returnAddress.toUInt32(),0x5141f)||reg(this,'ecx')!==a.binding.n||
+                        args[0].toUInt32()!==a.mapping.bank||(index!==a.mapping.index&&index<36))return;
+                        this.f=f;this.cell=slot(a.binding,a.mapping.bank,a.mapping.index);this.before=u32(this.cell);
+                        if((this.before&0x7fffffff)!==1)throw Error();
+                    }catch(_){failKey();}},
+                onLeave(result){try {if(this.f&&this.f.a===keyAttempt&&!keyAttempt.failed&&result.toInt32()===1&&
+                    u32(this.cell)===(this.before&0x80000000)>>>0)this.f.closed=true;}catch(_){failKey();}}
+            });
+            Interceptor.flush();installed.push(...hooks);filterAvailable=true;
+        } catch (_) {let clean=true;for(const h of hooks)try{h.detach();}catch(_){clean=false;}
+            filterAvailable=false;if(!clean)throw Error();}
+    }
     function install(path) {
         installStage = 'module';
         try {
@@ -521,7 +988,8 @@
                     try {
                         const after=typedState(p.ctx,p.q,p.c);
                         if (callbacks.get(tid(this))!==p.c || after.key!==p.state.key ||
-                            after.titleKey!==p.state.titleKey || after.w!==p.state.w) throw Error();
+                            after.titleKey!==p.state.titleKey || after.w!==p.state.w ||
+                            after.starter?.key!==p.state.starter?.key) throw Error();
                         // Native Window.GetCommand loops around this helper
                         // on its >=1000ms timeout path; a closed empty wait
                         // result4 is independently observable before that
@@ -533,6 +1001,7 @@
                         if (result.toInt32()!==0 || !attempt || attempt.failed || attempt.ownerRetired ||
                             attempt.q!==p.q || attempt.w!==after.w || attempt.ctx!==p.ctx ||
                             after.state.scene!=='title' || attempt.titleKey!==after.titleKey ||
+                            attempt.starter?.key!==after.starter?.key ||
                             !p.consume || !p.popped ||
                             !attempt.produced || command(p.output).signature!==attempt.produced)
                             throw Error();
@@ -572,12 +1041,13 @@
                 attach(rva,function () {
                     const subject=reg(this,'ecx'), s=snapshot;
                     if (s && (subject===s.q || subject===s.w ||
-                        s.offers.some(o=>o.chain.includes(subject)))) {
+                        s.offers.some(o=>o.chain?.includes(subject)))) {
                         if (attempt && !attempt.produced) refuse(); else invalidate();
                     }
                 });
             installStage='flush';
             Interceptor.flush();
+            installInputFilter();
             return 'ready';
         } catch (_) {
             let stage=installStage;
@@ -591,19 +1061,36 @@
         controlsinstall: install,
         controlssnapshot() {
             const s=current();
-            if (!s || !s.empty || attempt && !attempt.failed && !attempt.completed) return null;
+            if (!s || !s.empty || attempt && !attempt.failed && !attempt.completed ||
+                keyAttempt && !keyAttempt.failed && !keyAttempt.completed) return null;
             return {generation:s.generation, hwnd:s.hwnd, state:s.state, coverage:s.coverage,
-                offers:s.offers.map(({name,x,y})=>({name,x,y}))};
+                offers:s.offers.map(({name,x,y,key})=>key?{name,key}:{name,x,y})};
         },
         controlsbegin(gen,name,hwnd) {
             const s=current(), o=s?.offers.find(o=>o.name===name);
             if (!s || !s.empty || !o || gen!==s.generation || hwnd!==s.hwnd ||
-                s.state.scene!=='title' || attempt && !attempt.completed) return false;
-            attempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,titleViewKey:s.key,
+                attempt && !attempt.completed || keyAttempt && !keyAttempt.completed) return false;
+            if(o.key) {
+                const fresh=filterOffer(s);if(!fresh||JSON.stringify(keyOfferIdentity(fresh))!==JSON.stringify(keyOfferIdentity(o)))return false;
+                keyAttempt={...o,w:s.w,q:s.q,generation:gen,completed:false,failed:false,permitted:false,
+                    down:false,downNative:false,up:false,predicate:false,flushed:false,
+                    modalRetired:false,waitRetired:false,ownerRetired:false,nextEpoch:s.storyEpoch+1,
+                    successor:null,reveal:null,successorProblem:null};
+                return true;
+            }
+            if(s.state.scene!=='title')return false;
+            keyAttempt=null;
+            attempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,titleViewKey:s.key,starter:s.starter,
                 hwnd,generation:gen,phase:'moving',failed:false,completed:false,
                 consumed:false,produced:null,releaseClosed:false,ownerRetired:false,titleFrameRetired:false,
-                modal:null,successorProblem:null};
+                starterRetired:false,storyEpoch:0,successor:null,reveal:null,successorProblem:null};
             return true;
+        },
+        controlskeypermit(gen) {
+            const a=keyAttempt,s=current();
+            if(!a||a.failed||a.completed||a.permitted||a.generation!==gen||s?.generation!==gen)return false;
+            const fresh=filterOffer(s);if(!fresh||JSON.stringify(keyOfferIdentity(fresh))!==JSON.stringify(keyOfferIdentity(a)))return false;
+            a.permitted=true;return true;
         },
         controlspermit(gen,phase) {
             if (!attempt || attempt.failed || attempt.generation!==gen || current()?.generation!==gen ||
@@ -611,13 +1098,46 @@
             attempt.phase=phase==='hover'?'press_allowed':'release_allowed'; return true;
         },
         controlsresult(gen) {
+            if(keyAttempt?.generation===gen){
+                const a=keyAttempt,s=current();if(a.failed)return 'refused';
+                if(a.name==='advance') {
+                    const next=a.successor;
+                    if(keyReceiptClosed(a)&&a.waitRetired&&next&&!next.retired&&a.reveal?.ready&&s?.empty&&
+                        s.generation!==gen&&s.state.scene==='story_wait'&&s.storyEpoch===a.nextEpoch&&
+                        s.key===next.key&&s.w===next.w&&s.q===next.q&&s.key!==a.scope.key) {
+                        a.completed=true;
+                        // Retain the independently verified replacement as
+                        // the current wait for another ordinary lease.
+                        attempt.successor=next;attempt.storyEpoch=a.nextEpoch;attempt.reveal=a.reveal;
+                    }
+                } else if(keyReceiptClosed(a)&&a.modalRetired&&s?.empty&&s.generation!==gen&&s.state.scene==='title'&&
+                    s.titleKey===a.scope.titleKey&&s.key!==a.scope.key&&
+                    (s.w===attempt.w&&s.q===attempt.q&&!attempt.ownerRetired ||
+                     s.w!==attempt.w&&s.q!==attempt.q)) a.completed=true;
+                if(a.completed)return 'accepted';
+                if(!a.down)return 'key_receive_pending';
+                if(!a.up)return 'key_release_pending';
+                if(!a.predicate)return 'key_predicate_pending';
+                if(!a.flushed)return 'key_flush_pending';
+                if(a.name==='advance') {
+                    if(!a.waitRetired)return 'key_wait_retire_pending';
+                    if(a.successor?.retired)return 'successor_owner_retired';
+                    if(a.successorProblem)return a.successorProblem;
+                    if(a.successor&&!s)return 'successor_poll_only';
+                    if(s&&!s.empty)return 'successor_queue_busy';
+                }
+                return 'consumed';
+            }
             if (!attempt || attempt.generation!==gen || attempt.failed) return 'refused';
             const s=current();
-            const modal=attempt.modal;
-            if (!attempt.completed && attempt.consumed && attempt.releaseClosed && !attempt.titleFrameRetired &&
-                modal && !modal.retired && s && s.empty && s.ctx===attempt.ctx &&
-                s.q===modal.q && s.w===modal.w && s.key===modal.key &&
-                s.titleKey===attempt.titleKey && s.state.scene==='front_modal' &&
+            const successor=attempt.successor;
+            if (!attempt.completed && attempt.consumed && attempt.releaseClosed &&
+                successor && !successor.retired && s && s.empty && s.ctx===attempt.ctx &&
+                s.q===successor.q && s.w===successor.w && s.key===successor.key &&
+                s.titleKey===attempt.titleKey && ['front_modal','story_wait'].includes(s.state.scene) &&
+                (s.state.scene==='story_wait'
+                    ? attempt.titleFrameRetired && !attempt.starterRetired && attempt.reveal?.ready
+                    : !attempt.titleFrameRetired) &&
                 s.key!==attempt.titleViewKey && s.generation!==gen) attempt.completed=true;
             if (attempt.completed) return 'accepted';
             // Existing receipt progression, not separate observations.
@@ -628,17 +1148,17 @@
             if (!attempt.consumed) return 'produced';
             // Finite distinctions of the same native receipt: a logical
             // modal poll is not yet an independently locked empty view.
-            if (modal?.retired) return 'successor_owner_retired';
+            if (successor?.retired) return 'successor_owner_retired';
             if (validTime(lastPoll) && lastPoll.ctx===attempt.ctx && lastPoll.titleKey===attempt.titleKey) {
                 if (lastPoll.state.scene==='title' && lastPoll.q===attempt.q &&
                     lastPoll.w===attempt.w && !attempt.ownerRetired) return 'successor_title_poll';
-                if (modal && lastPoll.q===modal.q && lastPoll.w===modal.w && lastPoll.key===modal.key) {
+                if (successor && lastPoll.q===successor.q && lastPoll.w===successor.w && lastPoll.key===successor.key) {
                     if (!s) return 'successor_poll_only';
                     if (!s.empty) return 'successor_queue_busy';
                 }
             }
             if (attempt.successorProblem) return attempt.successorProblem;
-            if (attempt.ownerRetired && !modal) return 'successor_owner_retired';
+            if (attempt.ownerRetired && !successor) return 'successor_owner_retired';
             return 'consumed';
         }
     });
