@@ -2653,7 +2653,6 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         leaf = "ID_GENERATED_SLOT"
         top = ("ID_GENERATED_TOGGLE", "ID_GENERATED_RADIO")
         slots = ["\\".join(["ID_PAGE_LOAD", f"ID_SELECT{i:02d}", leaf, leaf]) for i in range(1, 10)]
-        direct = ["\\".join(["ID_PAGE_LOAD", value, value]) for value in top]
         with _stage_entis_fixture(self, "named-modals-dynamic-path") as (project, game):
             # The old leaf-only recording semantics really lose all nine
             # independent current slot buttons, not just the generated names.
@@ -2667,7 +2666,7 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                     port_tree=tree, project=project, named_modal=True) as port:
                 with port.actions["continue"]():
                     pass
-                expected = set(map(action, slots + direct))
+                expected = set(map(action, slots + list(top)))
                 self.assertEqual(set(port.observe()["enabled"]), expected)
                 actual = []
                 for path in slots[:2]:
@@ -2703,7 +2702,7 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                     port_tree=tree, project=project, named_modal=True) as port:
                 with port.actions["config"]():
                     pass
-                self.assertEqual(set(port.observe()["enabled"]), {action("\\".join(["ID_PAGE_CONFIG", top[1], top[1]]))})
+                self.assertEqual(set(port.observe()["enabled"]), {action(top[1])})
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_named_full_path_keeps_actual_command_difference_in_shared_explorer(self):
@@ -2713,7 +2712,12 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
     def test_named_path_glyph_keeps_actual_command_difference_in_shared_explorer(self):
         self._exercise_named_full_path_difference(True)
 
-    def _exercise_named_full_path_difference(self, combined_glyph):
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_unique_leaf_reaches_real_command_despite_different_ancestry(self):
+        for glyph_domain in (False, True):
+            self._exercise_named_full_path_difference(glyph_domain, unique_leaf=True)
+
+    def _exercise_named_full_path_difference(self, combined_glyph, unique_leaf=False):
         from hashlib import sha256
         from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_PATH_EVENTS,
             _ENTIS_NAMED_PATH_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS,
@@ -2725,11 +2729,12 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                 "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
                 "events": events, "route": [{"expect": "scene.ready"}]}))
         profile = profile_for(_ENTIS_NAMED_PATH_GLYPH_EVENTS if combined_glyph else _ENTIS_NAMED_PATH_EVENTS)
-        leaf = "ID_GENERATED_SLOT"
-        source = "\\".join(["ID_PAGE_LOAD", "ID_SELECT01", leaf, leaf])
+        leaf = "ID_GENERATED_TOGGLE" if unique_leaf else "ID_GENERATED_SLOT"
+        source = "\\".join(["ID_PAGE_LOAD", *([] if unique_leaf else ["ID_SELECT01"]), leaf, leaf])
         digest = lambda value: sha256(value.encode("utf-16le")).hexdigest()
         path = digest(source)
-        action = "b." + path[:62]
+        control = digest(leaf) if unique_leaf else path
+        action = "b." + control[:62]
         title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
         load = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "load"})
         command = None
@@ -2761,12 +2766,13 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         def left():
             yield Reference()
 
-        for full_digest, expected in ((path, "pass"), ("d" * 64, "diff")):
+        other_path = digest(source.replace("ID_PAGE_LOAD", "ID_PAGE_ORIGINAL_GENERATED"))
+        for full_digest, expected in ((path, "pass"), (other_path, "diff")):
             # A correct independent authored path is genuinely equivalent.
             # The actual command is copied back separately, so a different
             # reference FullID must remain a known difference even when the
             # independently discovered control identity agrees.
-            command = entis_modal_command_event({"control_sha256": path, "id_sha256": digest(leaf),
+            command = entis_modal_command_event({"control_sha256": control, "id_sha256": digest(leaf),
                 "full_id_sha256": full_digest, "notification": 0, "parameter": 0}, action, path_identity=True)
             with self.subTest(combined_glyph=combined_glyph, expected=expected), _stage_entis_fixture(self, "named-modals-dynamic-path") as (project, game):
                 report = explore(profile, left, lambda: start_entis_authored_input_port(
@@ -2774,7 +2780,7 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                     max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True,
                     optional_event_domains=ENTIS_GLYPH_DOMAINS if combined_glyph else None)
                 row = next(edge for edge in report["results"] if edge["path"] == ("continue", action))
-                self.assertEqual(row["action_window_status"], expected, report)
+                self.assertEqual(row.get("action_window_status"), expected, row)
                 if expected == "diff":
                     self.assertEqual(row["first"]["event"], "entis.command", report)
                     self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)

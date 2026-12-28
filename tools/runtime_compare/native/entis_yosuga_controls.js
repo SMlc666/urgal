@@ -83,8 +83,8 @@
         const fields={id_sha256:id,full_id_sha256:full,
             notification:row.notification,parameter:row.parameter};
         if(pathIdentityEnabled){
-            const control=commandDigest(action.path);
-            if(!control||buttonIdentity(action.path)!==action.name)return null;
+            const control=commandDigest(action.identity);
+            if(!control||buttonIdentity(action.identity)!==action.name)return null;
             fields.control_sha256=control;
         }
         return fields;
@@ -248,8 +248,23 @@
         } catch (_) { return null; }
     }
     function tree(q, state, starter) {
-        const seen = new Set(), found = new Map();
+        const seen = new Set(), found = new Map(), modalRows=[];
         const coverage = {unmapped_buttons:0, unverified_subtrees:0, other_leaves:0};
+        function addOffer(alias,node,chain,leaf,path,identity) {
+            if(alias==='new_game' && !starter)alias=null;
+            if(!alias){++coverage.unmapped_buttons;return;}
+            // Observe eligible rows before geometry so an unprojectable
+            // duplicate cannot become a false unique leaf.
+            const point=buttonPoint(node,chain);
+            const candidate=point?{name:alias,node,chain,leaf,path,identity,...point}:null;
+            if(found.has(alias)){
+                if(found.get(alias))++coverage.unmapped_buttons;
+                found.set(alias,null);++coverage.unmapped_buttons;
+            }else{
+                found.set(alias,candidate);
+                if(!candidate)++coverage.unmapped_buttons;
+            }
+        }
         function visit(node, parent, depth, ancestors) {
             if (depth > MAX_DEPTH || seen.size >= MAX_NODES || seen.has(node))
                 throw Error();
@@ -273,27 +288,13 @@
                     try{leaf=descriptor(node+0x12c,true);}catch(_){}
                 }
                 const path=pathIdentityEnabled&&leaf?attachedButtonPath(chain,leaf):null;
-                let alias = state.scene==='title' && [8,9,11].includes(units)
-                    ? ALIASES.get(descriptor(node+0x12c)) : buttonIdentity(pathIdentityEnabled?path:leaf);
-                // Do not make Start runnable without the independently
-                // retained owning Starting frame. Unknown Exit/other IDs
-                // remain in coverage rather than becoming guessed routes.
-                if (alias==='new_game' && !starter) alias=null;
-                if (alias) {
-                    // Actual native hit extent and full parent transforms
-                    // nominate the click point. Only a real hit/dispatch
-                    // can grant input; no opaque pixels are read here.
-                    const point=buttonPoint(node,chain);
-                    const candidate=point ? {name:alias,node,chain,leaf,path,...point} : null;
-                    if (found.has(alias)) {
-                        if (found.get(alias)) ++coverage.unmapped_buttons;
-                        found.set(alias,null);
-                        ++coverage.unmapped_buttons;
-                    } else {
-                        found.set(alias,candidate);
-                        if (!candidate) ++coverage.unmapped_buttons;
-                    }
-                } else ++coverage.unmapped_buttons;
+                if(pathIdentityEnabled&&state.scene==='front_modal')
+                    modalRows.push({node,chain,leaf,path});
+                else{
+                    const alias=state.scene==='title'&&[8,9,11].includes(units)
+                        ?ALIASES.get(descriptor(node+0x12c)):buttonIdentity(leaf);
+                    addOffer(alias,node,chain,leaf,path,leaf);
+                }
             }
             const count = u32(node+0xdc), array = u32(node+0xd8);
             if (count > MAX_NODES || count && !bounded(array, count*4)) throw Error();
@@ -307,6 +308,17 @@
             }
         }
         visit(q,0,0,[]);
+        // A unique eligible leaf is the independently observed cross-engine
+        // control identity. Full native ancestry is still required, retained
+        // in the local lease, and compared in the actual command receipt.
+        // Only genuine repeated leaves need their distinct attached paths.
+        const leaves=new Map();
+        for(const {leaf} of modalRows)if(leaf)leaves.set(leaf,(leaves.get(leaf)??0)+1);
+        for(const {node,chain,leaf,path} of modalRows){
+            const plain=leaf&&!leaf.match(/.{4}/g).some(unit=>unit==='5c00'||unit==='2f00');
+            const identity=path?(plain&&leaves.get(leaf)===1?leaf:path):null;
+            addOffer(buttonIdentity(identity),node,chain,leaf,path,identity);
+        }
         const offers=[...found.values()].filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name));
         // Leave one slot for an independently discovered native key.
         if(offers.length>95){coverage.unmapped_buttons+=offers.length-95;offers.length=95;}
@@ -578,7 +590,7 @@
             snapshot.starter?.key===lastPoll.starter?.key ? snapshot : null;
     }
     function bindings(offers) {
-        return JSON.stringify(offers.map(o => [o.name,o.node,o.chain,o.x,o.y]));
+        return JSON.stringify(offers.map(o => [o.name,o.node,o.chain,o.path,o.identity,o.x,o.y]));
     }
     function lockedSnapshot(message) {
         if (!validTime(lastPoll) || lastPoll.q !== message.q || lastPoll.w !== qOwner(message.q)) return;
@@ -1498,7 +1510,7 @@
                     }
                 });
             }
-            // The full-path offer identifies an actual attached native
+            // The path-aware offer identifies an actual attached native
             // sender, not the text copied into the eventual command. Bind
             // that sender at the ordinary producer's real entry and close
             // the callback before granting an independent consumer receipt.
@@ -1533,7 +1545,7 @@
                     const row=command(reg(this,'esi'));
                     const identity=a===modalAttempt?
                         (pathIdentityEnabled?a.sourceProducer?.m===m&&a.sourceProducer.a===a&&
-                            !a.producerClosed&&buttonIdentity(a.path)===a.name:
+                            !a.producerClosed&&buttonIdentity(a.identity)===a.name:
                             row.leaf===a.leaf&&buttonIdentity(row.leaf)===a.name):
                         row.alias===a.name&&row.signature.endsWith(':0:0');
                     if (a.phase!=='released' || a.produced || !identity ||

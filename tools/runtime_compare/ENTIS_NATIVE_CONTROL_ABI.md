@@ -1167,8 +1167,16 @@ addresses, guest memory, or script/media output.
 ## Attached modal identities without collapsing repeated form instances
 
 A native button's local Sprite ID alone does not identify a current owned
-control: repeated attached form instances can legitimately contain the same
-leaf. The exact native `Q` command producer at `0x5b580` receives its
+control when repeated attached instances legitimately contain the same
+leaf. A full-path-only catalog, however, prevented independently observed
+unique controls from meeting when the actual attached paths differed (#772).
+Each side first counts the eligible, independently observed authored leaves
+of its current owned view, including rows without an available pointer sample.
+For a unique single-component leaf with verified attached ancestry, use its
+leaf digest as the action identity. If that leaf repeats, use each qualified
+complete attached path. An ambiguous identical path, missing ancestry,
+unprojectable control or unobserved subtree remains partial, not a guessed
+input. The raw actual command FullID stays an independent compared field. The exact native `Q` command producer at `0x5b580` receives its
 ordinary sender as the first argument and `Q` as receiver; `0x5b5aa` loads
 that sender and `0x5b5b6` its bounded Sprite ID. The native concatenation
 walk starts from that same sender, prefixes each attached nonempty Sprite
@@ -1179,17 +1187,20 @@ reciprocal `HostSprite` attachments/current authored instance IDs; a nested
 form item ID rather than its template page ID identifies the attached
 instance. Never use legacy `full_btn_id` metadata to discover this path.
 
-The new named live event schema adds only `control_sha256` to the existing
-`entis.command`. The action token is derived from this independent bounded
-path; `id_sha256`, `full_id_sha256`, signed notification and parameter still
-come from the actual consumed command. Older named dynamic records retain
-their original leaf-only event schema/offer meaning. The current
-original-led explorer selects attached-path identity together with the
-independent glyph-presence domain above. The earlier leaf, glyph-only,
-and path-only event schemas remain admitted independently. Both switches
-have distinct adapter inputs and neither certifies the other: a genuine
-raw command mismatch remains a difference even if glyph coverage is
-unverified, and a real Story advance is not a modal button command.
+The named path-aware live event schema adds only `control_sha256` to the
+existing `entis.command`. The action token is derived from the independently
+observed eligible unique leaf or true repeated leaf's attached path, not
+from the command output. Each action retains verified attached ancestry in
+its lease, even when the chosen identity is its unique leaf. A changed path
+invalidates the old lease. `id_sha256`, `full_id_sha256`, signed notification
+and parameter still come from the actual consumed command. Older named
+dynamic records retain their original leaf-only event schema/offer meaning.
+The current original-led explorer enables the path-aware identity together
+with the independent glyph-presence domain above; the earlier leaf,
+glyph-only and path-only event schemas remain admitted independently.
+Neither switch certifies the other: a genuine raw command mismatch remains
+a difference even if glyph coverage is unverified, and a real Story advance
+is not a modal button command.
 Equal full paths,
 invalid ancestry, missing projection or disallowed actual hit never select
 an arbitrary sibling. Original `0x5b580` sender/Q entry and normal callback

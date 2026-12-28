@@ -354,8 +354,10 @@ static func modal_control_targets(player: Variant, window: CsxHostClass.HostWind
 		if pending.size() + sprite.children.size() > MODAL_CATALOG_SPRITE_LIMIT:
 			return {}
 		pending.append_array(sprite.children)
-		if not sprite.is_button or sprite.btn_id.is_empty() or not sprite.is_effectively_input_enabled() \
-				or not sprite._allows_sprite_hit() or not player._can_deliver_native_sprite_input(sprite):
+		if not sprite.is_button or sprite.btn_id.is_empty() or not sprite.is_effectively_input_enabled():
+			continue
+		var deliverable: bool = sprite._allows_sprite_hit() and player._can_deliver_native_sprite_input(sprite)
+		if not path_identity and not deliverable:
 			continue
 		var row := {"leaf": sprite.btn_id, "full": sprite.full_btn_id, "target": []}
 		if path_identity:
@@ -363,6 +365,10 @@ static func modal_control_targets(player: Variant, window: CsxHostClass.HostWind
 			# or duplicated attached paths cannot become pointer offers.
 			row.path = CommandOutput.sprite_command_ids(sprite).get("full_id", "")
 		rows.append(row)
+		# The path-aware catalog retains an eligible duplicate even when
+		# only the sibling has a projectable ordinary pointer location.
+		if not deliverable:
+			continue
 		var wrapper: Variant = player.host_sprite_controls.get(id)
 		if not is_instance_valid(wrapper) or not wrapper is Control or not player.is_ancestor_of(wrapper):
 			continue

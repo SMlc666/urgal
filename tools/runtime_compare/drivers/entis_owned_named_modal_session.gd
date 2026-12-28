@@ -92,10 +92,24 @@ func _modal_buttons(owner: Dictionary) -> Dictionary:
 		return {}
 	var targets := {}
 	var seen := {}
+	var leaves := {}
+	if full_button_identity:
+		for row: Dictionary in read.rows:
+			leaves[row.leaf] = int(leaves.get(row.leaf, 0)) + 1
 	for row: Dictionary in read.rows:
-		var digest := _identifier_digest(row.path if full_button_identity else row.leaf)
+		var identity: String = row.leaf
+		if full_button_identity:
+			# Even a unique leaf requires independently verified attached
+			# ancestry. Do not use that ancestry itself to suppress the
+			# observable raw FullID difference across implementations.
+			if _identifier_digest(row.path).is_empty():
+				continue
+			if leaves[row.leaf] != 1 or identity.contains("/") or identity.contains("\\"):
+				identity = row.path
+		var digest := _identifier_digest(identity)
 		if digest.is_empty():
 			continue
+		row["identity"] = identity
 		var name := "b." + digest.left(62)
 		if seen.has(name):
 			targets.erase(name)
@@ -170,7 +184,7 @@ func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_con
 		if receipt.matched:
 			var leaf := _identifier_digest(record.fields.strID)
 			var full := _identifier_digest(record.fields.strFullID)
-			var control := _identifier_digest(row.path) if full_button_identity else leaf
+			var control := _identifier_digest(row.identity) if full_button_identity else leaf
 			receipt.matched = not leaf.is_empty() and not full.is_empty() and "b." + control.left(62) == action
 			if receipt.matched:
 				_button_command = {"id_sha256": leaf, "full_id_sha256": full,
