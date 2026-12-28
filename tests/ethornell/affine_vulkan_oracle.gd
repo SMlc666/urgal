@@ -134,7 +134,7 @@ func _exercise(directory: String, frames: Array, session: Session, capture: Capt
 		return false
 	var refusal := await _wait(session,"render",generation)
 	if refusal.ok or session.take_capture(generation).get("ok",false): return false
-	return all_ok and names.size() == 7
+	return all_ok and names.size() == 8
 
 
 func _run() -> void:
@@ -145,9 +145,11 @@ func _run() -> void:
 	var directory: String = args[0]
 	var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("matrix.json")))
 	if not manifest is Dictionary or manifest.get("schema") != "ethornell.host-render-plan-oracle.v1" \
-			or not manifest.get("cases") is Array or manifest.cases.size() != 7:
+			or manifest.get("reference_backend") not in ["Vulkan","Gl","Dx12","Metal","BrowserWebGpu"] \
+			or not manifest.get("cases") is Array or manifest.cases.size() != 8:
 		push_error("Invalid generated WGPU matrix")
 		quit(1); return
+	print("AFFINE_WGPU_REFERENCE_BACKEND=",manifest.reference_backend)
 	var actual := _surface(Vector2i(64,64))
 	var reference := _surface(Vector2i(64,64))
 	var capture := Capture.new()
@@ -159,7 +161,7 @@ func _run() -> void:
 	actual.viewport.queue_free()
 	reference.viewport.queue_free()
 	if ok and receipt.ok:
-		print("ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=7 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST")
+		print("ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=8 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST")
 		quit(0)
 	else:
 		push_error("Independent actual affine GPU matrix failed")

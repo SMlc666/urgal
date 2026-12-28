@@ -23,12 +23,22 @@ WINDOWS = os.name == "nt"
 
 
 def run(args: list[object], *, env=None, capture=False, timeout=1800) -> str:
-    result = subprocess.run(
-        [str(x) for x in args], check=False, cwd=ROOT, env=env,
-        stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.STDOUT if capture else None,
-        text=True, timeout=timeout,
-    )
+    try:
+        result = subprocess.run(
+            [str(x) for x in args], check=False, cwd=ROOT, env=env,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.STDOUT if capture else None,
+            text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # These subprocesses are real source-authored fixture gates. A timeout
+        # must retain their original error instead of losing captured output.
+        # Python may supply bytes here even with text=True.
+        partial = exc.output
+        if partial:
+            print(partial.decode("utf-8", errors="replace") if isinstance(partial, bytes)
+                  else partial, file=sys.stderr)
+        raise
     if result.returncode:
         if result.stdout:
             print(result.stdout, file=sys.stderr)

@@ -118,6 +118,14 @@ def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str
             raise ValueError(f"missing complete {mode} fence measurements")
     counters = ("dispatches", "copies", "submits", "syncs", "readbacks", "peak_upload_bytes",
                 "peak_retired_bytes", "elapsed_us", "pending", "deferred")
+    # The shared command owner exposes three additional actual raster
+    # counters. A compute-only fence experiment must prove all three are
+    # *zero* whenever this schema is present. Preserve the exact historical
+    # schema as well, but never permit mixed, partial or unknown counters.
+    legacy_fields = {*counters, "active"}
+    raster_counters = {"draw_lists", "draw_calls", "raster_commands"}
+    current_fields = legacy_fields | raster_counters
+    expected_fields: set[str] | None = None
     total = {"synchronous": 0, "batch": 0}
     times = {"synchronous": [], "batch": []}
     reduced_frames = 0
@@ -129,11 +137,16 @@ def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str
             raise ValueError(f"dispatch A/B changes its exact plan at frame {index}")
         ref, cand = (manifest["rd_batch_frames"][index] for manifest in (baseline, candidate))
         for row, mode in ((ref, "synchronous"), (cand, "batch")):
-            if (type(row) is not dict or row.keys() != {*counters, "active"}
+            fields = set(row) if type(row) is dict else set()
+            if (fields not in (legacy_fields, current_fields)
+                    or (expected_fields is not None and fields != expected_fields)
                     or any(not _is_valid_int(row[x]) or row[x] < 0 for x in counters)
+                    or (fields == current_fields and any(
+                        not _is_valid_int(row[x]) or row[x] != 0 for x in raster_counters))
                     or row["active"] is not False or row["pending"] != 0 or row["deferred"] != 0
                     or row["syncs"] != row["submits"]):
                 raise ValueError(f"invalid {mode} fence evidence at frame {index}")
+            expected_fields = fields
             total[mode] += row["syncs"]
             times[mode].append(row["elapsed_us"])
         if any(ref[key] != cand[key] for key in ("dispatches", "copies", "readbacks")):
@@ -170,6 +183,11 @@ def verify_balanced_dispatch_sequences(cold_batch_dir: Path, series_dir: Path) -
     # The cold default and every warm repeat must agree too. Comparing just
     # within each pair could hide leaked history affecting both its members.
     cold = verify_dispatch_batch_sequences(dirs["warm-sync"], cold_batch_dir)
+    # All same-process warm/ABBA repeats must use the same complete
+    # counter schema, not individually valid but different producers.
+    fields = set(manifests["warm-sync"]["rd_batch_frames"][0])
+    if any(set(manifests[name]["rd_batch_frames"][0]) != fields for name in names[1:]):
+        raise ValueError("balanced replay has different compute fence schema")
     _, _, first_pixels = _load_sequence(dirs["warm-sync"])
     for name in names[1:]:
         _, _, current = _load_sequence(dirs[name])

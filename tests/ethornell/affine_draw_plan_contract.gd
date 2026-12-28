@@ -90,6 +90,13 @@ func _initialize() -> void:
 	assert(not Plan.compile(plan,packet,12).ok)
 	draw.clip = [40,1,2,3]
 	assert(Plan.compile(plan,packet,11).draws.is_empty())
+	# Rust's native clip components and endpoint addition are f32. The
+	# two valid values below have an exact f32 sum of 2, while adding their
+	# parsed JSON values in GDScript's f64 would add a whole scissor column.
+	draw.clip = [0.30000004172325134,0.30000004172325134,1.7000000476837158,1.7000000476837158]
+	var boundary := Plan.compile(JSON.parse_string(JSON.stringify(plan)),packet,11)
+	assert(boundary.ok and boundary.draws.size()==1)
+	assert(boundary.draws[0].scissor == Rect2i(0,0,2,2),str(boundary.draws[0].scissor))
 	draw.clip = null
 	draw.quad = [[2.0,2.0],[3.0,20.0],[18.0,18.0],[20.0,1.0]]
 	var affine := Plan.compile(plan,packet,11)

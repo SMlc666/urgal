@@ -213,7 +213,7 @@ jobs:
           timeout --kill-after=10s 150s xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tests/ethornell/affine_vulkan_oracle.gd -- "$RUNNER_TEMP/ethornell-affine-oracle" | tee "$RUNNER_TEMP/ethornell-affine-matrix.log"
-          grep -Fx 'ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=7 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST' "$RUNNER_TEMP/ethornell-affine-matrix.log"
+          grep -Fx 'ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=8 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST' "$RUNNER_TEMP/ethornell-affine-matrix.log"
       - run: bash tools/asset_free_ci_guard.sh --after-build
 
   android-core:

@@ -125,10 +125,16 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 	var clip: Variant = command.get("clip")
 	if clip != null:
 		if not _vec(clip,4): return _fail("Invalid affine clip")
-		var left := maxf(0.0,float(clip[0]))
-		var top := maxf(0.0,float(clip[1]))
-		var right := minf(float(size.x),float(clip[0])+float(clip[2]))
-		var bottom := minf(float(size.y),float(clip[1])+float(clip[3]))
+		# Native clip components and endpoint addition are IEEE single
+		# precision. JSON is parsed as f64 here; round both operands and
+		# each sum to f32 before floor/ceil so an exact native integer
+		# endpoint cannot expand by a whole scissor row or column.
+		var clip32 := PackedFloat32Array(clip)
+		var endpoints := PackedFloat32Array([clip32[0]+clip32[2],clip32[1]+clip32[3]])
+		var left := maxf(0.0,clip32[0])
+		var top := maxf(0.0,clip32[1])
+		var right := minf(float(size.x),endpoints[0])
+		var bottom := minf(float(size.y),endpoints[1])
 		if right <= left or bottom <= top:
 			return {"ok":true,"invisible":true}
 		scissor = Rect2i(floori(left),floori(top),ceili(right)-floori(left),ceili(bottom)-floori(top))

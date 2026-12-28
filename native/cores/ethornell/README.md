@@ -58,7 +58,7 @@ input, synthetic PCM, independent saves and patch selection, and checks explicit
 no-provider/modal refusal. The same real authored interactive VM executes
 separately in CPU and native IR mode: complete source bitmap bytes, native PCM,
 actual accepted input/save/quit, immutable retained texture leases and denied
-wrong releases are compared. The upstream generated seven-case Vulkan oracle
+wrong releases are compared. The upstream generated eight-case independent WGPU oracle
 covers affine geometry, sampling, recovered blends and native styled text. No commercial game or extracted game audio is
 required. This test does not establish commercial-title compatibility,
 original-runtime parity, Android device compatibility or shared GPU parity.
@@ -83,9 +83,10 @@ The Linux CI builds the real core once and exercises normal builtin launcher
 input, PCM, two patch configurations, retained save writer and quit on both
 CPU and real hardware modes (the hosted Vulkan software device is a real
 GPU API implementation, not a phone-performance measurement). Its independent
-WGPU job generates seven source-authored typed-plan cases and actual WGPU
-reference pixels (independent device output; the upstream test does not
-record a precise WGPU backend enum), then explicitly exercises the common
+WGPU job generates eight source-authored typed-plan cases, including native
+f32 fractional scissor edges, and actual WGPU reference pixels. The generated
+manifest records the actual independent WGPU backend; the runner then
+explicitly exercises the common
 Godot Vulkan hardware renderer with
 explicit resident captures and displayed canvas comparison. Both complete
 pixel stages are gated; unknown blend, wrong owner and headless GPU absence
