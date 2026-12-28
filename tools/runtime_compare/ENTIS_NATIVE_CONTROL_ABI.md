@@ -853,6 +853,29 @@ A canonical, bounded technical key token stays inside the original
 profile's process/host transport. The right profile maps its own
 independently observed semantic request and is not evidence of the
 original's physical mapping.
+The independent port input decoder previously interpreted every
+keyboard `code:` as hexadecimal and only mapped Tab, Enter, Shift,
+Ctrl, Esc and F1–F12. That disagreed with the native numeric XML
+parser above: `code:13` (decimal Enter), `code:37` (decimal Left),
+`code:20H` (Space), `code:41H` (A), and `code:25h` (Left) could be
+silently dropped or misread. The pure `host_input_mapping.gd` now
+owns XML code conversion outside the stateful `CsxHost`. It preserves
+the existing joystick direction/numbered-output namespace and mouse
+conversion, parses only bounded decimal or H/h-suffixed ordinary VKs,
+and maps the established keyboard specials, ASCII digits and letters,
+and F1–F12 to their corresponding Godot keys. Invalid or out-of-range
+values do not alias a physical key. This does not add unsupported
+device banks, modifiers or guessed native mappings.
+
+Generated file-backed XML and ordinary Godot `InputEventKey` delivery
+to the actual CSX Window.GetJoyButtonPushed/FlushJoyButtonPushed path
+reproduced the old failure for eleven of twelve valid numeric spellings
+and subsequently consumed two separate presses in all twelve. Invalid
+and unrelated physical keys did not consume a wait; the existing six
+mouse-code cases remain independently tested. This is a product parser
+correction, not evidence that a commercial original scene currently
+offers any of those keys.
+
 The actual owned wrapper/filter callbacks must produce the matched
 logical count, close both down and up, and the same modal must read
 that positive count, immediately execute the selected conditional
