@@ -623,6 +623,32 @@ static func _natural_unverified(reason: String) -> Dictionary:
 	return {"status": "unverified", "reason": reason}
 
 
+static func _natural_absence_reason(chart: HyMusicuController, entry_scope: int, clock_advanced: bool,
+		judgment_changed := false) -> String:
+	# A passive window cannot silently infer a late opportunity after an
+	# independently changed manual judgment count (even if other notes remain).
+	if judgment_changed:
+		return "manual_timeout_state_changed"
+	if not clock_advanced:
+		return "clock_stalled"
+	var remaining := chart.pending_manual_timeout_scope(chart._judgment_start)
+	if remaining == HyMusicuController.ManualTimeoutScope.WITHIN:
+		return "manual_timeout_due_unobserved"
+	if remaining == HyMusicuController.ManualTimeoutScope.NONE:
+		return "no_pending_manual_timeout" if entry_scope == remaining else "manual_timeout_state_changed"
+	if entry_scope == HyMusicuController.ManualTimeoutScope.NONE:
+		return "manual_timeout_state_changed"
+	# The ordinary Wave cursor can reach a deadline while the previous
+	# crossing interval is still open for input. This is not a missing MISS.
+	if chart.pending_manual_timeout_scope(chart.current_pcm_pos) == HyMusicuController.ManualTimeoutScope.WITHIN:
+		return "manual_timeout_crossing_unsettled"
+	# A wall-time bound is not proof of audio/Timer clock delivery. Separate
+	# a pending expiry beyond the nominal window from one not reached by
+	# the actual clock. Neither classification is a timing comparison.
+	return "manual_timeout_beyond_window" if entry_scope == HyMusicuController.ManualTimeoutScope.BEYOND \
+		else "manual_timeout_clock_short"
+
+
 func _capture_natural_judgment() -> Dictionary:
 	# Same ordinary Play owner, no extra input or chart-row selection.
 	var owner := _rhythm_owner()
@@ -674,6 +700,9 @@ func _capture_natural_judgment() -> Dictionary:
 	chart.natural_miss_committed.connect(receive)
 	renderer.musicu_cpu_submitted.connect(painted)
 	var entry_pcm := chart.current_pcm_pos
+	var nominal_horizon := entry_pcm + int(NATURAL_RETURN_MS * HyMusicuController.AUDIO_UNITS_PER_SEC / 1000)
+	var entry_scope := chart.pending_manual_timeout_scope(nominal_horizon)
+	var entry_counts := chart.counts.duplicate()
 	var clock_advanced := false
 	var deadline := Time.get_ticks_msec() + NATURAL_RETURN_MS
 	while same_owner.call() and not receipt.closed and not receipt.invalid and Time.get_ticks_msec() < deadline:
@@ -689,7 +718,8 @@ func _capture_natural_judgment() -> Dictionary:
 		return _natural_unverified(receipt.reason)
 	if not receipt.closed:
 		if receipt.sample.is_empty():
-			return _natural_unverified("no_natural_miss" if clock_advanced else "clock_stalled")
+			return _natural_unverified(_natural_absence_reason(chart, entry_scope, clock_advanced,
+				chart.counts != entry_counts))
 		return _natural_unverified("paint_unclosed")
 	if Time.get_ticks_msec() >= deadline:
 		return _natural_unverified("deadline")

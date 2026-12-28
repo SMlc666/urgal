@@ -706,7 +706,20 @@ and the independently observed clef reaction phase. Independent unknown
 domains/fields cannot conceal known counter or logical reaction differences. A non-manual mode, replaced owner, ambiguous multiple
 occurrences, missing/unclosed award or submission, unavailable pin, or no
 qualifying occurrence within the existing 7.5-second observation bound
-stays unknown. A request queued in the current retained passive pump can
+stays unknown.
+The right child further classifies an empty but retained window using only
+its controller's read-only pending-manual eligibility relation to the
+existing grace-boundary law: none pending, beyond the nominal clock horizon,
+nominally reachable but actual clock short, cursor crossing not yet settled,
+judgment cursor already due without an observed commit, or pending state
+changed. A clock that never advances remains separately unverified. These
+finite reasons carry no note identities, counts, coordinates, clock values,
+media or chart content, never extend the passive window, and never certify
+clock alignment or a product difference. The original's actual dirty SheetP
+closure and the port's initial CPU submission still do not imply coincident
+playback onsets.
+
+A request queued in the current retained passive pump can
 only be satisfied by a later genuinely closed pump; an older occurrence
 cannot be reused. A retained previously closed snapshot with that same
 currently validated owner may also start this new request after an ordinary

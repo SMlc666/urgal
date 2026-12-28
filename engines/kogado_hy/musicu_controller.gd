@@ -21,6 +21,7 @@ const GAUGE_ANGEL_THRESH := 40
 const SCORE_CAP := 999999999
 
 enum Judgment { MISS = 0, BAD = 1, GOOD = 2, GREAT = 3 }
+enum ManualTimeoutScope { NONE, BEYOND, WITHIN }
 
 ## Optional diagnostics at the engine's input and score-commit boundaries.
 signal key_received(key: String, t_us: int)
@@ -232,6 +233,23 @@ func set_clock_pcm(pcm_pos: int) -> Array[Dictionary]:
 	if not is_playing or is_finished:
 		return []
 	return _sync_clock_state()
+
+
+# Read-only eligibility for the normal MISS branch. Do not expose any chart
+# fields, count or timestamp. The caller supplies a horizon on this owner's
+# PCM clock; WITHIN means its actual judgment cursor *could* expire a pending
+# manual event there. It does not advance the cursor, adjudicate or predict
+# physical clock delivery. Keep the grace predicate identical to the ordinary
+# _sync_clock_state branch (the boundary is exercised by generated tests).
+func pending_manual_timeout_scope(horizon_pcm: int) -> int:
+	var pending := false
+	for n in notes:
+		if bool(n["judged"]) or bool(n.get("automatic", false)):
+			continue
+		pending = true
+		if horizon_pcm - int(n["pcm_pos"]) >= WIN_BAD:
+			return ManualTimeoutScope.WITHIN
+	return ManualTimeoutScope.BEYOND if pending else ManualTimeoutScope.NONE
 
 
 func _sync_clock_state() -> Array[Dictionary]:

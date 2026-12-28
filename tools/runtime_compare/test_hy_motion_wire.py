@@ -484,7 +484,7 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
         self.assertEqual(healthy.get("action_window_status"),"pass",healthy)
         self.assertEqual(observed.get("port_natural_outcomes"),{"observed":1},observed)
         for system, automatic, reason in (("identity_full_natural_batch",False,"multiple_before_submit"),
-                                          ("identity_full_natural_far",False,"no_natural_miss"),
+                                          ("identity_full_natural_far",False,"manual_timeout_beyond_window"),
                                           ("identity_full",True,"automatic_performance")):
             with self.subTest(reason=reason):
                 diagnostics = {}
