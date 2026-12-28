@@ -157,6 +157,49 @@ class DispatchBatchEvidenceTests(unittest.TestCase):
                 e2e.verify_dispatch_batch_sequences(sync, batch)
 
 
+    def test_balanced_same_device_full_replay_order_and_warm_exclusion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ("warm-sync", "warm-batch", "sync-a", "batch-a", "batch-b", "sync-b")
+            measured = {"sync-a": [10, 20], "sync-b": [30, 40], "batch-a": [8, 12], "batch-b": [18, 22]}
+            def write(directory, mode, times, index=None):
+                _write_sequence(directory, 2, 2, 2)
+                info = json.loads((directory / "manifest.json").read_text())
+                info.update(capture_origin="reference_plan_replay", execution_backend="rd_vulkan",
+                            rd_device_name="generated device", rd_dispatch_mode=mode)
+                info["rd_batch_frames"] = [dict(dispatches=2, copies=1, submits=3 if mode == "synchronous" else 1,
+                    syncs=3 if mode == "synchronous" else 1, readbacks=1, peak_upload_bytes=8,
+                    peak_retired_bytes=0, elapsed_us=t, pending=0, deferred=0, active=False) for t in times]
+                if index is not None:
+                    info.update(rd_dispatch_session="generated process:device", rd_dispatch_replay_index=index)
+                (directory / "manifest.json").write_text(json.dumps(info))
+            cold = root / "cold"
+            write(cold, "batch", [99999, 99999])
+            for index, name in enumerate(names):
+                write(root / name, "synchronous" if "sync" in name else "batch",
+                      measured.get(name, [50000, 60000]), index)
+            report = e2e.verify_balanced_dispatch_sequences(cold, root)
+            self.assertEqual(report["median_total_renderer_us"], {"synchronous": 50, "batch": 30})
+            self.assertEqual(report["pooled_p95_renderer_us"], {"synchronous": 40, "batch": 22})
+            manifest = root / "batch-b" / "manifest.json"
+            valid = manifest.read_text()
+            for key, value in (("rd_dispatch_session", "different device instance"), ("rd_dispatch_replay_index", 3)):
+                info = json.loads(valid)
+                info[key] = value
+                manifest.write_text(json.dumps(info))
+                with self.assertRaisesRegex(ValueError, "single real device"):
+                    e2e.verify_balanced_dispatch_sequences(cold, root)
+            manifest.write_text(valid)
+            # Same leaked pixels in both members of one pair would pass its
+            # isolated exact comparison, but not the complete reset series.
+            for name in ("sync-b", "batch-b"):
+                pixel = root / name / "frame_1_fb.rgba"
+                data = pixel.read_bytes()
+                pixel.write_bytes(bytes([data[0] + 1]) + data[1:])
+            with self.assertRaisesRegex(ValueError, "independently reset warm baseline"):
+                e2e.verify_balanced_dispatch_sequences(cold, root)
+
+
 class VerifySiglusLockstepE2ETests(unittest.TestCase):
     def test_2d_exact_mode_supported_directly(self) -> None:
         ref = bytes([10, 20, 30, 255]) * 4

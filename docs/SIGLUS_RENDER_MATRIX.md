@@ -217,9 +217,17 @@ temporal gates. It also replays the rich generated plans and the real authored
 64x48 global-wipe interruption/restart sequence on the same device with every
 command fence restored, requiring identical plan bytes and every RGBA8 byte,
 identical actual dispatch/copy/readback counts, no live batch, and at least one
-frame with fewer explicit submit/sync pairs. The verifier emits actual renderer
-wall-clock totals and p95 for both runs without hardware-independent speed
-claims. The direct Vulkan contract additionally checks a known green draw,
+frame with fewer explicit submit/sync pairs. The original cold-first A/B reduced explicit fences but was not a
+valid speed comparison (rich cold batch 621572 µs versus later synchronous
+50817 µs on the recorded llvmpipe runner). Each timing series therefore
+reuses one actual local RenderingDevice in one Godot process, runs one complete
+synchronous and one complete batched warmup, clears scene/history/lease
+backings between full replays, and measures both orders (sync→batch then
+batch→sync). Every repeat, including both warmups and the original cold
+capture, must again match every input-plan and RGBA8 byte. Device identity,
+replay order, and closed resource lifetime are required; per-repeat totals,
+median total time, and pooled p95 exclude warmups. The result measures only
+this device/fixture, without a hardware-independent speed claim. The direct Vulkan contract additionally checks a known green draw,
 GPU-only copy, later red overwrite, independent snapshot and final target,
 then deferred retirement and failure cleanup before a fresh frame. Headless
 lifetime recording validates fence/resource order only, not GPU rendering.

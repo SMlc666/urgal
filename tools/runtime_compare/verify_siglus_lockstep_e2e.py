@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import statistics
 from pathlib import Path
 import sys
 from typing import Any, Sequence
@@ -149,6 +150,47 @@ def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str
             "total_renderer_us": {mode: sum(values) for mode, values in times.items()},
             "p95_renderer_us": {mode: sorted(values)[(95 * len(values) + 99) // 100 - 1]
                                 for mode, values in times.items()}}
+
+
+def verify_balanced_dispatch_sequences(cold_batch_dir: Path, series_dir: Path) -> dict[str, Any]:
+    """One actual RD device, two complete warmups, both measured execution orders."""
+    names = ("warm-sync", "warm-batch", "sync-a", "batch-a", "batch-b", "sync-b")
+    dirs = {name: series_dir / name for name in names}
+    manifests = {name: _load_manifest(path) for name, path in dirs.items()}
+    identities = [manifests[name].get("rd_dispatch_session") for name in names]
+    if (any(not isinstance(value, str) or not value for value in identities)
+            or len(set(identities)) != 1
+            or any(not _is_valid_int(manifests[name].get("rd_dispatch_replay_index"))
+                   or manifests[name]["rd_dispatch_replay_index"] != index
+                   for index, name in enumerate(names))):
+        raise ValueError("expected a single real device and the complete warm/ABBA replay order")
+    warm = verify_dispatch_batch_sequences(dirs["warm-sync"], dirs["warm-batch"])
+    pair_a = verify_dispatch_batch_sequences(dirs["sync-a"], dirs["batch-a"])
+    pair_b = verify_dispatch_batch_sequences(dirs["sync-b"], dirs["batch-b"])
+    # The cold default and every warm repeat must agree too. Comparing just
+    # within each pair could hide leaked history affecting both its members.
+    cold = verify_dispatch_batch_sequences(dirs["warm-sync"], cold_batch_dir)
+    _, _, first_pixels = _load_sequence(dirs["warm-sync"])
+    for name in names[1:]:
+        _, _, current = _load_sequence(dirs[name])
+        if current != first_pixels:
+            raise ValueError(f"balanced replay differs from its independently reset warm baseline: {name}")
+        for index in range(len(first_pixels)):
+            file = f"frame_{index}_ir.json"
+            if (dirs[name] / file).read_bytes() != (dirs["warm-sync"] / file).read_bytes():
+                raise ValueError(f"balanced replay has different input {name}:{index}")
+    modes = {"synchronous": ("sync-a", "sync-b"), "batch": ("batch-a", "batch-b")}
+    times = {mode: [[row["elapsed_us"] for row in manifests[name]["rd_batch_frames"]]
+                    for name in repetitions] for mode, repetitions in modes.items()}
+    pooled = {mode: sorted(t for repetition in rows for t in repetition) for mode, rows in times.items()}
+    return {"ok": True, "ordered_replays": list(names), "exact_frames_per_replay": len(first_pixels),
+            "warmups_excluded": warm, "cold_batch_pair": cold, "sync_then_batch": pair_a,
+            "batch_then_sync": pair_b,
+            "per_repeat_total_renderer_us": {mode: [sum(repetition) for repetition in rows]
+                                             for mode, rows in times.items()},
+            "median_total_renderer_us": {mode: statistics.median(map(sum, rows)) for mode, rows in times.items()},
+            "pooled_p95_renderer_us": {mode: rows[(95 * len(rows) + 99) // 100 - 1]
+                                      for mode, rows in pooled.items()}}
 
 
 def _mutate_ir_for_negative_check(ir_obj: dict[str, Any]) -> dict[str, Any]:
@@ -498,11 +540,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--expect-launcher", action="store_true")
     parser.add_argument("--require-draw-omission", action="store_true")
     parser.add_argument("--require-generated-mesh", action="store_true")
-    parser.add_argument("--exact-dispatch-batch-pair", action="store_true", help="require exact same-plan synchronous vs batched RD frames")
+    dispatch_group = parser.add_mutually_exclusive_group()
+    dispatch_group.add_argument("--exact-dispatch-batch-pair", action="store_true", help="require exact same-plan synchronous vs batched RD frames")
+    dispatch_group.add_argument("--balanced-dispatch-series", action="store_true", help="verify the cold batch and a warm same-device ABBA series")
     args = parser.parse_args(argv)
 
     try:
-        if args.exact_dispatch_batch_pair:
+        if args.balanced_dispatch_series:
+            report = verify_balanced_dispatch_sequences(args.ref_dir, args.cand_dir)
+        elif args.exact_dispatch_batch_pair:
             report = verify_dispatch_batch_sequences(args.ref_dir, args.cand_dir)
         else:
             report = verify_lockstep_sequences(
