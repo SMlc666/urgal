@@ -92,7 +92,7 @@ _FIELDS = ("load", "branch", "handler", "site", "target")
 _UNAVAILABLE = frozenset(("source_api", "source_header", "source_image",
                           "source_section", "source_raw", "source_pin", "source_decode"))
 _REASONS = frozenset(("limit", "bounds", "decode", "loop", "condition", "indirect",
-                      "call", "call_before", "return", "write", "opcode")) | _UNAVAILABLE
+                      "call", "call_before", "return", "write", "opcode", "conflict")) | _UNAVAILABLE
 
 # Only the first unresolved pre-type-load scheduler instruction can carry its bounded
 # local decoder category. These codes contain no operand values. Mnemonics
@@ -127,7 +127,8 @@ def valid_source(row):
         return False
     return (type(row["reason"]) is str and (row["reason"] in _REASONS or _first_opcode_detail(row))
             and type(row["hit"]) is bool
-            and (row["reason"] not in _UNAVAILABLE or not row["hit"] and not any(row[k] for k in _FIELDS))
+            and (row["reason"] not in (_UNAVAILABLE | {"conflict"}) or
+                 not row["hit"] and not any(row[k] for k in _FIELDS))
             and bool(row["branch"]) == bool(row["handler"])
             and (not row["handler"] or row["load"] != 0)
             and (not row["hit"] or row["handler"] != 0)

@@ -116,10 +116,13 @@ def _snapshot(packet):
                               and _int(gate["hwnd"], 1, 0xffffffff) and _int(gate["thread"], 1, 0xffffffff)))
     proc = packet["native_proc"]
     if proc is not None:
-        _require(_keys(proc, "type", "visit", "origin", "generation") and _int(proc["type"], 0, 0x34)
+        type_one = type(proc) is dict and type(proc.get("type")) is int and proc["type"] == 1
+        _require(_keys(proc, "type", "visit", "origin", "generation",
+                       *(("source_epoch",) if type_one else ())) and _int(proc["type"], 0, 0x34)
                  and _int(proc["visit"], 1) and type(proc["origin"]) is str and proc["origin"] in _PROC_ORIGINS
                  and _int(proc["generation"]) and (proc["generation"] == 0 or proc["origin"] == "known"
-                                                   and proc["type"] in _PROC_TYPES.values()))
+                                                   and proc["type"] in _PROC_TYPES.values())
+                 and (not type_one or _int(proc["source_epoch"], 1)))
     # This extra source observation must never gate an independently
     # proved portable scope. When present, it must agree exactly.
     if scope in SCOPES and proc is not None:
@@ -169,6 +172,7 @@ class SiglusOriginal:
         self.expected = None
         self._ready_attempted = False
         self._proc_prior = None
+        self._proc1_epoch = 0
         self.broken = self.closed = False
         self.summary = {"scope": "unobserved", "scope_settled": False, "enter_ready": False, "candidate_count": 0,
                         "unmapped_slot_count": 0, "hover_observed": False,
@@ -214,28 +218,51 @@ class SiglusOriginal:
         return v, visit, gate
 
     def _observe_proc(self, proc, source):
-        # Two independently closed visits of the same native type and
-        # provenance are useful even when no semantic action is admitted.
-        # For a known generation, require the actual same generation ID.
+        # Keep the source receipt tied to its actual historical closed
+        # native visit, never to a newer static sample/portable action.
+        # The source epoch is local identity only; it is not a game
+        # generation and does not enter the public scalar or action key.
         if proc is None:
             return
-        key = proc["type"], proc["origin"], proc["generation"]
+        epoch = proc["source_epoch"] if proc["type"] == 1 else 0
+        key = proc["type"], proc["origin"], proc["generation"], epoch
         prior = self._proc_prior
+        if epoch:
+            _require(epoch >= self._proc1_epoch and
+                     (epoch > self._proc1_epoch or prior is not None and key == prior[0]))
+            self._proc1_epoch = epoch
         if prior is not None:
-            _require(proc["visit"] > prior[1] or proc["visit"] == prior[1] and key == prior[0])
-            if key == prior[0] and proc["visit"] > prior[1]:
+            _require(proc["visit"] > prior[1] or
+                     proc["visit"] == prior[1] and key == prior[0] and source == prior[2])
+            if key != prior[0]:
+                # An observed lifecycle change invalidates historical
+                # source evidence, even for the same unwitnessed raw type.
+                self.summary["native_proc1"] = None
+            elif proc["visit"] > prior[1]:
                 self.summary["native_proc"] = {"type": key[0], "origin": key[1],
                                                "generation_observed": key[2] > 0}
                 if key[0] != 1:
                     self.summary["native_proc1"] = None
-                elif source is not None:
+                else:
                     old = self.summary["native_proc1"]
-                    # Preserve the last actual marker on the same decoded
-                    # source, never transfer it to a different route.
-                    if (old is None or source["hit"] or not old["hit"] or
-                            any(source[k] != old[k] for k in source if k != "hit")):
+                    actual = None
+                    conflict = {"load": 0, "branch": 0, "handler": 0, "site": 0,
+                                "target": 0, "reason": "conflict", "hit": False}
+                    for row in (old, prior[2], source):
+                        if row is None:
+                            continue
+                        if row["reason"] == "conflict":
+                            actual = conflict
+                        elif row["hit"]:
+                            if actual is None:
+                                actual = dict(row)
+                            elif actual != row:
+                                actual = conflict
+                    if actual is not None:
+                        self.summary["native_proc1"] = actual
+                    elif source is not None:
                         self.summary["native_proc1"] = dict(source)
-        self._proc_prior = key, proc["visit"]
+        self._proc_prior = key, proc["visit"], None if source is None else dict(source)
 
     @staticmethod
     def _identity(v):

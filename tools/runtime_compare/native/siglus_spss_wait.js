@@ -149,6 +149,10 @@
     let selectionStart=null, selectionCycle=null, selectionCatalog=null;
     let render = null, frameSerial = 0, frameReceipt = null;
     let procOneFlow=null, procOneStatic=null, procOneSeedCount=0, procOneSeedKey=null;
+    // One bounded historical receipt, never a current portable offer.
+    // The local epoch changes on a witnessed native source lifecycle loss.
+    let procOneEpoch=0, procOneIdentity=null, procOneReceipt=null;
+    const procOneConflict=()=>({load:0,branch:0,handler:0,site:0,target:0,reason:'conflict',hit:false});
     const u32 = a => ptr(a).readU32(), u8 = a => ptr(a).readU8();
     const reg = (inv, r) => inv.context[r].toUInt32();
     const ret = inv => inv.returnAddress.toUInt32();
@@ -184,6 +188,7 @@
         owner = 0; frames.clear(); creations.clear(); push = null; pendingPop = null;
         if (sched) sched.bad = true;
         last = null; receipt = null; enterEdge=null; windowVisit=null; hostAttempt=null;
+        retireProcOneReceipt();
         selectionStart=null; selectionCycle=null; selectionCatalog=null;
     }
     function retireFrom(depth) {
@@ -304,6 +309,40 @@
                 try{listener.detach();}catch(_){}
             }
         }
+    }
+    function retireProcOneReceipt(){
+        procOneIdentity=null;procOneReceipt=null;
+    }
+    function sameProcOneIdentity(row){
+        return procOneIdentity&&same(procOneIdentity.core,row.core)&&
+            procOneIdentity.core.end===row.core.end&&
+            procOneIdentity.creation===row.procCreation&&
+            procOneIdentity.generation===row.procGeneration;
+    }
+    function sameProcOneFlow(a,b){
+        return a.load===b.load&&a.branch===b.branch&&a.handler===b.handler&&
+            a.site===b.site&&a.target===b.target&&a.reason===b.reason;
+    }
+    function closeProcOneReceipt(row,conflict){
+        if(row.core.type!==1){retireProcOneReceipt();return;}
+        if(!sameProcOneIdentity(row)){
+            retireProcOneReceipt();
+            if(procOneEpoch>=Number.MAX_SAFE_INTEGER)return;
+            procOneIdentity={core:row.core,creation:row.procCreation,generation:row.procGeneration};
+            ++procOneEpoch;
+        }
+        row.procOneEpoch=procOneEpoch;
+        const actual=row.procOne;
+        // Only a source marker from this genuinely closed native visit
+        // can produce a receipt. Static unknown never fabricates one.
+        if(!conflict&&(!actual||!actual.hit))return;
+        if(procOneReceipt){
+            if(procOneReceipt.source.reason==='conflict')return;
+            if(!conflict&&sameProcOneFlow(procOneReceipt.source,actual))return;
+            conflict=true;
+        }
+        procOneReceipt={epoch:procOneEpoch,visit:row.visit,
+            source:conflict?procOneConflict():{...actual},delivered:false};
     }
     function forgetProcOneBranch(){
         // A real nested push/copy/pop can restore the same raw type, flags
@@ -520,6 +559,7 @@
                                 {...s.procOne.flow,hit:s.procOne.hit}:
                                 (c.type===1&&procOneStatic?{...procOneStatic,hit:false}:null),
                         visit:++visitSerial};
+                    closeProcOneReceipt(last,!!s.procOneDirectConflict);
                     if (s.completed) receipt = {time:last.time, value:s.completed};
                 }
             } finally {
@@ -530,6 +570,7 @@
         });
         hook(PUSH, function () {
             forgetProcOneBranch();
+            retireProcOneReceipt();
             // A nested proc/modal must not park a physical proof for
             // later reuse when the old wait is exposed again.
             enterEdge=null;hostAttempt=null;
@@ -564,6 +605,7 @@
         });
         hook(COPY, function () {
             forgetProcOneBranch();
+            retireProcOneReceipt();
             const c = core(), arg = u32(reg(this, 'esp') + 4);
             if (push && ret(this) === 0x689f34 && this.threadId === push.thread &&
                     arg === push.arg && c.owner === push.before.owner &&
@@ -656,6 +698,7 @@
         });
         hook(POP, function () {
             forgetProcOneBranch();
+            retireProcOneReceipt();
             const c = reconcile(), a = active(c), v = sched && sched.candidate;
             if (!currentScheduler(this,c) || !a || !v || v.scope !== a) return;
             if (ret(this) !== (a.core.type === 19 ? 0x63af8f : 0x685fa5)) return;
@@ -1277,9 +1320,21 @@
                 if(procEvidence) {
                     const creation=creations.get(c.depth), generation=a?a.generation:0;
                     if(creation===last.procCreation && generation===last.procGeneration) {
-                        procEvidence.value={type:c.type,visit:last.visit,
+                        const value={type:c.type,visit:last.visit,
                             origin:creation&&same(creation.core,c)?creation.origin:'unwitnessed',generation};
-                        if(c.type===1)procEvidence.source=last.procOne;
+                        if(c.type!==1)procEvidence.value=value;
+                        else if(last.procOneEpoch===procOneEpoch&&c.end===last.core.end&&sameProcOneIdentity(last)){
+                            value.source_epoch=procOneEpoch;
+                            procEvidence.source=last.procOne;
+                            // Deliver the immutable actual source with its
+                            // own closed visit before moving to newer
+                            // visits. Never label a newer static visit hit.
+                            const r=procOneReceipt;
+                            if(r&&r.epoch===procOneEpoch&&(!r.delivered||r.visit===last.visit)){
+                                value.visit=r.visit;procEvidence.source=r.source;r.delivered=true;
+                            }
+                            procEvidence.value=value;
+                        }
                     }
                 }
                 return view;
