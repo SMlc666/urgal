@@ -14,13 +14,13 @@ import zipfile
 from adapters import entis_yosuga_native as native
 from compare import (
     Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace,
-    accepted_action, scene_state, explore,
+    accepted_action, scene_state, explore, MAX_EXPLORE_EDGES, MAX_EXPLORE_DEPTH,
 )
 from owned_explorer_pipe import walk_owned_actions
 from stage_entis_original import stage
 from adapters.entis_port import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
     ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, ENTIS_NAMED_MODAL_ADAPTER,
-    _ENTIS_NAMED_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS, start_entis_authored_input_port,
+    _ENTIS_NAMED_PATH_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS, start_entis_authored_input_port,
     start_entis_authored_title_port,
 )
 from title_channel import TitlePortFailure
@@ -157,9 +157,11 @@ _NATIVE_CONTROL_OFF = (
 )
 
 
-def _native_controls_allowed(env, platform):
-    return (platform == "nt" and all(env.get(k) == v for k, v in _NATIVE_CONTROL_SCOPE.items())
-            and all(env.get(k) == "false" for k in _NATIVE_CONTROL_OFF)
+def _native_controls_allowed(env, platform, *, expanded=False):
+    return (type(expanded) is bool and platform == "nt"
+            and all(env.get(k) == v for k, v in _NATIVE_CONTROL_SCOPE.items())
+            and all(env.get(k) == ("true" if expanded and k == "OWNED_EXTENDED_CONTINUATION" else "false")
+                    for k in _NATIVE_CONTROL_OFF)
             and all(not env.get(k) for k in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID",
                     "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID",
                     "SR_OPENING_EVIDENCE_PASSPHRASE", "URGAL_PRIVATE_ASSETS_TOKEN",
@@ -367,11 +369,20 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False, extende
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
-def _native_control_explore(game, godot, run, tree, *, max_edges=7):
+def _native_control_explore(game, godot, run, tree, *, max_edges=7, expanded=False):
     # This profile has no prescribed action route. Shared explore() chooses
     # only the independent original's currently eligible semantic bindings.
     from native.windows_entis_controls import IDENTITY, NATIVE_CONTROL_PHASES, start_entis_original_controls
 
+    if type(expanded) is not bool:
+        return _not_run("native_control_scope_unverified")
+    # Reuse the common explorer's bounded fair traversal. The default
+    # original-led contract remains byte-for-byte the same budget.
+    # Expanded mode stops starting work at the same 20-minute budget
+    # already used by the private Hy original-led job.
+    budget = {"max_edges": MAX_EXPLORE_EDGES, "max_depth": MAX_EXPLORE_DEPTH,
+              "fair_branches": True, "time_budget_seconds": 20 * 60} if expanded else {
+              "max_edges": max_edges, "max_depth": 3}
     failure = _import_owned_port(godot, run)
     if failure is not None:
         return failure
@@ -379,7 +390,7 @@ def _native_control_explore(game, godot, run, tree, *, max_edges=7):
         "schema": 1, "id": "entis_yosuga_original_led",
         "left": IDENTITY,
         "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
-        "events": _ENTIS_NAMED_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}],
+        "events": _ENTIS_NAMED_PATH_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}],
     }).encode("ascii")))
     catalog_samples, left_lifecycle = [], []
 
@@ -399,10 +410,15 @@ def _native_control_explore(game, godot, run, tree, *, max_edges=7):
     result = explore(profile, start_left,
                      lambda: start_entis_authored_input_port(godot, profile, game,
                                                               port_tree=tree, named_modal=True),
-                     max_edges=max_edges, max_depth=3, prepare_right_first=True,
+                     **budget, prepare_right_first=True,
                      report_extra_actions=True, optional_event_domains=ENTIS_GLYPH_DOMAINS)
-    result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:24]}
-    result["left_lifecycle"] = [list(phases) for phases in left_lifecycle[:8]]
+    # Keep the same existing scalar evidence, not a new capture layer.
+    # Expanded runs retain up to one owned session per bounded edge + root,
+    # with catalog samples for the independently observed depth.
+    sessions = MAX_EXPLORE_EDGES + 1 if expanded else 8
+    samples = sessions * (MAX_EXPLORE_DEPTH + 1) if expanded else 24
+    result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:samples]}
+    result["left_lifecycle"] = [list(phases) for phases in left_lifecycle[:sessions]]
     return result, {"pass": 0, "diff": 1, "not_run": 3}[result["status"]]
 
 
@@ -414,14 +430,14 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             or (native_controls and prior_original_trace is not None)
             or (port_continuous and not right_title) or (acceptance_timing and not port_continuous)
             or type(extended_continuation) is not bool
-            or (extended_continuation and (not port_continuous or acceptance_timing))):
+            or (extended_continuation and (acceptance_timing or not (port_continuous or native_controls)))):
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
     needs_codec = route != "title"
     if windows_codec is not None and (not needs_codec or os.name != "nt"):
         return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
     if needs_codec and os.name == "nt" and windows_codec is None:
         return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
-    if native_controls and not _native_controls_allowed(os.environ, os.name):
+    if native_controls and not _native_controls_allowed(os.environ, os.name, expanded=extended_continuation):
         return _not_run("native_control_scope_unverified")
     if not port_continuous and not native_controls:
         return _compare_staged(game, godot, run, route=route, windows_codec=windows_codec,
@@ -495,7 +511,7 @@ def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_tr
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     if native_controls:
-        return _native_control_explore(game, godot, run, tree)
+        return _native_control_explore(game, godot, run, tree, expanded=extended_continuation)
     if right_title:
         if port_continuous:
             return _port_input_only(game, godot, run, tree, acceptance_timing=acceptance_timing,
@@ -622,14 +638,16 @@ def main():
     cli.add_argument("--owned-acceptance-timing", action="store_true",
                      help="report engine-local acceptance-to-ready durations in continuous port_title mode")
     cli.add_argument("--owned-extended-continuation", action="store_true",
-                     help="allow sixteen owned story actions instead of eight")
+                     help="allow sixteen port-only story actions or bounded fair private original-led exploration")
     cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()
     if a.owned_acceptance_timing and not (a.port_continuous and a.route == RIGHT_TITLE_ROUTE):
         cli.error("--owned-acceptance-timing requires --route port_title --port-continuous")
-    if a.owned_extended_continuation and (not a.port_continuous or a.route != RIGHT_TITLE_ROUTE or a.owned_acceptance_timing):
-        cli.error("--owned-extended-continuation requires --route port_title --port-continuous without --owned-acceptance-timing")
+    if a.owned_extended_continuation and (a.owned_acceptance_timing or
+            not (a.route == NATIVE_CONTROL_ROUTE and not a.port_continuous or
+                 a.route == RIGHT_TITLE_ROUTE and a.port_continuous)):
+        cli.error("--owned-extended-continuation requires original_led or port_title --port-continuous without --owned-acceptance-timing")
     failure = "port_inputs_unavailable" if a.route == RIGHT_TITLE_ROUTE else "capture_unavailable"
     try:
         # Preserve the source archive's own symlink check in the pinned stager.

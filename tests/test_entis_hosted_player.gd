@@ -738,12 +738,16 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 	if story_config:
 		xml += '<page id="story_quick" width="300" height="50"><button id="ID_CONFIG" style="demo" x="241" y="19"/></page>'
 	if named_modals or story_config:
-		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/></page>'
+		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/>'
+		if scenario.begins_with("named-modals-dynamic-path"):
+			xml += '<button id="ID_GENERATED_SLOT" style="demo" x="6" y="6"/>'
+		xml += '</page>'
 		for page: String in ["ID_PAGE_CONFIG", "ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
-			xml += '<page id="%s" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/>' % page
+			var spaced := scenario == "named-modals-dynamic-path" and page != "ID_PAGE_CONFIG"
+			xml += '<page id="%s" width="%d" height="%d"><image rsrc="demo_pixel" x="16" y="16"/>' % [page, 700 if spaced else 520, 200 if spaced else 120]
 			if scenario.begins_with("named-modals-dynamic") and page != "ID_PAGE_SAVE":
-				xml += '<button id="ID_GENERATED_TOGGLE" style="demo" x="120" y="30"/>'
-				xml += '<button id="ID_GENERATED_RADIO" style="demo" x="215" y="65"/>'
+				xml += '<button id="ID_GENERATED_TOGGLE" style="demo" x="%d" y="30"/>' % (555 if spaced else 120)
+				xml += '<button id="ID_GENERATED_RADIO" style="demo" x="%d" y="%d"/>' % [555 if spaced else 215, 90 if spaced else 65]
 				if scenario == "named-modals-dynamic-duplicate":
 					xml += '<button id="ID_GENERATED_TOGGLE" style="demo" x="285" y="30"/>'
 			if bgm and page == "ID_PAGE_CONFIG":
@@ -753,7 +757,12 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 					xml += rail % [62, 81]
 			if page != "ID_PAGE_CONFIG":
 				for i in range(1, 10):
-					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="50"/>' % [i, 30 * i]
+					# The native projection has a true minimum-sized Control.
+					# A healthy distinct-parent fixture must not hide its
+					# siblings beneath overlapping hit rectangles.
+					var x := 20 + 175 * ((i - 1) % 3) if spaced else 30 * i
+					var y := 15 + 50 * floori(float(i - 1) / 3.0) if spaced else 50
+					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="%d"/>' % [i, x, y]
 			xml += '</page>'
 	var sound := scenario.begins_with("story-advance-audio")
 	return _pack_staged_forms(xml + '</forms>', bgm or _single_story_start(scenario), sound)
@@ -802,7 +811,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
 		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
 		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
-	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output", "story-advance-glyph-transparent"]) \
+	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "named-modals-dynamic-path", "named-modals-dynamic-path-overlap", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output", "story-advance-glyph-transparent"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return

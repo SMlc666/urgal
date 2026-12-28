@@ -1122,8 +1122,56 @@ selects only the left offer. The tests use generated memory and
 normal-wire fixtures; they do not establish the x86 inline
 relocation, real game tree geometry, runtime receipt, rendering or
 original/port parity. Those require the actual admitted Windows run.
+The ordinary default remains seven edges at depth three. The owner's
+existing private-release original-led dispatch can opt into
+`owned_extended_continuation`, using the common explorer's fair traversal,
+64 edges/depth eight and a 20-minute start budget. It prioritizes actual
+independently observed branch signatures without treating convergent
+paths as proven or changing any receipt/close requirement. The same
+bounded scalar catalog/lifecycle evidence is retained for the expanded
+sessions. No Hy-specific frontier hint/run ID or alternate archive route
+is admitted; a new Entis frontier remains an independently unverified
+set of candidates until actual traversal. These bounds and the option
+are asset-free verified, not proof of expanded commercial coverage.
+
 The existing owned installer and session return only bounded fixed
 `left_lifecycle` stage enums when native startup or a hook is refused;
 actual original frame/catalog/action acceptance remains independently
 qualified. The failure stage does not disclose paths, exception strings,
 addresses, guest memory, or script/media output.
+
+
+## Attached modal identities without collapsing repeated form instances
+
+A native button's local Sprite ID alone does not identify a current owned
+control: repeated attached form instances can legitimately contain the same
+leaf. The exact native `Q` command producer at `0x5b580` receives its
+ordinary sender as the first argument and `Q` as receiver; `0x5b5aa` loads
+that sender and `0x5b5b6` its bounded Sprite ID. The native concatenation
+walk starts from that same sender, prefixes each attached nonempty Sprite
+ID separated by one backslash, ends before `Q`, and thus duplicates the
+sender component. Use the same independent technical path to select a
+current control, not the eventual command output. In the port use its actual
+reciprocal `HostSprite` attachments/current authored instance IDs; a nested
+form item ID rather than its template page ID identifies the attached
+instance. Never use legacy `full_btn_id` metadata to discover this path.
+
+The new named live event schema adds only `control_sha256` to the existing
+`entis.command`. The action token is derived from this independent bounded
+path; `id_sha256`, `full_id_sha256`, signed notification and parameter still
+come from the actual consumed command. Older named dynamic records retain
+their original leaf-only event schema/offer meaning. The current
+original-led explorer selects attached-path identity together with the
+independent glyph-presence domain above. The earlier leaf, glyph-only,
+and path-only event schemas remain admitted independently. Both switches
+have distinct adapter inputs and neither certifies the other: a genuine
+raw command mismatch remains a difference even if glyph coverage is
+unverified, and a real Story advance is not a modal button command.
+Equal full paths,
+invalid ancestry, missing projection or disallowed actual hit never select
+an arbitrary sibling. Original `0x5b580` sender/Q entry and normal callback
+return are required within the same locked release and actual append site
+`0x5b718`, then ordinary pop/copy-back and fresh owned successor must close.
+The right requires its own normal pointer hit, fresh lease and actual
+source sprite/sequence/scope queue receipt. A difference in the actual
+FullID field is not overwritten by the known control identity.
