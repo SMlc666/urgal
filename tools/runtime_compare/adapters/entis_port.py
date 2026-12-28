@@ -77,6 +77,27 @@ class EntisNamedModalPort(OwnedPort):
     def _window(self, state, row, action, media):
         return (entis_modal_command_event(row["post_action"], action), state) if entis_modal_button_name(action) else (state,)
 
+_ENTIS_NAMED_GLYPH_EVENTS = {
+    **_ENTIS_NAMED_MODAL_EVENTS,
+    "entis.glyph_presence": {"fields": {"present": "bool"}},
+    "entis.glyph_coverage": {"fields": {"status": "str"}},
+}
+ENTIS_GLYPH_DOMAINS = {"entis.glyph_coverage": ("entis.glyph_presence",)}
+
+
+def entis_glyph_rows(state, glyph=None):
+    """Compare actual presence only, not text, raster equality or timing."""
+    story = state["fields"]["scene"] == "story_wait"
+    _check(glyph is None or (story and type(glyph) is str and
+                             glyph in ("present", "absent", "unverified")))
+    observed = not story or glyph in ("present", "absent")
+    rows = ()
+    if story and observed:
+        rows = ({"event": "entis.glyph_presence", "t_us": 0,
+                 "fields": {"present": glyph == "present"}},)
+    return (*rows, {"event": "entis.glyph_coverage", "t_us": 0,
+                    "fields": {"status": "observed" if observed else "unverified"}})
+
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
                         "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
@@ -145,6 +166,24 @@ def _entis_catalog_reason(value, state, enabled):
     return value
 
 
+def _entis_named_glyph_state(row):
+    _check(type(row) is dict and row.get("scene") in ("title", "front_modal", "story_wait"))
+    glyph = row.get("glyph_presence")
+    _check((row["scene"] == "story_wait") == ("glyph_presence" in row) and
+           ("glyph_presence" not in row or type(glyph) is str))
+    state = _entis_named_modal_state({k: v for k, v in row.items() if k != "glyph_presence"})
+    entis_glyph_rows(state, glyph)
+    return state
+
+
+class _EntisNamedGlyphPort(EntisNamedModalPort):
+    def _window(self, state, row, action, media):
+        base = super()._window(state, row, action, media)
+        if action is None:
+            return base
+        return (*entis_glyph_rows(state, row["state"].get("glyph_presence")), *base)
+
+
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
                                     progress=lambda _: None, acceptance_timing=False, story_successor=False,
                                     extended_continuation=False, named_modal=False):
@@ -153,18 +192,20 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
         raise Refused("explore_state")
     adapter = ENTIS_NAMED_MODAL_ADAPTER if named_modal else ENTIS_INPUT_ADAPTER
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project, adapter)
-    named_dynamic = named_modal and profile.get("events") == _ENTIS_NAMED_MODAL_EVENTS
-    expected_events = (_ENTIS_NAMED_MODAL_EVENTS if named_dynamic else _ENTIS_NAMED_MODAL_RECORDING_EVENTS) \
-        if named_modal else _ENTIS_INPUT_EVENTS
+    glyph_domain = named_modal and profile.get("events") == _ENTIS_NAMED_GLYPH_EVENTS
+    named_dynamic = glyph_domain or named_modal and profile.get("events") == _ENTIS_NAMED_MODAL_EVENTS
+    expected_events = (_ENTIS_NAMED_GLYPH_EVENTS if glyph_domain else _ENTIS_NAMED_MODAL_EVENTS if named_dynamic
+                       else _ENTIS_NAMED_MODAL_RECORDING_EVENTS) if named_modal else _ENTIS_INPUT_EVENTS
     if (profile.get("events") != expected_events
             or type(story_successor) is not bool or (story_successor and acceptance_timing)
             or type(extended_continuation) is not bool or (extended_continuation and not story_successor)):
         raise Refused("explore_state")
-    extras = ("--owned-named-modal", "--owned-dynamic-modal") if named_dynamic else \
-        ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ()
+    extras = (("--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence") if glyph_domain else
+              ("--owned-named-modal", "--owned-dynamic-modal") if named_dynamic else
+              ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ())
     args = (str(game), *extras)
     codes = {} if named_dynamic else {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor or named_modal else _ENTIS_INPUT_CODES
-    parse = (_entis_named_modal_state if named_modal else
+    parse = (_entis_named_glyph_state if glyph_domain else _entis_named_modal_state if named_modal else
              partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state)
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",
@@ -172,7 +213,8 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
                             action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                           else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
                             **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else
-                               {"session_factory": partial(EntisNamedModalPort, settlement_incomplete_close=True)}
+                               {"session_factory": partial(_EntisNamedGlyphPort if glyph_domain else EntisNamedModalPort,
+                                                            settlement_incomplete_close=True)}
                                if named_dynamic else {}))
 
 

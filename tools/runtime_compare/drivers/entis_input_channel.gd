@@ -28,7 +28,14 @@ static func _named_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 		ready = {"scene": "front_modal", "modal_depth": depth}
 	else:
 		ready = _state(state, session)
-	return ready.merged({"modal_kind": state.modal_kind}) if not ready.is_empty() and state.has("modal_kind") else {}
+	if ready.is_empty() or not state.has("modal_kind"):
+		return {}
+	ready["modal_kind"] = state.modal_kind
+	if session._glyph_domain and ready.scene == "story_wait":
+		if state.get("glyph_presence") not in ["present", "absent", "unverified"]:
+			return {}
+		ready["glyph_presence"] = state.glyph_presence
+	return ready
 
 
 static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
@@ -69,7 +76,8 @@ func _run() -> void:
 	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
-	var dynamic_named := options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal"])
+	var glyph_domain := options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence"])
+	var dynamic_named := glyph_domain or options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal"])
 	var named := dynamic_named or options == PackedStringArray(["--owned-named-modal"])
 	var story_bgm := options == PackedStringArray(["--owned-story-bgm"])
 	var story_config := story_bgm or options == PackedStringArray(["--owned-story-config"])
@@ -103,6 +111,7 @@ func _run() -> void:
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
 		var session: OWNED_INPUT = NAMED_INPUT.new(launcher, false, true) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config, story_bgm)
+		session._glyph_domain = glyph_domain
 		if dynamic_named:
 			(session as NAMED_INPUT).dynamic_modal_buttons = true
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES

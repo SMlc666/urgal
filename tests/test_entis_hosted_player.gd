@@ -330,6 +330,11 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _csx_data("story_sprite") + _csx_int(320) + _csx_int(100) + _csx_call("CreateMessage", 3, true) + PackedByteArray([1])
 	code += _csx_data("story_sprite") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
 	code += _csx_data("story_sprite") + _csx_int(4) + _csx_int(15) + _csx_int(256) + _csx_call("SetDefaultMsgSpeed", 4, true) + PackedByteArray([1])
+	if control == "story-advance-glyph-transparent":
+		# Authored synthetic style; the real ordinary renderer has glyph
+		# layout but no visible draw. Do not alter the VM or wait witness.
+		var style := '<command><style><text transparency="256"/><shadow transparency="256"/></style></command>'
+		code += _csx_data("story_sprite") + _csx_string("") + _csx_string(style) + _csx_call("SendCommand", 3, true) + PackedByteArray([1])
 	code += _story_field("story_screen", "msgFrame", _csx_data("story_message"))
 	code += _story_field("story_message", "msprMess", _csx_data("form" if control == "story-foreign" else "story_sprite"))
 	code += _csx_attach_root("story_sprite")
@@ -797,7 +802,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
 		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
 		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
-	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
+	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output", "story-advance-glyph-transparent"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return

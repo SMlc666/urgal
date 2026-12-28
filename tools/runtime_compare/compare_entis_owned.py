@@ -20,7 +20,7 @@ from owned_explorer_pipe import walk_owned_actions
 from stage_entis_original import stage
 from adapters.entis_port import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
     ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, ENTIS_NAMED_MODAL_ADAPTER,
-    _ENTIS_NAMED_MODAL_EVENTS, start_entis_authored_input_port,
+    _ENTIS_NAMED_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS, start_entis_authored_input_port,
     start_entis_authored_title_port,
 )
 from title_channel import TitlePortFailure
@@ -379,7 +379,7 @@ def _native_control_explore(game, godot, run, tree, *, max_edges=7):
         "schema": 1, "id": "entis_yosuga_original_led",
         "left": IDENTITY,
         "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
-        "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        "events": _ENTIS_NAMED_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}],
     }).encode("ascii")))
     catalog_samples, left_lifecycle = [], []
 
@@ -400,7 +400,7 @@ def _native_control_explore(game, godot, run, tree, *, max_edges=7):
                      lambda: start_entis_authored_input_port(godot, profile, game,
                                                               port_tree=tree, named_modal=True),
                      max_edges=max_edges, max_depth=3, prepare_right_first=True,
-                     report_extra_actions=True)
+                     report_extra_actions=True, optional_event_domains=ENTIS_GLYPH_DOMAINS)
     result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:24]}
     result["left_lifecycle"] = [list(phases) for phases in left_lifecycle[:8]]
     return result, {"pass": 0, "diff": 1, "not_run": 3}[result["status"]]

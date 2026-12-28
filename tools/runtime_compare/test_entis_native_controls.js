@@ -517,7 +517,7 @@ function fixture(opts={}) {
     if (opts.badVtable) word(B+0x12ac08+0xf4,0);
     if (opts.badRetireVtable) word(B+0x12ae60+0xb4,0);
     if (opts.badRetireEntry) bytes(B+0x46c10,[0xcc]);
-    const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe');
+    const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe',!!opts.semanticGlyph);
     if (opts.expectedRefusal) {
         assert.equal(installResult,'refused:'+opts.expectedRefusal);
         assert.equal(hooks.size,0);
@@ -1487,6 +1487,37 @@ function issueAdvance(f,gen,{wrongKey=false,noRelease=false,wrongBranch=false,no
     if(!noRelease)f.filterEvent(false);
     f.filterGet(1,{wrongBranch,retireAfterRead});
     if(!omitFlush)f.filterFlush({noClear});
+}
+// A proven empty native glyph vector does not establish visual readiness.
+// Nevertheless a later independently closed ordinary key predicate can
+// attest the real semantic Story wait, without claiming visible glyphs.
+for(const [key,distinct] of [['enter',false],['space',true]]){
+    const f=fixture({story:true,filter:true,storyOutput:true,semanticGlyph:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene({lexical:true});if(distinct)f.newModalOwner();
+    f.storyOutput('zeroGlyphs',distinct?f.ALT_Q:Q,['empty']);f.afterStoryPoll({distinct});
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_empty_font_layout');
+    assert.equal(f.snap(),null,'empty output alone must not become a semantic offer');
+    f.nativeFilter({storyInput:true,key,lexical:true,distinct});
+    f.filterGet(0);f.afterStoryPoll({distinct});
+    assert.equal(f.rpc.controlsresult(gen),'accepted','actual native wait and closed independent zero predicate');
+    assert.deepEqual(f.snap().offers,[{name:'advance',key}]);
+    assert.equal(f.snap().glyph_presence,'absent','no glyphs were created');
+    const next=beginAdvance(f,key);issueAdvance(f,next);f.retireStoryFrame('AdvScreen::hitret');
+    f.storyScene({lexical:true});f.storyOutput('zeroGlyphs',distinct?f.ALT_Q:Q,['empty']);
+    f.afterStoryPoll({distinct});assert.notEqual(f.rpc.controlsresult(next),'accepted');
+    f.filterGet(0);f.afterStoryPoll({distinct});
+    assert.equal(f.rpc.controlsresult(next),'accepted','fresh ordinary wait following native positiven predicate, complete release and Leave');
+    assert.deepEqual(f.snap().offers,[{name:'advance',key}]);
+    assert.equal(f.snap().glyph_presence,'absent');
+}
+for(const fault of ['noMap','wrongBranch','foreignScope','clearAfterPoll','waitRecycled','wrongReceiver']){
+    const f=fixture({story:true,filter:true,storyOutput:true,semanticGlyph:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene({lexical:true});
+    f.storyOutput(fault==='wrongReceiver'?'wrongReceiver':'zeroGlyphs',Q,['empty']);f.afterStoryPoll();
+    if(fault==='clearAfterPoll')f.clearStoryOutput();
+    if(fault==='waitRecycled'){f.retireStoryFrame('AdvScreen::hitret');f.storyScene({lexical:true});f.storyReveal(1,0,0);}
+    f.nativeFilter({storyInput:true,lexical:true,[fault]:true});f.filterGet(0,{[fault]:true});f.afterStoryPoll();
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);assert.equal(f.snap(),null,fault);
 }
 for(const key of ['enter','space'])for(const lexical of [false,true])for(const distinct of [false,true]) {
     const f=currentStoryFilter({key,lexical,distinct});

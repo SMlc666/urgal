@@ -942,6 +942,65 @@ Any missing mapping, scope, lifetime or successor
 in the actual original remains partial.
 
 
+## Separate the closed Story wait from its glyph projection
+
+The native script can be waiting for ordinary input even when the
+MessageSprite has no usable glyphs. The existing native typed
+Window/GetCommand idle callback closes the real `AdvScreen::hitret`
+wait beneath its retained Starting/ScenarioLoop lineage. That alone,
+including an already-raised `isShowBlinkHit`, is **not** permission
+to advance. The alternate semantic proof is limited to an ordinary
+same-generation closed OutputMessage, grew input-header count,
+qualified empty embedded producer vector and empty final/revealed
+vectors. The adapter retains that proof internally, without publishing
+a visible-text-ready observation or an action from the empty latch.
+
+Only the independently owned InputFilter's real mapped slot, normal
+zero getter (`0x51310`/`0x7950`), immediate native conditional
+(`0x1c5d0`) and subsequent closed same-context idle/locked Window
+poll qualifies an ordinary input offer for such a wait. There is no
+assumed keyboard alias. After a real down/up, positive getter and
+condition, closed flush and old wait's genuine Leave, the next wait
+has to prove its own independent owner and mapped slot. A missing or
+ambiguous binding, wrong receiver, retired or reused typed wait,
+unclosed callback, or stale empty-output witness remains refused.
+Normal positive render proofs are unchanged. The old named recording
+profile does not enable this alternate path.
+
+With the explicit `entis.glyph_coverage` domain in the existing
+original-led named profile, both adapters emit their own structural
+`entis.glyph_presence` only on a proven Story successor. Native
+absent means the above closed same-generation glyph vector was zero;
+present needs the live visible emitted glyph facet and positive image
+header. The independently owned Godot right uses its real attached
+AuthoredGlyphs projection, qualifying draw placements, usable RID,
+visibility, modulation and fade. It does not claim glyph presence
+from the text buffer, a logical paint request or a hidden layout.
+When no projection can be attested, the domain is unverified; a
+proven ordinary semantic wait can still offer an independent key.
+Non-Story actions have a known empty glyph domain. Both adapters
+declare exactly one optional marker per closed action in the existing
+shared comparison stream, using the same ordinary owned channel.
+Unknown glyph or other optional media cannot certify equality or
+mask a known glyph difference. This is glyph projection presence,
+not text, raster/animation equality, audio or complete parity.
+
+Generated native production-hook tests independently verify two
+successive empty-layout waits with real normal Enter or Space
+down/up, positive consuming branch and flush, native Leave, and a
+fresh mapped key. Cases with absent/foreign map, missing branch,
+cleared output or stale receiver remain refused. A separate generated
+ordinary Godot launch follows three actual script actions: known
+missing left glyph versus actual right projection differs even
+with independent unknown audio; an unknown glyph domain leaves its
+window not_run, and the next known matching projection can still
+settle. Another authored generated real Godot style makes both
+foreground and shadow transparent and keeps all three ordinary
+semantic receipts; all three observed glyph presences are false.
+No commercial runtime or whole visual parity is inferred from these
+fixtures, and no glyph data is logged.
+
+
 ## Discover ordinary owned modal EButton commands
 
 Actual original-led Config and Load runs observed dozens of live

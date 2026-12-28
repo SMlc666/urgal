@@ -180,6 +180,8 @@ func _state(snapshot: Dictionary) -> Dictionary:
 	var state := super._state(snapshot)
 	if not state.is_empty():
 		state["modal_kind"] = snapshot.get("modal_kind", "none")
+		if _glyph_domain and state.get("scene") == "story_wait":
+			state["glyph_presence"] = snapshot.owner.get("glyph_presence", "unverified")
 		if state.get("scene") == "front_modal":
 			state["modal_depth"] = snapshot.get("modal_depth", 0)
 	return state

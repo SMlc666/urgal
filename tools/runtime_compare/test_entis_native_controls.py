@@ -14,7 +14,7 @@ import os
 import importlib.util
 
 from compare import Refused, _stream, accepted_action
-from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state,
+from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state, entis_glyph_rows,
     EntisNamedModalPort, entis_modal_command_event)
 from compare_entis_owned import (_native_control_explore, _native_controls_allowed,
                                  _NATIVE_CONTROL_SCOPE, _NATIVE_CONTROL_OFF)
@@ -53,7 +53,7 @@ class RPC:
         return self.deny != phase and self.phase == phase
 
 
-def native(rpc, *, foreground=7, owns=True, progress=lambda _: None):
+def native(rpc, *, foreground=7, owns=True, progress=lambda _: None, glyph_domain=False):
     t = [0.]
 
     def tap(pid, *, before_press, before_release, **kwargs):
@@ -81,7 +81,7 @@ def native(rpc, *, foreground=7, owns=True, progress=lambda _: None):
     return NativeControls(12, rpc, Event(),
                           foreground=foreground if callable(foreground) else lambda _: foreground,
                           owns=lambda pid, hwnd: owns and pid == 12 and hwnd == 7,
-                          tap=tap, clock=lambda: t[0], pause=pause, progress=progress)
+                          tap=tap, clock=lambda: t[0], pause=pause, progress=progress, glyph_domain=glyph_domain)
 
 
 class EntisNativeControlsTests(unittest.TestCase):
@@ -105,6 +105,23 @@ class EntisNativeControlsTests(unittest.TestCase):
                     "URGAL_PRIVATE_ASSETS_TOKEN", "URGAL_PRIVATE_ASSETS_PASSWORD"):
             with self.subTest(key=key):
                 self.assertFalse(_native_controls_allowed(good | {key: "fixture"}, "nt"))
+
+    def test_glyph_receipt_domain_is_bounded_and_never_equates_unknown_to_absent(self):
+        story = {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}
+        row = RPC().controlssnapshot() | {"state": story, "offers": []}
+        state = _entis_named_modal_state(story)
+        for name, present in (("present", True), ("absent", False)):
+            self.assertEqual(_snapshot(row | {"glyph_presence": name})[2], state)
+            event, coverage = entis_glyph_rows(state, name)
+            self.assertEqual(event["fields"], {"present": present})
+            self.assertEqual(coverage["fields"], {"status": "observed"})
+        self.assertEqual(entis_glyph_rows(state, "unverified")[0]["fields"], {"status": "unverified"})
+        self.assertEqual(entis_glyph_rows(state), entis_glyph_rows(state, "unverified"))
+        for bad in (None, True, "", "unknown", [], {"present": False}):
+            with self.assertRaises(Refused):
+                _snapshot(row | {"glyph_presence": bad})
+        with self.assertRaises(Refused):
+            _snapshot(RPC().controlssnapshot() | {"glyph_presence": "absent"})
 
     def test_snapshot_schema_never_exports_pid_hwnd_or_coordinates(self):
         rpc = RPC()
@@ -564,7 +581,7 @@ class EntisNativeControlsTests(unittest.TestCase):
             self.assertEqual(profile["left"], IDENTITY)
             rpc = RPC()
             focus[0] = 7
-            session = native(rpc, foreground=lambda _: focus[0])
+            session = native(rpc, foreground=lambda _: focus[0], glyph_domain=True)
             starts.append(rpc)
             progress("native_control_ready")
             progress("not_a_fixed_phase")
@@ -592,6 +609,7 @@ class EntisNativeControlsTests(unittest.TestCase):
                     # observations must still corroborate its own HWND/tree.
                     focus[0] = 99
                     yield _stream(self.header, accepted_action("config"),
+                                  *entis_glyph_rows(_entis_named_modal_state(self.state)),
                                   _entis_named_modal_state(self.state), {"end": True})
 
                 @contextmanager
@@ -633,7 +651,7 @@ class EntisNativeControlsTests(unittest.TestCase):
         @contextmanager
         def left(profile, _game, *, report_catalog, progress):
             rpc = ModalRPC()
-            session = native(rpc)
+            session = native(rpc, glyph_domain=True)
             starts.append(rpc)
             def escape(_pid, *, window, before_press, check_unheld):
                 self.assertEqual((window, check_unheld), (7, True))
@@ -661,12 +679,14 @@ class EntisNativeControlsTests(unittest.TestCase):
                 def config(self):
                     self.state = CONFIG
                     yield _stream(self.header, accepted_action("config"),
+                                  *entis_glyph_rows(_entis_named_modal_state(self.state)),
                                   _entis_named_modal_state(self.state), {"end": True})
 
                 @contextmanager
                 def cancel(self):
                     self.state = TITLE
                     yield _stream(self.header, accepted_action("cancel_request"),
+                                  *entis_glyph_rows(_entis_named_modal_state(self.state)),
                                   _entis_named_modal_state(self.state), {"end": True})
 
             port = Port()

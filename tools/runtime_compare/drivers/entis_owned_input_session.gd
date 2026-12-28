@@ -27,6 +27,7 @@ var _ticket: RefCounted
 var _busy := false
 var _acceptance_timing: bool
 var _story_enabled: bool
+var _glyph_domain := false
 var _story_committed := {}
 var _story_input: StoryInput
 var _story_config: StoryConfig
@@ -149,6 +150,24 @@ func _story_wait_owner() -> Dictionary:
 	var content := sprite.display_text()
 	if content.is_empty() or sprite.message_visible_count != content.length() or sprite.message_paint_revision <= 0:
 		return {}
+	var owner := {"window": window.get_instance_id(), "redraw": [window.redraw_revision, _host.runtime_redraw_revision],
+		"scope": _host.current_command_scope(), "story": [scenario.get_instance_id(), hit.get_instance_id(),
+			wait.get_instance_id(), screen.get_instance_id(), message.get_instance_id(), sprite.get_instance_id()],
+		"paint": sprite.message_paint_revision, "reveal": _host.message_reveal_revision,
+		"steps": _vm.executed_instructions}
+	var projection := _story_glyph_projection(sprite, content)
+	if not _glyph_domain:
+		return owner if projection.get("legacy_ready") == true else {}
+	# Only the opt-in typed glyph domain separates available semantics
+	# from projected glyphs. A missing projection is not an input offer:
+	# the same actual native VM/filter zero sample has to admit the key.
+	owner["glyph_presence"] = projection.get("presence", "unverified")
+	if owner.glyph_presence != "present" and (_story_input == null or _story_input.offer(owner).is_empty()):
+		return {}
+	return owner
+
+
+func _story_glyph_projection(sprite: Host.HostSprite, content: String) -> Dictionary:
 	var wrapper: Control = _player.host_sprite_controls.get(sprite.get_instance_id())
 	if not is_instance_valid(wrapper) or not _canvas.is_ancestor_of(wrapper) or not wrapper.is_visible_in_tree():
 		return {}
@@ -161,13 +180,60 @@ func _story_wait_owner() -> Dictionary:
 	var key: Variant = glyphs.get("_key")
 	var layout: Variant = glyphs.get("_layout")
 	if not key is Array or key.is_empty() or key[0] != content \
-			or not layout is Dictionary or layout.get("ok") != true or layout.get("placements", []).is_empty():
+			or not layout is Dictionary or layout.get("ok") != true or not layout.get("placements") is Array:
 		return {}
-	return {"window": window.get_instance_id(), "redraw": [window.redraw_revision, _host.runtime_redraw_revision],
-		"scope": _host.current_command_scope(), "story": [scenario.get_instance_id(), hit.get_instance_id(),
-			wait.get_instance_id(), screen.get_instance_id(), message.get_instance_id(), sprite.get_instance_id()],
-		"paint": sprite.message_paint_revision, "reveal": _host.message_reveal_revision,
-		"steps": _vm.executed_instructions}
+	var placements: Array = layout.placements
+	var row := {"legacy_ready": not placements.is_empty(), "presence": "absent"}
+	if not _glyph_domain:
+		return row
+	if placements.size() > 4096:
+		row.presence = "unverified"
+		return row
+	# Inherited CanvasItem modulation is part of the actual projected
+	# visibility; the label's self-modulation intentionally hides only
+	# the RichTextLabel itself, not its authored glyph child.
+	var alpha := glyphs.self_modulate.a
+	var node: Node = glyphs
+	for depth in 64:
+		if not node is CanvasItem:
+			row.presence = "unverified"
+			return row
+		alpha *= node.modulate.a
+		if node == _canvas:
+			break
+		node = node.get_parent()
+	if node != _canvas:
+		row.presence = "unverified"
+		return row
+	if alpha <= 0.0 or glyphs.size.x <= 0.0 or glyphs.size.y <= 0.0:
+		return row
+	var foreground: Variant = glyphs.get("_foreground")
+	var shadow: Variant = glyphs.get("_shadow")
+	var reveal: Variant = glyphs.get("_reveal")
+	if not foreground is Color or not shadow is Color or not reveal is Vector3:
+		row.presence = "unverified"
+		return row
+	# Match the retained AuthoredGlyphs draw's actual qualifying inputs,
+	# not the text string, a requested paint, or a fake framebuffer.
+	for entry: Variant in placements:
+		if not entry is Dictionary or not entry.get("at") is Vector2i or not entry.get("index") is int or not entry.get("glyph") is Dictionary:
+			row.presence = "unverified"
+			return row
+		if entry.at.y > glyphs.size.y + 256:
+			break
+		if entry.index >= content.length():
+			continue
+		if entry.index < 0 or not entry.glyph.get("font_size") is int or not entry.glyph.get("index") is int:
+			row.presence = "unverified"
+			return row
+		var rid: Variant = entry.glyph.get("font_rid")
+		if not rid is RID or not rid.is_valid():
+			continue
+		var fade := clampf((reveal.x - float(entry.index) * reveal.y) / reveal.z, 0.0, 1.0) if reveal.z > 0.0 else 1.0
+		if fade > 0.0 and (foreground.a > 0.0 or shadow.a > 0.0):
+			row.presence = "present"
+			return row
+	return row
 
 
 # A live projected command poll identifies the modal, not its ordinal
