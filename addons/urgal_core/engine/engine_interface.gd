@@ -73,17 +73,46 @@ func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
 	return OK
 
 
+## An engine may reject a detected installation before the shared startup
+## transaction mounts it. The normal host/ownership checks are not repeated
+## in engine-specific launch overrides.
+func validate_hosted_installation(_detection: Dictionary) -> Error:
+	return OK
+
+
+## A node can still be inside the SceneTree after queue_free() on its
+## mount or any containing host. Do not start a native/core session there.
+static func hosted_mount_ready(parent: Control) -> bool:
+	if not is_instance_valid(parent) or not parent.is_inside_tree():
+		return false
+	var node: Node = parent
+	while node != null:
+		if node.is_queued_for_deletion():
+			return false
+		node = node.get_parent()
+	return true
+
+
 func start_hosted(path: String, parent: Control, detection: Dictionary,
 		patches: Array[UrgalPatchManifest], require_touch: bool) -> Error:
 	_host_error = ""
-	var error := configure_hosted_patches(patches)
+	if is_booted or is_instance_valid(get_player()):
+		return ERR_ALREADY_IN_USE
+	if not hosted_mount_ready(parent):
+		_host_error = "Hosted player requires a live mount parent"
+		return ERR_UNCONFIGURED
+	var error := validate_hosted_installation(detection)
+	if error == OK:
+		error = configure_hosted_patches(patches)
 	if error == OK:
 		error = boot(path)
 	if error == OK:
 		error = attach_hosted_player(parent, detection, require_touch)
-	if error == OK and (not is_booted or not is_instance_valid(get_player()) or not get_player().is_inside_tree()):
-		_host_error = "Engine did not provide a usable hosted player"
-		return ERR_CANT_CREATE
+	if error == OK:
+		var player := get_player()
+		if not is_booted or not hosted_mount_ready(parent) or not hosted_mount_ready(player) or not parent.is_ancestor_of(player):
+			_host_error = "Engine did not provide a usable hosted player"
+			return ERR_CANT_CREATE
 	return error
 
 

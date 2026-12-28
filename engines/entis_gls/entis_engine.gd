@@ -136,7 +136,7 @@ func boot(p_game_dir: String) -> Error:
 
 
 func attach_player(parent: Control) -> Error:
-	if not is_booted or not is_instance_valid(parent) or not parent.is_inside_tree():
+	if not is_booted or not hosted_mount_ready(parent):
 		return ERR_UNCONFIGURED
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
