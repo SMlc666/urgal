@@ -351,8 +351,17 @@
       "pull_request": {
         "paths": [
           ".github/workflows/platform-probes.yml",
+          "addons/urgal_core/save/**",
+          "apps/entis/godot_port/scripts/csx_host.gd",
+          "apps/entis/godot_port/scripts/native_save_file_commit.gd",
           "apps/entis/godot_port/tests/native_codec_smoke.gd",
+          "apps/entis/godot_port/tests/save_result_contract_smoke.gd",
           "apps/entis/godot_port/tools/codec/**",
+          "native/include/urgal_local_file_io.hpp",
+          "native/src/gdext/core_host_bindings.cpp",
+          "tests/test_entis_shared_save_commit.gd",
+          "tools/prepare_entis.py",
+          "tools/prepare_entis_player.py",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
           "tools/runtime_compare/windows_entis_codec/prepare.ps1",

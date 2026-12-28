@@ -15,6 +15,7 @@ class PrepareEntis(unittest.TestCase):
     _dependencies = (
         "platform/android_safe_area.gd",
         "platform/android_tree_grant.gd",
+        "save/save_sandbox.gd",
         "vfs/urgal_resource_path.gd",
     )
 

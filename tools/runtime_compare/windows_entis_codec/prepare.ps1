@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Root)
+param([Parameter(Mandatory)][string]$Root, [switch]$PrepareHostedRuntime, [switch]$CheckSharedSave, [switch]$NativeBridgeOnly)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -13,7 +13,29 @@ function Get-PinnedSource($Url, $Revision, $Directory) {
   git -C "$Directory" checkout --quiet --detach FETCH_HEAD
 }
 
+function Install-HostedNativeBridge {
+  $nativeBuild = Join-Path $Root 'urgal-native'
+  $nativeBin = Join-Path (Resolve-Path '.').Path 'native/bin/windows'
+  $nativeTarget = Join-Path $nativeBin 'urgal_native.dll'
+  if (Test-Path -LiteralPath $nativeTarget) { throw 'Urgal native save bridge target must be absent before preparation' }
+  cmake -S native -B "$nativeBuild" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=OFF
+  cmake --build "$nativeBuild" --config Release --target urgal_native --parallel 4
+  New-Item -ItemType Directory -Path $nativeBin -Force | Out-Null
+  $builtNative = Join-Path $nativeBuild 'Release/urgal_native.dll'
+  Copy-Item -LiteralPath $builtNative -Destination $nativeTarget
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $nativeTarget).Hash -cne
+      (Get-FileHash -Algorithm SHA256 -LiteralPath $builtNative).Hash) {
+    throw 'Installed Urgal native bridge differs from the product build'
+  }
+}
+if ($NativeBridgeOnly -and (!$PrepareHostedRuntime -or $CheckSharedSave)) {
+  throw 'Bridge-only preparation is only for the existing lightweight hosted title route'
+}
 New-Item -ItemType Directory -Path $Root | Out-Null
+if ($NativeBridgeOnly) {
+  Install-HostedNativeBridge
+  return
+}
 $arc = Join-Path $root 'arc_unpacker'
 $cpp = Join-Path $root 'godot-cpp'
 $build = Join-Path $root 'build'
@@ -63,4 +85,72 @@ $result = & "$godot" --headless --path "$project" --script res://tests/native_co
 $result | Write-Output
 if ($result -match $scriptError -or $result -cnotcontains 'PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packed PCM') {
   throw 'The generated native decoder contract did not finish'
+}
+
+# The ordinary hosted Windows Entis player uses the same real native
+# replacement as Hy. Build and install that product dependency before any
+# private game staging; never overwrite an unrelated local DLL.
+$workspace = (Resolve-Path '.').Path
+if ($PrepareHostedRuntime -or $CheckSharedSave) {
+  Install-HostedNativeBridge
+}
+# Only the existing asset-free Platform Probes job runs the generated
+# file-lease fixtures; actual private hosted preparation just installs DLLs.
+if ($CheckSharedSave) {
+  $missing = & "$godot" --headless --audio-driver Dummy --path "$project" --script res://tests/save_result_contract_smoke.gd -- --windows-missing-save-helper 2>&1
+  $missing | Write-Output
+  if ($missing -match $scriptError -or $missing -cnotcontains 'PASS standalone Windows missing save bridge refuses without changing old primary or backup') {
+    throw 'Standalone developer-only Windows save refusal failed'
+  }
+  & py -3 -B tools/prepare_entis_player.py --windows-codec (Join-Path $build 'Release/yzk_codec.dll')
+  & py -3 -B tools/prepare_entis_player.py --windows-codec (Join-Path $build 'Release/yzk_codec.dll') --check
+  $env:YOSUGA_GAME_DIR = ''
+  $env:APPDATA = Join-Path $Root 'shared-save-data'
+  $env:LOCALAPPDATA = Join-Path $Root 'shared-save-cache'
+  New-Item -ItemType Directory -Path $env:APPDATA,$env:LOCALAPPDATA -Force | Out-Null
+  $import = & "$godot" --headless --audio-driver Dummy --path "$workspace" --editor --import --quit 2>&1
+  $import | Write-Output
+  if ($import -match $scriptError) { throw 'Hosted Entis save project import failed' }
+
+  function Invoke-SharedSave([string]$Mode, [string]$Directory) {
+    $previousPolicy = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+      $receipt = & "$godot" --headless --audio-driver Dummy --path "$workspace" --script res://tests/test_entis_shared_save_commit.gd -- $Mode "$Directory" 2>&1
+      $code = $LASTEXITCODE
+      $receipt | ForEach-Object { Write-Output ([string]$_) }
+      if ($code -ne 0 -or $receipt -match 'SCRIPT ERROR|Parse Error|Failed to load script|Error loading GDExtension' -or
+          -not ($receipt | Where-Object { $_.ToString() -ceq "PASS entis_shared_save_commit: $Mode" })) {
+        throw "Ordinary Entis shared save test failed: $Mode"
+      }
+    } finally { $PSNativeCommandUseErrorActionPreference = $previousPolicy }
+  }
+  foreach ($mode in @('legacy_locked_source', 'shared_locked_source')) {
+    $fixture = Join-Path $Root $mode
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    $sourceFile = Join-Path $fixture 'prepared.tmp'
+    [System.IO.File]::WriteAllBytes($sourceFile, [byte[]](4, 8, 15, 16, 23, 42))
+    [System.IO.File]::WriteAllBytes((Join-Path $fixture 'current.sav'), [byte[]](5, 7, 11, 19))
+    # Lock the source, not the destination, to distinguish remove-then-move
+    # from a real one-operation replacement. Both files are disposable.
+    $lease = [System.IO.File]::Open($sourceFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try { Invoke-SharedSave $mode $fixture } finally { $lease.Dispose() }
+    if ($mode -ceq 'shared_locked_source') { Invoke-SharedSave 'shared_released_source' $fixture }
+  }
+
+  $saveFixture = Join-Path $Root 'shared-save-fixture'
+  Invoke-SharedSave 'seed' $saveFixture
+  $profiles = @(Get-ChildItem -LiteralPath (Join-Path $saveFixture 'saves') -Directory)
+  if ($profiles.Count -ne 1) { throw 'Expected one generated hosted installation profile' }
+  $profile = $profiles[0].FullName
+  foreach ($mode in @('backup_locked', 'primary_locked')) {
+    $suffix = if ($mode -ceq 'backup_locked') { '.bak' } else { '' }
+    $jsonLease = [System.IO.File]::Open((Join-Path $profile ("fixture.json" + $suffix)), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+      $nativeLease = [System.IO.File]::Open((Join-Path $profile ("config.dat" + $suffix)), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+      try { Invoke-SharedSave $mode $saveFixture } finally { $nativeLease.Dispose() }
+    } finally { $jsonLease.Dispose() }
+    Invoke-SharedSave ($mode.Replace('backup_locked','recover_backup').Replace('primary_locked','recover_primary')) $saveFixture
+  }
+  Write-Output 'WINDOWS_ENTIS_SHARED_SAVES=PASS HOSTED_JSON=PASS COTOMI_REDO=PASS LOCKED_REPLACEMENT=PRESERVED ORIGINAL_DATA=NOT_RUN'
 }

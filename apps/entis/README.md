@@ -27,6 +27,16 @@ preparation afterward. Both staged directories under `godot_port` are ignored
 by Git. Preparation uses real files (no symlinks) so Entis's
 asset-isolation checks remain intact. If local edits block regeneration, move
 the generated directory aside and reconcile them in the canonical core.
+The standalone export target is Android ARM64, and the standalone desktop
+development/launch target is Linux. On Windows, use the root Urgal hosted
+player and its built `native/bin/windows/urgal_native.dll` alongside the
+Entis codec (see the root README). The native bridge is required for safe
+same-filesystem replacement of existing saves. A standalone Windows
+decoder-only development project without that DLL explicitly refuses save
+writes and pending native-save recovery; it does not fall back to deleting
+or renaming away the previous file. The staged save helper is shared source,
+not a second Windows implementation.
+
 Keep native dependency checkouts outside the monorepo, for example with
 `export YOSUGA_REFERENCE_ROOT="$HOME/.cache/urgal/entis-reference"`.
 

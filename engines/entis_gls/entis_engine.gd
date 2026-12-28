@@ -140,6 +140,9 @@ func attach_player(parent: Control) -> Error:
 		return ERR_UNCONFIGURED
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
+	if not UrgalSaveSandbox.prepared_file_replacement_available():
+		_host_error = "Windows Entis requires the Urgal native save bridge (urgal_native.dll)."
+		return ERR_UNAVAILABLE
 	# Only the unified picker owns this app's tree. Standalone AdvPlayer
 	# still uses its own picker and launch lifecycle.
 	if OS.has_feature("android") or UrgalResourcePath.is_saf(game_dir):

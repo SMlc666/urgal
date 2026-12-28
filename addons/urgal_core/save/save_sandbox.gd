@@ -40,14 +40,20 @@ func get_game_dir() -> String:
 func get_file_path(filename: String) -> String:
 	return get_game_dir() + "/" + filename.get_file()
 
+## Windows product callers can refuse before staging any write when the
+## native one-operation replacement was not packaged/loaded.
+static func prepared_file_replacement_available() -> bool:
+	return OS.get_name() != "Windows" or (ClassDB.class_exists("UrgalCoreHost") \
+		and ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs"))
+
+
 ## Replace a fully written file without ever removing the destination first.
 ## Windows Godot 4.7 DirAccess.rename removes the destination before MoveFileW.
 ## The native operation must therefore replace in one move, or fail closed.
 static func replace_prepared_file(from: String, to: String) -> Error:
 	if OS.get_name() != "Windows":
 		return DirAccess.rename_absolute(from, to)
-	if not ClassDB.class_exists("UrgalCoreHost") \
-			or not ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs"):
+	if not prepared_file_replacement_available():
 		return ERR_UNAVAILABLE
 	return ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", ProjectSettings.globalize_path(from),
 		ProjectSettings.globalize_path(to))

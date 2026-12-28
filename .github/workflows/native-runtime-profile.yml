@@ -927,18 +927,27 @@ jobs:
           $run = Join-Path $env:RUNNER_TEMP ('urgal-native-' + [Guid]::NewGuid())
           New-Item -ItemType Directory -Path $run | Out-Null
           $codecRoot = $null
+          $entisNativeTarget = $null
           $entisPortReceipt = $null
           $hyPortReceipt = $null
           try {
             $pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm -and !$entisTitleAccessibility -and !$entisTitleStatic -and !$entisWindowMetadata
-            if ($pairedConfig -or $entisPortTitle -or $entisOriginalLed) {
+            $entisLightTitle = $env:GAME_PROFILE -ceq 'entis-yosuga'
+            if ($pairedConfig -or $entisPortTitle -or $entisOriginalLed -or $entisLightTitle) {
               $codecRoot = Join-Path $env:RUNNER_TEMP 'entis-codec-smoke'
               try {
-                if ($entisPortTitle) {
-                  ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot *> $null
+                $target = Join-Path $env:GITHUB_WORKSPACE 'native/bin/windows/urgal_native.dll'
+                if (Test-Path -LiteralPath $target) { throw 'Unexpected preinstalled native bridge' }
+                $entisNativeTarget = $target # This fresh job owns the previously absent file.
+                if ($entisLightTitle) {
+                  # The existing lightweight title comparison needs the
+                  # product save bridge, not a redundant Yzk/Godot build.
+                  ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot -PrepareHostedRuntime -NativeBridgeOnly
+                } elseif ($entisPortTitle) {
+                  ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot -PrepareHostedRuntime *> $null
                   Write-Output 'ENTIS_PORT_TITLE_CODEC=VERIFIED'
                 } else {
-                  ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot
+                  ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root $codecRoot -PrepareHostedRuntime
                 }
               } catch {
                 Write-Output 'NATIVE_PROFILE=ENTIS_CODEC_UNVERIFIED'
@@ -1403,6 +1412,9 @@ jobs:
           } finally {
             try {
               Remove-Item -LiteralPath $run -Recurse -Force
+              if ($entisNativeTarget -and (Test-Path -LiteralPath $entisNativeTarget)) {
+                Remove-Item -LiteralPath $entisNativeTarget -Force
+              }
               if ($codecRoot -and (Test-Path -LiteralPath $codecRoot)) {
                 Remove-Item -LiteralPath $codecRoot -Recurse -Force
               }

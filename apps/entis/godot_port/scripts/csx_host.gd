@@ -5297,7 +5297,17 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 			return {"handled": false}
 
 
+func _save_replacement_available() -> bool:
+	if UrgalSaveSandbox.prepared_file_replacement_available():
+		return true
+	last_error = "Windows save requires the Urgal native bridge (urgal_native.dll). Existing files were not changed."
+	push_error(last_error)
+	return false
+
+
 func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -> bool:
+	if not _save_replacement_available():
+		return false
 	if use_cotomi_game_saves and not NativeSaveNames.eligible_filename(filename).is_empty():
 		last_error = "Cotomi thumbnails must be part of the slot write."
 		return false
@@ -5362,37 +5372,25 @@ func _commit_thumbnail_data(filename: String, thumbnail_data: Dictionary, output
 			return DirAccess.remove_absolute(ProjectSettings.globalize_path(tp)) == OK
 		return true
 	var temporary_path := tp + ".tmp.png"
-	var backup_path := tp + ".bak.png"
 	if FileAccess.file_exists(temporary_path):
 		if DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path)) != OK:
-			return false
-	if FileAccess.file_exists(backup_path):
-		if DirAccess.remove_absolute(ProjectSettings.globalize_path(backup_path)) != OK:
 			return false
 	var temporary := FileAccess.open(temporary_path, FileAccess.WRITE)
 	if temporary == null:
 		return false
-	temporary.store_buffer(thumbnail_data.get("bytes", PackedByteArray()))
+	var thumbnail_bytes: PackedByteArray = thumbnail_data.get("bytes", PackedByteArray())
+	var stored := temporary.store_buffer(thumbnail_bytes)
 	temporary.flush()
 	var temporary_error := temporary.get_error()
 	temporary.close()
-	if temporary_error != OK:
+	if temporary_error != OK or not stored or FileAccess.get_size(temporary_path) != thumbnail_bytes.size():
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
-	var absolute_thumbnail := ProjectSettings.globalize_path(tp)
-	var absolute_temporary := ProjectSettings.globalize_path(temporary_path)
-	var absolute_backup := ProjectSettings.globalize_path(backup_path)
-	var had_previous := FileAccess.file_exists(tp)
-	if had_previous and DirAccess.rename_absolute(absolute_thumbnail, absolute_backup) != OK:
-		DirAccess.remove_absolute(absolute_temporary)
+	# One prepared-file publication keeps the previous thumbnail readable
+	# until the new bytes commit. Never park/delete it before replacement.
+	if UrgalSaveSandbox.replace_prepared_file(temporary_path, tp) != OK:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
-	if DirAccess.rename_absolute(absolute_temporary, absolute_thumbnail) != OK:
-		if had_previous:
-			DirAccess.rename_absolute(absolute_backup, absolute_thumbnail)
-		DirAccess.remove_absolute(absolute_temporary)
-		return false
-	if had_previous:
-		DirAccess.remove_absolute(absolute_backup)
 	print("[CSX Host] Saved thumbnail to: ", tp)
 	return true
 
@@ -5434,7 +5432,7 @@ func _write_thumbnail_file(path: String, png_bytes: PackedByteArray) -> bool:
 	if not verification.get("ok", false) or _sha256_bytes(verification.get("data", PackedByteArray())) != _sha256_bytes(png_bytes):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
-	if DirAccess.rename_absolute(ProjectSettings.globalize_path(temporary_path), ProjectSettings.globalize_path(path)) != OK:
+	if UrgalSaveSandbox.replace_prepared_file(temporary_path, path) != OK:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
 	return true
@@ -5535,6 +5533,8 @@ func _read_bounded_thumbnail(path: String) -> Dictionary:
 func _thumbnail_dimensions_allowed(width: int, height: int) -> bool:
 	return width > 0 and height > 0 and width <= MAX_THUMBNAIL_DIMENSION and height <= MAX_THUMBNAIL_DIMENSION and width <= MAX_THUMBNAIL_PIXELS / height
 func save_object_file(filename: String, obj: Variant, captured_thumbnail: Dictionary = {}) -> bool:
+	if not _save_replacement_available():
+		return false
 	var sp := get_save_path(filename)
 	var thumbnail_data := _make_thumbnail_png(null, 120, 90) if captured_thumbnail.is_empty() else captured_thumbnail
 	if not thumbnail_data.get("ok", false):
@@ -5648,6 +5648,8 @@ static func _is_native_context_header(header: PackedByteArray) -> bool:
 
 
 func write_save_atomically(save_path: String, content: String) -> bool:
+	if not _save_replacement_available():
+		return false
 	var absolute_save := ProjectSettings.globalize_path(save_path)
 	for path: String in [absolute_save, absolute_save + ".bak", absolute_save + ".tmp", absolute_save + ".bak.tmp"]:
 		if _is_native_context_file(path):
@@ -5704,14 +5706,14 @@ func write_save_atomically(save_path: String, content: String) -> bool:
 		var backup_temporary_path := backup_path + ".tmp"
 		var backup_error := DirAccess.copy_absolute(absolute_save, backup_temporary_path)
 		if backup_error == OK:
-			backup_error = DirAccess.rename_absolute(backup_temporary_path, backup_path)
+			backup_error = UrgalSaveSandbox.replace_prepared_file(backup_temporary_path, backup_path)
 		if backup_error != OK:
 			DirAccess.remove_absolute(backup_temporary_path)
 			DirAccess.remove_absolute(temporary_path)
 			last_error = "无法保留旧存档: %s (%s)" % [absolute_save, error_string(backup_error)]
 			push_error(last_error)
 			return false
-	var commit_error := DirAccess.rename_absolute(temporary_path, absolute_save)
+	var commit_error := UrgalSaveSandbox.replace_prepared_file(temporary_path, absolute_save)
 	if commit_error != OK:
 		DirAccess.remove_absolute(temporary_path)
 		last_error = "无法提交新存档: %s (%s)" % [absolute_save, error_string(commit_error)]
