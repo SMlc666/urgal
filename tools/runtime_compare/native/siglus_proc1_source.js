@@ -14,6 +14,19 @@ const SiglusProcOneSource=(()=>{
         return Number.isSafeInteger(n)&&n>=0&&n<0x100000000?n:0;
     };
     const conditional=n=>/^(j(e|z|ne|nz|a|nbe|ae|nb|nc|b|c|nae|be|na|g|nle|ge|nl|l|nge|le|ng|s|ns|o|no))$/.test(n);
+
+    // Pinned Frida 17.25.2 exposes cs_regs_access through regsAccessed;
+    // regsWritten alone contains only the implicit register list.
+    // Preserve only decoded control groups and complete written registers.
+    function effects(i) {
+        try {
+            const r=i.regsAccessed,groups=i.groups;
+            if(!r||!Array.isArray(r.read)||!Array.isArray(r.written)||
+                    !Array.isArray(groups)||[...r.read,...r.written,...groups].some(x=>typeof x!=='string'))
+                return null;
+            return {written:r.written.slice(),groups:groups.slice()};
+        }catch(_){return null;}
+    }
     // Check only technical PE section metadata. The exact scheduler
     // interval must lie in one non-overlapping raw-backed non-writable
     // executable code section. A section's arbitrary name is not identity.
@@ -116,7 +129,7 @@ const SiglusProcOneSource=(()=>{
                     if(target!==((n>>>0)-base+START)>>>0)return null;
                     operands=[{...o,value:target},...operands.slice(1)];
                 }
-                return {address:a,next:a+next,mnemonic:i.mnemonic,operands};
+                return {address:a,next:a+next,mnemonic:i.mnemonic,operands,effects:effects(i)};
             };
             // A file-derived route is independent static source only. A
             // native marker is permitted only if the live exact nonwritable
@@ -153,27 +166,19 @@ const SiglusProcOneSource=(()=>{
     }
     const numbers=f=>Array.from({length:53},(_,i)=>f(i)>>>0), all=()=>numbers(i=>i);
     function resolve(map,seeds,targetInText) {
-        const regs=new Map(Object.entries(seeds).filter(([r,v])=>REGS.includes(r)&&(v==='proc'||v==='owner')));
-        let at=LOOP,remaining=Array.from({length:53},(_,i)=>i),flags=null;
-        let load=0,branch=0,handler=0,site=LOOP,target=0,reason='limit';
-        const seen=new Set();
+        // All branches share the previous finite 96-instruction budget.
+        // Unknown conditions are overapproximated, not guessed. A handler
+        // survives only if every possible continuation proves the same
+        // exact type load, isolating branch, handler and stopping instruction.
+        let budget=96;
+        const initial={at:LOOP,remaining:Array.from({length:53},(_,i)=>i),
+            regs:new Map(Object.entries(seeds).filter(([r,v])=>REGS.includes(r)&&(v==='proc'||v==='owner'))),
+            flags:null,load:0,branch:0,handler:0,seen:new Set()};
         const reg=o=>o&&o.type==='reg'&&o.size===4&&REGS.includes(o.value)?o.value:null;
-        const val=(o,here)=>{
-            if(!o)return null;
-            if(o.type==='reg')return regs.get(reg(o))||null;
-            if(o.type==='imm'){const n=num(o.value);return Number.isSafeInteger(n)?numbers(()=>n):null;}
-            if(o.type!=='mem'||o.size!==4||o.value.index||
-                    (o.value.segment&&o.value.segment!=='ds'))return null;
-            const d=num(o.value.disp),b=regs.get(o.value.base);
-            if(!o.value.base&&d===SLOT)return 'proc';
-            if((b==='proc'&&d===0)||(b==='owner'&&d===OFFSET)){if(!load)load=here;return all();}
-            return null;
-        };
-        const address=o=>{
-            if(!o||o.type!=='mem'||o.value.index)return null;
-            const d=num(o.value.disp),b=regs.get(o.value.base);
-            if(b==='owner'&&d===OFFSET)return 'proc';
-            if(b==='proc'&&d===0)return 'proc';
+        const alias=x=>{
+            if(REGS.includes(x))return x;
+            if(/^[abcd][xlh]$/.test(x))return 'e'+x[0]+'x';
+            if(/^(si|di|bp|sp)$/.test(x))return 'e'+x;
             return null;
         };
         const arithmetic=(a,b,n)=>{
@@ -201,56 +206,172 @@ const SiglusProcOneSource=(()=>{
             if(n==='jo')return f.o;if(n==='jno')return !f.o;
             return null;
         };
-        for(let step=0;step<96;step++){
-            site=at;
-            if(!inCode(at)){reason='bounds';break;}
-            const i=map.get(at);if(!i){reason='decode';break;}
-            const key=at+':'+remaining.join(',');
-            if(seen.has(key)){reason='loop';break;}seen.add(key);
-            const n=i.mnemonic,[dst,src]=i.operands,d=reg(dst);
-            if(conditional(n)){
-                const choices=flags&&remaining.map(x=>condition(flags[x],n));
-                if(!choices||choices.some(x=>x===null)){reason='condition';break;}
-                const next=choices[remaining.indexOf(1)]?direct(i):i.next;
-                remaining=remaining.filter((_,j)=>choices[j]===choices[remaining.indexOf(1)]);
-                if(!inCode(next)){reason='bounds';break;}
-                if(load&&remaining.length===1&&!handler){branch=at;handler=next;}
-                at=next;continue;
+        const clone=(s,at,remaining)=>({...s,at,remaining,regs:new Map(s.regs),seen:new Set(s.seen)});
+        const result=(s,site,reason,target=0)=>({load:s.load,branch:s.branch,handler:s.handler,
+            site:inCode(site)?site:0,target,reason});
+        const sameResult=(a,b)=>a.load===b.load&&a.branch===b.branch&&a.handler===b.handler&&
+            a.site===b.site&&a.target===b.target&&a.reason===b.reason;
+        // A local variable store is not a write to the witnessed proc or
+        // its global slot. Other explicit or implicit memory destinations
+        // cannot be dropped based on an opcode name or register metadata.
+        const stackLocal=(o,s)=>o&&o.type==='mem'&&o.value&&
+            ['ebp','esp'].includes(o.value.base)&&!o.value.index&&
+            !['proc','owner'].includes(s.regs.get(o.value.base))&&
+            (!o.value.segment||['ss','ds'].includes(o.value.segment));
+        // Narrow non-control, non-string, non-I/O x86 operations. When we
+        // lack a value model, their exact decoded register writes can only
+        // destroy previous abstract facts; no unmodelled value is invented.
+        const dataOp=/^(mov|movzx|movsx|lea|xchg|bswap|neg|not|shl|sal|shr|sar|rol|ror|rcl|rcr|imul|mul|adc|sbb|bt|btc|btr|bts|cdq|cwd|cbw|cwde|lahf|sahf|inc|dec|add|sub|and|or|xor)$/;
+        const conditionalData=/^(cmov|set)(e|z|ne|nz|a|nbe|ae|nb|nc|b|c|nae|be|na|g|nle|ge|nl|l|nge|le|ng|s|ns|o|no|p|pe|np|po)$/;
+        const harmlessGroups=groups=>Array.isArray(groups)&&groups.every(g=>['cmov','mode32','not64bitmode'].includes(g));
+        function dropEffects(i,s) {
+            if(!dataOp.test(i.mnemonic)&&!conditionalData.test(i.mnemonic))return 'opcode';
+            const e=i.effects;
+            if(!e||!Array.isArray(e.written)||!harmlessGroups(e.groups))return 'opcode';
+            for(const o of i.operands){
+                if(!o||!['reg','mem','imm'].includes(o.type)||!['','r','w','rw'].includes(o.access))
+                    return 'opcode';
+                if((o.type==='reg'||o.type==='mem')&&!['r','w','rw'].includes(o.access))return 'opcode';
+                if(o.type==='mem'&&o.access.includes('w'))return 'write';
+                if(o.type==='reg'&&o.access.includes('w')&&!e.written.some(r=>alias(r)&&alias(r)===alias(o.value)))
+                    return 'opcode';
             }
-            if(n==='jmp'){
-                const dest=direct(i);if(!inCode(dest)){reason=dest?'bounds':'indirect';break;}
-                at=dest;continue;
+            // A decoder cannot omit the ordinary implicit destination
+            // of one-operand multiply/sign-extension/flags transfer.
+            const implicit={cdq:['edx'],cwd:['edx'],cbw:['eax'],cwde:['eax'],lahf:['eax'],sahf:['eflags']};
+            let expected=implicit[i.mnemonic]||[];
+            if(['mul','imul'].includes(i.mnemonic)&&i.operands.length===1)
+                expected=i.operands[0].size===1?['eax']:['eax','edx'];
+            if(expected.some(w=>!e.written.some(r=>w==='eflags'?
+                    r==='eflags'||r==='flags':alias(r)===w)))return 'opcode';
+            for(const r of e.written){
+                if(r==='eflags'||r==='flags')continue;
+                const a=alias(r);if(!a)return 'opcode';
+                s.regs.delete(a);
             }
-            if(n==='call'){
-                const dest=direct(i);
-                if(handler&&dest&&targetInText(dest)){target=dest;reason='call';}
-                else reason=handler?'indirect':'call_before';
-                break;
-            }
-            if(n.startsWith('ret')){reason='return';break;}
-            if(n==='mov'&&d)regs.set(d,val(src,at));
-            else if(n==='lea'&&d)regs.set(d,address(src));
-            else if(n==='push'||n==='nop'){} // these do not alter dispatch flags
-            else if(n==='pop'&&d)regs.delete(d);
-            else if(['cmp','test','add','sub','and','or','xor'].includes(n)){
-                let a=val(dst,at),b=val(src,at);
-                if(n==='xor'&&d&&d===reg(src))a=b=numbers(()=>0);
-                flags=Array.isArray(a)&&Array.isArray(b)?a.map((v,j)=>arithmetic(v,b[j],n)):null;
-                if(n!=='cmp'&&n!=='test'){
-                    if(!d){reason='write';break;}
-                    regs.set(d,flags?flags.map(f=>f.v):null);
-                }
-            } else if((n==='inc'||n==='dec')&&d){
-                const a=regs.get(d),old=flags;
-                flags=Array.isArray(a)?a.map((v,j)=>({...arithmetic(v,1,n==='inc'?'add':'sub'),
-                    c:old?old[j].c:null})):null;
-                regs.set(d,flags?flags.map(f=>f.v):null);
-            } else if(n==='mov'&&dst&&dst.type==='mem'&&
-                      ['ebp','esp'].includes(dst.value.base)&&!dst.value.index){} // local stack store only
-            else {reason='opcode';break;}
-            at=i.next;
+            // Forget flags even for an operation which may preserve them.
+            // A later fully modelled cmp/test must reestablish a condition.
+            s.flags=null;
+            return null;
         }
-        return {load,branch,handler,site:inCode(site)?site:0,target,reason};
+        function walk(s) {
+            let site=s.at;
+            while(budget>0){
+                --budget;site=s.at;
+                if(!inCode(site))return result(s,site,'bounds');
+                const i=map.get(site);if(!i)return result(s,site,'decode');
+                const key=site+':'+s.remaining.join(',');
+                if(s.seen.has(key))return result(s,site,'loop');s.seen.add(key);
+                const n=i.mnemonic,[dst,src]=i.operands,d=reg(dst);
+                const val=(o,low=false)=>{
+                    if(!o)return null;
+                    if(o.type==='reg'){
+                        const a=s.regs.get(reg(o)||alias(o.value));
+                        if(o.size===4&&REGS.includes(o.value))return a||null;
+                        if(!low||!Array.isArray(a)||!alias(o.value)||
+                                !(o.size===1&&/^[abcd][lh]$/.test(o.value)||o.size===2&&/^(?:[abcd]x|si|di|bp|sp)$/.test(o.value)))return null;
+                        const shift=/^[abcd]h$/.test(o.value)?8:0,mask=o.size===1?0xff:0xffff;
+                        return a.map(v=>(v>>>shift)&mask);
+                    }
+                    if(o.type==='imm'){const n=num(o.value);return Number.isSafeInteger(n)?numbers(()=>n):null;}
+                    if(o.type!=='mem'||!(o.size===4||low&&[1,2].includes(o.size))||o.value.index||
+                            (o.value.segment&&o.value.segment!=='ds'))return null;
+                    const off=num(o.value.disp),b=s.regs.get(o.value.base);
+                    if(!o.value.base&&off===SLOT&&o.size===4)return 'proc';
+                    // The observed enum is 0..52. Its low byte/word is
+                    // equivalent only at the independently proven type field.
+                    if((b==='proc'&&off===0)||(b==='owner'&&off===OFFSET)){
+                        if(!s.load)s.load=site;return all();
+                    }
+                    return null;
+                };
+                const address=o=>{
+                    if(!o||o.type!=='mem'||o.value.index||
+                            (o.value.segment&&o.value.segment!=='ds'))return null;
+                    const off=num(o.value.disp),b=s.regs.get(o.value.base);
+                    if(b==='owner'&&off===OFFSET)return 'proc';
+                    if(b==='proc'&&off===0)return 'proc';
+                    return null;
+                };
+                if(conditional(n)){
+                    const choices=s.remaining.map(x=>s.flags?condition(s.flags[x],n):null);
+                    const actual=choices[s.remaining.indexOf(1)];
+                    const routes=actual===null?[false,true]:[actual];
+                    const advance=take=>{
+                        const at=take?direct(i):i.next;
+                        const remaining=s.remaining.filter((_,j)=>choices[j]===null||choices[j]===take);
+                        const next=clone(s,at,remaining);
+                        if(inCode(at)&&s.load&&remaining.length===1&&!next.handler){
+                            next.branch=site;next.handler=at;
+                        }
+                        return next;
+                    };
+                    if(routes.length===1){
+                        const next=advance(routes[0]);if(!inCode(next.at))return result(s,site,'bounds');
+                        s=next;continue;
+                    }
+                    // The type itself does not determine this condition.
+                    // Require both possible paths to independently establish
+                    // exactly the same handler. One unknown/conflicting path
+                    // must not borrow the proof of the other.
+                    const outcomes=routes.map(take=>{
+                        const next=advance(take);
+                        return inCode(next.at)?walk(next):result(next,site,'bounds');
+                    });
+                    if(outcomes[0].handler&&sameResult(outcomes[0],outcomes[1]))return outcomes[0];
+                    return result(s,site,'condition');
+                }
+                if(n==='jmp'){
+                    const dest=direct(i);if(!inCode(dest))return result(s,site,dest?'bounds':'indirect');
+                    s.at=dest;continue;
+                }
+                if(n==='call'){
+                    const dest=direct(i);
+                    if(s.handler&&dest&&targetInText(dest))return result(s,site,'call',dest);
+                    return result(s,site,s.handler?'indirect':'call_before');
+                }
+                if(n.startsWith('ret'))return result(s,site,'return');
+                // Do not treat a decoder-reported control/system group as
+                // one of the ordinary data operations modelled below.
+                if(i.effects&&!harmlessGroups(i.effects.groups))return result(s,site,'opcode');
+                if(n==='mov'&&d)s.regs.set(d,val(src));
+                else if((n==='movzx'||n==='movsx')&&d&&src&&[1,2].includes(src.size)){
+                    const a=val(src,true),bits=src.size*8;
+                    s.regs.set(d,Array.isArray(a)?a.map(v=>n==='movsx'?
+                        ((v<<(32-bits))>>(32-bits))>>>0:v>>>0):null);
+                }
+                else if(n==='lea'&&d)s.regs.set(d,address(src));
+                else if(n==='nop'){}
+                else if(n==='push')s.regs.delete('esp');
+                else if(n==='pop'&&d){s.regs.delete(d);s.regs.delete('esp');}
+                else if(['cmp','test','add','sub','and','or','xor'].includes(n)){
+                    let a=val(dst),b=val(src);
+                    if(n==='xor'&&d&&d===reg(src))a=b=numbers(()=>0);
+                    // Model only full-width integer flags; for partial
+                    // registers, comparisons remain unknown, not widened.
+                    const full=dst&&dst.size===4&&(src&&src.type==='imm'||src&&src.size===4);
+                    s.flags=full&&Array.isArray(a)&&Array.isArray(b)?a.map((v,j)=>arithmetic(v,b[j],n)):null;
+                    if(n!=='cmp'&&n!=='test'){
+                        if(!d){
+                            if(dst&&dst.type==='reg'){
+                                const fail=dropEffects(i,s);if(fail)return result(s,site,fail);
+                            }else return result(s,site,'write');
+                        }else s.regs.set(d,s.flags?s.flags.map(f=>f.v):null);
+                    }
+                } else if((n==='inc'||n==='dec')&&d){
+                    const a=s.regs.get(d),old=s.flags;
+                    s.flags=Array.isArray(a)?a.map((v,j)=>({...arithmetic(v,1,n==='inc'?'add':'sub'),
+                        c:old?old[j].c:null})):null;
+                    s.regs.set(d,s.flags?s.flags.map(f=>f.v):null);
+                } else if(n==='mov'&&stackLocal(dst,s)){} // existing local stack store
+                else {
+                    const fail=dropEffects(i,s);if(fail)return result(s,site,fail);
+                }
+                s.at=i.next;
+            }
+            return result(s,site,'limit');
+        }
+        return walk(initial);
     }
-    return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve};
+    return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve,effects};
 })();
