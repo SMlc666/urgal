@@ -11,6 +11,7 @@ const MAX_UPLOAD_BYTES := 16 * 1024 * 1024
 const MAX_RETIRED_BYTES := 64 * 1024 * 1024
 
 var _device: Object
+var _owner_thread := OS.get_thread_caller_id()
 var _global_graph: bool
 var _global_upload_bytes := 0
 var _active := false
@@ -47,8 +48,16 @@ func begin(aggregate: bool) -> bool:
 	return true
 
 
+func owns_device(device: Object) -> bool:
+	return device != null and _device == device and _owner_thread == OS.get_thread_caller_id()
+
+
+func is_main_graph() -> bool:
+	return _global_graph
+
+
 func owns_global_graph(device: Object) -> bool:
-	return _active and _global_graph and _device == device
+	return _active and _global_graph and owns_device(device)
 
 
 func reserve_upload(bytes: int) -> bool:

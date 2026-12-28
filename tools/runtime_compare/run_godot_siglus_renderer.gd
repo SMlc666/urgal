@@ -3,6 +3,9 @@ extends SceneTree
 const UrgalSiglusGodotRendererScript = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
 const SiglusReferenceRenderer = preload("res://tests/siglus/siglus_reference_renderer.gd")
 const FramebufferScript := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
+const TexturePacket := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
+const ResidentSessionContract := preload("res://tests/siglus/resident_presentation_session_contract.gd")
 
 ## Godot 4.7 runner for UrgalSiglusGodotRendererScript (supports Vulkan RenderingDevice GPU
 ## execution via `--backend rd_vulkan` as well as headless `--backend software`).
@@ -21,6 +24,8 @@ class NativeLeaseFrame:
 	var rows: Array = []
 	var directory := ""
 	var reads := 0
+	var frame_index := -1
+	func get_frame_index() -> int: return frame_index
 	func get_render_ir_texture_count() -> int: return rows.size()
 	func get_render_ir_texture_key(i: int) -> String: return String(rows[i].key)
 	func get_render_ir_texture_hash(i: int) -> String: return get_render_ir_texture_key(i).substr(4)
@@ -41,7 +46,6 @@ class ResidentReplay:
 	var _renderer: UrgalSiglusGodotRendererScript
 	var _target := RID()
 	var _wrong_size := RID()
-	var _lease: NativeLeaseFrame
 	var _last_generation := 0
 	var _tested_failed_frame := false
 
@@ -57,7 +61,7 @@ class ResidentReplay:
 		_mutex.unlock()
 		return result
 
-	func initialize(size: Vector2i, static_rows: Array, native_directory: String) -> void:
+	func initialize(size: Vector2i, static_rows: Array, source_token: RefCounted) -> void:
 		_renderer = UrgalSiglusGodotRendererScript.new()
 		var init := _renderer.initialize_resident_on_render_thread()
 		if not init.ok:
@@ -71,9 +75,9 @@ class ResidentReplay:
 			if not registered.ok:
 				_send("init", registered)
 				return
-		if not native_directory.is_empty():
-			_lease = NativeLeaseFrame.new()
-			_lease.directory = native_directory
+		if source_token != null and not _renderer.bind_native_texture_stream(source_token):
+			_send("init", {"ok": false, "error": "Resident renderer could not bind the scene-owned packet stream"})
+			return
 		_target = _renderer.allocate_resident_target(size)
 		_wrong_size = _renderer.allocate_resident_target(size + Vector2i(1, 0))
 		var third := _renderer.allocate_resident_target(size)
@@ -116,9 +120,8 @@ class ResidentReplay:
 		for item: Dictionary in items:
 			var generation: int = item.generation
 			var key := "submit_%d" % generation
-			if _lease != null:
-				_lease.rows = item.textures
-				var transfer := _renderer.replace_native_texture_frame(_lease, {})
+			if item.has("packet"):
+				var transfer := _renderer.apply_native_texture_packet(item.packet)
 				if not transfer.ok:
 					_send(key, transfer)
 					return
@@ -742,9 +745,18 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		_fail_and_quit("Resident matrix requires at least two genuinely different ordinary frames")
 		return false
 
+	# Historical generated VM sequences have ordinary complete per-frame
+	# texture leases on disk. Capture on the scene owner here, never carry a
+	# native host (or even the replay file reader) into the render-thread job.
+	var stream: TextureCapture
+	var lease: NativeLeaseFrame
+	if native_frames != null:
+		stream = TextureCapture.new()
+		lease = NativeLeaseFrame.new()
+		lease.directory = oracle_dir
 	var replay := ResidentReplay.new()
 	RenderingServer.call_on_render_thread(replay.initialize.bind(size, static_rows,
-		oracle_dir if native_frames != null else ""))
+		stream.source() if stream != null else null))
 	var init := await _wait_resident(replay, "init")
 	var display: FramebufferScript
 	var surface_tex: Texture2DRD
@@ -765,7 +777,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		display.size = Vector2(size)
 		display.configure(size.x, size.y) # actual prior CPU texture, reused on fallback
 		summary = await _compare_resident_pairs(replay, frames, size, display, surface_tex, viewport,
-			static_rows, oracle_dir if native_frames != null else "")
+			static_rows, stream, lease)
 	else:
 		summary = init
 	# Detach the real Texture2DRD before retiring owned global target RIDs.
@@ -777,6 +789,14 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	if not summary.get("ok", false) or not disposed.ok:
 		_fail_and_quit("Resident matrix failed: %s; disposal=%s" % [str(summary), str(disposed)])
 		return false
+	if native_frames != null:
+		var session_lease := NativeLeaseFrame.new()
+		session_lease.directory = oracle_dir
+		var session_result := await ResidentSessionContract.verify(self, frames, session_lease, size)
+		if not session_result.ok:
+			_fail_and_quit("Actual resident presentation session failed: " + str(session_result))
+			return false
+		summary["session"] = session_result
 	summary["device"] = init.device
 	summary["width"] = size.x
 	summary["height"] = size.y
@@ -814,22 +834,40 @@ static func _resident_diff(expected: PackedByteArray, actual: Variant) -> Dictio
 		"actual_first": int(actual[first]) if first >= 0 else -1}
 
 
+# Keep only the bounded pair's complete captures alive for handoff. The
+# original manifest row stays on the scene side; a recipient has no way to
+# re-read the native lease or file payload from the previous provider frame.
+func _packet_rows(rows: Array, stream: TextureCapture, lease: NativeLeaseFrame) -> Dictionary:
+	if stream == null: return {"ok": true, "rows": rows}
+	var packet_rows := []
+	for row: Dictionary in rows:
+		lease.rows = row.textures
+		var captured := stream.capture(lease, {})
+		if not captured.ok: return captured
+		var packet_row := row.duplicate()
+		packet_row.erase("textures")
+		packet_row.packet = captured.packet
+		packet_rows.append(packet_row)
+	return {"ok": true, "rows": packet_rows}
+
+
 # Exercise the actual ordinary local renderer, not a hand-written presentation
 # of reference bytes. The old resident target must remain bound on failure;
 # the next complete local frame must perform exactly one CPU submission.
 func _render_local_fallback(row: Dictionary, display: FramebufferScript, surface_tex: Texture2DRD,
-		static_rows: Array, native_directory: String, observations: Array) -> Dictionary:
+		static_rows: Array, packet: TexturePacket, source_token: RefCounted,
+		observations: Array) -> Dictionary:
 	var local := UrgalSiglusGodotRendererScript.new()
 	var result := local.set_backend_mode("rd_vulkan")
 	if result.ok:
 		for entry: Dictionary in static_rows:
 			result = local.register_texture(entry.key, entry.width, entry.height, entry.rgba8)
 			if not result.ok: break
-	if result.ok and not native_directory.is_empty():
-		var lease := NativeLeaseFrame.new()
-		lease.directory = native_directory
-		lease.rows = row.textures
-		result = local.replace_native_texture_frame(lease, {})
+	if result.ok and source_token != null:
+		if packet == null or not local.bind_native_texture_stream(source_token):
+			result = {"ok": false, "error": "Local fallback lost the same immutable source packet"}
+		else:
+			result = local.apply_native_texture_packet(packet)
 	if result.ok:
 		var invalid: Dictionary = row.plan.duplicate(true)
 		invalid.schema_version = -1
@@ -849,7 +887,7 @@ func _render_local_fallback(row: Dictionary, display: FramebufferScript, surface
 
 func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector2i,
 		display: FramebufferScript, surface_tex: Texture2DRD, viewport: SubViewport,
-		static_rows: Array, native_directory: String) -> Dictionary:
+		static_rows: Array, stream: TextureCapture, lease: NativeLeaseFrame) -> Dictionary:
 	var observations := [0, PackedByteArray()]
 	display.canvas_submitted.connect(func(_seq: int, _time: int, image: Image) -> void:
 		observations[0] += 1
@@ -860,9 +898,12 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	var failed_frame_controls := 0
 	for first in range(0, frames.size(), 2):
 		var pair := frames.slice(first, mini(first + 2, frames.size()))
+		var prepared := _packet_rows(pair, stream, lease)
+		if not prepared.ok: return prepared
 		# Two real writes can be queued on the same global graph before either
-		# captured generation completes. No stale/latest-only substitution.
-		RenderingServer.call_on_render_thread(replay.render_pair.bind(pair))
+		# captured generation completes. The first complete CPU packet stays
+		# valid after the source reader advances to the second.
+		RenderingServer.call_on_render_thread(replay.render_pair.bind(prepared.rows))
 		for row: Dictionary in pair:
 			var submitted := await _wait_resident(replay, "submit_%d" % row.generation)
 			if not submitted.ok: return submitted
@@ -928,11 +969,18 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	var previous_canvas := PackedByteArray()
 	var final_bytes := PackedByteArray()
 	var exact_canvas_frames := 0
+	var fallback_packet: TexturePacket
 	for candidate: Dictionary in choices:
 		generation += 1
 		var row := candidate.duplicate()
 		row.generation = generation
-		RenderingServer.call_on_render_thread(replay.render_pair.bind([row]))
+		var prepared := _packet_rows([row], stream, lease)
+		if not prepared.ok:
+			reference.queue_free()
+			return prepared
+		if exact_canvas_frames == 0 and stream != null:
+			fallback_packet = prepared.rows[0].packet
+		RenderingServer.call_on_render_thread(replay.render_pair.bind(prepared.rows))
 		var submitted := await _wait_resident(replay, "submit_%d" % generation)
 		if not submitted.ok:
 			reference.queue_free()
@@ -961,8 +1009,13 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 		return {"ok": false, "error": "Resident canvas or size-ownership mismatch"}
 	# The first choice is independently known to differ from the last
 	# displayed resident frame, so a stale resident image cannot pass.
+	var before_fallback_reads := lease.reads if lease != null else 0
+	# Actual local renderer consumes the very same first visible native
+	# packet after the stream has advanced, not a freshly reread source.
 	var fallback := _render_local_fallback(choices[0], display, surface_tex, static_rows,
-		native_directory, observations)
+		fallback_packet, stream.source() if stream != null else null, observations)
+	if fallback.ok and lease != null and lease.reads != before_fallback_reads:
+		fallback = {"ok": false, "error": "Local fallback reread the native source packet"}
 	if not fallback.ok:
 		reference.queue_free()
 		return fallback
@@ -984,4 +1037,5 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 		"dispatches": dispatches, "copies": copies, "explicit_async_captures": indices.size() + exact_canvas_frames + failed_frame_controls + 4,
 		"capture_bound_verified": true,
 		"failed_frame_retained": failed_frame_controls, "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
-		"exact_canvas_frames": exact_canvas_frames, "cpu_fallback_rebound": true}
+		"exact_canvas_frames": exact_canvas_frames, "cpu_fallback_rebound": true,
+		"native_packet_handoff": stream != null, "packet_source_reads": before_fallback_reads}

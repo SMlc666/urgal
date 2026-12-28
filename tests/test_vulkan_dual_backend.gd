@@ -75,6 +75,8 @@ func _run_all() -> void:
 	_test_render_backend_probe()
 	_test_production_shaders()
 	_test_siglus_dual_backend()
+	if DisplayServer.get_name() == "headless":
+		await preload("res://tests/siglus/resident_presentation_session_contract.gd").verify_headless_refusal(self, _check)
 	_test_mrt_parser_and_compute_transpiler()
 	preload("res://tests/fixture_rd_texture_versions.gd").verify_plan(_check)
 	if RenderBackend.supports_compute():
@@ -271,12 +273,17 @@ func _test_siglus_dual_backend() -> void:
 					var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
 					_check(bool(norm.get("ok", false)), "mock Render IR JSON normalizes cleanly (%s)" % String(norm.get("error", "")))
 					if bool(norm.get("ok", false)):
-						var sync1 := e2e._sync_render_ir_textures(norm["plan"])
+						var owner_frame := int(host.call("get_frame_index"))
+						var sync1 := e2e._sync_render_ir_textures(norm["plan"], owner_frame)
 						_check(bool(sync1.get("ok", false)) and int(sync1.get("uploaded", 0)) == 1,
 							"_sync_render_ir_textures uploads 1 texture on first frame")
-						var sync2 := e2e._sync_render_ir_textures(norm["plan"])
+						var sync2 := e2e._sync_render_ir_textures(norm["plan"], owner_frame)
 						_check(bool(sync2.get("ok", false)) and int(sync2.get("uploaded", -1)) == 0,
 							"_sync_render_ir_textures caches unchanged content-addressed texture (0 re-uploads)")
+						_check(e2e.renderer.get_native_texture_packet().native_frame_index() == owner_frame
+							and not e2e._sync_render_ir_textures(norm["plan"], owner_frame + 1).ok
+							and e2e.renderer.get_native_texture_packet().native_frame_index() == owner_frame,
+							"Real native GDExtension owner frame index must match the complete packet")
 						var fb := UrgalFramebuffer.new()
 						fb.configure(16, 16)
 						var exec_res: Dictionary = e2e.renderer.execute_draw_plan(norm["plan"], fb)

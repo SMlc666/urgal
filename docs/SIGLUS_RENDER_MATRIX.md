@@ -329,3 +329,101 @@ visible canvas, not a provisional black frame. These are explicit main-graph acc
 tests, not default gameplay, commercial-original parity or handset
 performance claims. Product integration must preserve VM/input pacing and
 owned capture generations; the existing normal local path remains default.
+
+The shared `UrgalRenderTexturePacket` separates native capture from renderer
+allocation. An owner-thread capture stream holds at most the preceding
+complete frame, deduplicates content keys and alias bindings and transfers
+changed content once. Its packet contains a distinct stream token, sequence,
+and an explicitly witnessed native step index when the caller has acquired
+the exact matching IR on the same live host. Capture refuses a changed step,
+owner, thread, ambiguous alias or malformed descriptor before publication;
+it inherits the native bridge's existing 512-descriptor / 128 MiB complete
+packed-byte bound (including duplicate descriptors), before backing reads;
+legacy generated replay has an unlabeled native step and separate sequence.
+PackedByteArray is reference-shared in Godot: the payload detaches once
+from the host, exposes read-only metadata and copies only on explicit
+inspection. Audited internal renderer upload/reference paths borrow that
+backing read-only; each consuming renderer owns its own bindings, RID and
+retirement. The ordinary synchronous path uses this same packet contract.
+The existing hosted main-graph lifecycle replay now captures the actual
+native-lease fixture packets on the scene thread, queues two distinct
+immutable packets to the render thread and later executes the ordinary local
+fallback from the same earlier held packet without rereading the source.
+This enables (but does not yet activate) a production asynchronous main-graph
+presentation session with separately owned input/VM/frame epochs.
+
+
+### Shared renderer-device texture bindings
+
+The immutable frame packet remains a source-side snapshot; the neutral
+`UrgalRendererTextureBindings` owns only the consuming renderer's logical
+names, local entry IDs and reference counts. Native packet aliases borrow
+one immutable payload without another host transfer or pixel copy. Manual
+registrations detach their input, and renderer-owned auxiliary tables
+can borrow an entry through the same local accounting. Other owners
+cannot bind to those tables, even when the requested name is empty. The renderer device owns
+actual RIDs and supplies retirement callbacks only during each mutation;
+neither native ownership nor another renderer's numeric IDs are reused.
+Full device clear resets the binding/source epoch in place, invalidating
+held pre-reset entries while preserving monotonically allocated local IDs;
+it does not individually retire resources a second time. Siglus' E-mote
+feedback/history rules remain in the Siglus compositor, not in this cache.
+
+The shared contract probes ordinary aliases, auxiliary borrowers, foreign
+and pre-reset entry rejection, independent native packet consumers and
+last-borrower retirement. The existing Siglus actual device residency,
+texture-transfer, feedback, dispatch and three-stage render fixtures also
+exercise the same shared cache. This is a code-sharing boundary, not an
+expanded renderer effect claim or a change to the production backend default.
+
+
+### Shared actual RenderingDevice texture cache
+
+`UrgalRdTextureCache` now owns the existing storage-buffer uploads and
+explicit linear-mip sampled images/dummies/sampler. It is tied to one exact
+logical binding owner, actual RenderingDevice, command batch and owner thread.
+It never frees the device itself or accepts a local fence policy for the
+borrowed main graph. The same verified storage and sampled texture bytes,
+mip behavior and unknown-size backing retirement through the existing batch
+remain unchanged. Independent engine shader/affine/blend semantics remain
+outside the cache; linear-mip sampling is explicitly selected, not a default
+for every engine. Missing declared, foreign or pre-reset entries cannot
+silently turn into dummy textures or collide with another owner's local ID.
+The full logical/device cache reset removes its own RIDs and cannot make an
+old ID refer to a newer backing. A mutation retirement callback also carries
+its exact device epoch, so even a retained earlier callback cannot release a
+reopened device allocation of the same still-live logical ID. No new
+software raster effects or backend
+default changes are involved.
+
+The existing strict actual GPU matrix verifies storage texture reuse,
+sampled wipe/mesh reuse and all prior ordinary pixels/frame lifetime.
+Additional actual-device controls exercise two logical owners on a genuine
+device with equal local IDs but distinct backing/color, thread and device
+refusal, held old entries through cache reset, and fresh exact upload after
+teardown; a real ordinary compute draw checks complete texture and failed
+declared/foreign texture behavior. Headless checks assert unavailable-device
+refusal only, never simulated GPU success.
+
+The opt-in shared scene presentation session now owns one in-flight frozen
+normalized JSON plan, immutable texture packet, exact native generation and
+stream/epoch. The render worker exclusively owns the injected renderer and
+main-device targets, never the native VM or scene object. It renders into
+one of at most two ping-pong targets, not the currently displayed texture;
+a failed render returns the same frozen plan/packet for local fallback and
+leaves the old scene intact. Same-size targets and wrappers are reused;
+resize detaches the unused incompatible wrapper before allocation and the
+old displayed wrapper only after successful new binding. Godot 4.7's
+Texture2DRD valid-RID setter queues its actual render-thread update, so the
+scene waits an explicit FIFO completion marker and exact RID/dimensions
+before binding. Teardown waits its own exact FIFO termination marker after a queued setter
+before detach and release, invalidates late observer receipts, and blocks
+all normal presentation following a fatal control receipt. One lost close
+marker may be requeued; persistent failure explicitly retains the targets
+rather than freeing a potentially in-flight wrapper. One optional outstanding
+capture is tagged to an actually accepted presentation, separate from
+ordinary CPU signals. The existing hosted native lifecycle sequences test
+one-flight, old canvas retained while pending, two exact distinct target
+bindings, same-size reuse, actual render refusal, independently rendered
+resize, and close during binding. This verifies presentation ownership,
+not yet default native VM/input/audio pacing or a commercial game claim.

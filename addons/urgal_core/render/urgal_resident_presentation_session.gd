@@ -1,0 +1,409 @@
+class_name UrgalResidentPresentationSession
+extends RefCounted
+
+const _Packet := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const _Framebuffer := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
+
+## Scene-owned presentation session for an independently compiled ordinary
+## render plan. The worker borrows the main graph; only immutable source
+## data and opaque texture RIDs/epochs cross the rendering thread.
+## Two ping-pong targets ensure the displayed image stays untouched until
+## the next frame actually renders and its scene binding is accepted.
+
+class RenderOwner:
+	extends RefCounted
+	var _factory: Callable
+	var _source: RefCounted
+	var _epoch: RefCounted
+	var _renderer: Object
+	var _displayed := RID()
+	var _displayed_size := Vector2i.ZERO
+	var _spare := RID()
+	var _spare_size := Vector2i.ZERO
+	var _staged := RID()
+	var _staged_size := Vector2i.ZERO
+	var _staged_generation := 0
+	var _last_generation := 0
+	var _capture_generation := 0
+	var _closed := false
+	var _mutex := Mutex.new()
+	var _mailbox: Dictionary = {}
+
+	func _init(factory: Callable, source: RefCounted, epoch: RefCounted) -> void:
+		_factory = factory
+		_source = source
+		_epoch = epoch
+
+	func _send(kind: String, receipt: Dictionary) -> void:
+		receipt.epoch = _epoch
+		_mutex.lock()
+		_mailbox[kind] = receipt
+		_mutex.unlock()
+
+	func take(kind: String) -> Dictionary:
+		_mutex.lock()
+		var receipt: Dictionary = _mailbox.get(kind, {})
+		_mailbox.erase(kind)
+		_mutex.unlock()
+		return receipt
+
+	func _owns(epoch: RefCounted) -> bool:
+		return RenderingServer.is_on_render_thread() and _epoch == epoch and not _closed
+
+	func _ensure_renderer() -> Dictionary:
+		if _renderer != null: return {"ok": true}
+		if not _factory.is_valid(): return {"ok": false, "error": "Resident renderer factory is unavailable"}
+		var candidate: Variant = _factory.call()
+		if not candidate is Object: return {"ok": false, "error": "Resident renderer factory returned no renderer"}
+		for method: String in ["initialize_resident_on_render_thread", "bind_native_texture_stream",
+				"allocate_resident_target", "release_resident_target", "apply_native_texture_packet",
+				"execute_resident_draw_plan", "capture_resident_async", "dispose_rd"]:
+			if not candidate.has_method(method): return {"ok": false, "error": "Resident renderer lacks " + method}
+		var result: Dictionary = candidate.initialize_resident_on_render_thread()
+		if not result.ok or not candidate.bind_native_texture_stream(_source):
+			candidate.dispose_rd()
+			return result if not result.ok else {"ok": false, "error": "Resident renderer refused texture source"}
+		_renderer = candidate
+		return {"ok": true}
+
+	func _render_failure(generation: int, error: String, fatal := false) -> void:
+		_send("render", {"ok": false, "generation": generation, "error": error, "fatal": fatal})
+
+	func _captured(generation: int, bytes: PackedByteArray) -> void:
+		if _closed or _capture_generation != generation: return
+		_capture_generation = 0
+		_send("capture", {"ok": true, "generation": generation, "bytes": bytes})
+
+	func submit(epoch: RefCounted, generation: int, size: Vector2i, plan: Dictionary,
+			packet: _Packet, capture: bool) -> void:
+		if not _owns(epoch) or _staged.is_valid() or generation <= _last_generation \
+				or packet == null or not packet.belongs_to(_source) or packet.native_frame_index() != generation:
+			_render_failure(generation, "Resident worker refused stale, foreign or overlapping submission", true)
+			return
+		_last_generation = generation
+		var init := _ensure_renderer()
+		if not init.ok: _render_failure(generation, init.get("error", "Resident renderer unavailable")); return
+		# Scene detached any incompatible spare wrapper before enqueueing this.
+		if _spare.is_valid() and _spare_size != size:
+			if not _renderer.release_resident_target(_spare):
+				_render_failure(generation, "Resident worker could not retire incompatible spare target", true); return
+			_spare = RID()
+		if not _spare.is_valid():
+			_spare = _renderer.allocate_resident_target(size)
+			if not _spare.is_valid(): _render_failure(generation, "Resident worker could not allocate target"); return
+			_spare_size = size
+		var transfer: Dictionary = _renderer.apply_native_texture_packet(packet)
+		if not transfer.ok: _render_failure(generation, transfer.get("error", "Resident texture binding failed")); return
+		var result: Dictionary = _renderer.execute_resident_draw_plan(plan, _spare, generation)
+		if not result.ok:
+			_render_failure(generation, result.get("error", "Resident render failed")); return
+		if result.get("texture_rid") != _spare or result.get("generation") != generation \
+				or result.get("width") != size.x or result.get("height") != size.y:
+			_render_failure(generation, "Resident renderer returned an unrelated submission receipt", true); return
+		_staged = _spare
+		_staged_size = size
+		_staged_generation = generation
+		_spare = RID()
+		var queued := false
+		if capture and _capture_generation == 0:
+			_capture_generation = generation
+			queued = _renderer.capture_resident_async(_staged, generation, _captured)
+			if not queued: _capture_generation = 0
+		_send("render", {"ok": true, "generation": generation, "size": size,
+			"rid": _staged, "capture_queued": queued})
+
+	# Texture2DRD's valid-RID setter queues its own render-thread work. This
+	# FIFO marker, immediately queued by the scene *after* the setter, proves
+	# it executed before the scene attempts to bind/check the actual size.
+	func binding_barrier(epoch: RefCounted, generation: int, rid: RID) -> void:
+		_send("binding", {"ok": _owns(epoch) and rid == _staged and generation == _staged_generation,
+			"generation": generation, "rid": rid})
+
+	# Shutdown has its own exact marker; it cannot accidentally consume a
+	# stale/malformed normal binding receipt and forget the queued setter.
+	func close_binding_barrier(epoch: RefCounted, generation: int, rid: RID, attempt: int) -> void:
+		_send("close_binding", {"ok": _owns(epoch), "generation": generation, "rid": rid, "attempt": attempt})
+
+	func acknowledge(epoch: RefCounted, generation: int, rid: RID, previous: RID) -> void:
+		if not _owns(epoch) or rid != _staged or generation != _staged_generation or previous != _displayed:
+			_send("control_error", {"ok": false, "error": "Resident target acknowledgment lost its owned receipt"}); return
+		if _displayed.is_valid():
+			if _displayed_size == _staged_size:
+				_spare = _displayed
+				_spare_size = _displayed_size
+			elif not _renderer.release_resident_target(_displayed):
+				_send("control_error", {"ok": false, "error": "Resident worker could not retire detached resize target"}); return
+		_displayed = _staged
+		_displayed_size = _staged_size
+		_staged = RID()
+		_staged_generation = 0
+
+	func discard(epoch: RefCounted, generation: int, rid: RID) -> void:
+		if not _owns(epoch) or rid != _staged or generation != _staged_generation:
+			_send("control_error", {"ok": false, "error": "Resident worker refused unowned discard"}); return
+		if _capture_generation == generation: _capture_generation = 0
+		var capture := take("capture")
+		if not capture.is_empty() and capture.generation != generation:
+			_send("capture", capture)
+		if not _renderer.release_resident_target(_staged):
+			_send("control_error", {"ok": false, "error": "Resident worker could not retire staged target"}); return
+		_staged = RID()
+		_staged_generation = 0
+
+	func dispose(epoch: RefCounted) -> void:
+		if not _owns(epoch):
+			_send("disposed", {"ok": false, "error": "Resident worker disposal lost owner"}); return
+		_closed = true
+		_capture_generation = 0
+		var ok := true
+		if _renderer != null:
+			for rid in [_displayed, _spare, _staged]:
+				if rid.is_valid(): ok = _renderer.release_resident_target(rid) and ok
+			_renderer.dispose_rd()
+			_renderer = null
+		_displayed = RID()
+		_spare = RID()
+		_staged = RID()
+		_mutex.lock()
+		_mailbox.clear()
+		_mutex.unlock()
+		_send("disposed", {"ok": ok})
+
+
+var _owner_thread := OS.get_thread_caller_id()
+var _source: RefCounted
+var _epoch := RefCounted.new()
+var _display: _Framebuffer
+var _worker: RenderOwner
+var _wrappers: Dictionary = {} # RID -> Texture2DRD; scene thread only
+var _sizes: Dictionary = {}
+var _displayed := RID()
+var _last_generation := 0
+var _pending: Dictionary = {}
+var _binding: Dictionary = {}
+var _capture_generation := 0
+var _capture_size := Vector2i.ZERO
+var _capture_displayed := false
+var _broken := false
+var _closing := false
+var _close_queued := false
+var _close_barrier_attempt := 0
+var _close_failed := false
+var _closed := false
+
+
+func _init(display: _Framebuffer, renderer_factory: Callable, source: RefCounted) -> void:
+	_display = display
+	_source = source
+	_worker = RenderOwner.new(renderer_factory, source, _epoch)
+
+
+func _on_scene() -> bool: return OS.get_thread_caller_id() == _owner_thread
+func is_pending() -> bool: return not _pending.is_empty()
+func displayed_rid() -> RID: return _displayed
+
+
+# Transfer the freshly normalized JSON plan's structure without a deep pixel
+# or geometry copy. Validate the whole shape before freezing any container;
+# caller explicitly relinquishes mutation and can read the same frozen plan
+# on local fallback. Foreign objects/packed arrays are not a JSON plan.
+static func _json_tree(value: Variant, freeze: bool, depth := 0) -> bool:
+	if depth > 64: return false
+	if value is Dictionary:
+		for key: Variant in value:
+			if not key is String or not _json_tree(value[key], freeze, depth + 1): return false
+		if freeze: value.make_read_only()
+	elif value is Array:
+		for item: Variant in value:
+			if not _json_tree(item, freeze, depth + 1): return false
+		if freeze: value.make_read_only()
+	elif value is float:
+		if not is_finite(value): return false
+	elif not (value == null or value is String or value is bool or value is int):
+		return false
+	return true
+
+
+func _detach(rid: RID) -> void:
+	if not _wrappers.has(rid): return
+	var wrapper: Texture2DRD = _wrappers[rid]
+	if is_instance_valid(_display) and _display.texture == wrapper: _display.texture = null
+	wrapper.texture_rd_rid = RID()
+	_wrappers.erase(rid)
+	_sizes.erase(rid)
+
+
+func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false) -> bool:
+	if not _on_scene() or _closed or _closing or _broken or not is_instance_valid(_display) or is_pending() \
+			or generation <= _last_generation or packet == null or not packet.belongs_to(_source) \
+			or packet.native_frame_index() != generation or not _json_tree(plan, false):
+		return false
+	var logical: Variant = plan.get("logical_size")
+	if not logical is Array or logical.size() != 2 or not logical[0] is int or not logical[1] is int \
+			or logical[0] < 1 or logical[1] < 1 or logical[0] > 8192 or logical[1] > 8192:
+		return false
+	var size := Vector2i(logical[0], logical[1])
+	_json_tree(plan, true)
+	# Incompatible and no longer displayed wrapper must detach before worker
+	# may retire its spare target. The old displayed wrapper remains attached.
+	for rid: RID in _wrappers.keys():
+		if rid != _displayed and _sizes[rid] != size: _detach(rid)
+	var requested := capture and _capture_generation == 0
+	if requested:
+		_capture_generation = generation
+		_capture_size = size
+		_capture_displayed = false
+	_pending = {"generation": generation, "size": size, "plan": plan, "packet": packet,
+		"capture_wanted": capture, "capture_requested": requested}
+	_last_generation = generation
+	RenderingServer.call_on_render_thread(_worker.submit.bind(_epoch, generation, size, plan, packet, requested))
+	return true
+
+
+func _refused(error: String, fatal := false) -> Dictionary:
+	if fatal: _broken = true
+	var receipt := {"ok": false, "generation": _pending.generation, "error": error, "fatal": fatal,
+		"plan": _pending.plan, "packet": _pending.packet, "capture_status": "unavailable"}
+	if _capture_generation == _pending.generation:
+		_capture_generation = 0
+		_capture_displayed = false
+	_pending = {}
+	_binding = {}
+	return receipt
+
+
+func _present(rendered: Dictionary) -> Dictionary:
+	var rid: RID = rendered.rid
+	var size: Vector2i = rendered.size
+	var wrapper: Texture2DRD = _wrappers[rid]
+	if not is_instance_valid(_display) or wrapper.texture_rd_rid != rid or Vector2i(wrapper.get_size()) != size \
+			or not _display.present_resident(wrapper, size):
+		_detach(rid)
+		RenderingServer.call_on_render_thread(_worker.discard.bind(_epoch, _pending.generation, rid))
+		return _refused("Actual Texture2DRD binding could not be accepted on the scene")
+	var previous := _displayed
+	_displayed = rid
+	if previous.is_valid() and previous != rid and _sizes.get(previous) != size:
+		_detach(previous)
+	# The non-displayed same-size wrapper stays valid for the spare target.
+	# FIFO acknowledgment releases a detached resize target before next draw.
+	RenderingServer.call_on_render_thread(_worker.acknowledge.bind(_epoch, _pending.generation, rid, previous))
+	var status := "not_requested"
+	if _pending.capture_wanted:
+		status = "busy" if not _pending.capture_requested else ("pending" if rendered.capture_queued else "unavailable")
+	if _pending.capture_requested:
+		if rendered.capture_queued: _capture_displayed = true
+		else: _capture_generation = 0
+	var receipt := {"ok": true, "generation": _pending.generation, "size": size, "rid": rid,
+		"capture_status": status, "execution_backend": "rd_vulkan_resident"}
+	_pending = {}
+	_binding = {}
+	return receipt
+
+
+## Empty means no completed receipt; never advances an owner frame. A failed
+## receipt returns the exact same frozen plan and packet for local fallback.
+func poll() -> Dictionary:
+	if not _on_scene() or _closing or _closed: return {}
+	if _broken: return {"ok": false, "fatal": true, "error": "Broken resident session must be closed"}
+	var control := _worker.take("control_error")
+	if not control.is_empty():
+		_broken = true
+		# Do not lose a queued Texture2DRD setter marker on a fatal path.
+		if not _binding.is_empty(): return {"ok": false, "fatal": true, "error": control.error}
+		return _refused(control.error, true) if is_pending() else {"ok": false, "fatal": true, "error": control.error}
+	if not is_pending(): return {}
+	if not _binding.is_empty():
+		var ready := _worker.take("binding")
+		if ready.is_empty(): return {}
+		if ready.epoch != _epoch or ready.generation != _pending.generation or ready.rid != _binding.rid or not ready.ok:
+			_detach(_binding.rid)
+			RenderingServer.call_on_render_thread(_worker.discard.bind(_epoch, _pending.generation, _binding.rid))
+			return _refused("Resident texture binding barrier lost its owner", true)
+		return _present(_binding)
+	var rendered := _worker.take("render")
+	if rendered.is_empty(): return {}
+	if rendered.epoch != _epoch or rendered.generation != _pending.generation:
+		return _refused("Resident render receipt lost its owner", true)
+	if not rendered.ok: return _refused(rendered.error, rendered.get("fatal", false))
+	var rid: RID = rendered.rid
+	if not rid.is_valid() or rid == _displayed or rendered.size != _pending.size:
+		return _refused("Resident worker returned an unrelated or displayed target", true)
+	if _wrappers.has(rid): return _present(rendered)
+	var wrapper := Texture2DRD.new()
+	wrapper.texture_rd_rid = rid
+	_wrappers[rid] = wrapper
+	_sizes[rid] = rendered.size
+	_binding = rendered
+	RenderingServer.call_on_render_thread(_worker.binding_barrier.bind(_epoch, _pending.generation, rid))
+	return {}
+
+
+## Requested capture is independently owned and admitted only for the actual
+## accepted scene frame. Empty is still pending; no observation is fabricated
+## from a CPU image or an unaccepted/stale resident submission.
+func take_capture(generation: int) -> Dictionary:
+	if not _on_scene() or _closing or _closed or generation != _capture_generation or not _capture_displayed:
+		return {"ok": false, "error": "No accepted resident capture for this generation"}
+	var receipt := _worker.take("capture")
+	if receipt.is_empty(): return {}
+	_capture_generation = 0
+	_capture_displayed = false
+	if receipt.epoch != _epoch or receipt.generation != generation \
+			or receipt.bytes.size() != _capture_size.x * _capture_size.y * 4:
+		return {"ok": false, "error": "Resident capture was incomplete or belonged to another generation"}
+	return {"ok": true, "generation": generation, "bytes": receipt.bytes}
+
+
+func _queue_close() -> void:
+	for rid: RID in _wrappers.keys(): _detach(rid)
+	_displayed = RID()
+	_display = null
+	_pending = {}
+	_binding = {}
+	_capture_generation = 0
+	_capture_displayed = false
+	_close_queued = true
+	RenderingServer.call_on_render_thread(_worker.dispose.bind(_epoch))
+
+
+func _request_close_barrier() -> void:
+	_close_barrier_attempt += 1
+	RenderingServer.call_on_render_thread(_worker.close_binding_barrier.bind(
+		_epoch, _pending.generation, _binding.rid, _close_barrier_attempt))
+
+
+## Scene caller MUST retain the session until poll_close returns a receipt,
+## including after any fatal normal receipt. An independent FIFO marker is
+## queued after the pending Texture2DRD setter before detach/worker disposal.
+func begin_close() -> bool:
+	if not _on_scene() or _closing or _closed: return false
+	_closing = true
+	if _binding.is_empty(): _queue_close()
+	else: _request_close_barrier()
+	return true
+
+
+func poll_close() -> Dictionary:
+	if not _on_scene() or not _closing or _closed: return {}
+	if _close_failed:
+		return {"ok": false, "fatal": true, "error": "Unverified close barrier; retain targets rather than free an in-flight wrapper"}
+	if not _close_queued:
+		var marker := _worker.take("close_binding")
+		if marker.is_empty(): return {}
+		# The separate FIFO barrier proves the queued setter finished even
+		# if its normal presentation receipt was unverified. Retry one lost
+		# marker, then fail closed explicitly instead of waiting indefinitely
+		# for a marker that was already consumed.
+		if marker.epoch != _epoch or marker.generation != _pending.generation or marker.rid != _binding.rid \
+				or marker.attempt != _close_barrier_attempt or not marker.ok:
+			if _close_barrier_attempt < 2:
+				_request_close_barrier()
+				return {}
+			_close_failed = true
+			return {"ok": false, "fatal": true, "error": "Unverified close barrier; retain targets rather than free an in-flight wrapper"}
+		_queue_close()
+	var receipt := _worker.take("disposed")
+	if receipt.is_empty(): return {}
+	_closed = true
+	return {"ok": receipt.epoch == _epoch and receipt.ok}

@@ -3,6 +3,8 @@ extends RefCounted
 const Backend := preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 const Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 const Resident := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
+const Bindings := preload("res://addons/urgal_core/render/urgal_renderer_texture_bindings.gd")
+const TextureCache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
 
 
 # This records only resource/fence order, never pixels or a GPU success.
@@ -148,6 +150,7 @@ static func run(check: Callable, real_backend: Variant) -> void:
 	_global_graph_lifetime(check)
 	_capture_budget_lifetime(check)
 	_resident_surface_boundary(check)
+	_unavailable_texture_cache(check)
 	var cold := Backend.new()
 	var empty_params := PackedFloat32Array()
 	check.call(not cold.dispatch_sprite_2d(RID(), 1, 1, "", "", {}, empty_params).ok,
@@ -199,7 +202,134 @@ static func run(check: Callable, real_backend: Variant) -> void:
 	real_backend.free_rt_buffer(target)
 	_live_batch(check, real_backend, params)
 	_sampled_texture_cache(check, real_backend)
+	_shared_rd_texture_cache(check, real_backend, params)
 
+
+
+# No usable device in this control: it can only prove fail-closed boundaries.
+static func _unavailable_texture_cache(check: Callable) -> void:
+	var bindings := Bindings.new()
+	var cache := TextureCache.new(bindings)
+	var entry := bindings.create_entry(1, 1, PackedByteArray([1,2,3,255]))
+	var table := {"present": entry}
+	var fake := FenceRecorder.new()
+	var batch := Batch.new(fake)
+	check.call(not cache.initialize(null, batch) and not cache.storage_rid("", {}).is_valid()
+		and not cache.storage_rid("present", table).is_valid()
+		and not cache.sampled_mipmapped_rid("present", table).is_valid()
+		and cache.sampled_mipmapped_uniform(0, "present", table) == null
+		and not cache.invalidate(entry.id) and cache.clear() and cache.dispose()
+		and cache.storage_allocations().is_empty() and cache.sampled_allocations().is_empty()
+		and fake.calls.is_empty(),
+		"Unavailable RD texture cache cannot fabricate backing RIDs or retire foreign resources")
+
+
+static func _shared_rd_texture_cache(check: Callable, backend: Variant, params: PackedFloat32Array) -> void:
+	var rd: RenderingDevice = backend._rd
+	var batch: UrgalRdCommandBatch = backend._batch
+	var a := Bindings.new()
+	var b := Bindings.new()
+	var cache_a := TextureCache.new(a)
+	var cache_b := TextureCache.new(b)
+	var wrong := TextureCache.new(a)
+	# These are actual local RD owners. A mismatched batch, or labeling
+	# this local device as the borrowed main device, cannot allocate anything.
+	var main_device := RenderingServer.get_rendering_device()
+	check.call(not wrong.initialize(rd, Batch.new(FenceRecorder.new()))
+		and not wrong.initialize(rd, Batch.new(rd, true))
+		and (main_device == null or not wrong.initialize(main_device, Batch.new(main_device)))
+		and wrong.storage_allocations().is_empty() and not wrong.storage_dummy().is_valid(),
+		"Cross-device batch and false main-graph declarations cannot initialize texture ownership")
+	var ready: bool = cache_a.initialize(rd, batch) and cache_b.initialize(rd, batch)
+	check.call(ready and not cache_a.initialize(rd, batch)
+		and cache_a.storage_dummy().is_valid() and cache_b.storage_dummy().is_valid()
+		and cache_a.storage_dummy() != cache_b.storage_dummy(),
+		"Two renderer caches have independent genuine storage dummies on the same actual device")
+	if not ready:
+		cache_a.dispose(); cache_b.dispose(); return
+	var first := PackedByteArray([21, 80, 160, 255])
+	var second := PackedByteArray([170, 40, 30, 255])
+	var old_device_retirement := cache_a.retirement_callback()
+	a.register_texture("image", 1, 1, first, "alias", old_device_retirement)
+	b.register_texture("image", 1, 1, second, "", cache_b.retirement_callback())
+	var at := a.render_entries()
+	var bt := b.render_entries()
+	var old: Dictionary = at.image
+	var foreign: Dictionary = bt.image
+	var as_rid := cache_a.storage_rid("image", at)
+	var bs_rid := cache_b.storage_rid("image", bt)
+	var am_rid := cache_a.sampled_mipmapped_rid("image", at)
+	var bm_rid := cache_b.sampled_mipmapped_rid("image", bt)
+	check.call(old.id == foreign.id and as_rid.is_valid() and bs_rid.is_valid() and as_rid != bs_rid
+		and am_rid.is_valid() and bm_rid.is_valid() and am_rid != bm_rid
+		and cache_a.storage_rid("alias", at) == as_rid and cache_a.sampled_mipmapped_rid("alias", at) == am_rid
+		and backend.readback_rt_buffer(as_rid) == first and backend.readback_rt_buffer(bs_rid) == second,
+		"Equal numeric local IDs on different binding owners keep independent actual storage/sampled allocations and exact pixels")
+	# Foreign entry even with an equal numeric id must not hit an existing
+	# device backing. Legitimate empty-key dummy is not a named missing key.
+	var malformed := a.create_entry(2, 1, first)
+	var before_size: int = cache_a.storage_allocations().size()
+	var before_sampled: int = cache_a.sampled_allocations().size()
+	check.call(not cache_a.storage_rid("image", bt).is_valid() and not cache_a.sampled_mipmapped_rid("image", bt).is_valid()
+		and not cache_a.storage_rid("missing", at).is_valid() and not cache_a.sampled_mipmapped_rid("missing", at).is_valid()
+		and not cache_a.storage_rid("bad", {"bad": malformed}).is_valid()
+		and not cache_a.sampled_mipmapped_rid("bad", {"bad": malformed}).is_valid()
+		and cache_a.storage_rid("", {}) == cache_a.storage_dummy()
+		and cache_a.storage_allocations().size() == before_size and cache_a.sampled_allocations().size() == before_sampled,
+		"Foreign colliding IDs, missing declared textures and malformed backing refuse without a provisional device texture")
+	var thread := Thread.new()
+	var started := thread.start(func() -> bool:
+		return (not cache_a.storage_rid("image", at).is_valid()
+			and not cache_a.sampled_mipmapped_rid("image", at).is_valid()
+			and not cache_a.invalidate(old.id) and not cache_a.clear() and not cache_a.dispose()))
+	var denied: bool = thread.wait_to_finish() if started == OK else false
+	check.call(denied and cache_a.storage_rid("image", at) == as_rid and rd.texture_is_valid(am_rid),
+		"Foreign thread cannot upload, clear or retire live device texture owners")
+	# Reset the real logical and GPU cache together. A held old entry and its
+	# old numeric invalidation cannot address the next actual backing.
+	var keep_storage := cache_a.storage_allocations()
+	var keep_sampled := cache_a.sampled_allocations()
+	a.reset_device_bindings()
+	var cleared := cache_a.clear()
+	a.register_texture("image", 1, 1, second, "", cache_a.retirement_callback())
+	var fresh: Dictionary = at.image
+	var fresh_storage := cache_a.storage_rid("image", at)
+	var fresh_sampled := cache_a.sampled_mipmapped_rid("image", at)
+	check.call(cleared and is_same(keep_storage, cache_a.storage_allocations())
+		and is_same(keep_sampled, cache_a.sampled_allocations()) and not rd.texture_is_valid(am_rid)
+		and fresh.id > old.id and fresh_storage.is_valid() and fresh_storage != as_rid
+		and fresh_sampled.is_valid() and fresh_sampled != am_rid
+		and not cache_a.storage_rid("old", {"old": old}).is_valid()
+		and not cache_a.sampled_mipmapped_rid("old", {"old": old}).is_valid()
+		and not cache_a.invalidate(old.id) and backend.readback_rt_buffer(fresh_storage) == second
+		and backend.readback_rt_buffer(bs_rid) == second and rd.texture_is_valid(bm_rid),
+		"Full reset retires only its own GPU backings; held old leases cannot recreate or destroy fresh exact allocations")
+	var disposed := cache_a.dispose()
+	var retained: bool = cache_b.storage_rid("image", bt) == bs_rid and rd.texture_is_valid(bm_rid)
+	var reinitialized := cache_a.initialize(rd, batch)
+	var reopened := cache_a.storage_rid("image", at)
+	check.call(disposed and retained and reinitialized and reopened.is_valid() and reopened != fresh_storage
+		and not old_device_retirement.call(fresh.id)
+		and cache_a.storage_rid("image", at) == reopened
+		and backend.readback_rt_buffer(reopened) == second
+		and cache_a.retirement_callback().call(fresh.id)
+		and cache_a.storage_allocations().is_empty() and cache_b.dispose() and cache_a.dispose()
+		and backend.is_ready(),
+		"Reopened cache rejects the old device-epoch retirement; teardown cannot destroy the borrowed device or another renderer")
+	# Actual normal shader submission uses the same shared storage path.
+	# A named refused/foreign texture cannot be silently rendered as a dummy.
+	var target: RID = backend.create_rt_buffer(PackedByteArray([0,0,0,255]))
+	var owned: Dictionary = backend._logical_bindings.create_entry(1, 1, first)
+	var textured := params.duplicate()
+	textured[35] = 1.0 # actual source-texture flag
+	check.call(backend.dispatch_sprite_2d(target, 1, 1, "source", "", {"source": owned}, textured).ok
+		and backend.readback_rt_buffer(target) == first
+		and not backend.dispatch_sprite_2d(target, 1, 1, "missing", "", {}, textured).ok
+		and not backend.dispatch_sprite_2d(target, 1, 1, "foreign", "", {"foreign": foreign}, textured).ok
+		and backend.readback_rt_buffer(target) == first,
+		"Actual ordinary compute reads the complete shared cache texture; invalid named/foreign entries preserve exact prior pixels")
+	backend.invalidate_texture(owned.id)
+	backend.free_rt_buffer(target)
 
 
 static func _live_batch(check: Callable, backend: Variant, green: PackedFloat32Array) -> void:
@@ -251,11 +381,12 @@ static func _live_batch(check: Callable, backend: Variant, green: PackedFloat32A
 
 
 static func _sampled_texture_cache(check: Callable, backend: Variant) -> void:
-	var id := 702901
 	var bytes := PackedByteArray()
 	for i in 15:
 		bytes.append_array(PackedByteArray([i * 16, i * 16, i * 16, 255]))
-	var textures := {"mask": {"id": id, "width": 3, "height": 5, "rgba8": bytes}}
+	var entry: Dictionary = backend._logical_bindings.create_entry(3, 5, bytes)
+	var id: int = entry.id
+	var textures := {"mask": entry}
 	var cached := RID()
 	var initial_storage: int = backend._tex_rids.size()
 	for size: Vector2i in [Vector2i(2, 2), Vector2i(3, 2)]:

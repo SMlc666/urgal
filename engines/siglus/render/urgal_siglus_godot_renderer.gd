@@ -4,6 +4,8 @@ extends RefCounted
 const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
 const _RdGpuBackend = preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 const _CommandBatch = preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const _TexturePacket = preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const _TextureBindings = preload("res://addons/urgal_core/render/urgal_renderer_texture_bindings.gd")
 
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
@@ -52,12 +54,11 @@ const BLEND_CODE_TO_NAME: Dictionary = {
 	5: "Overlay",
 }
 
-# A logical name is a binding, not an allocation. Aliases share one entry/CPU
-# copy and one device slot. Native entries live only for the published IR frame;
-# ordinary registrations and E-mote feedback have independent lifetimes.
-var _textures: Dictionary = {}
-var _emote_targets: Dictionary = {} # Only compositor-owned, successfully presented entries.
-var _next_texture_id := 0
+# Device-local aliases and entry IDs are owned by the shared binding cache.
+# Keep only this engine's compositor feedback history here.
+var _texture_bindings := _TextureBindings.new()
+var _textures: Dictionary = _texture_bindings.render_entries()
+var _emote_targets: Dictionary = _texture_bindings.create_auxiliary_table() # Only compositor-owned, successfully presented entries.
 var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
@@ -86,6 +87,8 @@ func _owns_resident_backend() -> bool:
 
 
 func _resident_thread_allowed() -> bool:
+	if _rd_backend is _RdGpuBackend and not _rd_backend.on_device_owner_thread():
+		return false
 	return not _owns_resident_backend() or RenderingServer.is_on_render_thread()
 
 
@@ -93,22 +96,22 @@ func initialize_resident_on_render_thread() -> Dictionary:
 	if not RenderingServer.is_on_render_thread():
 		return _fail("Resident renderer requires the main render thread")
 	if _rd_backend == null:
-		_rd_backend = _RdGpuBackend.new()
+		_rd_backend = _RdGpuBackend.new(_texture_bindings)
 	if not _rd_backend is _RdGpuBackend:
 		return _fail("Resident renderer requires the real RenderingDevice backend")
 	return _rd_backend.initialize_main_graph()
 
 
 func allocate_resident_target(size: Vector2i) -> RID:
-	return _rd_backend.allocate_resident_target(size) if RenderingServer.is_on_render_thread() and _owns_resident_backend() else RID()
+	return _rd_backend.allocate_resident_target(size) if _resident_thread_allowed() and RenderingServer.is_on_render_thread() and _owns_resident_backend() else RID()
 
 
 func capture_resident_async(target: RID, generation: int, callback: Callable) -> bool:
-	return RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.capture_resident_async(target, generation, callback)
+	return _resident_thread_allowed() and RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.capture_resident_async(target, generation, callback)
 
 
 func release_resident_target(target: RID) -> bool:
-	return RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.release_resident_target(target)
+	return _resident_thread_allowed() and RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.release_resident_target(target)
 
 
 func get_last_execution_backend() -> String:
@@ -123,8 +126,8 @@ func get_rd_device_name() -> String:
 
 func dispose_rd() -> void:
 	if _rd_backend != null:
-		if _owns_resident_backend() and not RenderingServer.is_on_render_thread():
-			push_error("Resident renderer must be disposed on its render thread")
+		if not _resident_thread_allowed():
+			push_error("Renderer must be disposed on its device owner thread")
 			return
 		_rd_backend.dispose()
 		_rd_backend = null
@@ -132,99 +135,57 @@ func dispose_rd() -> void:
 
 func _ensure_rd_backend() -> Dictionary:
 	if _rd_backend == null:
-		_rd_backend = _RdGpuBackend.new()
+		_rd_backend = _RdGpuBackend.new(_texture_bindings)
 	return _rd_backend.initialize()
+
+
+func _retire_texture() -> Callable:
+	if _rd_backend is _RdGpuBackend:
+		return _rd_backend.texture_retirement_callback()
+	return Callable(_rd_backend, "invalidate_texture") if _rd_backend != null else Callable()
 
 
 func clear_textures() -> void:
 	if not _resident_thread_allowed():
-		push_error("Resident texture mutation requires its render thread")
+		push_error("Renderer texture mutation requires its device owner thread")
 		return
-	_emote_targets.clear()
-	_textures.clear()
+	_texture_bindings.reset_device_bindings()
 	if _rd_backend != null:
 		_rd_backend.clear_textures()
 
 
 func _texture_entry(width: int, height: int, rgba8: PackedByteArray) -> Dictionary:
-	_next_texture_id += 1
-	return {"width": width, "height": height, "rgba8": rgba8.duplicate(), "id": _next_texture_id, "refs": 0}
+	return _texture_bindings.create_entry(width, height, rgba8)
 
 
-## An entry owns exactly one physical buffer; dropping one of several names
-## cannot retire it. Passing an empty entry removes just that logical name.
 func _bind(table: Dictionary, name: String, entry: Dictionary) -> void:
-	var old: Dictionary = table.get(name, {})
-	if is_same(old, entry):
-		return
-	if not old.is_empty():
-		old.refs -= 1
-		if old.refs == 0 and _rd_backend != null:
-			_rd_backend.invalidate_texture(int(old.id))
-	if entry.is_empty():
-		table.erase(name)
-	else:
-		table[name] = entry
-		entry.refs += 1
+	_texture_bindings.bind_owned_entry(table, name, entry, _retire_texture())
 
 
 func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray, alias := "") -> Dictionary:
 	if not _resident_thread_allowed():
-		return _fail("Resident texture mutation requires its render thread")
-	if key.is_empty():
-		return _fail("register_texture: empty key")
-	if width <= 0 or height <= 0:
-		return _fail("register_texture: invalid dimensions %dx%d" % [width, height])
-	var expected: int = width * height * 4
-	if rgba8.size() != expected:
-		return _fail("register_texture: byte size %d != expected %d" % [rgba8.size(), expected])
-	var entry := _texture_entry(width, height, rgba8)
-	for name: String in [key] if alias.is_empty() or alias == key else [key, alias]:
-		_bind(_textures, name, entry)
-	return {"ok": true}
+		return _fail("Renderer texture mutation requires its device owner thread")
+	return _texture_bindings.register_texture(key, width, height, rgba8, alias, _retire_texture())
 
 
-## A native lease is a COMPLETE per-frame view, not a delta. Build its bindings
-## first so a malformed frame cannot retire or partially replace the last one.
-## "uploaded" counts newly transferred pixel views; device buffers are allocated on use.
-func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary) -> Dictionary:
+func bind_native_texture_stream(source: RefCounted) -> bool:
+	return _resident_thread_allowed() and _texture_bindings.bind_native_texture_stream(source)
+
+
+func get_native_texture_packet() -> _TexturePacket:
+	return _texture_bindings.current_packet()
+
+
+func apply_native_texture_packet(packet: _TexturePacket) -> Dictionary:
 	if not _resident_thread_allowed():
-		return _fail("Resident texture mutation requires its render thread")
-	var next: Dictionary = {}
-	var uploaded := 0
-	var has_hash := host.has_method("get_render_ir_texture_hash")
-	for i in int(host.call("get_render_ir_texture_count")):
-		var key := String(host.call("get_render_ir_texture_key", i))
-		var w := int(host.call("get_render_ir_texture_width", i))
-		var h := int(host.call("get_render_ir_texture_height", i))
-		if key.is_empty() or w <= 0 or h <= 0:
-			return _fail("Invalid native Render IR texture descriptor at index %d" % i)
-		var entry: Dictionary = next.get(key, _textures.get(key, {}))
-		if entry.get("native_key") != key:
-			var pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", i)
-			if pixels.size() != w * h * 4:
-				return _fail("Native Render IR texture '%s' size mismatch (%d != %d)" % [key, pixels.size(), w * h * 4])
-			entry = _texture_entry(w, h, pixels)
-			entry["native_key"] = key
-			uploaded += 1
-		elif entry["width"] != w or entry["height"] != h:
-			return _fail("Native Render IR texture '%s' changed dimensions without changing its content key" % key)
-		var names := PackedStringArray([key])
-		if has_hash:
-			names.append_array(aliases_by_hash.get(String(host.call("get_render_ir_texture_hash", i)), PackedStringArray()))
-		for name: String in names:
-			if next.has(name):
-				if not is_same(next[name], entry):
-					return _fail("Ambiguous native Render IR texture binding '%s'" % name)
-				continue
-			next[name] = entry
+		return _fail("Renderer texture mutation requires its device owner thread")
+	return _texture_bindings.apply_native_texture_packet(packet, _retire_texture())
 
-	for name: String in next:
-		_bind(_textures, name, next[name])
-	for name: String in _textures.keys():
-		if not next.has(name) and _textures[name].has("native_key"):
-			_bind(_textures, name, {})
-	return {"ok": true, "uploaded": uploaded}
+
+func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary, expected_frame_index := -1) -> Dictionary:
+	if not _resident_thread_allowed():
+		return _fail("Renderer texture mutation requires its device owner thread")
+	return _texture_bindings.replace_native_texture_frame(host, aliases_by_hash, expected_frame_index, _retire_texture())
 
 
 func register_solid_texture(key: String, width: int, height: int, color: Color) -> Dictionary:
@@ -1510,7 +1471,7 @@ func resident_plan_supported(plan: Variant) -> bool:
 
 
 func execute_resident_draw_plan(plan: Variant, target: RID, generation: int) -> Dictionary:
-	if not RenderingServer.is_on_render_thread() or not _owns_resident_backend():
+	if not _resident_thread_allowed() or not RenderingServer.is_on_render_thread() or not _owns_resident_backend():
 		return _fail("Resident draw requires an owned main-graph renderer")
 	_last_execution_backend = ""
 	_last_capture = {}
@@ -1528,6 +1489,8 @@ func execute_resident_draw_plan(plan: Variant, target: RID, generation: int) -> 
 ## Direct/diagnostic callers retain full descriptors, capture, and digest by default.
 ## Normal gameplay only needs success; get_last_frame_capture() remains available.
 func execute_draw_plan(plan: Variant, target_fb: Variant = null, detailed: bool = true) -> Dictionary:
+	if not _resident_thread_allowed():
+		return _fail("Renderer draw requires its device owner thread")
 	if _owns_resident_backend():
 		return _fail("A main-graph renderer requires explicit resident output ownership")
 	_last_execution_backend = ""
