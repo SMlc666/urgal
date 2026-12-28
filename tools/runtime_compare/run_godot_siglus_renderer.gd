@@ -184,12 +184,20 @@ func _run() -> void:
 	var positional: Array[String] = []
 	var backend_mode: String = "software"
 	var verify_emote_gpu: bool = false
+	var synchronous_dispatch := false
+	var balanced_dispatch := false
 	var idx: int = 0
 	while idx < user_args.size():
 		var a: String = user_args[idx]
 		if a == "--backend" and idx + 1 < user_args.size():
 			backend_mode = user_args[idx + 1]
 			idx += 2
+		elif a == "--balanced-dispatch":
+			balanced_dispatch = true
+			idx += 1
+		elif a == "--synchronous-dispatch":
+			synchronous_dispatch = true
+			idx += 1
 		elif a == "--verify-emote-gpu":
 			verify_emote_gpu = true
 			idx += 1
@@ -198,7 +206,7 @@ func _run() -> void:
 			idx += 1
 
 	if positional.size() < 2:
-		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] <oracle_dir> <out_dir>")
+		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] [--synchronous-dispatch|--balanced-dispatch] <oracle_dir> <out_dir>")
 		return
 
 	var oracle_dir: String = positional[0]
@@ -227,12 +235,19 @@ func _run() -> void:
 	var tex_manifest: Dictionary = tex_manifest_var
 	var textures: Array = tex_manifest.get("textures", [])
 
+	if (synchronous_dispatch or balanced_dispatch) and backend_mode != "rd_vulkan":
+		_fail_and_quit("dispatch experiments require the real RD Vulkan renderer")
+		return
+	if balanced_dispatch and (synchronous_dispatch or verify_emote_gpu):
+		_fail_and_quit("balanced dispatch owns both modes and exactly the input frame sequence")
+		return
 	var renderer: Object
 	match backend_mode:
 		"software":
 			renderer = SiglusReferenceRenderer.new()
 		"rd_vulkan":
 			renderer = UrgalSiglusGodotRendererScript.new()
+			renderer._aggregate_rd_commands = not synchronous_dispatch
 			var mode_res: Dictionary = renderer.set_backend_mode("rd_vulkan")
 			if not bool(mode_res.get("ok", false)):
 				renderer.dispose_rd()
@@ -242,29 +257,74 @@ func _run() -> void:
 			_fail_and_quit("unknown backend '%s' (expected rd_vulkan or software)" % backend_mode)
 			return
 
+	if not balanced_dispatch:
+		if not _replay_sequence(renderer, oracle_dir, out_dir, backend_mode, verify_emote_gpu,
+				synchronous_dispatch, manifest, textures, "", -1):
+			return
+	else:
+		# Warm both actual command modes through the complete plan sequence.
+		# Reuse exactly one compiled local device, but reset every scene/lease/
+		# E-mote history between repeats. Measured order is ABBA (sync/batch,
+		# then batch/sync), so both modes are first and second once.
+		var modes := [true, false, true, false, false, true]
+		var names := ["warm-sync", "warm-batch", "sync-a", "batch-a", "batch-b", "sync-b"]
+		var device: RenderingDevice = renderer._rd_backend._rd
+		var identity := "%d:%d" % [OS.get_process_id(), device.get_instance_id()]
+		for replay in modes.size():
+			if renderer._rd_backend._rd != device or not renderer._rd_backend._rt_bytes.is_empty():
+				renderer.dispose_rd()
+				_fail_and_quit("balanced replay lost its single device or retained a previous frame RT")
+				return
+			renderer.clear_textures()
+			if not renderer._textures.is_empty() or not renderer._emote_targets.is_empty() \
+					or not renderer._rd_backend._tex_rids.is_empty() or not renderer._rd_backend._sampled_tex_rids.is_empty():
+				renderer.dispose_rd()
+				_fail_and_quit("balanced replay retained a previous scene or feedback texture")
+				return
+			renderer._aggregate_rd_commands = not modes[replay]
+			if not _replay_sequence(renderer, oracle_dir, out_dir.path_join(names[replay]), backend_mode,
+					false, modes[replay], manifest, textures, identity, replay):
+				return
+	renderer.dispose_rd()
+	quit(0)
+
+
+func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, backend_mode: String,
+		verify_emote_gpu: bool, synchronous_dispatch: bool, manifest: Dictionary, textures: Array,
+		series_identity: String, replay_index: int) -> bool:
+	var frame_count: int = int(manifest["frame_count"])
+	var width: int = int(manifest["width"])
+	var height: int = int(manifest["height"])
+	var mk_err := DirAccess.make_dir_recursive_absolute(out_dir)
+	if mk_err != OK:
+		renderer.dispose_rd()
+		_fail_and_quit("failed to create replay directory %s" % out_dir)
+		return false
+
 	var native_frames: Variant = manifest.get("native_texture_frames")
 	if native_frames != null and (backend_mode != "rd_vulkan" or not native_frames is Array or native_frames.size() != frame_count):
 		renderer.dispose_rd()
 		_fail_and_quit("invalid native texture frame manifest")
-		return
+		return false
 	var descriptors: Dictionary = {}
 	var lease_host := NativeLeaseFrame.new()
 	lease_host.directory = oracle_dir
 	var lease_uploads: Array[int] = []
 	var lease_retirements: Array[int] = []
 	var lease_sampled_masks: Array[int] = []
+	var batch_frames: Array[Dictionary] = []
 	for entry_var in textures:
 		if typeof(entry_var) != TYPE_DICTIONARY:
 			renderer.dispose_rd()
 			_fail_and_quit("invalid texture manifest entry")
-			return
+			return false
 		var entry: Dictionary = entry_var
 		var key: String = String(entry["key"])
 		if native_frames != null:
 			if descriptors.has(key) or not key.begins_with("img_"):
 				renderer.dispose_rd()
 				_fail_and_quit("invalid native texture descriptor key")
-				return
+				return false
 			descriptors[key] = entry
 			continue
 		var tw: int = int(entry["width"])
@@ -275,7 +335,7 @@ func _run() -> void:
 		if not bool(reg_res.get("ok", false)):
 			renderer.dispose_rd()
 			_fail_and_quit("register_texture(%s) failed: %s" % [key, String(reg_res.get("error", ""))])
-			return
+			return false
 
 	for i in range(frame_count):
 		var ir_path: String = oracle_dir.path_join("frame_%d_ir.json" % i)
@@ -283,12 +343,12 @@ func _run() -> void:
 		if ir_text.is_empty():
 			renderer.dispose_rd()
 			_fail_and_quit("empty IR json at %s" % ir_path)
-			return
+			return false
 		var raw_ir: Variant = JSON.parse_string(ir_text)
 		if typeof(raw_ir) != TYPE_DICTIONARY:
 			renderer.dispose_rd()
 			_fail_and_quit("invalid IR json at %s" % ir_path)
-			return
+			return false
 
 		var plan: Dictionary = _coerce_json_ints(raw_ir)
 		if native_frames != null:
@@ -300,12 +360,12 @@ func _run() -> void:
 			if not native_frames[i] is Array:
 				renderer.dispose_rd()
 				_fail_and_quit("invalid native texture frame %d" % i)
-				return
+				return false
 			for key: Variant in native_frames[i]:
 				if not key is String or wanted.has(key) or not descriptors.has(key):
 					renderer.dispose_rd()
 					_fail_and_quit("unknown or duplicate native texture frame key")
-					return
+					return false
 				wanted[key] = true
 				lease_host.rows.append(descriptors[key])
 			var reads_before := lease_host.reads
@@ -316,12 +376,12 @@ func _run() -> void:
 			if not synced.get("ok", false) or synced.uploaded != expected_uploads or lease_host.reads - reads_before != expected_uploads or renderer._textures.size() != wanted.size():
 				renderer.dispose_rd()
 				_fail_and_quit("native texture lease replacement failed at frame %d: %s" % [i, str(synced)])
-				return
+				return false
 			for key: String in wanted:
 				if not renderer._textures.has(key):
 					renderer.dispose_rd()
 					_fail_and_quit("native texture lease missing expected binding")
-					return
+					return false
 			var retired := 0
 			for key: String in previous_ids:
 				var old_id: int = previous_ids[key]
@@ -329,29 +389,39 @@ func _run() -> void:
 					if int(renderer._textures[key].id) != old_id:
 						renderer.dispose_rd()
 						_fail_and_quit("native unchanged texture was replaced")
-						return
+						return false
 				else:
 					if renderer._textures.has(key) or renderer._rd_backend._tex_rids.has(old_id) or renderer._rd_backend._sampled_tex_rids.has(old_id):
 						renderer.dispose_rd()
 						_fail_and_quit("native retired texture or RID survived frame replacement")
-						return
+						return false
 					retired += 1
 			lease_uploads.append(expected_uploads)
 			lease_retirements.append(retired)
+		var start_us := Time.get_ticks_usec()
 		var exec_res: Dictionary = renderer.execute_draw_plan(plan)
+		var elapsed_us := Time.get_ticks_usec() - start_us
 		if not bool(exec_res.get("ok", false)):
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d execute_draw_plan failed: %s" % [i, String(exec_res.get("error", ""))])
-			return
+			return false
 		if bool(exec_res.get("page_geometry_approximate", false)):
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d page wipe lacks actual native planner geometry" % i)
-			return
+			return false
 		if backend_mode == "rd_vulkan" and String(exec_res.get("execution_backend", "")) != "rd_vulkan":
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d expected rd_vulkan execution, got '%s'" % [i, String(exec_res.get("execution_backend", ""))])
-			return
+			return false
 
+		if backend_mode == "rd_vulkan":
+			var batch: Dictionary = exec_res.get("batch_stats", {})
+			if batch.is_empty() or batch.get("active", true) or batch.get("pending", -1) != 0 or batch.get("deferred", -1) != 0:
+				renderer.dispose_rd()
+				_fail_and_quit("frame %d did not close the actual RD command batch" % i)
+				return false
+			batch["elapsed_us"] = elapsed_us
+			batch_frames.append(batch)
 		if native_frames != null:
 			lease_sampled_masks.append(renderer._rd_backend._sampled_tex_rids.size())
 		var rgba: PackedByteArray = exec_res["rgba8"]
@@ -359,7 +429,7 @@ func _run() -> void:
 		if out_fb == null:
 			renderer.dispose_rd()
 			_fail_and_quit("failed to open output framebuffer for frame %d" % i)
-			return
+			return false
 		out_fb.store_buffer(rgba)
 		out_fb.close()
 
@@ -367,7 +437,7 @@ func _run() -> void:
 		if out_ir == null:
 			renderer.dispose_rd()
 			_fail_and_quit("failed to open output IR for frame %d" % i)
-			return
+			return false
 		out_ir.store_string(ir_text)
 		out_ir.close()
 
@@ -376,7 +446,7 @@ func _run() -> void:
 		if not bool(em_res.get("ok", false)):
 			renderer.dispose_rd()
 			_fail_and_quit("emote GPU pass check failed: %s" % String(em_res.get("error", "")))
-			return
+			return false
 		print("[OK] emote GPU pass verified on %s (interior_rgb=%s)" % [renderer.get_last_execution_backend(), str(em_res.get("interior_rgb", []))])
 
 	# This isolated renderer consumes the reference's plan on purpose; its
@@ -390,6 +460,12 @@ func _run() -> void:
 		"execution_backend": renderer.get_last_execution_backend(),
 		"rd_device_name": renderer.get_rd_device_name(),
 	}
+	if backend_mode == "rd_vulkan":
+		out_manifest_dict["rd_dispatch_mode"] = "synchronous" if synchronous_dispatch else "batch"
+		out_manifest_dict["rd_batch_frames"] = batch_frames
+		if not series_identity.is_empty():
+			out_manifest_dict["rd_dispatch_session"] = series_identity
+			out_manifest_dict["rd_dispatch_replay_index"] = replay_index
 	if native_frames != null:
 		out_manifest_dict["native_texture_uploads"] = lease_uploads
 		out_manifest_dict["native_texture_retirements"] = lease_retirements
@@ -398,7 +474,7 @@ func _run() -> void:
 	if out_mf == null:
 		renderer.dispose_rd()
 		_fail_and_quit("failed to write output manifest.json")
-		return
+		return false
 	out_mf.store_string(JSON.stringify(out_manifest_dict, "  ") + "\n")
 	out_mf.close()
 
@@ -412,5 +488,4 @@ func _run() -> void:
 			out_dir,
 		]
 	)
-	renderer.dispose_rd()
-	quit(0)
+	return true

@@ -60,6 +60,8 @@ var _next_texture_id := 0
 var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
+# The oracle may independently replay with the historical per-command fence.
+var _aggregate_rd_commands := true
 
 
 static func _fail(msg: String) -> Dictionary:
@@ -1167,6 +1169,8 @@ func _execute_draw_plan_rd_vulkan(
 	var err_out: String = ""
 	var page_geometry_approximate := false
 	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_targets)
+	if not _rd_backend.begin_frame_batch(_aggregate_rd_commands):
+		return _fail("RenderingDevice frame batch already active or unavailable")
 
 	for pi in range(passes.size()):
 		var p_dict: Dictionary = passes[pi]
@@ -1335,8 +1339,8 @@ func _execute_draw_plan_rd_vulkan(
 				err_out = "%s: unhandled command kind '%s'" % [cpath, ckind]
 				break
 
-		# Completed GPU copies and sprite dispatches are synchronized before
-		# release; this also runs after any command/refusal in the pass.
+		# Retire the backdrop after its last logical borrower. Recorded GPU
+		# commands may still own it until the shared batch fence.
 		if overlay_snapshot.is_valid(): _rd_backend.free_rt_buffer(overlay_snapshot)
 		if not err_out.is_empty():
 			break
@@ -1361,6 +1365,9 @@ func _execute_draw_plan_rd_vulkan(
 		else:
 			err_out = "Render IR provided no presentable swapchain"
 
+	# On failure this also fences any earlier queued work before releasing
+	# frame targets; it cannot publish a provisional E-mote history.
+	_rd_backend.finish_frame_batch()
 	for k in rt_rids.keys():
 		_rd_backend.free_rt_buffer(rt_rids[k])
 
@@ -1402,6 +1409,7 @@ func _execute_draw_plan_rd_vulkan(
 		"rd_passes": rd_res["rd_passes"],
 		"execution_backend": "rd_vulkan",
 		"rd_device_name": get_rd_device_name(),
+		"batch_stats": _rd_backend.get_batch_stats(),
 	}
 	if page_geometry_approximate: response["page_geometry_approximate"] = true
 	return response
