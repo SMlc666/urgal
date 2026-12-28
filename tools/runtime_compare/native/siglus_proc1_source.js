@@ -149,7 +149,7 @@ const SiglusProcOneSource=(()=>{
     // can replace any bytes. Follow only static branches *within* the fixed
     // scheduler; no callee is followed, no indirect target is dereferenced.
     function capture(read) {
-        const map=new Map(), queue=[LOOP], queued=new Set(queue);
+        const map=new Map(), queue=[LOOP,START], queued=new Set(queue);
         const enqueue=a=>{if(inCode(a)&&!queued.has(a)){queue.push(a);queued.add(a);}};
         while(queue.length&&map.size<384) {
             const at=queue.shift();let i;
@@ -165,13 +165,13 @@ const SiglusProcOneSource=(()=>{
         return map;
     }
     const numbers=f=>Array.from({length:53},(_,i)=>f(i)>>>0), all=()=>numbers(i=>i);
-    function resolve(map,seeds,targetInText,observed=null,witness=null) {
+    function resolve(map,seeds,targetInText,observed=null,witness=null,start=LOOP) {
         // All branches share the previous finite 96-instruction budget.
         // Unknown conditions are overapproximated, not guessed. A handler
         // survives only if every possible continuation proves the same
         // exact type load, isolating branch, handler and stopping instruction.
         let budget=96;
-        const initial={at:LOOP,remaining:Array.from({length:53},(_,i)=>i),
+        const initial={at:start,remaining:Array.from({length:53},(_,i)=>i),
             regs:new Map(Object.entries(seeds).filter(([r,v])=>REGS.includes(r)&&(v==='proc'||v==='owner'))),
             flags:null,load:0,branch:0,handler:0,seen:new Set()};
         const reg=o=>o&&o.type==='reg'&&o.size===4&&REGS.includes(o.value)?o.value:null;
@@ -515,6 +515,36 @@ const SiglusProcOneSource=(()=>{
         const span=patchSpan(map,at);
         return span&&!occupied.some(s=>overlaps(span,s))?span:null;
     }
+    // Begin at an independently decoded actual type-field read, rather
+    // than making every unrelated preamble condition part of the type
+    // proof. A candidate's pointer role is still only proven when its
+    // actual instruction executes with the current owned native pointer.
+    function directTypeCandidates(map,targetInText) {
+        const result=[],occupied=[{start:START,end:START+16}];
+        for(const [at,i] of map){
+            if(result.length>=6)break;
+            if(!['mov','movzx','movsx'].includes(i.mnemonic)||i.operands.length!==2)continue;
+            const [dst,src]=i.operands,e=i.effects,v=src&&src.value;
+            if(!dst||dst.type!=='reg'||dst.size!==4||!REGS.includes(dst.value)||dst.access!=='w'||
+                    !src||src.type!=='mem'||src.access!=='r'||
+                    !(i.mnemonic==='mov'?src.size===4:[1,2].includes(src.size))||
+                    !v||!REGS.includes(v.base)||v.index||
+                    (v.segment!==undefined&&v.segment!=='ds')||
+                    !e||!Array.isArray(e.groups)||e.groups.some(g=>!['mode32','not64bitmode'].includes(g))||
+                    !Array.isArray(e.written)||e.written.length!==1||e.written[0]!==dst.value)continue;
+            const off=num(v.disp),role=off===0?'proc':off===OFFSET?'owner':null;
+            if(!role)continue;
+            const flow=resolve(map,{[v.base]:role},targetInText,null,null,at);
+            if(flow.load!==at||!flow.branch||!flow.handler||!flow.target||flow.reason!=='call')continue;
+            const load=checkedMarkerSpan(map,at,occupied);
+            if(!load)continue;
+            const marker=checkedMarkerSpan(map,flow.site,[...occupied,load]);
+            if(!marker)continue;
+            occupied.push(load,marker);
+            result.push({reg:v.base,role,flow,load,marker});
+        }
+        return result;
+    }
     return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve,effects,
-        branchWitness,sameWitness,checkedMarkerSpan};
+        branchWitness,sameWitness,checkedMarkerSpan,directTypeCandidates};
 })();

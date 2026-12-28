@@ -183,6 +183,12 @@ composite were independently present; the ordinary right VM reported
 proc progress. No original type-field load, discriminating branch,
 marker, portable action, pair edge, visual or audio comparison was
 observed. Numeric type 1 remained unwitnessed with generation zero.
+Actual #28 (52313356835) repeated precisely the same unresolved
+condition after the actual-successor observer was added to the
+accepted source. The actual original and port were both live, GPU
+composite and right proc progress remained observed, and no scope or
+edge was established. This does not prove either successor was
+executed, that the loop was entered, or a particular native wait.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -236,6 +242,30 @@ remain unknown. Generated tests distinguish both actual successor
 routes, missing independent type proof, foreign thread, stale visit,
 failed installation and overlapping spans. This correction has not
 yet been witnessed against the stock condition in a new paired run.
+An independent type-dispatch candidate can instead begin at a real
+decoded type-field read, without requiring the unrelated earlier
+conditions to be solved. The same bounded map is reached from both
+the independently pinned scheduler entry and loop; no new source
+window is read. Only an explicit read-only MOV/MOVZX/MOVSX into a
+32-bit general register with complete compatible register-write
+metadata, and memory based on the proc pointer at offset zero or
+owner at its independently verified proc-field offset, can be
+considered. Each candidate separately starts with that one abstract
+pointer role, requires a real type load at the candidate instruction,
+a type-derived isolating branch, and a direct callee in the admitted
+executable code section. A candidate is not a proof until that exact
+load actually executes with its base register equal to the current
+verified owner/proc pointer and its independently proved call-site
+marker executes in the same current closed scheduler visit. Up to
+six disjoint pairs use existing inline-hook relocation validation;
+overlapping, conflicting, foreign, stale, unexecuted or partially
+installed candidates cannot qualify. An actual native push/copy/pop
+retires the witness. No raw register or field values, candidate
+inventory, new action offer, or result schema are exported. Generated
+old-red/new-green controls prove both independent start points,
+including the scheduler pre-loop path, and the pointer, thread,
+lease, conflict, read metadata and patch-span refusals. Stock actual
+recognition remains unverified until a new ordinary paired run.
 No indirect target is dereferenced. The exact original MOVAPS read-only load follows the
 legacy IA-32 m128-to-XMM semantics in Intel SDM Vol. 2B, MOVAPS
 ([operation reference](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=782)).
