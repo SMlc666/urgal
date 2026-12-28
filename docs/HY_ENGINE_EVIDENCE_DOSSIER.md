@@ -745,10 +745,15 @@ Script advance protection is not an opener check. A separate mask
 (`4371D2–43721F`) enables MenuWin Tags 1/2 (Skip/Auto) in states
 2/3/5, not released state 1. Thus both visible-handoff phases can open
 MenuWin, but the released preview has only Title/Exit available. The
-port changes only the released MenuWin rows, not its frozen preview
-policy, opener, or the separate AVG controls. A generated Window-input
-regression covers both routes and mode directions, with and without
-script protection, and checks the row frames, hover, and click ownership.
+port uses the same live eligibility mask for the released MenuWin
+rows and its ordinary command shortcuts, without changing the frozen
+preview policy, opener, or independent physical Ctrl hold. A generated
+Window-input regression covers both routes and mode directions, with and
+without script protection, and checks row frames, hover, click ownership,
+and the port's actual A shortcut: native released state 1 refuses Auto
+just as the disabled MenuWin row does, while moving state 5 still permits
+it. This is the port's input-policy consistency, not proof of a stock
+keyboard-A binding or original runtime timing.
 
 
 ### Actor-bank draw, raw selector 2 (D07)
