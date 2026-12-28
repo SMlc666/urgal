@@ -23,7 +23,7 @@ use siglus_scene_vm::emote::{
     EmoteDraw, EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
 };
 use siglus_scene_vm::{GeneratedWipeMaskCache, build_page_wipe_draws};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
@@ -832,6 +832,44 @@ fn blend_rgba8(dst: [u8; 4], src: [u8; 4], blend: SpriteBlend) -> [u8; 4] {
     out
 }
 
+/// Exactly the ordinary software compositor's input, with no live ImageHandle
+/// or unrelated material, mesh, E-mote or album owner. Both eager and deferred
+/// drawing compile the actual Sprite into this same typed operation.
+#[derive(Debug, Clone, Copy)]
+struct CpuSpriteGeometry {
+    visible: bool,
+    alpha: u8,
+    tr: u8,
+    fit: SpriteFit,
+    size_mode: SpriteSizeMode,
+    x: i32,
+    y: i32,
+    scale_x: f32,
+    scale_y: f32,
+    src_clip: Option<ClipRect>,
+    dst_clip: Option<ClipRect>,
+    blend: SpriteBlend,
+}
+
+impl From<&Sprite> for CpuSpriteGeometry {
+    fn from(sprite: &Sprite) -> Self {
+        Self {
+            visible: sprite.visible,
+            alpha: sprite.alpha,
+            tr: sprite.tr,
+            fit: sprite.fit,
+            size_mode: sprite.size_mode,
+            x: sprite.x,
+            y: sprite.y,
+            scale_x: sprite.scale_x,
+            scale_y: sprite.scale_y,
+            src_clip: sprite.src_clip,
+            dst_clip: sprite.dst_clip,
+            blend: sprite.blend,
+        }
+    }
+}
+
 fn composite_siglus_sprite(
     fb: &mut [u8],
     fb_w: u32,
@@ -840,18 +878,41 @@ fn composite_siglus_sprite(
     img: &RgbaImage,
     opacity_scale: u8,
 ) {
-    composite_siglus_sprite_rows(fb, fb_w, fb_h, 0..fb_h, sprite, img, opacity_scale);
+    composite_cpu_sprite(fb, fb_w, fb_h, &sprite.into(), img, opacity_scale);
 }
 
-// The ordinary sprite operates in the full logical canvas's coordinates.
-// Only the destination storage is a contiguous range of rows; source UVs,
-// fit, scaling and clipping never restart at a strip boundary.
+fn composite_cpu_sprite(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    sprite: &CpuSpriteGeometry,
+    img: &RgbaImage,
+    opacity_scale: u8,
+) {
+    composite_cpu_sprite_rows(fb, fb_w, fb_h, 0..fb_h, sprite, img, opacity_scale);
+}
+
 fn composite_siglus_sprite_rows(
     fb: &mut [u8],
     fb_w: u32,
     fb_h: u32,
     rows: std::ops::Range<u32>,
     sprite: &Sprite,
+    img: &RgbaImage,
+    opacity_scale: u8,
+) {
+    composite_cpu_sprite_rows(fb, fb_w, fb_h, rows, &sprite.into(), img, opacity_scale);
+}
+
+// The ordinary sprite operates in the full logical canvas's coordinates.
+// Only the destination storage is a contiguous range of rows; source UVs,
+// fit, scaling and clipping never restart at a strip boundary.
+fn composite_cpu_sprite_rows(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    rows: std::ops::Range<u32>,
+    sprite: &CpuSpriteGeometry,
     img: &RgbaImage,
     opacity_scale: u8,
 ) {
@@ -1162,16 +1223,147 @@ fn composite_basic_wipe(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-pub struct TranslatedRenderOutput {
+pub struct TranslatedRenderOutput<Framebuffer = Vec<u8>> {
     pub logical_width: u32,
     pub logical_height: u32,
     pub ir_json: Vec<u8>,
     pub command_count: u32,
-    pub framebuffer_rgba: Vec<u8>,
+    pub framebuffer_rgba: Framebuffer,
     /// At least one visible E-mote draw was not executed by the CPU.
     /// A clear flag does not establish numerical or general feature parity.
     pub cpu_frame_omits_emote: bool,
     pub referenced_images: Vec<(u32, FrameTexture)>,
+}
+
+impl<Framebuffer> TranslatedRenderOutput<Framebuffer> {
+    fn map_framebuffer<T>(self, map: impl FnOnce(Framebuffer) -> T) -> TranslatedRenderOutput<T> {
+        TranslatedRenderOutput {
+            logical_width: self.logical_width,
+            logical_height: self.logical_height,
+            ir_json: self.ir_json,
+            command_count: self.command_count,
+            framebuffer_rgba: map(self.framebuffer_rgba),
+            cpu_frame_omits_emote: self.cpu_frame_omits_emote,
+            referenced_images: self.referenced_images,
+        }
+    }
+}
+
+/// The eager public translator continues to return actual RGBA8 bytes. Only
+/// the owner-side IR-only translator can defer ordinary CPU composition.
+#[derive(Debug)]
+enum CpuPreparation {
+    Eager(Vec<u8>),
+    DeferredOrdinary,
+}
+
+enum CpuRenderPolicy {
+    Eager { emote: bool },
+    DeferredOrdinary,
+}
+
+impl CpuPreparation {
+    fn into_eager(self) -> Vec<u8> {
+        match self {
+            Self::Eager(rgba) => rgba,
+            Self::DeferredOrdinary => unreachable!("public translation always renders CPU"),
+        }
+    }
+}
+
+/// A current CPU frame is either materialized, or an immutable ordinary
+/// fallback from the very same captured VM submission and pixel allocations.
+/// ImageHandle alone is not a snapshot: an ImageManager can replace its
+/// backing in place before a later framebuffer lease is acquired.
+#[derive(Debug)]
+pub(crate) enum CapturedFramebuffer {
+    Eager(Arc<Vec<u8>>),
+    DeferredOrdinary(DeferredOrdinaryFramebuffer),
+}
+
+#[derive(Debug)]
+pub(crate) struct DeferredOrdinaryFramebuffer {
+    width: u32,
+    height: u32,
+    draws: Vec<(CpuSpriteGeometry, Arc<RgbaImage>)>,
+    rgba: OnceLock<Arc<Vec<u8>>>,
+}
+
+impl CapturedFramebuffer {
+    pub(crate) fn eager(rgba: Vec<u8>) -> Self {
+        Self::Eager(Arc::new(rgba))
+    }
+
+    fn capture(
+        preparation: CpuPreparation,
+        frame: RenderFrame,
+        images: &ImageManager,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        match preparation {
+            CpuPreparation::Eager(rgba) => Self::eager(rgba),
+            CpuPreparation::DeferredOrdinary => {
+                assert!(frame.wipe.is_none(), "only ordinary plans can defer CPU");
+                // Compile only the ordinary geometry and resolve the image
+                // as the old fallback did, before returning from the same
+                // owner step. Do not keep a live handle or a full captured
+                // Sprite (which could retain an entire album or E-mote/mesh).
+                let draws = frame
+                    .sprites
+                    .into_iter()
+                    .filter_map(|item| {
+                        let sprite = item.sprite;
+                        if !sprite.visible {
+                            return None;
+                        }
+                        let image = images.get(sprite.image_id.as_ref()?)?;
+                        Some((CpuSpriteGeometry::from(&sprite), image))
+                    })
+                    .collect();
+                Self::DeferredOrdinary(DeferredOrdinaryFramebuffer {
+                    width,
+                    height,
+                    draws,
+                    rgba: OnceLock::new(),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn materialized(&self) -> Option<&Arc<Vec<u8>>> {
+        match self {
+            Self::Eager(rgba) => Some(rgba),
+            Self::DeferredOrdinary(frame) => frame.rgba.get(),
+        }
+    }
+
+    pub(crate) fn pixels(&self) -> &Arc<Vec<u8>> {
+        match self {
+            Self::Eager(rgba) => rgba,
+            Self::DeferredOrdinary(frame) => frame.rgba.get_or_init(|| {
+                let mut rgba = opaque_black_framebuffer(frame.width, frame.height);
+                // IR-only historically omitted CPU E-mote execution but
+                // used each ordinary image fallback. This is that exact
+                // operation, with no VM or mutable resource access.
+                for (sprite, image) in &frame.draws {
+                    composite_cpu_sprite(&mut rgba, frame.width, frame.height, sprite, image, 255);
+                }
+                Arc::new(rgba)
+            }),
+        }
+    }
+}
+
+fn opaque_black_framebuffer(width: u32, height: u32) -> Vec<u8> {
+    let byte_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let mut rgba = vec![0u8; byte_len];
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    rgba
 }
 
 /// Translate an upstream `siglus_scene_vm::layer::RenderFrame` and `ImageManager`
@@ -1190,8 +1382,9 @@ pub fn translate_siglus_render_frame(
         logical_height,
         frame_index,
         None,
-        true,
+        CpuRenderPolicy::Eager { emote: true },
     )
+    .map(|output| output.map_framebuffer(CpuPreparation::into_eager))
 }
 
 /// Owner-scoped translation cache: ordinary texture hashes remain weak,
@@ -1211,25 +1404,6 @@ impl RenderFrameCache {
         logical_height: u32,
         frame_index: u64,
     ) -> Result<TranslatedRenderOutput, String> {
-        self.translate_with_cpu_emote(
-            frame,
-            images,
-            logical_width,
-            logical_height,
-            frame_index,
-            true,
-        )
-    }
-
-    pub(crate) fn translate_with_cpu_emote(
-        &mut self,
-        frame: &RenderFrame,
-        images: &ImageManager,
-        logical_width: u32,
-        logical_height: u32,
-        frame_index: u64,
-        cpu_emote: bool,
-    ) -> Result<TranslatedRenderOutput, String> {
         translate_siglus_render_frame_with_memo(
             frame,
             images,
@@ -1237,8 +1411,37 @@ impl RenderFrameCache {
             logical_height,
             frame_index,
             Some(self),
-            cpu_emote,
+            CpuRenderPolicy::Eager { emote: true },
         )
+        .map(|output| output.map_framebuffer(CpuPreparation::into_eager))
+    }
+
+    pub(crate) fn translate_for_host(
+        &mut self,
+        frame: RenderFrame,
+        images: &ImageManager,
+        logical_width: u32,
+        logical_height: u32,
+        frame_index: u64,
+        ir_only: bool,
+    ) -> Result<TranslatedRenderOutput<CapturedFramebuffer>, String> {
+        let policy = if ir_only && frame.wipe.is_none() {
+            CpuRenderPolicy::DeferredOrdinary
+        } else {
+            CpuRenderPolicy::Eager { emote: !ir_only }
+        };
+        let output = translate_siglus_render_frame_with_memo(
+            &frame,
+            images,
+            logical_width,
+            logical_height,
+            frame_index,
+            Some(self),
+            policy,
+        )?;
+        Ok(output.map_framebuffer(|preparation| {
+            CapturedFramebuffer::capture(preparation, frame, images, logical_width, logical_height)
+        }))
     }
 }
 
@@ -1249,9 +1452,10 @@ fn translate_siglus_render_frame_with_memo(
     logical_height: u32,
     frame_index: u64,
     memo: Option<&mut RenderFrameCache>,
-    cpu_emote: bool,
-) -> Result<TranslatedRenderOutput, String> {
+    cpu_policy: CpuRenderPolicy,
+) -> Result<TranslatedRenderOutput<CpuPreparation>, String> {
     validate_logical_dimensions(logical_width, logical_height)?;
+    let cpu_emote = matches!(cpu_policy, CpuRenderPolicy::Eager { emote: true });
 
     let (generated_mask, image_hashes) = if let Some(memo) = memo {
         let mask = memo
@@ -1369,14 +1573,30 @@ fn translate_siglus_render_frame_with_memo(
     }
     json.push_str("],\"schema_version\":1}");
 
-    // Composite RGBA8 framebuffer from decoded upstream textures.
-    let byte_len = (logical_width as usize)
-        .saturating_mul(logical_height as usize)
-        .saturating_mul(4);
-    let mut fb = vec![0u8; byte_len];
-    for px in fb.as_chunks_mut::<4>().0 {
-        px[3] = 255;
+    let finish = |framebuffer_rgba, cpu_frame_omits_emote| {
+        let referenced_images = ctx.textures.into_lease()?;
+        Ok(TranslatedRenderOutput {
+            logical_width,
+            logical_height,
+            ir_json: json.into_bytes(),
+            command_count: total_cmds,
+            framebuffer_rgba,
+            cpu_frame_omits_emote,
+            referenced_images,
+        })
+    };
+
+    if matches!(cpu_policy, CpuRenderPolicy::DeferredOrdinary) {
+        debug_assert!(frame.wipe.is_none());
+        let omitted = frame
+            .sprites
+            .iter()
+            .any(|item| item.sprite.visible && item.sprite.emote_render.is_some());
+        return finish(CpuPreparation::DeferredOrdinary, omitted);
     }
+
+    // Composite RGBA8 framebuffer from decoded upstream textures.
+    let mut fb = opaque_black_framebuffer(logical_width, logical_height);
 
     let cpu_frame_omits_emote = if let Some(wipe) = &frame.wipe {
         let lw = logical_width;
@@ -1410,17 +1630,7 @@ fn translate_siglus_render_frame_with_memo(
         )
     };
 
-    let referenced_images = ctx.textures.into_lease()?;
-
-    Ok(TranslatedRenderOutput {
-        logical_width,
-        logical_height,
-        ir_json: json.into_bytes(),
-        command_count: total_cmds,
-        framebuffer_rgba: fb,
-        cpu_frame_omits_emote,
-        referenced_images,
-    })
+    finish(CpuPreparation::Eager(fb), cpu_frame_omits_emote)
 }
 
 /// Build canonical Schema v1 `UrgalRenderIR` JSON for a flat RGBA8 surface
@@ -2093,16 +2303,7 @@ mod tests {
             }),
         };
         let mut memo = RenderFrameCache::default();
-        let held = translate_siglus_render_frame_with_memo(
-            &frame,
-            &images,
-            8,
-            4,
-            1,
-            Some(&mut memo),
-            true,
-        )
-        .unwrap();
+        let held = memo.translate(&frame, &images, 8, 4, 1).unwrap();
         let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 1).unwrap();
         assert_eq!(held.ir_json, baseline.ir_json);
         assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
@@ -2120,16 +2321,7 @@ mod tests {
         images
             .replace_image(&image, memo_test_image(195, 6))
             .unwrap();
-        let actual = translate_siglus_render_frame_with_memo(
-            &frame,
-            &images,
-            8,
-            4,
-            2,
-            Some(&mut memo),
-            true,
-        )
-        .unwrap();
+        let actual = memo.translate(&frame, &images, 8, 4, 2).unwrap();
         let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 2).unwrap();
         let current = images.get(&image).unwrap();
         let now_ir = String::from_utf8_lossy(&actual.ir_json);
@@ -2398,6 +2590,124 @@ mod emote_material_lease_tests {
     }
 
     #[test]
+    fn deferred_ordinary_snapshot_survives_image_replace_and_manager_drop() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let mut foreign = ImageManager::new(std::env::temp_dir());
+        let image = |red| RgbaImage {
+            width: 2,
+            height: 2,
+            center_x: 0,
+            center_y: 0,
+            rgba: [
+                red, 17, 129, 255, red, 80, 60, 128, red, 90, 40, 255, red, 0, 0, 0,
+            ]
+            .to_vec(),
+        };
+        let handle = images.insert_image(image(200));
+        let foreign_handle = foreign.insert_image(image(99));
+        let (packet, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
+        let packet_owner = Arc::downgrade(&packet);
+        let mut source = frame(packet);
+        source.sprites[0].sprite.image_id = Some(handle.clone());
+        source.sprites[0].sprite.fit = SpriteFit::FullScreen;
+        source.sprites.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                image_id: Some(handle.clone()),
+                visible: true,
+                x: 2,
+                y: 1,
+                alpha: 111,
+                blend: SpriteBlend::Add,
+                dst_clip: Some(ClipRect {
+                    left: 3,
+                    top: 2,
+                    right: 8,
+                    bottom: 7,
+                }),
+                scale_x: 2.0,
+                scale_y: 3.0,
+                ..Sprite::default()
+            },
+        ));
+        source.sprites.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                image_id: Some(foreign_handle),
+                visible: true,
+                ..Sprite::default()
+            },
+        ));
+        source.sprites.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                image_id: Some(handle.clone()),
+                visible: false,
+                ..Sprite::default()
+            },
+        ));
+        let mut memo = RenderFrameCache::default();
+        let legacy = |images: &ImageManager| {
+            translate_siglus_render_frame_with_memo(
+                &source,
+                images,
+                11,
+                9,
+                1,
+                None,
+                CpuRenderPolicy::Eager { emote: false },
+            )
+            .unwrap()
+            .map_framebuffer(CpuPreparation::into_eager)
+        };
+        let expected_old = legacy(&images);
+        let old = memo
+            .translate_for_host(source.clone(), &images, 11, 9, 1, true)
+            .unwrap();
+        assert!(old.cpu_frame_omits_emote && expected_old.cpu_frame_omits_emote);
+        assert_eq!(old.ir_json, expected_old.ir_json);
+        assert!(old.framebuffer_rgba.materialized().is_none());
+        images.replace_image(&handle, image(25)).unwrap();
+        let expected_new = legacy(&images);
+        let new = memo
+            .translate_for_host(source.clone(), &images, 11, 9, 1, true)
+            .unwrap();
+        assert!(new.framebuffer_rgba.materialized().is_none());
+        assert_eq!(new.ir_json, expected_new.ir_json);
+        assert_ne!(expected_old.framebuffer_rgba, expected_new.framebuffer_rgba);
+        drop(source);
+        drop(images);
+        drop(foreign);
+        assert!(
+            packet_owner.upgrade().is_none(),
+            "CPU fallback must not retain an entire obsolete E-mote packet"
+        );
+        assert_eq!(
+            old.framebuffer_rgba.pixels().as_slice(),
+            expected_old.framebuffer_rgba
+        );
+        assert_eq!(
+            new.framebuffer_rgba.pixels().as_slice(),
+            expected_new.framebuffer_rgba
+        );
+        assert!(Arc::ptr_eq(
+            old.framebuffer_rgba.pixels(),
+            old.framebuffer_rgba.pixels()
+        ));
+        assert_eq!(
+            old.framebuffer_rgba.materialized().unwrap().len(),
+            11 * 9 * 4
+        );
+        assert_eq!(
+            new.framebuffer_rgba.materialized().unwrap().len(),
+            11 * 9 * 4
+        );
+    }
+
+    #[test]
     fn emote_shared_planner_preserves_raw_blend_and_packed_vertex_order() {
         let images = ImageManager::new(std::env::temp_dir());
         let (packet, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
@@ -2506,16 +2816,9 @@ mod emote_material_lease_tests {
         let (a, b) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
         let mut memo = RenderFrameCache::default();
         for (i, packet) in [a, b].into_iter().enumerate() {
-            let out = translate_siglus_render_frame_with_memo(
-                &frame(packet.clone()),
-                &images,
-                64,
-                48,
-                i as u64,
-                Some(&mut memo),
-                true,
-            )
-            .unwrap();
+            let out = memo
+                .translate(&frame(packet.clone()), &images, 64, 48, i as u64)
+                .unwrap();
             let ir = std::str::from_utf8(&out.ir_json).unwrap();
             let ids: &[u32] = if i == 0 { &[0, 1, 2] } else { &[1] };
             let mut expected = HashSet::new();

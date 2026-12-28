@@ -1914,6 +1914,335 @@ mod tests {
     }
 
     #[test]
+    fn siglus_ir_only_defers_cpu_framebuffer_until_v1_acquire() {
+        use crate::abi::*;
+        let dir = TempDir::new("siglus-ordinary-lazy-cpu");
+        crate::fixture::write_siglus_explore_fixture(&dir.0, false, true).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = URGAL_RENDER_MODE_RENDER_IR;
+        let api = crate::core_api_v1();
+        let new_step = || UrgalStepResultV1 {
+            struct_size: size_of::<UrgalStepResultV1>() as u32,
+            ..Default::default()
+        };
+        let new_ir = || UrgalRenderIrViewV1 {
+            struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
+            ir_version: 0,
+            command_count: 0,
+            texture_count: 0,
+            generation: 0,
+            command_bytes: core::ptr::null(),
+            command_byte_len: 0,
+            textures: core::ptr::null(),
+        };
+        let new_fb = || UrgalFramebufferViewV1 {
+            struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+            width: 0,
+            height: 0,
+            stride_bytes: 0,
+            pixel_format: 0,
+            reserved: 0,
+            generation: 0,
+            pixels: core::ptr::null(),
+            byte_len: 0,
+        };
+        // SAFETY: all descriptors and generated fixture paths remain live;
+        // pixel/IR backing is read only under an outstanding ABI lease.
+        unsafe {
+            let (mut ir_only, mut eager) = (core::ptr::null_mut(), core::ptr::null_mut());
+            assert_eq!((api.create.unwrap())(&desc, &mut ir_only), URGAL_CORE_OK);
+            desc.render_mode = URGAL_RENDER_MODE_HYBRID;
+            assert_eq!((api.create.unwrap())(&desc, &mut eager), URGAL_CORE_OK);
+            let resident = |instance| {
+                crate::owner_state(instance, false)
+                    .unwrap()
+                    .host
+                    .resident_cpu_framebuffer_bytes()
+            };
+            let mut ir = new_ir();
+            let mut eager_ir = new_ir();
+            let mut fb = new_fb();
+            let mut eager_fb = new_fb();
+            let mut s = new_step();
+            let mut e = new_step();
+            let snapshot_ir = |view: &UrgalRenderIrViewV1| {
+                let commands =
+                    core::slice::from_raw_parts(view.command_bytes, view.command_byte_len).to_vec();
+                let textures = if view.texture_count == 0 {
+                    Vec::new()
+                } else {
+                    core::slice::from_raw_parts(view.textures, view.texture_count as usize)
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.texture_id,
+                                t.width,
+                                t.height,
+                                core::slice::from_raw_parts(t.pixels, t.byte_len).to_vec(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                (commands, textures)
+            };
+            let mut old_ir = None;
+            for frame in 1..=3 {
+                assert_eq!((api.step.unwrap())(ir_only, 16_000, &mut s), URGAL_CORE_OK);
+                assert_eq!((api.step.unwrap())(eager, 16_000, &mut e), URGAL_CORE_OK);
+                assert_eq!((s.frame_index, e.frame_index), (frame, frame));
+                assert_eq!(
+                    s.flags & (URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY),
+                    URGAL_STEP_FLAG_IR_DIRTY
+                );
+                assert_eq!(
+                    (api.acquire_render_ir.unwrap())(ir_only, &mut ir),
+                    URGAL_CORE_OK
+                );
+                assert_eq!(
+                    (api.acquire_render_ir.unwrap())(eager, &mut eager_ir),
+                    URGAL_CORE_OK
+                );
+                assert_eq!(snapshot_ir(&ir), snapshot_ir(&eager_ir));
+                assert!(ir.texture_count > 0, "actual authored rectangle");
+                assert_eq!(
+                    resident(ir_only),
+                    0,
+                    "IR-only frame {frame} should not composite a CPU framebuffer"
+                );
+                assert_eq!(resident(eager), 160 * 120 * 4);
+                if frame == 3 {
+                    old_ir = Some(snapshot_ir(&ir));
+                    // Keep the unrelated old IR texture lease alive while
+                    // acquiring CPU and advancing the actual VM.
+                } else {
+                    (api.release_render_ir.unwrap())(ir_only, &ir);
+                }
+                (api.release_render_ir.unwrap())(eager, &eager_ir);
+            }
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(ir_only, &mut fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(eager, &mut eager_fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (fb.width, fb.height, fb.byte_len),
+                (160, 120, 160 * 120 * 4)
+            );
+            let old = core::slice::from_raw_parts(fb.pixels, fb.byte_len).to_vec();
+            assert_eq!(
+                old,
+                core::slice::from_raw_parts(eager_fb.pixels, eager_fb.byte_len)
+            );
+            assert_eq!(&old[..4], &[224, 32, 64, 255]);
+            assert_eq!(resident(ir_only), fb.byte_len);
+            (api.release_framebuffer.unwrap())(ir_only, &fb);
+            let mut same = new_fb();
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(ir_only, &mut same),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                same.pixels, fb.pixels,
+                "same captured frame is materialized exactly once"
+            );
+            assert_ne!(
+                same.generation, fb.generation,
+                "ABI leases retain distinct ids"
+            );
+            (api.release_framebuffer.unwrap())(eager, &eager_fb);
+            for instance in [ir_only, eager] {
+                assert_eq!(
+                    (api.on_key.unwrap())(instance, URGAL_KEY_DOWN, 13, 28, 13, 0),
+                    URGAL_CORE_OK
+                );
+                assert_eq!((api.step.unwrap())(instance, 16_000, &mut s), URGAL_CORE_OK);
+                assert_eq!(
+                    (api.on_key.unwrap())(instance, URGAL_KEY_UP, 13, 28, 13, 0),
+                    URGAL_CORE_OK
+                );
+                assert_eq!((api.step.unwrap())(instance, 16_000, &mut s), URGAL_CORE_OK);
+            }
+            assert_eq!(
+                resident(ir_only),
+                0,
+                "next frame remains lazy despite an independent old framebuffer lease"
+            );
+            assert_eq!(core::slice::from_raw_parts(same.pixels, same.byte_len), old);
+            assert_eq!(
+                snapshot_ir(&ir),
+                old_ir.unwrap(),
+                "old native texture/IR leases remain independent"
+            );
+            let mut duplicate = new_fb();
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(ir_only, &mut duplicate),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            (api.release_render_ir.unwrap())(ir_only, &ir);
+            (api.release_framebuffer.unwrap())(ir_only, &same);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(ir_only, &mut fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(eager, &mut eager_fb),
+                URGAL_CORE_OK
+            );
+            let new = core::slice::from_raw_parts(fb.pixels, fb.byte_len);
+            assert_eq!(
+                new,
+                core::slice::from_raw_parts(eager_fb.pixels, eager_fb.byte_len)
+            );
+            assert_eq!(&new[..4], &[48, 208, 96, 255]);
+            let old_green = new.to_vec();
+            (api.release_framebuffer.unwrap())(eager, &eager_fb);
+            for instance in [ir_only, eager] {
+                assert_eq!((api.on_resize.unwrap())(instance, 1281, 721), URGAL_CORE_OK);
+                assert_eq!((api.step.unwrap())(instance, 16_000, &mut s), URGAL_CORE_OK);
+            }
+            assert_eq!(resident(ir_only), 0);
+            assert_eq!((fb.width, fb.height), (160, 120));
+            assert_eq!(
+                core::slice::from_raw_parts(fb.pixels, fb.byte_len),
+                old_green
+            );
+            (api.release_framebuffer.unwrap())(ir_only, &fb);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(ir_only, &mut fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(eager, &mut eager_fb),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (fb.width, fb.height, fb.byte_len),
+                (1281, 721, 1281 * 721 * 4)
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(fb.pixels, fb.byte_len),
+                core::slice::from_raw_parts(eager_fb.pixels, eager_fb.byte_len)
+            );
+            (api.release_framebuffer.unwrap())(ir_only, &fb);
+            (api.release_framebuffer.unwrap())(eager, &eager_fb);
+            (api.destroy.unwrap())(ir_only);
+            (api.destroy.unwrap())(eager);
+        }
+    }
+
+    #[test]
+    fn siglus_ir_only_global_wipes_and_flat_engines_stay_eager() {
+        use crate::abi::*;
+        use crate::engine_host::InputEvent;
+        let dir = TempDir::new("siglus-lazy-wipe-control");
+        crate::fixture::write_siglus_explore_transition(&dir.0, 96).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = URGAL_RENDER_MODE_RENDER_IR;
+        let mut ir_only = unsafe { EngineHost::create(&desc) }.unwrap();
+        desc.render_mode = URGAL_RENDER_MODE_HYBRID;
+        let mut eager = unsafe { EngineHost::create(&desc) }.unwrap();
+        ir_only.step(16_000).unwrap();
+        eager.step(16_000).unwrap();
+        assert_eq!(ir_only.resident_cpu_framebuffer_bytes(), 0);
+        for host in [&mut ir_only, &mut eager] {
+            host.push_input(InputEvent::Key {
+                kind: URGAL_KEY_DOWN,
+                keycode: 13,
+                scancode: 28,
+                unicode_cp: 13,
+                modifiers: 0,
+            })
+            .unwrap();
+            host.step(16_000).unwrap();
+            host.push_input(InputEvent::Key {
+                kind: URGAL_KEY_UP,
+                keycode: 13,
+                scancode: 28,
+                unicode_cp: 13,
+                modifiers: 0,
+            })
+            .unwrap();
+        }
+        let mut saw_wipe = false;
+        let mut returned_to_ordinary = false;
+        for frame in 1..=14 {
+            ir_only.step(16_000).unwrap();
+            eager.step(16_000).unwrap();
+            let ir = ir_only.render_ir_lease(frame);
+            let command = unsafe {
+                core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
+            };
+            let wiping = std::str::from_utf8(command)
+                .unwrap()
+                .contains("wipe_composite");
+            let resident = ir_only.resident_cpu_framebuffer_bytes();
+            if wiping {
+                saw_wipe = true;
+                assert_eq!(
+                    resident,
+                    160 * 120 * 4,
+                    "global wipe CPU fallback was not changed"
+                );
+            } else {
+                returned_to_ordinary |= saw_wipe;
+                assert_eq!(resident, 0);
+            }
+            let a = ir_only.framebuffer_lease(frame);
+            let b = eager.framebuffer_lease(frame);
+            assert_eq!(
+                (a.view.width, a.view.height, a.view.byte_len),
+                (b.view.width, b.view.height, b.view.byte_len)
+            );
+            assert_eq!(
+                unsafe { core::slice::from_raw_parts(a.view.pixels, a.view.byte_len) },
+                unsafe { core::slice::from_raw_parts(b.view.pixels, b.view.byte_len) }
+            );
+        }
+        assert!(
+            saw_wipe && returned_to_ordinary,
+            "real authored WIPE and closed ordinary successor"
+        );
+
+        for (engine, write) in [
+            (
+                EngineKind::RealLive,
+                write_synthetic_reallive_fixture as fn(&std::path::Path) -> std::io::Result<()>,
+            ),
+            (EngineKind::Avg32, write_avg32_fixture),
+        ] {
+            let flat = TempDir::new("flat-ir-eager-control");
+            write(&flat.0).unwrap();
+            let root = CString::new(flat.0.to_str().unwrap()).unwrap();
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.render_mode = URGAL_RENDER_MODE_RENDER_IR;
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            assert_eq!(host.detected_engine(), engine);
+            host.step(16_000).unwrap();
+            let ir = host.render_ir_lease(1);
+            assert_eq!(ir.textures.len(), 1);
+            let fb = host.framebuffer_lease(2);
+            let tex = ir.textures[0];
+            assert_eq!(host.resident_cpu_framebuffer_bytes(), tex.byte_len);
+            assert!(tex.byte_len > 0);
+            assert_eq!(tex.pixels, fb.view.pixels);
+            let old = unsafe { core::slice::from_raw_parts(tex.pixels, tex.byte_len) }.to_vec();
+            drop(fb);
+            host.step(16_000).unwrap();
+            drop(host);
+            assert_eq!(
+                unsafe { core::slice::from_raw_parts(tex.pixels, tex.byte_len) },
+                old,
+                "flat-engine IR still independently owns its eager framebuffer"
+            );
+        }
+    }
+
+    #[test]
     fn emote_vm_renders_supported_cpu_frames_and_marks_hit_readback_omitted() {
         use crate::abi::{
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_RENDER_IR,
