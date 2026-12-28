@@ -58,9 +58,17 @@ try {
     & cmake -S native -B $build -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=ON
     Require-Success 'Configure Windows native bridge'
     $targets = @('urgal_native')
-    if (-not $prepareSiglus) { $targets += 'test_entis_codec' }
+    if (-not $prepareSiglus) { $targets += @('test_entis_codec', 'test_owned_read') }
     & cmake --build $build --config Release --target @targets --parallel 4
     Require-Success 'Build Windows native bridge'
+    if (-not $prepareSiglus) {
+        $ownedReadTest = Join-Path $build 'Release/test_owned_read.exe'
+        if (-not (Test-Path -LiteralPath $ownedReadTest -PathType Leaf)) {
+            throw 'Required native owned-read test executable is missing'
+        }
+        & $ownedReadTest
+        Require-Success 'Verify Windows native owned-read descriptor'
+    }
 
     $env:TEMP = $Scratch
     $env:TMP = $Scratch

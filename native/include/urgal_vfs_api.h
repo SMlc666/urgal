@@ -118,6 +118,38 @@ typedef struct UrgalVfsV1 {
     int32_t (*canonicalize)(void* ctx, const char* path_utf8, char* out_buf, size_t out_cap, size_t* out_len);
 } UrgalVfsV1;
 
+/*
+ * Optional owner-issued native read descriptor. The V1 base layout above
+ * never changes; old callers read its prefix and ignore extended size.
+ * A successful open transfers an independent read-only regular OS file
+ * handle to the caller (POSIX close or Windows CloseHandle). It is not a
+ * session VFS token and does not retain the host/provider context. The
+ * descriptor may be read on another thread after the original VFS session
+ * is gone. On failure no handle ownership transfers.
+ */
+#define URGAL_VFS_OWNED_READ_VERSION_1 1u
+#define URGAL_VFS_NATIVE_HANDLE_NONE 0u
+#define URGAL_VFS_NATIVE_HANDLE_POSIX_FD 1u
+#define URGAL_VFS_NATIVE_HANDLE_WIN32 2u
+/* Stable result for providers without a native detached descriptor. */
+#define URGAL_VFS_OWNED_READ_UNSUPPORTED (-95)
+
+typedef struct UrgalVfsOwnedReadV1 {
+    uint32_t struct_size;
+    uint32_t handle_kind;
+    uint64_t size_bytes;
+    uintptr_t native_handle;
+} UrgalVfsOwnedReadV1;
+
+typedef struct UrgalVfsOwnedReadApiV1 {
+    UrgalVfsV1 base;
+    uint32_t owned_read_version;
+    uint32_t owned_read_reserved;
+    /* Owner-thread open. Only paths within the authorized resource/overlay
+       tree are eligible. The @save namespace remains owner VFS only. */
+    int32_t (*open_owned_read)(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV1* out_file);
+} UrgalVfsOwnedReadApiV1;
+
 static inline int32_t urgal_vfs_validate_v1(const UrgalVfsV1* api) {
     if (!api) return 0;
     if (api->abi_version != URGAL_VFS_ABI_VERSION_1) return 0;

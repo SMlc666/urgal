@@ -1,5 +1,6 @@
 #include "core_host_state.hpp"
 #include "urgal_local_file_io.hpp"
+#include "urgal_local_owned_read.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -276,6 +277,35 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
     return register_file(*host, std::move(file), *out_handle);
 }
 
+int32_t vfs_open_owned_read(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV1* out) {
+    if (!ctx || !path_utf8 || !out || out->struct_size < sizeof(UrgalVfsOwnedReadV1)) return -EINVAL;
+    *out = UrgalVfsOwnedReadV1{static_cast<uint32_t>(sizeof(UrgalVfsOwnedReadV1)),
+                              URGAL_VFS_NATIVE_HANDLE_NONE, 0, 0};
+    const auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host.on_owner_thread()) return -EPERM;
+    if (host.provider_call) return -EBUSY;
+    std::string rel;
+    if (!sanitize_relative_path(path_utf8, rel, false)) return -EINVAL;
+    if (is_save_path(rel)) return -EPERM;
+    // Godot/SAF provider objects are scene-thread-owned. No native descriptor
+    // has been promised by that provider; never fall back to a physical path.
+    if (host.read_provider) return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+
+    urgal::local_vfs::OwnedNativeRead file;
+    if (!host.overlay_dir.empty()) {
+        const auto rc = urgal::local_vfs::open_owned_resource(host.overlay_dir, rel, file);
+        if (rc == 0) {
+            file.transfer(*out);
+            return 0;
+        }
+        if (rc != -ENOENT) return rc; // A denied overlay must never select the base.
+    }
+    if (host.game_dir.empty()) return -ENOENT;
+    const auto rc = urgal::local_vfs::open_owned_resource(host.game_dir, rel, file);
+    if (rc == 0) file.transfer(*out);
+    return rc;
+}
+
 int64_t vfs_file_read(void* ctx, UrgalVfsFileHandle handle, uint8_t* dst, size_t len) {
     if (!ctx) return -EBADF;
     auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
@@ -497,23 +527,26 @@ uint64_t host_monotonic_time_us(void* user_data) {
 } // namespace
 
 void init_host_tables(UrgalCoreHostInstance* host) {
-    host->vfs = UrgalVfsV1{};
-    host->vfs.abi_version = URGAL_VFS_ABI_VERSION_1;
-    host->vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsV1));
-    host->vfs.ctx = host;
-    host->vfs.stat = CAbi<vfs_stat>::call;
-    host->vfs.read_dir = CAbi<vfs_read_dir>::call;
-    host->vfs.open_read = CAbi<vfs_open_read>::call;
-    host->vfs.file_read = CAbi<vfs_file_read>::call;
-    host->vfs.file_seek = CAbi<vfs_file_seek>::call;
-    host->vfs.file_close = CAbi<vfs_file_close>::call;
-    host->vfs.read_all = CAbi<vfs_read_all>::call;
-    host->vfs.read_archive_entry = nullptr;
-    host->vfs.write_all = CAbi<vfs_write_all>::call;
-    host->vfs.create_dir_all = CAbi<vfs_create_dir_all>::call;
-    host->vfs.remove_file = CAbi<vfs_remove_file>::call;
-    host->vfs.remove_dir_all = CAbi<vfs_remove_dir_all>::call;
-    host->vfs.canonicalize = CAbi<vfs_canonicalize>::call;
+    host->vfs = UrgalVfsOwnedReadApiV1{};
+    auto& vfs = host->vfs.base;
+    vfs.abi_version = URGAL_VFS_ABI_VERSION_1;
+    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsOwnedReadApiV1));
+    vfs.ctx = host;
+    vfs.stat = CAbi<vfs_stat>::call;
+    vfs.read_dir = CAbi<vfs_read_dir>::call;
+    vfs.open_read = CAbi<vfs_open_read>::call;
+    vfs.file_read = CAbi<vfs_file_read>::call;
+    vfs.file_seek = CAbi<vfs_file_seek>::call;
+    vfs.file_close = CAbi<vfs_file_close>::call;
+    vfs.read_all = CAbi<vfs_read_all>::call;
+    vfs.read_archive_entry = nullptr;
+    vfs.write_all = CAbi<vfs_write_all>::call;
+    vfs.create_dir_all = CAbi<vfs_create_dir_all>::call;
+    vfs.remove_file = CAbi<vfs_remove_file>::call;
+    vfs.remove_dir_all = CAbi<vfs_remove_dir_all>::call;
+    vfs.canonicalize = CAbi<vfs_canonicalize>::call;
+    host->vfs.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
+    host->vfs.open_owned_read = CAbi<vfs_open_owned_read>::call;
 
     host->host_cb = UrgalHostCallbacksV1{};
     host->host_cb.struct_size = static_cast<uint32_t>(sizeof(UrgalHostCallbacksV1));

@@ -14,6 +14,15 @@ provider calls. Storage adapters retain their own explicit save-root policy
 (`@save`). The common layer neither obtains additional storage authority nor
 falls back to the game's directory.
 
-A read-only source genuinely usable by a background decoder requires a
-separate native-detached stream ownership capability, not a cast of these
-owner-bound handles or a copied archive.
+The optional `UrgalVfsOwnedReadApiV1` advertises real native file ownership
+behind the unchanged V1 prefix. The owner opens one read-only ordinary
+resource/overlay file and transfers a POSIX descriptor or Win32 handle.
+`open_owned_read` validates the contract and wraps it in a standard Rust
+`File`; its bounded `Read + Seek` lease is genuinely Send and does not need
+the VFS table, the Godot thread or the host instance after acquisition.
+POSIX path traversal is descriptor-relative without following links; Windows
+verifies the opened descriptor's actual path and rejects reparse points.
+A provider without a transferable native handle (including the current
+Godot/SAF provider) explicitly returns unsupported, never falls back to a
+different physical root or copies a whole archive. The owner VFS remains
+the only interface for the reserved save namespace.

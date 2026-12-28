@@ -1,0 +1,141 @@
+#ifndef URGAL_LOCAL_OWNED_READ_HPP
+#define URGAL_LOCAL_OWNED_READ_HPP
+
+#include "urgal_local_file_io.hpp"
+#include "urgal_vfs_api.h"
+
+#include <limits>
+#include <vector>
+
+namespace urgal::local_vfs {
+
+// A resource-only OS handle. Ownership is independent of the VFS client and
+// its provider. No host-owned token or Godot object crosses the thread boundary.
+struct OwnedNativeRead {
+#if defined(_WIN32)
+    HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+    int fd = -1;
+#endif
+    uint64_t size = 0;
+
+    OwnedNativeRead() = default;
+    OwnedNativeRead(const OwnedNativeRead&) = delete;
+    OwnedNativeRead& operator=(const OwnedNativeRead&) = delete;
+    ~OwnedNativeRead() noexcept {
+#if defined(_WIN32)
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+        if (fd >= 0) ::close(fd);
+#endif
+    }
+
+    bool empty() const noexcept {
+#if defined(_WIN32)
+        return handle == INVALID_HANDLE_VALUE;
+#else
+        return fd < 0;
+#endif
+    }
+
+    void transfer(UrgalVfsOwnedReadV1& out) noexcept {
+        out.size_bytes = size;
+#if defined(_WIN32)
+        out.handle_kind = URGAL_VFS_NATIVE_HANDLE_WIN32;
+        out.native_handle = reinterpret_cast<uintptr_t>(std::exchange(handle, INVALID_HANDLE_VALUE));
+#else
+        out.handle_kind = URGAL_VFS_NATIVE_HANDLE_POSIX_FD;
+        out.native_handle = static_cast<uintptr_t>(std::exchange(fd, -1));
+#endif
+    }
+};
+
+#if defined(_WIN32)
+inline int32_t same_opened_path(HANDLE file, const fs::path& expected) {
+    constexpr DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    const DWORD needed = GetFinalPathNameByHandleW(file, nullptr, 0, flags);
+    if (!needed || needed > kMaxPathBytes) return -EACCES;
+    std::wstring actual(needed, L'\0');
+    const DWORD got = GetFinalPathNameByHandleW(file, actual.data(), needed, flags);
+    if (!got || got >= needed) return -EACCES;
+    actual.resize(got);
+    const std::wstring extended_unc = L"\\\\?\\UNC\\";
+    const std::wstring extended = L"\\\\?\\";
+    if (actual.starts_with(extended_unc)) {
+        actual = L"\\\\" + actual.substr(extended_unc.size());
+    } else if (actual.starts_with(extended)) {
+        actual.erase(0, extended.size());
+    } else {
+        return -EACCES;
+    }
+    // Compare the opened descriptor's actual path to the original requested
+    // lexical path, not merely a previously canonicalized path that may have
+    // followed a newly substituted reparse point during a race.
+    return fs::path(actual).lexically_normal() == expected.lexically_normal() ? 0 : -EACCES;
+}
+#endif
+
+inline int32_t open_owned_resource(const std::string& root, const std::string& rel,
+                                   OwnedNativeRead& out) {
+    if (!out.empty()) return -EINVAL;
+    CheckedPath resolved;
+    const auto rc = checked_child(root, rel, false, false, resolved);
+    if (rc != 0) return rc;
+    if (!fs::is_regular_file(resolved.status)) return -EISDIR;
+    const auto expected = from_utf8(root) / from_utf8(rel);
+#if defined(_WIN32)
+    HANDLE file = CreateFileW(expected.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return map_fs_error(std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+    OwnedNativeRead candidate;
+    candidate.handle = file;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info))
+        return -EACCES;
+    if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+        return -ELOOP;
+    if (same_opened_path(file, expected) != 0) return -EACCES;
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file, &length) || length.QuadPart < 0) return -EIO;
+    out.size = static_cast<uint64_t>(length.QuadPart);
+    out.handle = std::exchange(candidate.handle, INVALID_HANDLE_VALUE);
+#else
+    // Descriptor-relative traversal of the original authorized lexical path.
+    // Every ancestor is opened without following links; the final open is
+    // nonblocking until fstat proves it is a regular file (not a FIFO/device).
+    // A rename after opening cannot retarget the acquired descriptor.
+    OwnedNativeRead dir;
+    dir.fd = ::open(expected.root_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir.fd < 0) return last_errno();
+    std::vector<fs::path> components;
+    for (const auto& part : expected.relative_path()) {
+        if (part.empty()) continue;
+        if (!safe_segment(to_utf8(part)) || components.size() >= 2 * kMaxPathComponents)
+            return -EINVAL;
+        components.push_back(part);
+    }
+    if (components.empty()) return -EISDIR;
+    for (size_t i = 0; i + 1 < components.size(); ++i) {
+        const int next = ::openat(dir.fd, components[i].c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) return last_errno();
+        ::close(std::exchange(dir.fd, next));
+    }
+    OwnedNativeRead candidate;
+    candidate.fd = ::openat(dir.fd, components.back().c_str(),
+                            O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (candidate.fd < 0) return last_errno();
+    struct stat info{};
+    if (::fstat(candidate.fd, &info) != 0) return last_errno();
+    if (!S_ISREG(info.st_mode)) return -EACCES;
+    if (info.st_size < 0 || !std::in_range<int64_t>(info.st_size)) return -EOVERFLOW;
+    out.size = static_cast<uint64_t>(info.st_size);
+    out.fd = std::exchange(candidate.fd, -1);
+#endif
+    return 0;
+}
+
+} // namespace urgal::local_vfs
+#endif

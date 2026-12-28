@@ -422,6 +422,7 @@
           "native/src/urgal_gdext.cpp",
           "native/src/gdext/core_host*.cpp",
           "native/src/gdext/core_host*.hpp",
+          "native/tests/test_owned_read.cpp",
           "engines/siglus/**",
           "engines/builtin_launcher.gd",
           "core/launcher/urgal_launcher.gd",
