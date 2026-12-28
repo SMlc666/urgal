@@ -44,6 +44,7 @@ const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
 const HostScopedInputPress = preload("res://scripts/host_scoped_input_press.gd")
+const HostInputMapping = preload("res://scripts/host_input_mapping.gd")
 const HostWindowCommandOutput = preload("res://scripts/host_window_command_output.gd")
 const MAX_INPUT_CONFIG_BYTES := 4 * 1024 * 1024
 const MAX_TONE_FILTER_BYTES := 32 * 1024 * 1024
@@ -574,9 +575,6 @@ class HostInputFilter extends RefCounted:
 	# A control not queried by the active script must not wake it forever.
 	var _edge_deadline_usec: int = 0
 	const EDGE_TIMEOUT_USEC := 250_000
-	const DIRECTION_INDICES := {"up": 0, "down": 1, "left": 2, "right": 3}
-	const FIRST_BUTTON_INDEX := 4
-	const MAX_BUTTON_INDEX := 31
 	var fields: Dictionary = {}
 
 	func _init(p_host: CsxHost) -> void:
@@ -625,82 +623,14 @@ class HostInputFilter extends RefCounted:
 					var output_device := parser.get_named_attribute_value("device")
 					var output_key := parser.get_named_attribute_value("key")
 					if output_device == "joystick":
-						var query_index := _output_query_index(output_key)
-						var assignment := _decode_input_assignment(str(current.get("input_device", "")), str(current.get("input_key", "")))
+						var query_index := HostInputMapping.output_query_index(output_key)
+						var assignment := HostInputMapping.decode_assignment(str(current.get("input_device", "")), str(current.get("input_key", "")))
 						if query_index >= 0 and not assignment.is_empty():
 							var key_name := "button:%d" % query_index
 							var mappings: Array = input_assignments.get(key_name, [])
 							mappings.append(assignment)
 							input_assignments[key_name] = mappings
 		return 0
-
-	# InputFilter uses one joystick namespace: four directions first, then
-	# the numbered XML button assignments. XML button:0 is query 4, not Up.
-	static func _output_query_index(output_key: String) -> int:
-		if DIRECTION_INDICES.has(output_key):
-			return DIRECTION_INDICES[output_key]
-		if not output_key.begins_with("button:"):
-			return -1
-		var suffix := output_key.trim_prefix("button:")
-		if not suffix.is_valid_int():
-			return -1
-		var index := suffix.to_int()
-		return index + FIRST_BUTTON_INDEX if index >= 0 and index <= MAX_BUTTON_INDEX else -1
-
-	func _decode_input_assignment(device: String, key_name: String) -> Dictionary:
-		if device == "keyboard":
-			var key_code := 0
-			match key_name:
-				"up": key_code = KEY_UP
-				"down": key_code = KEY_DOWN
-				"left": key_code = KEY_LEFT
-				"right": key_code = KEY_RIGHT
-				_:
-					if key_name.begins_with("ascii:"):
-						var chars := key_name.trim_prefix("ascii:").to_upper()
-						if not chars.is_empty():
-							key_code = chars.unicode_at(0)
-					elif key_name.begins_with("code:"):
-						var code_text := key_name.trim_prefix("code:").trim_suffix("H")
-						var virtual_key := code_text.hex_to_int()
-						match virtual_key:
-							0x09: key_code = KEY_TAB
-							0x0D: key_code = KEY_ENTER
-							0x10: key_code = KEY_SHIFT
-							0x11: key_code = KEY_CTRL
-							0x1B: key_code = KEY_ESCAPE
-							_:
-								if virtual_key >= 0x70 and virtual_key <= 0x7B:
-									key_code = KEY_F1 + (virtual_key - 0x70)
-			if key_code > 0:
-				return {"device": "keyboard", "key": key_code}
-		elif device == "mouse":
-			if key_name == "up" or key_name == "down":
-				# The original XML names the wheel-axis direction (negative
-				# delta is "down"). Its own outputs decide the action.
-				return {"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}
-			if key_name.begins_with("code:"):
-				var numeric := key_name.trim_prefix("code:")
-				var button_code := 0
-				if numeric.to_upper().ends_with("H"):
-					var digits := numeric.left(-1)
-					if digits.is_valid_hex_number():
-						button_code = digits.hex_to_int()
-				elif numeric.is_valid_int():
-					button_code = numeric.to_int()
-				# The original mouse mapping records native codes, not the
-				# Godot MouseButton enumeration. A native middle button is 4;
-				# wheel pulses are 0x26/0x28 (negative/positive delta).
-				var button := 0
-				match button_code:
-					1: button = MOUSE_BUTTON_LEFT
-					2: button = MOUSE_BUTTON_RIGHT
-					4: button = MOUSE_BUTTON_MIDDLE
-					0x26: button = MOUSE_BUTTON_WHEEL_DOWN
-					0x28: button = MOUSE_BUTTON_WHEEL_UP
-				if button > 0:
-					return {"device": "mouse", "key": button}
-		return {}
 
 	## Convert a platform edge into the unique authored filter query.
 	## Repeated/ambiguous bindings cannot be made into a scoped cancel.
