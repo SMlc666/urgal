@@ -915,7 +915,8 @@ mod tests {
         assert!(!api_ptr.is_null());
         // SAFETY: Returned static table pointer is valid.
         let api = unsafe { &*api_ptr };
-        assert!(validate_core_api_v1(api));
+        // SAFETY: The API table and its name are static for this core.
+        assert!(unsafe { validate_core_api_v1(api) });
         assert_eq!(api.engine_kind, URGAL_ENGINE_SIGLUS);
 
         // SAFETY: Unsupported ABI version must return null.

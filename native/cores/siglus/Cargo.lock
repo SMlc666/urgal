@@ -2452,6 +2452,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "urgal_core_host"
+version = "0.1.0"
+
+[[package]]
 name = "urgal_siglus_core"
 version = "0.1.0"
 dependencies = [
@@ -2466,6 +2470,7 @@ dependencies = [
  "reallive",
  "siglus_assets",
  "siglus_scene_vm",
+ "urgal_core_host",
  "wgpu",
 ]
 

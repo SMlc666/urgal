@@ -37,6 +37,9 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "pull_request",
                                        paths=["native/cores/siglus/build_android.sh"]),
                          {"siglus_packaging"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["native/cores/host/src/vfs.rs"]),
+                         {"siglus_packaging"})
         self.assertEqual(self.selected("android", "pull_request", paths=["addons/urgal_core/engine/model.gd"]),
                          {"urgal"})
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
@@ -48,6 +51,7 @@ class CiRoutes(unittest.TestCase):
         workflow = POLICY.parents[1] / ".github/workflows/siglus-core-ci.yml"
         header = workflow.read_text(encoding="utf-8").split("\npermissions:", 1)[0]
         dependencies = (
+            "native/cores/host/src/vfs.rs",
             "tools/runtime_compare/canvas_phase_window.py",
             "tools/runtime_compare/compare.py",
             "tools/runtime_compare/owned_explorer_pipe.py",
@@ -120,6 +124,7 @@ class CiRoutes(unittest.TestCase):
 
     def test_normal_windows_siglus_launch_reuses_the_native_contract_only_when_selected(self):
         for path in ("native/cores/siglus/Cargo.lock", "third_party/siglus_rs",
+                     "native/cores/host/src/vfs.rs",
                      "engines/siglus/siglus_engine.gd", "core/launcher/urgal_launcher.gd",
                      "tools/runtime_compare/test_windows_client_pixels.py",
                      "tools/runtime_compare/run_siglus_inner_direct.py",

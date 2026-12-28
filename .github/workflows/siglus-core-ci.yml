@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "native/cores/siglus/**"
+      - "native/cores/host/**"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -67,6 +68,7 @@ on:
   push:
     paths:
       - "native/cores/siglus/**"
+      - "native/cores/host/**"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -191,6 +193,12 @@ jobs:
 
       - name: Check formatting (cargo fmt)
         run: cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
+
+      - name: Verify the independent common Rust host boundary
+        run: |
+          cargo fmt --manifest-path native/cores/host/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path native/cores/host/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path native/cores/host/Cargo.toml
 
       - name: Run Clippy lints (fail on warnings)
         run: cargo clippy --locked --manifest-path native/cores/siglus/Cargo.toml --features test-fixtures --all-targets -- -D warnings
