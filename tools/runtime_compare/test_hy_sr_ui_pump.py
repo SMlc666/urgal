@@ -233,6 +233,16 @@ if (out.ready) for (const call of sample.calls) {
         if (!button.unclosed) click.onLeave.call(invocation);
     }
     for (const event of call.audioBefore || []) audioCall(event);
+    function storyEvents(callbacks, occurrences) {
+        for (const event of occurrences || []) {
+            load(event.before || []);
+            const invocation={context:{eax:ptr(event.receiver),esp:ptr(event.esp || 0)},
+                returnAddress:ptr(event.caller),threadId:event.thread};
+            callbacks.onEnter.call(invocation);
+            load(event.between || []);
+            if (!event.unclosed) callbacks.onLeave.call(invocation);
+        }
+    }
     function dragEvent(event) {
         load(event.before || []);
         clock += event.advance || 0; // Test-only elapsed time between root and leaf.
@@ -240,6 +250,10 @@ if (out.ready) for (const call of sample.calls) {
             edx:ptr(event.edx),ecx:ptr(event.ecx)},returnAddress:ptr(event.caller),threadId:event.thread};
         callbacks.onEnter.call(invocation);
         load(event.between || []);
+        // Model Gum's actual listener ordering: an onLeave hook rewrites
+        // its entry return slot before the nested original callback runs.
+        storyEvents(storyRelease,event.storyReleases);
+        load(event.afterStory || []);
         if (!event.unclosed) {
             if (event.closeThread!==undefined) invocation.threadId=event.closeThread;
             callbacks.onLeave.call(invocation);
@@ -285,16 +299,8 @@ if (out.ready) for (const call of sample.calls) {
     }
     for (const control of call.controlClicks || []) controlClickEvent(control);
     for (const event of call.drags || []) dragEvent(event);
-    for (const [callbacks, occurrences] of [[storyRelease,call.storyReleases],[vmDispatch,call.dispatches]]) {
-        for (const event of occurrences || []) {
-            load(event.before || []);
-            const invocation={context:{eax:ptr(event.receiver),esp:ptr(event.esp || 0)},
-                returnAddress:ptr(event.caller),threadId:event.thread};
-            callbacks.onEnter.call(invocation);
-            load(event.between || []);
-            if (!event.unclosed) callbacks.onLeave.call(invocation);
-        }
-    }
+    for (const [callbacks, occurrences] of [[storyRelease,call.storyReleases],[vmDispatch,call.dispatches]])
+        storyEvents(callbacks,occurrences);
     for (const event of call.audioAfter || []) audioCall(event);
     for (const event of call.motionUpdates || []) {
         load(event.before || []);
@@ -5053,6 +5059,96 @@ class HyStoryCatalogTests(unittest.TestCase):
                     expected["refused"]="story_"+{"stack":"release_entry_stack",
                         "marker":"release_exit_marker","cursor":"first_dispatch_cursor"}[case]
                 self.assertEqual(got["returns"][-1],expected,got)
+
+    def test_story_native_leaf_onleave_trampoline_keeps_exact_caller(self):
+        # Gum 17.25.2 invokes the 4D4BF0 listener before it replaces its
+        # return slot with its onLeave trampoline. The deeper 436ACC stack
+        # points to exactly that same slot, not an arbitrary outside address.
+        pins=[(0x5c9d20+0x48,u32(0x4d4bf0)),(0x5c9d20+0x44,u32(0x4d4bc0)),
+              (0x5c9d20+0x4c,u32(0x4d4c28)),(0x4d8330,[0xff,0x53,0x44]),
+              (0x4d8899,[0xff,0x53,0x4c]),(ROOT+0x27,[0]),(PANEL+0x27,[0]),(MENU+0x27,[0])]
+        stack,panel,avg,sub,txt,marker=(_STORY_STACK,_STORY_PANEL,_STORY_AVG,_STORY_SUB,_STORY_TEXT,_STORY_MARKER)
+        novel=[(0x5e13d4,[1]),(sub+0x238,[1]),(sub+0xa8,u32(panel)),(sub+0xac,u32(txt)),
+               (sub+0xfc,u32(marker)),(sub+0x5a4,u32(1)),(sub+0x5b8,u32(0x437798)),
+               (sub+0x5bc,u32(avg)),(panel+0xe0,u32(0x4323bc))]
+        for node,parent,geometry,children in (
+            (_STORY_AVG_PANEL,ROOT,(0,0,640,480),(0x760100,panel)),
+            (panel,_STORY_AVG_PANEL,(35,20,530,450),(0x760200,txt,marker)),
+            (txt,panel,(7,208,420,180),(0,)),(marker,panel,(400,100,14,14),(0,))):
+            novel+=component(node,0x5c9e94 if node==marker else 0x5c9d20,
+                             parent,geometry,children=children)+[(node+0x28,[0]),(node+0x51,[0]),(node+0x58,u32(0))]
+
+        def occurrence(is_novel, fault):
+            call=self.release_dispatch()
+            release=call.pop("storyReleases")[0]
+            if is_novel:
+                release["before"] += [(stack+8,u32(0x4377a6)),(stack+12,u32(0x4323dc))]
+                release["between"] += [(sub+0x5a4,u32(0))]
+                call["dispatches"][1]["between"] += [(sub+0x5a4,u32(1))]
+            # Preserve the actual raw pre-entry path when the optional
+            # observer is unavailable (including all-or-none attach failure).
+            if fault in ("raw_only","attach_missing","raw_bad","raw_without_leaf","rewrite_without_leaf"):
+                if fault in ("raw_bad","rewrite_without_leaf"):
+                    release["before"] += [(stack+52,u32(0x6eabc000))]
+                call["storyReleases"]=[release]
+                return call
+            release["before"]=[(p,v) for p,v in release["before"] if p!=stack+52]
+            leaf=dict(site=0x4d4bf0,caller=0x4d87e3,sender=panel,esp=stack+52,
+                      edx=0,ecx=8,thread=17,
+                      before=[(stack+52,u32(0x4d87e3)),(panel+0x51,[1]),
+                              (panel+0x54,u32(panel)),(HYP+0x388,u32(1))],
+                      between=[(stack+52,u32(0x6eabc000))],storyReleases=[release])
+            if fault=="wrong_caller": leaf["caller"]=0x4d87e4
+            if fault=="old_raw_wrong": leaf["before"] += [(stack+52,u32(0x6eabc000))]
+            if fault=="wrong_sender": leaf["sender"]=_STORY_BACK
+            if fault=="wrong_thread": leaf["thread"]=18
+            if fault=="wrong_button": leaf["edx"]=1
+            if fault=="wrong_slot":
+                leaf["esp"]=stack+56
+                leaf["before"] += [(stack+56,u32(0x4d87e3))]
+            if fault=="wrong_pressed": leaf["before"] += [(panel+0x51,[0])]
+            if fault=="wrong_release_thread": release["thread"]=18
+            if fault=="wrong_release_caller": release["caller"]=0x436a3d
+            if fault.startswith("inner_"):
+                release["before"] += [(stack+int(fault[6:]),u32(0))]
+            if fault=="wrong_return_thread": leaf["closeThread"]=18
+            if fault=="unclosed_leaf": leaf["unclosed"]=True
+            if fault=="unclosed_release": release["unclosed"]=True
+            if fault=="wrong_return_owner":
+                leaf["afterStory"]=[(avg+0x74,u32(0))]
+                call["between"]=[*call["between"],(avg+0x74,u32(sub))]
+            if fault=="returned_before_release":
+                leaf["storyReleases"]=[]
+                call["storyReleases"]=[release]
+            call["drags"]=[leaf]
+            if fault=="duplicate_leaf": call["drags"].append(leaf)
+            if fault=="unclosed_pump": call["unclosed"]=True
+            return call
+
+        positives=("hooked","raw_only","attach_missing")
+        negatives=("raw_bad","raw_without_leaf","rewrite_without_leaf","wrong_caller","old_raw_wrong",
+                   "wrong_sender","wrong_thread","wrong_button","wrong_slot","wrong_pressed",
+                   "wrong_release_thread","wrong_release_caller","inner_4","inner_8","inner_12",
+                   "inner_16","inner_24","wrong_return_thread","wrong_return_owner","unclosed_leaf",
+                   "unclosed_release","returned_before_release","duplicate_leaf","unclosed_pump")
+        for is_novel in (False,True):
+            identity="tsubwinunit.novelwinmousedown" if is_novel else _STORY_ID
+            for fault in (*positives,*negatives):
+                with self.subTest(novel=is_novel,fault=fault):
+                    use_hooks=fault not in ("raw_only","raw_bad")
+                    got=self.run_catalog(*self.title_to_story(*(novel if is_novel else ())),
+                        *self.watch_story(identity),occurrence(is_novel,fault),
+                        _ctl_pump(),_ctl_rpc("controlClickResult",True),
+                        controlDrag=use_hooks,dragAttach="missing" if fault=="attach_missing" else None,rows=pins)
+                    self.assertTrue(got["ready"],got)
+                    self.assertEqual(got["returns"][10],True,got)
+                    self.assertEqual(0x4d4bf0 in got["sites"],use_hooks,got)
+                    expected={"generation":2,"id":identity,"status":"native_advance_observed",
+                              "host_attributed":False,"successor":"observed"}
+                    if fault in positives:
+                        self.assertEqual(got["returns"][-1],expected,got)
+                    else:
+                        self.assertNotIn(expected,got["returns"],got)
 
     def test_story_existing_deadline_refusal_keeps_pending_stage_and_no_success(self):
         release=self.release_dispatch()

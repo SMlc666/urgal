@@ -270,9 +270,14 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 if (refused) { abandonStory(refused); return; }
                 try {
                     let gate='release_entry_unknown';
+                    const leaf=p.storyLeaf;
+                    if (dragAvailable && (!leaf || leaf.w!==w || leaf.returned || leaf.used
+                        || leaf.thread!==this.threadId)) {abandonStory('release_entry_stack');return;}
                     const entry=story.releaseEntry(w.target.story,{...p.ctx,receiver:this.context.eax.toUInt32(),
-                        caller:this.returnAddress.toUInt32(),esp:this.context.esp.toUInt32()},why=>gate=why);
+                        caller:this.returnAddress.toUInt32(),esp:this.context.esp.toUInt32()},why=>gate=why,
+                        dragAvailable?leaf:null);
                     if (!entry) { abandonStory(gate); return; }
+                    if (dragAvailable) leaf.used=true;
                     this.advanceEntry={p,entry};
                     p.hit=true;
                     consumeAudio(w);
@@ -785,11 +790,45 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             joined.returned=true;
         } catch (_) {badDrag(p,w,'terminal_hover_return_read');}
     }
+    function enterStoryLeaf(p,w,invocation,caller) {
+        try {
+            const sender=invocation.context.eax.toUInt32(), esp=invocation.context.esp.toUInt32();
+            // The actual ordinary left Down enters the shared panel
+            // method before Gum changes its own return slot. The private
+            // watched generation, original caller and exact stack slot
+            // stay joined until this same invocation returns normally.
+            if (watched!==w || !w.armed || !w.pointDelivered || !w.hit || p.bad || p.hit || p.storyLeaf
+                || advancing || nextStory || invocation.threadId!==p.ctx.thread
+                || caller!==0x4d87e3 || sender!==w.target.story.panel
+                || (invocation.context.edx.toUInt32()&0xff)!==0 || !data(esp,12)
+                || u32(esp)!==caller || !story?.readScope(p.ctx)
+                || u8(sender+0x51)!==1) {
+                abandonStory('release_entry_stack');return;
+            }
+            invocation.storyLeaf=p.storyLeaf={p,w,sender,esp,caller,thread:invocation.threadId,
+                used:false,returned:false};
+        } catch (_) {abandonStory('release_entry_stack');}
+    }
+    function leaveStoryLeaf(leaf,invocation) {
+        const {p,w}=leaf;
+        // A correct raw-address observation alone is insufficient. Keep
+        // the nested qualified release and its actual native return joined
+        // to the same containing bridge's own normal return.
+        if (p!==pump || p.storyLeaf!==leaf || watched!==w || p.bad || leaf.returned || !leaf.used
+            || !p.hit || !p.returned || advancing?.watch!==w || invocation.threadId!==leaf.thread
+            || invocation.returnAddress.toUInt32()!==leaf.caller || !story?.readScope(p.ctx)) {
+            abandonStory('release_return_scope');return;
+        }
+        leaf.returned=true;
+    }
     function dragHook(site, caller, phase) {
         return Interceptor.attach(ptr(site), {
             onEnter() {
                 if (!dragAvailable) return;
                 const p=pump,w=p?.watch;
+                if (phase==='down' && w?.target.story) {
+                    enterStoryLeaf(p,w,this,this.returnAddress.toUInt32());return;
+                }
                 if (!w?.drag || !w.armed || p.bad) return;
                 const actualCaller=this.returnAddress.toUInt32();
                 // An idle move through the same bridge establishes hover,
@@ -853,6 +892,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 } catch (_) { badDrag(p,w,phase+'_entry_read'); }
             },
             onLeave() {
+                if (this.storyLeaf) {
+                    const leaf=this.storyLeaf;
+                    this.storyLeaf=null;
+                    leaveStoryLeaf(leaf,this);return;
+                }
                 if (this.dragHover) {
                     const joined=this.dragHover;
                     this.dragHover=null;
@@ -1297,7 +1341,9 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     const closed=p.returned && thread===p.watch.view.thread && Date.now()<=p.watch.deadline
                         && scope(p.watch.view.owner,p.watch.view.hyp,thread);
                     if (p.watch.target.story) {
-                        if (closed && advancing?.watch===watched) { advancing.closed=true; watched=null; }
+                        if (closed && advancing?.watch===watched && (!dragAvailable || p.storyLeaf?.returned)) {
+                            advancing.closed=true; watched=null;
+                        }
                         else abandonStory('release_pump_close');
                     } else {
                         watched=null;

@@ -105,14 +105,23 @@ function hySrStoryWaitProfile(m) {
     // The optional callback reports the first existing failed predicate
     // only. It does not expose any field values or change the null result.
     const refused = (why,gate) => { if (typeof why==='function') why(gate); return null; };
-    function releaseEntry(before,ctx,why) {
+    function releaseEntry(before,ctx,why,leafReturn=null) {
         const s=read(ctx,true), sp=ctx.esp;
         if (!s) return refused(why,'release_entry_wait');
         if (!same(s.witness,before.witness)) return refused(why,'release_entry_witness');
         if (ctx.receiver!==s.avg || ctx.caller!==0x436a3c) return refused(why,'release_entry_receiver');
         if (!data(sp,56) || u32(sp+4)!==s.sub || u32(sp+8)!==(s.novel?0x4377a6:0x4377f6)
             || u32(sp+12)!==(s.novel?0x4323dc:0x431b74) || u32(sp+16)!==s.panel
-            || u32(sp+24)!==0x4d4c1f || u32(sp+52)!==0x4d87e3) return refused(why,'release_entry_stack');
+            || u32(sp+24)!==0x4d4c1f) return refused(why,'release_entry_stack');
+        // If the existing slider Down observer also wraps this ordinary
+        // panel method, Gum replaces its raw return slot after onEnter.
+        // Only that same live entry's original caller, sender and exact
+        // slot address can substitute for the raw caller (never its
+        // current trampoline value). Its normal return is required at
+        // the outer pump close by the private catalog proof.
+        if (leafReturn ? leafReturn.esp!==sp+52 || leafReturn.caller!==0x4d87e3
+            || leafReturn.sender!==s.panel || leafReturn.thread!==s.thread
+            : u32(sp+52)!==0x4d87e3) return refused(why,'release_entry_stack');
         if (u8(s.panel+0x51)!==1) return refused(why,'release_entry_pressed');
         return {before, sample:s};
     }
