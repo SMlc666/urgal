@@ -142,7 +142,70 @@ func _rank_projection() -> void:
 		check(manual == (18 if rank == 0 else 30), "assist flags match the active rank")
 
 
+func _test_pending_manual_timeout_scope() -> void:
+	const Scope := HyMusicuController.ManualTimeoutScope
+	const Unit := HyMusicuController.AUDIO_UNITS_PER_SEC
+	const Grace := HyMusicuController.WIN_BAD
+	const Observation := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+	var chart := HyMusicuController.new()
+	# Entirely generated data. No actual game chart, media, key route or clock
+	# is read by this deterministic boundary control.
+	var position := 2 * Unit
+	var boundary := position + Grace
+	check(chart.load_chart_bytes(("%d,0,generated,d" % position).to_ascii_buffer()), "generated manual timeout scope")
+	chart.project_chart(1, false)
+	chart.start_session()
+	var commits: Array[int] = []
+	chart.natural_miss_committed.connect(func(tier: int, _before: Array, _after: Array): commits.append(tier))
+	check(chart.pending_manual_timeout_scope(boundary - 1) == Scope.BEYOND \
+		and chart.pending_manual_timeout_scope(boundary) == Scope.WITHIN \
+		and commits.is_empty() and chart.current_pcm_pos == 0, "read-only scope shares exact grace threshold")
+	check(Observation._natural_absence_reason(chart, Scope.WITHIN, false) == "clock_stalled", "separate stalled clock")
+	chart.advance_clock(0.25)
+	check(Observation._natural_absence_reason(chart, Scope.BEYOND, true) == "manual_timeout_beyond_window" \
+		and Observation._natural_absence_reason(chart, Scope.WITHIN, true) == "manual_timeout_clock_short", \
+		"later nominal onset and actual short delivery remain distinct")
+	# Same ordinary interval law as Wave. The current cursor reaches the
+	# miss boundary, but the scoring cursor still owns its previous crossing.
+	chart.advance_clock(float(boundary - chart.current_pcm_pos) / Unit)
+	check(chart.current_pcm_pos == boundary and commits.is_empty() \
+		and Observation._natural_absence_reason(chart, Scope.WITHIN, true) == "manual_timeout_crossing_unsettled", \
+		"open crossing is not a missing MISS")
+	# Negative diagnostic control only: an impossible stale ordinary update
+	# that moved the judgment cursor without the real commit stays unknown.
+	var previous_judgment := chart._judgment_start
+	chart._judgment_start = boundary
+	check(Observation._natural_absence_reason(chart, Scope.WITHIN, true) == "manual_timeout_due_unobserved", \
+		"unobserved due predicate remains a finite reason")
+	chart._judgment_start = previous_judgment
+	chart.settle_wave_interval()
+	check(commits == [HyMusicuController.Judgment.MISS] and chart.pending_manual_timeout_scope(boundary) == Scope.NONE \
+		and Observation._natural_absence_reason(chart, Scope.WITHIN, true) == "manual_timeout_state_changed", \
+		"ordinary exact grace commit removes eligibility")
+	# A different actual manual judgment crossed the window while another
+	# eligible event remains. Do not reclassify that as late clock delivery.
+	check(chart.load_chart_bytes("88200,0,generated,d\n1764000,0,generated,f".to_ascii_buffer()), "generated manual state change")
+	chart.project_chart(1, false)
+	chart.start_session()
+	var before_counts := chart.counts.duplicate()
+	chart.set_clock_pcm(Unit)
+	chart.handle_key_press("d")
+	check(chart.pending_manual_timeout_scope(Unit) == Scope.BEYOND and chart.counts != before_counts \
+		and Observation._natural_absence_reason(chart, Scope.WITHIN, true, chart.counts != before_counts) == "manual_timeout_state_changed", \
+		"manual commit cannot masquerade as a late remaining opportunity")
+	# Easy's generated assisted note is not a manual-timeout opportunity,
+	# despite a valid non-full-auto performance and an advancing cursor.
+	check(chart.load_chart_bytes("88200,0,generated,a".to_ascii_buffer()), "generated assisted timeout scope")
+	chart.project_chart(0, false)
+	chart.start_session()
+	chart.advance_clock(0.25)
+	check(not chart.full_auto and chart.pending_manual_timeout_scope(10 * Unit) == Scope.NONE \
+		and Observation._natural_absence_reason(chart, Scope.NONE, true) == "no_pending_manual_timeout", \
+		"rank assistance is not a manual deadline")
+
+
 func _run() -> void:
+	_test_pending_manual_timeout_scope()
 	_test_wait_strip()
 	_test_fade_parity()
 	_test_bank_coverage()

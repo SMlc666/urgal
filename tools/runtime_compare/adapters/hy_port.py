@@ -28,6 +28,8 @@ HY_PORT_NATURAL_OUTCOMES = frozenset({
     "owner_unverified", "automatic_performance", "renderer_unavailable", "owner_changed",
     "multiple_before_submit", "signal_unverified", "paint_unverified", "no_natural_miss",
     "clock_stalled", "paint_unclosed", "deadline", "unclassified", "observed",
+    "no_pending_manual_timeout", "manual_timeout_state_changed", "manual_timeout_due_unobserved",
+    "manual_timeout_crossing_unsettled", "manual_timeout_beyond_window", "manual_timeout_clock_short",
 })
 HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
 HY_LOCAL_CHOICE_EVENTS = {
