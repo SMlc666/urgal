@@ -2,13 +2,14 @@ extends SceneTree
 
 const UrgalSiglusGodotRendererScript = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
 const SiglusReferenceRenderer = preload("res://tests/siglus/siglus_reference_renderer.gd")
+const FramebufferScript := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
 
-## Godot 4.7 runner for UrgalSiglusGodotRenderer (supports Vulkan RenderingDevice GPU
+## Godot 4.7 runner for UrgalSiglusGodotRendererScript (supports Vulkan RenderingDevice GPU
 ## execution via `--backend rd_vulkan` as well as headless `--backend software`).
 ##
 ## Consumes `manifest.json`, `textures_manifest.json`, `tex_*.rgba`, and
 ## `frame_{i}_ir.json` (Schema v1 Draw Plan) produced by `siglus_wgpu_oracle`,
-## executes `UrgalSiglusGodotRenderer.execute_draw_plan(...)` on every frame,
+## executes `UrgalSiglusGodotRendererScript.execute_draw_plan(...)` on every frame,
 ## and writes Godot's rendered `frame_{i}_fb.rgba`, `frame_{i}_ir.json`, and
 ## `manifest.json` to the target output directory for Stage-1/2/3 comparison
 ## against upstream wgpu.
@@ -37,7 +38,7 @@ class ResidentReplay:
 	extends RefCounted
 	var _mailbox := {}
 	var _mutex := Mutex.new()
-	var _renderer: UrgalSiglusGodotRenderer
+	var _renderer: UrgalSiglusGodotRendererScript
 	var _target := RID()
 	var _wrong_size := RID()
 	var _lease: NativeLeaseFrame
@@ -57,7 +58,7 @@ class ResidentReplay:
 		return result
 
 	func initialize(size: Vector2i, static_rows: Array, native_directory: String) -> void:
-		_renderer = UrgalSiglusGodotRenderer.new()
+		_renderer = UrgalSiglusGodotRendererScript.new()
 		var init := _renderer.initialize_resident_on_render_thread()
 		if not init.ok:
 			_send("init", init)
@@ -153,6 +154,33 @@ class ResidentReplay:
 			_last_generation = generation
 			_send(key, {"ok": true, "dispatches": batch.dispatches, "copies": batch.copies,
 				"failure_control": failure_control})
+
+	func _budget_captured(generation: int, bytes: PackedByteArray, slot: int) -> void:
+		_send("budget_%d" % slot, {"ok": true, "generation": generation, "bytes": bytes})
+
+	# Exercise actual async admission including a released (never displayed)
+	# target whose source copy is already in the graph. Its staging request
+	# must still count and deliver exactly once after release.
+	func exercise_capture_budget(plan: Dictionary, generation: int, size: Vector2i) -> void:
+		var extra := _renderer.allocate_resident_target(size)
+		if not extra.is_valid():
+			_send("budget_admission", {"ok": false, "error": "Capture budget alternate target allocation failed"})
+			return
+		var submitted := _renderer.execute_resident_draw_plan(plan, extra, 1)
+		var admitted: bool = submitted.ok
+		if admitted:
+			admitted = _renderer.capture_resident_async(_target, generation, _budget_captured.bind(0))
+			admitted = _renderer.capture_resident_async(extra, 1, _budget_captured.bind(1)) and admitted
+			admitted = _renderer.capture_resident_async(_target, generation, _budget_captured.bind(2)) and admitted
+		var released := _renderer.release_resident_target(extra)
+		var released_rejected := not _renderer.capture_resident_async(extra, 1, _budget_captured.bind(8))
+		var saturated := not _renderer.capture_resident_async(_target, generation, _budget_captured.bind(9))
+		_send("budget_admission", {"ok": admitted and released and released_rejected and saturated,
+			"error": "Capture budget did not count all outstanding requests across release"})
+
+	func reuse_capture_budget(generation: int) -> void:
+		_send("budget_reused", {"ok": _renderer.capture_resident_async(_target, generation, _budget_captured.bind(3)),
+			"error": "Completed resident captures did not release admission budget"})
 
 	# Only exercised in the separate-render-thread run after init receipt,
 	# with no render work in flight. Foreign main-thread calls must refuse
@@ -683,7 +711,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	# Discover eligible ordinary passes from actual input plans, not fixed
 	# game/frame identities. The previous independent Stage 1/2/3 local gate
 	# already compared these same native plans to WGPU.
-	var validator := UrgalSiglusGodotRenderer.new()
+	var validator := UrgalSiglusGodotRendererScript.new()
 	var frames: Array = []
 	var distinct: Dictionary = {}
 	for i in int(manifest.frame_count):
@@ -718,7 +746,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	RenderingServer.call_on_render_thread(replay.initialize.bind(size, static_rows,
 		oracle_dir if native_frames != null else ""))
 	var init := await _wait_resident(replay, "init")
-	var display: UrgalFramebuffer
+	var display: FramebufferScript
 	var surface_tex: Texture2DRD
 	var viewport: SubViewport
 	var summary: Dictionary
@@ -732,7 +760,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		viewport.disable_3d = true
 		viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		root.add_child(viewport)
-		display = UrgalFramebuffer.new()
+		display = FramebufferScript.new()
 		viewport.add_child(display)
 		display.size = Vector2(size)
 		display.configure(size.x, size.y) # actual prior CPU texture, reused on fallback
@@ -789,9 +817,9 @@ static func _resident_diff(expected: PackedByteArray, actual: Variant) -> Dictio
 # Exercise the actual ordinary local renderer, not a hand-written presentation
 # of reference bytes. The old resident target must remain bound on failure;
 # the next complete local frame must perform exactly one CPU submission.
-func _render_local_fallback(row: Dictionary, display: UrgalFramebuffer, surface_tex: Texture2DRD,
+func _render_local_fallback(row: Dictionary, display: FramebufferScript, surface_tex: Texture2DRD,
 		static_rows: Array, native_directory: String, observations: Array) -> Dictionary:
-	var local := UrgalSiglusGodotRenderer.new()
+	var local := UrgalSiglusGodotRendererScript.new()
 	var result := local.set_backend_mode("rd_vulkan")
 	if result.ok:
 		for entry: Dictionary in static_rows:
@@ -820,7 +848,7 @@ func _render_local_fallback(row: Dictionary, display: UrgalFramebuffer, surface_
 
 
 func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector2i,
-		display: UrgalFramebuffer, surface_tex: Texture2DRD, viewport: SubViewport,
+		display: FramebufferScript, surface_tex: Texture2DRD, viewport: SubViewport,
 		static_rows: Array, native_directory: String) -> Dictionary:
 	var observations := [0, PackedByteArray()]
 	display.canvas_submitted.connect(func(_seq: int, _time: int, image: Image) -> void:
@@ -859,6 +887,24 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			return {"ok": false, "error": "Resident submission exposed stale CPU presentation"}
 	if failed_frame_controls != 1:
 		return {"ok": false, "error": "Resident matrix lacks a genuine partial-frame cleanup control"}
+	# All earlier captures completed, including the separate failed-frame
+	# snapshot. Prove the real bound across target release and its recovery.
+	var last: Dictionary = frames.back()
+	RenderingServer.call_on_render_thread(replay.exercise_capture_budget.bind(last.plan, last.generation, size))
+	var bounded := await _wait_resident(replay, "budget_admission")
+	if not bounded.ok: return bounded
+	for slot in 3:
+		var captured := await _wait_resident(replay, "budget_%d" % slot)
+		var expected_generation := 1 if slot == 1 else int(last.generation)
+		if not captured.ok or captured.get("generation") != expected_generation or captured.get("bytes") != last.expected:
+			return {"ok": false, "error": "Admitted actual capture budget request did not retain its own generation",
+				"diff": _resident_diff(last.expected, captured.get("bytes"))}
+	RenderingServer.call_on_render_thread(replay.reuse_capture_budget.bind(last.generation))
+	var reused := await _wait_resident(replay, "budget_reused")
+	if not reused.ok: return reused
+	var captured_again := await _wait_resident(replay, "budget_3")
+	if not captured_again.ok or captured_again.get("generation") != last.generation or captured_again.get("bytes") != last.expected:
+		return {"ok": false, "error": "Resident capture budget failed to admit fresh exact request after retirement"}
 	# Independently present two genuinely different already-verified
 	# ordinary reference frames through the old ImageTexture and the same
 	# resident Texture2DRD. These additional presentation checks are not
@@ -869,7 +915,7 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	reference.disable_3d = true
 	reference.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	root.add_child(reference)
-	var expected_display := UrgalFramebuffer.new()
+	var expected_display := FramebufferScript.new()
 	reference.add_child(expected_display)
 	expected_display.size = Vector2(size)
 	expected_display.configure(size.x, size.y)
@@ -935,6 +981,7 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			"diff": _resident_diff(reference_canvas.get_data() if reference_canvas != null else PackedByteArray(),
 				cpu_canvas.get_data() if cpu_canvas != null else null)}
 	return {"ok": true, "exact_frames": indices.size(), "frame_indices": indices,
-		"dispatches": dispatches, "copies": copies, "explicit_async_captures": indices.size() + exact_canvas_frames + failed_frame_controls,
+		"dispatches": dispatches, "copies": copies, "explicit_async_captures": indices.size() + exact_canvas_frames + failed_frame_controls + 4,
+		"capture_bound_verified": true,
 		"failed_frame_retained": failed_frame_controls, "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
 		"exact_canvas_frames": exact_canvas_frames, "cpu_fallback_rebound": true}

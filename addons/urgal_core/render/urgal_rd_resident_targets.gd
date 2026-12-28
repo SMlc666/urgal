@@ -22,6 +22,43 @@ void main() {
 }
 """
 
+## Outstanding explicit observer work, not GPU allocations or ordinary render
+## work. Three requests cover the two successive exact generations and the
+## independently retained failed-frame control. Raw RGBA payload bytes must
+## also fit one bounded full-size target. Staging alignment and frame-deferred
+## driver allocation are not represented by these logical counters.
+class CaptureBudget:
+	extends RefCounted
+	const MAX_COUNT := 3
+	const MAX_BYTES := 64 * 1024 * 1024
+	var _requests: Dictionary = {}
+	var _bytes := 0
+	var _serial := 0
+
+	func reserve(bytes: int) -> int:
+		if bytes <= 0 or _requests.size() >= MAX_COUNT or bytes > MAX_BYTES - _bytes:
+			return 0
+		_serial += 1
+		_requests[_serial] = bytes
+		_bytes += bytes
+		return _serial
+
+	func complete(ticket: int) -> bool:
+		if not _requests.has(ticket): return false
+		_bytes -= int(_requests[ticket])
+		_requests.erase(ticket)
+		return true
+
+	func snapshot() -> Dictionary: return {"count": _requests.size(), "bytes": _bytes}
+
+
+# The actual main graph is shared even across different resident owners.
+# Release/dispose cannot erase an in-flight request, reset this budget or
+# cause a different owner to exceed it. Only its own completion or a failed
+# request admission retires its ticket, on the rendering thread.
+static var _capture_budget := CaptureBudget.new()
+
+
 var _rd: RenderingDevice
 var _shader := RID()
 var _pipeline := RID()
@@ -108,16 +145,29 @@ func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 	return true
 
 
-## An explicit observer, not part of ordinary rendering. Godot captures
-## the texture at this request point, even if the next generation overwrites
-## it before the asynchronous callback is delivered.
+## An explicit observer, not part of ordinary rendering. Godot records the
+## request-time source copy and then completes from frame-owned staging in
+## _stall_for_frame, before frame-deferred physical resource destruction.
+## The callback runs on the rendering thread (deliver a receipt, not scene
+## mutations). A false return means no admitted request; an empty callback
+## payload means incomplete bytes, never a synthesized observation.
 func capture_async(target: RID, generation: int, callback: Callable) -> bool:
 	if not _owns_main_graph() or not callback.is_valid() or generation <= 0 \
 			or not _targets.has(target) or int(_targets[target].generation) != generation:
 		return false
-	return _rd.texture_get_data_async(target, 0, func(bytes: PackedByteArray) -> void:
-		callback.call(generation, bytes)
-	) == OK
+	var size: Vector2i = _targets[target].size
+	var expected_bytes := size.x * size.y * 4
+	var budget := _capture_budget
+	var ticket := budget.reserve(expected_bytes)
+	if ticket == 0: return false
+	var result := _rd.texture_get_data_async(target, 0, func(bytes: PackedByteArray) -> void:
+		if budget.complete(ticket) and callback.is_valid():
+			callback.call(generation, bytes if bytes.size() == expected_bytes else PackedByteArray())
+	)
+	if result != OK:
+		budget.complete(ticket)
+		return false
+	return true
 
 
 func release(target: RID) -> bool:

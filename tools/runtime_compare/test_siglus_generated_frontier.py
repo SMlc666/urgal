@@ -1,7 +1,9 @@
 """Power the owned Siglus route with generated native files, not a mock core."""
 from contextlib import contextmanager
 from functools import partial
+import hashlib
 import os
+import re
 from pathlib import Path
 import unittest
 
@@ -12,6 +14,29 @@ from owned_explorer_pipe import _IncompleteMedia
 
 
 class Packet(unittest.TestCase):
+    def test_independent_complete_scene_wipe_palette(self):
+        # Generated fixture dimensions/rectangle endpoints, not sampled
+        # output from either renderer. All channel differences are even,
+        # so progress k/6 has no half-byte tie; exact rational nearest-byte
+        # math independently predicts the real WIPE0 scene mixture.
+        driver = Path(__file__).with_name("drivers") / "siglus_generated_frontier.gd"
+        declared = re.search(r"const WIPE_RASTERS := \[([^\]]+)\]", driver.read_text()).group(1)
+        declared = re.findall(r'"([a-f0-9]{64})"', declared)
+        black, red, green, blue = (0, 0, 0, 255), (224, 32, 64, 255), (48, 208, 96, 255), (64, 112, 224, 255)
+        old = bytearray()
+        new = bytearray()
+        terminal = bytearray()
+        for y in range(120):
+            for x in range(160):
+                old.extend(red if x < 64 and y < 64 else black)
+                new.extend(green if 16 <= x < 64 and 8 <= y < 64 else black)
+                terminal.extend(blue if x < 64 and y < 64 else black)
+        expected = [hashlib.sha256(bytes((a * (6 - k) + b * k + 3) // 6
+                                 for a, b in zip(old, new))).hexdigest() for k in range(7)]
+        expected.append(hashlib.sha256(terminal).hexdigest())
+        self.assertEqual(declared, expected)
+        self.assertEqual(len(set(expected)), 8)
+
     def test_closed_media_only(self):
         state = _state({"scene": "second_wait"})
         vision = {"status": "observed", "mixed_us": 10, "settled_us": 20}

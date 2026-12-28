@@ -4429,8 +4429,8 @@ class HyStoryCatalogTests(unittest.TestCase):
                 between=_story_memory()+list(rows)),_ctl_rpc('controlClickResult'),
             _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
 
-    def watch_story(self):
-        return (_ctl_rpc('watchControlClick',2,_STORY_ID),_ctl_pump(),_ctl_rpc('controlPoint',2),
+    def watch_story(self, identity=_STORY_ID):
+        return (_ctl_rpc('watchControlClick',2,identity),_ctl_pump(),_ctl_rpc('controlPoint',2),
             _ctl_pump(moves=(_ctl_move(252,318,before=((HYP+0x388,u32(2)),),
                 between=((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(_STORY_PANEL)),
                          (HYP+0x388,u32(1)))),),between=((HYP+0x388,u32(0)),)),
@@ -4982,6 +4982,108 @@ class HyStoryCatalogTests(unittest.TestCase):
         self.assertEqual(got['returns'][-1],{"generation":2,"successor_generation":3,"status":"observed","starts":[
             {"channel":"ui_se","source":"syssefixture","phase":"before"},
             {"channel":"bgm","source":"track14","phase":"after"}]},got)
+
+    def test_story_current_failed_native_occurrence_reports_only_first_finite_gate(self):
+        avg,vm,sub,panel,marker,stack=(_STORY_AVG,_STORY_VM,_STORY_SUB,_STORY_PANEL,_STORY_MARKER,_STORY_STACK)
+        def pulse(where, **change):
+            call=self.release_dispatch()
+            event=call["storyReleases"][0] if where=="release" else call["dispatches"][0 if where=="first" else 1]
+            for key,value in change.items():
+                event[key]=[*event.get(key,()),*value] if key in ("before","between") else value
+            return call
+        cases={
+            "release_entry_wait": (pulse("release",before=((avg+0x55,[2]),)),),
+            "release_entry_witness": (pulse("release",before=((_STORY_SNAP+0xdac,u32(732)),)),),
+            "release_entry_receiver": (pulse("release",receiver=0),),
+            "release_entry_stack": (pulse("release",before=((stack+4,u32(0)),)),),
+            "release_entry_pressed": (pulse("release",before=((panel+0x51,[0]),)),),
+            "release_exit_owner": (pulse("release",between=((avg+0x74,u32(0)),)),),
+            "release_exit_mode": (pulse("release",between=((avg+0x55,[3]),)),),
+            "release_exit_marker": (pulse("release",between=((marker+0x25,[1]),)),),
+            "first_dispatch_cursor": (self.release_dispatch(stale=True),),
+            "dispatch_provider": (pulse("first",caller=0x424a6e),),
+            "dispatch_entry_overlap": (self.release_dispatch(unclosed=True),),
+            "dispatch_terminal_other": (pulse("barrier",between=((_STORY_SNAP,[2]),(avg+0x55,[8]))),),
+            "dispatch_wait_unready": (pulse("barrier",between=((avg+0x55,[5]),)),),
+            "next_wait_changed": (self.release_dispatch(),_ctl_pump(between=((_STORY_SNAP+0xdac,u32(742)),))),
+            "cleanup_entry": (self.release_dispatch(),_ctl_pump(),self.story_cleanup_up(kind=1)),
+            "cleanup_return": (self.release_dispatch(),_ctl_pump(),self.story_cleanup_up(edge={"unclosed":True})),
+        }
+        for phase,steps in cases.items():
+            with self.subTest(phase=phase):
+                got=self.run_catalog(*self.title_to_story(),*self.watch_story(),*steps,
+                    _ctl_rpc("controlClickResult"),_ctl_rpc("controlClickResult",True),
+                    _ctl_pump(),_ctl_rpc("controlClickResult",True))
+                failed={"generation":2,"id":_STORY_ID,"refused":"story_"+phase}
+                self.assertEqual(got["returns"][-3:],[None,failed,failed],got)
+                self.assertFalse(any(isinstance(r,dict) and r.get("status")=="native_advance_observed"
+                                     for r in got["returns"]),got)
+        # No prior certified hover cannot regain a native advance.
+        got=self.run_catalog(*self.title_to_story(),*self.watch_story()[:3],self.release_dispatch(),
+            _ctl_rpc("controlClickResult"),_ctl_rpc("controlClickResult",True))
+        self.assertEqual(got["returns"][-2:],[None,{"generation":2,"id":_STORY_ID,
+                         "refused":"story_release_hit_lost"}],got)
+
+    def test_novel_native_stack_uses_the_same_failed_receipt_contract(self):
+        avg,sub,panel,txt,marker,stack=(_STORY_AVG,_STORY_SUB,_STORY_PANEL,_STORY_TEXT,_STORY_MARKER,_STORY_STACK)
+        identity="tsubwinunit.novelwinmousedown"
+        novel=[(0x5e13d4,[1]),(sub+0x238,[1]),(sub+0xa8,u32(panel)),(sub+0xac,u32(txt)),
+               (sub+0xfc,u32(marker)),(sub+0x5a4,u32(1)),(sub+0x5b8,u32(0x437798)),
+               (sub+0x5bc,u32(avg)),(panel+0xe0,u32(0x4323bc))]
+        for node,parent,geometry,children in (
+            (_STORY_AVG_PANEL,ROOT,(0,0,640,480),(0x760100,panel)),
+            (panel,_STORY_AVG_PANEL,(35,20,530,450),(0x760200,txt,marker)),
+            (txt,panel,(7,208,420,180),(0,)),(marker,panel,(400,100,14,14),(0,))):
+            novel+=component(node,0x5c9e94 if node==marker else 0x5c9d20,
+                             parent,geometry,children=children)+[(node+0x28,[0]),(node+0x51,[0]),(node+0x58,u32(0))]
+        for case in ("valid","stack","marker","cursor"):
+            with self.subTest(case=case):
+                call=self.release_dispatch(stale=case=="cursor")
+                release=call["storyReleases"][0]
+                release["before"] += [(stack+8,u32(0x4377a6)),
+                                      (stack+12,u32(0x431b74 if case=="stack" else 0x4323dc))]
+                release["between"] += [(sub+0x5a4,u32(0 if case!="marker" else 1))]
+                call["dispatches"][1]["between"] += [(sub+0x5a4,u32(1))]
+                got=self.run_catalog(*self.title_to_story(*novel),*self.watch_story(identity),
+                    call,_ctl_pump(),_ctl_rpc("controlClickResult",True))
+                expected={"generation":2,"id":identity}
+                if case=="valid":
+                    expected.update(status="native_advance_observed",host_attributed=False,successor="observed")
+                else:
+                    expected["refused"]="story_"+{"stack":"release_entry_stack",
+                        "marker":"release_exit_marker","cursor":"first_dispatch_cursor"}[case]
+                self.assertEqual(got["returns"][-1],expected,got)
+
+    def test_story_existing_deadline_refusal_keeps_pending_stage_and_no_success(self):
+        release=self.release_dispatch()
+        one=release["dispatches"][:1]
+        cases={
+            "await_release": (),
+            "await_first_dispatch": (self.release_dispatch(no_dispatch=True),),
+            "await_dispatch_return": (dict(release,dispatches=[dict(one[0],unclosed=True)]),),
+            "await_next_barrier": (dict(release,dispatches=one),),
+            "await_next_wait": (release,),
+        }
+        for phase,steps in cases.items():
+            with self.subTest(phase=phase):
+                got=self.run_catalog(*self.title_to_story(),*self.watch_story(),*steps,
+                    _ctl_rpc("controlClickResult",True),{"advance":100001},
+                    _ctl_rpc("controlClickResult"),_ctl_rpc("controlClickResult",True))
+                self.assertEqual(got["returns"][-3:],[None,None,{"generation":2,"id":_STORY_ID,
+                                 "refused":"story_"+phase}],got)
+        # Merely observed or not-delivered Story point must not produce a refusal.
+        got=self.run_catalog(*self.title_to_story(),_ctl_rpc("watchControlClick",2,_STORY_ID),
+            _ctl_pump(),{"advance":100001},_ctl_rpc("controlClickResult",True))
+        self.assertIsNone(got["returns"][-1],got)
+
+    def test_story_success_wire_does_not_change_with_diagnostics_enabled(self):
+        got=self.run_catalog(*self.title_to_story(),*self.watch_story(),
+            _ctl_rpc("controlClickResult",True),self.release_dispatch(),
+            _ctl_rpc("controlClickResult",True),_ctl_pump(),_ctl_rpc("controlClickResult",True),
+            _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"))
+        self.assertEqual(got["returns"][-3],{"generation":2,"id":_STORY_ID,
+            "status":"native_advance_observed","host_attributed":False,"successor":"observed"},got)
+        self.assertEqual(got["returns"][-1]["generation"],3,got)
 
     def test_story_reveal_auto_and_stale_dispatch_remain_unknown(self):
         for rows in (((_STORY_AVG+0x55,[2]),),((_STORY_AVG+0x81,[1]),)):

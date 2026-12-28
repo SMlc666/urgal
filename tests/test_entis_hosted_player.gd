@@ -399,6 +399,8 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	if menu and control != "story-config-no-poll":
 		code += _story_config_dispatch(control)
 	code += _csx_data(receiver) + _csx_int(1) + _csx_call("GetJoyButtonPushed", 2, true)
+	if control.ends_with("-positive-compare"):
+		code += _csx_int(0) + PackedByteArray([14, 4]) # ordinary press count > 0
 	if advances:
 		var release := _csx_data(receiver) + _csx_call("FlushJoyButtonPushed", 1, true) + PackedByteArray([1, 9, 1])
 		code += PackedByteArray([7, 0]) + _u32(release.size()) + release
@@ -813,7 +815,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
 		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
 		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
-	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "named-modals-dynamic-path", "named-modals-dynamic-path-overlap", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output", "story-advance-glyph-transparent"]) \
+	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "named-modals-retained-title", "named-modals-nested-config", "named-modals-dynamic", "named-modals-dynamic-retained", "named-modals-dynamic-duplicate", "named-modals-dynamic-path", "named-modals-dynamic-path-overlap", "story", "story-unready", "story-foreign", "story-advance", "story-advance-positive-compare", "story-advance-direct-positive-compare", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output", "story-advance-glyph-transparent"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return

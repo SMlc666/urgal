@@ -1,8 +1,10 @@
 class_name UrgalFramebuffer
 extends TextureRect
 
+const _Surface := preload("res://addons/urgal_core/render/urgal_surface.gd")
+
 ## Fixed-resolution Virtual Framebuffer Display HAL (e.g. 640x480 or 1280x800).
-## Presents a single UrgalSurface pixel buffer with aspect-preserving scaling and
+## Presents a single _Surface pixel buffer with aspect-preserving scaling and
 ## exact screen-to-logical pixel coordinate mapping for original engine hit-testing.
 
 ## Opt-in observer of the CPU image passed to the texture submission, not
@@ -10,7 +12,7 @@ extends TextureRect
 signal canvas_submitted(sequence: int, t_us: int, image: Image)
 
 var logical_size: Vector2i = Vector2i(640, 480)
-var surface: UrgalSurface = null
+var surface: _Surface = null
 var _texture: ImageTexture = null
 var perf_sample := false
 var perf_submit_begin := -1
@@ -30,7 +32,7 @@ func _init() -> void:
 
 func configure(width: int, height: int) -> void:
 	logical_size = Vector2i(maxi(1, width), maxi(1, height))
-	surface = UrgalSurface.new(logical_size.x, logical_size.y, Color(0, 0, 0, 1))
+	surface = _Surface.new(logical_size.x, logical_size.y, Color(0, 0, 0, 1))
 	present()
 
 
@@ -78,7 +80,7 @@ func present_rgba8(size: Vector2i, rgba8: PackedByteArray) -> bool:
 		return false
 	if surface == null or not surface.is_valid() or logical_size != size \
 			or surface.image.get_size() != size:
-		var next := UrgalSurface.new()
+		var next := _Surface.new()
 		next.image = Image.create_from_data(size.x, size.y, false, Image.FORMAT_RGBA8, rgba8)
 		if not next.is_valid(): return false
 		surface = next

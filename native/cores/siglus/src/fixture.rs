@@ -1401,3 +1401,194 @@ pub fn wipe_lifecycle_code(width: u32, height: u32) -> Code {
     code.command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
     code
 }
+
+/// Real ordinary VM WIPE 0/1/2 with a restricted native sorter order range, two
+/// overlapping opaque rectangles per affected stage, uncovered pixels, and
+/// promoted lower order and independent OVER owner. No direct RenderFrame construction.
+pub fn basic_wipe_control_frames(
+    dir: &Path,
+    width: u32,
+    height: u32,
+) -> anyhow::Result<(
+    siglus_scene_vm::image_manager::ImageManager,
+    Vec<siglus_scene_vm::layer::RenderFrame>,
+)> {
+    use anyhow::{Context, bail};
+    use siglus_assets::scene_pck::ScenePck;
+    use siglus_scene_vm::platform_time::advance_virtual_clock;
+    use siglus_scene_vm::resource::load_scene_pck_decode_options;
+    use siglus_scene_vm::runtime::CommandContext;
+    use siglus_scene_vm::scene_stream::SceneStream;
+    use siglus_scene_vm::vm::{SceneVm, VmConfig};
+    use std::time::Duration;
+
+    if width < 10 || height < 4 || width > 8192 || height > 8192 {
+        bail!("basic wipe control dimensions outside authored bounds");
+    }
+    let (w, h) = (width as i32, height as i32);
+    let span = w / 5;
+    let mut code = Code::default();
+    code.line(1).command(
+        &[
+            codes::ELM_GLOBAL_STAGE,
+            codes::ELM_ARRAY,
+            0,
+            codes::ELM_STAGE_CREATE_OBJECT,
+        ],
+        &[4],
+    );
+    let rect = |code: &mut Code, stage, id, order, x, y, rw, rh, rgb: [i32; 3]| {
+        code.command(
+            &[
+                stage,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                id,
+                codes::ELM_OBJECT_CREATE_RECT,
+            ],
+            &[0, 0, rw, rh, rgb[0], rgb[1], rgb[2], 255, 1, x, y],
+        );
+        code.typed_command_overload(
+            &[
+                stage,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                id,
+                codes::ELM_OBJECT_ORDER,
+            ],
+            1,
+            &[(codes::FM_INT, order)],
+        );
+    };
+    let pattern = |code: &mut Code, stage, a: bool| {
+        if a {
+            rect(code, stage, 1, 10, 0, 0, 3 * span, h, [198, 0, 0]);
+            rect(code, stage, 2, 11, span, 0, span, h, [78, 42, 162]);
+        } else {
+            rect(code, stage, 1, 10, span, 0, 3 * span, h, [0, 198, 0]);
+            rect(code, stage, 2, 11, 2 * span, 0, span, h, [120, 78, 0]);
+        }
+    };
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_FRONT,
+        0,
+        0,
+        0,
+        0,
+        span,
+        h,
+        [0, 0, 240],
+    );
+    pattern(&mut code, codes::ELM_GLOBAL_FRONT, true);
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_FRONT,
+        3,
+        20,
+        4 * span,
+        h / 2,
+        w - 4 * span,
+        1,
+        [12, 24, 36],
+    );
+    for kind in 0..3 {
+        code.line(kind + 2);
+        pattern(&mut code, codes::ELM_GLOBAL_BACK, kind == 1);
+        code.typed_command_with_int_list_named(
+            &[codes::ELM_GLOBAL_WIPE],
+            &[
+                (codes::FM_INT, kind),
+                (codes::FM_INT, 96),
+                (codes::FM_INT, 0),
+            ],
+            &[],
+            &[(4, 10), (5, 11), (6, 0), (7, 0)],
+        );
+    }
+    code.command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &[]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(width, height, "start"),
+    )?;
+    let pck = ScenePck::load_lazy(&dir.join("Scene.pck"), &load_scene_pck_decode_options(dir)?)?;
+    let (owner, range) = pck
+        .scn_data_shared(0)
+        .context("generated basic wipe scene")?;
+    let mut stream =
+        SceneStream::new_shared_range_with_string_codec(owner, range, pck.string_codec)?;
+    stream.jump_to_z_label(0)?;
+    let mut ctx = CommandContext::new(dir.to_path_buf());
+    let append_dir = ctx.globals.append_dir.clone();
+    ctx.install_scene_metadata(&append_dir, &pck)?;
+    ctx.screen_w = width;
+    ctx.screen_h = height;
+    let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
+    vm.install_initial_scene_pck(pck, append_dir);
+    vm.restart_scene_name("start", 0)?;
+    let mut counts = [0; 3];
+    let mut previous_progress = [None; 3];
+    let mut frames = Vec::new();
+    for _ in 0..45 {
+        advance_virtual_clock(Duration::from_millis(16));
+        vm.run_script_proc()?;
+        vm.tick_frame()?;
+        let frame = vm.ctx.render_frame_with_effects();
+        let Some(wipe) = frame.wipe.as_ref() else {
+            if counts == [6; 3] {
+                break;
+            }
+            continue;
+        };
+        if !(0..=2).contains(&wipe.wipe_type)
+            || !wipe.under.is_empty()
+            || wipe.over.len() != 1
+            || wipe.current.len() != 3
+            || wipe.next.len() != 3
+        {
+            bail!(
+                "real basic wipe did not yield its independent native sorter partitions: type={} under={} current={} next={} over={}",
+                wipe.wipe_type,
+                wipe.under.len(),
+                wipe.current.len(),
+                wipe.next.len(),
+                wipe.over.len()
+            );
+        }
+        let orders = |items: &[siglus_scene_vm::layer::RenderSprite]| {
+            items
+                .iter()
+                .map(|item| item.wipe_sorter_order)
+                .collect::<Vec<_>>()
+        };
+        if orders(&wipe.current) != [0, 10, 11]
+            || orders(&wipe.next) != [0, 10, 11]
+            || orders(&wipe.over) != [20]
+            || wipe.current[0].sprite.image_id != wipe.next[0].sprite.image_id
+        {
+            bail!(
+                "native basic wipe did not preserve its promoted shared lower order and overlap order"
+            );
+        }
+        let kind = wipe.wipe_type as usize;
+        if wipe.progress >= 0.0
+            && wipe.progress < 1.0
+            && previous_progress[kind] != Some(wipe.progress)
+        {
+            previous_progress[kind] = Some(wipe.progress);
+            counts[kind] += 1;
+            frames.push(frame);
+        }
+    }
+    if counts != [6; 3] {
+        bail!(
+            "authored basic wipe did not deliver the actual initial and every interior sample: {counts:?}"
+        );
+    }
+    Ok((vm.ctx.images, frames))
+}

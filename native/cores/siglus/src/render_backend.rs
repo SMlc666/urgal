@@ -840,6 +840,26 @@ fn composite_siglus_sprite(
     img: &RgbaImage,
     opacity_scale: u8,
 ) {
+    composite_siglus_sprite_rows(fb, fb_w, fb_h, 0..fb_h, sprite, img, opacity_scale);
+}
+
+// The ordinary sprite operates in the full logical canvas's coordinates.
+// Only the destination storage is a contiguous range of rows; source UVs,
+// fit, scaling and clipping never restart at a strip boundary.
+fn composite_siglus_sprite_rows(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    rows: std::ops::Range<u32>,
+    sprite: &Sprite,
+    img: &RgbaImage,
+    opacity_scale: u8,
+) {
+    debug_assert!(rows.start <= rows.end && rows.end <= fb_h);
+    debug_assert_eq!(
+        fb.len(),
+        fb_w as usize * (rows.end - rows.start) as usize * 4
+    );
     if !sprite.visible || img.width == 0 || img.height == 0 {
         return;
     }
@@ -908,6 +928,8 @@ fn composite_siglus_sprite(
         ),
         None => (x0, y0, x1, y1),
     };
+    let cy0 = cy0.max(rows.start as i32);
+    let cy1 = cy1.min(rows.end as i32);
     if cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
@@ -923,7 +945,7 @@ fn composite_siglus_sprite(
         for py in cy0..cy1 {
             let src_y = src_t as usize + (i64::from(py) - i64::from(base_y)) as usize;
             let src = src_y * img_stride + src_x;
-            let dst = py as usize * fb_stride + dst_x;
+            let dst = (py as u32 - rows.start) as usize * fb_stride + dst_x;
             let (source, _) = img.rgba[src..src + row_bytes].as_chunks::<4>();
             let (target, _) = fb[dst..dst + row_bytes].as_chunks_mut::<4>();
             // Copy the proven opaque prefix of a wide clipped row in bulk.
@@ -973,7 +995,7 @@ fn composite_siglus_sprite(
     for py in cy0..cy1 {
         let local_y = (py - base_y) as u64;
         let sy = src_t + ((local_y * src_h_u) / dst_h_f).min(src_h_u - 1) as u32;
-        let dst_row = (py as usize) * fb_stride;
+        let dst_row = (py as u32 - rows.start) as usize * fb_stride;
         let src_row = (sy as usize) * img_stride;
         for px in cx0..cx1 {
             let local_x = (px - base_x) as u64;
@@ -1057,6 +1079,81 @@ fn composite_sprite_slice(
             composite_siglus_sprite(fb, fb_w, fb_h, sprite, &img, opacity_scale);
         }
     }
+    omitted
+}
+
+// The real basic-WIPE plan already promotes lower-order sprites into both
+// complete inputs. Render each of those independently on opaque black and
+// blend the completed pixels exactly once (not each constituent sprite).
+// Never apply `under` a second time or discard its promoted copies.
+const BASIC_WIPE_STRIP_BYTES: usize = 1024 * 1024;
+
+fn composite_basic_wipe(
+    fb: &mut [u8],
+    width: u32,
+    height: u32,
+    wipe: &WipeRenderPlan,
+    images: &ImageManager,
+) -> bool {
+    let p = wipe.progress.clamp(0.0, 1.0);
+    // Preserve the existing conservative visible-E-mote refusal across all
+    // wipe partitions, even the nonselected input of an endpoint.
+    let omitted = [&wipe.under, &wipe.current, &wipe.next, &wipe.over]
+        .into_iter()
+        .flatten()
+        .any(|item| item.sprite.visible && item.sprite.emote_render.is_some());
+    if wipe.wipe_type == 1 || (wipe.wipe_type == 0 && p >= 1.0) {
+        composite_sprite_slice(fb, width, height, &wipe.current, images, 255, None);
+    } else {
+        composite_sprite_slice(fb, width, height, &wipe.next, images, 255, None);
+        if wipe.wipe_type == 0 && p > 0.0 {
+            // A second full-size framebuffer is not necessary for basic
+            // crossfades. Build the current scene in bounded row strips,
+            // with the exact same ordinary sprite compositor and full-scene
+            // coordinates. Image handles are resolved once per input scene.
+            let inputs: Vec<_> = wipe
+                .current
+                .iter()
+                .filter_map(|item| {
+                    let sprite = &item.sprite;
+                    if !sprite.visible {
+                        return None;
+                    }
+                    Some((sprite, images.get(sprite.image_id.as_ref()?)?))
+                })
+                .collect();
+            let stride = width as usize * 4;
+            let rows_per_strip = (BASIC_WIPE_STRIP_BYTES / stride)
+                .max(1)
+                .min(height as usize);
+            let mut scratch = vec![0u8; rows_per_strip * stride];
+            for first in (0..height as usize).step_by(rows_per_strip) {
+                let end = (first + rows_per_strip).min(height as usize);
+                let strip = &mut scratch[..(end - first) * stride];
+                for pixel in strip.as_chunks_mut::<4>().0 {
+                    *pixel = [0, 0, 0, 255];
+                }
+                for (sprite, image) in &inputs {
+                    composite_siglus_sprite_rows(
+                        strip,
+                        width,
+                        height,
+                        first as u32..end as u32,
+                        sprite,
+                        image,
+                        255,
+                    );
+                }
+                for (old, current) in fb[first * stride..end * stride]
+                    .iter_mut()
+                    .zip(strip.iter())
+                {
+                    *old = (f32::from(*old) * (1.0 - p) + f32::from(*current) * p).round() as u8;
+                }
+            }
+        }
+    }
+    composite_sprite_slice(fb, width, height, &wipe.over, images, 255, None);
     omitted
 }
 
@@ -1284,21 +1381,21 @@ fn translate_siglus_render_frame_with_memo(
     let cpu_frame_omits_emote = if let Some(wipe) = &frame.wipe {
         let lw = logical_width;
         let lh = logical_height;
-        let under = composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255, None);
-        let p = wipe.progress.clamp(0.0, 1.0);
-        // Matches upstream wipe.wgsl: kind 0 transitions NEXT (old) -> CURRENT (new).
-        let (cur_a, next_a) = match wipe.wipe_type {
-            1 => (255u8, 0u8),
-            2 => (0u8, 255u8),
-            _ => {
-                let ca = (p * 255.0).round() as u8;
-                (ca, 255u8.saturating_sub(ca))
-            }
-        };
-        let next = composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a, None);
-        let current = composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a, None);
-        let over = composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255, None);
-        under || next || current || over
+        if matches!(wipe.wipe_type, 0..=2) {
+            composite_basic_wipe(&mut fb, lw, lh, wipe, images)
+        } else {
+            // The remaining effect families keep the previous best-effort
+            // alpha approximation. This is not evidence of effect parity.
+            let under = composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255, None);
+            let p = wipe.progress.clamp(0.0, 1.0);
+            let cur_a = (p * 255.0).round() as u8;
+            let next_a = 255u8.saturating_sub(cur_a);
+            let next = composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a, None);
+            let current =
+                composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a, None);
+            let over = composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255, None);
+            under || next || current || over
+        }
     } else {
         let lw = logical_width;
         let lh = logical_height;
@@ -1533,6 +1630,290 @@ mod tests {
                 .unwrap();
             assert_eq!(value.to_bits(), progress.to_bits());
         }
+    }
+
+    #[test]
+    fn authored_basic_wipe_partitions_match_independent_pixel_math() {
+        for (width, height) in [(64, 48), (65, 49), (1025, 517)] {
+            let dir = std::env::temp_dir()
+                .join(format!("urgal-basic-wipe-{}-{width}", std::process::id()));
+            struct Remove(std::path::PathBuf);
+            impl Drop for Remove {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _remove = Remove(dir.clone());
+            let (images, frames) =
+                crate::fixture::basic_wipe_control_frames(&dir, width, height).unwrap();
+            assert_eq!(frames.len(), 18);
+            assert_eq!(
+                frames
+                    .iter()
+                    .filter(|f| f.wipe.as_ref().unwrap().progress == 0.0)
+                    .count(),
+                3
+            );
+            let span = width / 5;
+            let a = [
+                [198, 0, 0],
+                [78, 42, 162],
+                [198, 0, 0],
+                [0, 0, 0],
+                [0, 0, 0],
+            ];
+            let b = [
+                [0, 0, 240],
+                [0, 198, 0],
+                [120, 78, 0],
+                [0, 198, 0],
+                [0, 0, 0],
+            ];
+            let mut memo = RenderFrameCache::default();
+            for (i, frame) in frames.iter().enumerate() {
+                let wipe = frame.wipe.as_ref().unwrap();
+                let out = memo
+                    .translate(frame, &images, width, height, i as u64 + 1)
+                    .unwrap();
+                assert!(!out.cpu_frame_omits_emote);
+                let mut expected = Vec::new();
+                for y in 0..height {
+                    for x in 0..width {
+                        let index = ((x / span) as usize).min(4);
+                        let mut rgb = a[index];
+                        if wipe.wipe_type == 0 {
+                            for c in 0..3 {
+                                rgb[c] = (a[index][c] as f32 * (1.0 - wipe.progress)
+                                    + b[index][c] as f32 * wipe.progress)
+                                    .round() as u8;
+                            }
+                        }
+                        if y == height / 2 && x >= 4 * span {
+                            rgb = [12, 24, 36];
+                        }
+                        expected.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                    }
+                }
+                let mismatch = out
+                    .framebuffer_rgba
+                    .iter()
+                    .zip(&expected)
+                    .position(|(a, b)| a != b);
+                assert_eq!(
+                    mismatch,
+                    None,
+                    "actual authored WIPE{} frame {i} progress{} first atom {:?}",
+                    wipe.wipe_type,
+                    wipe.progress,
+                    mismatch.map(|j| (j, out.framebuffer_rgba[j], expected[j]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn basic_wipe_row_strips_keep_full_canvas_sampling_and_clip() {
+        let (width, height) = (1025u32, 517u32);
+        let stride = width as usize * 4;
+        let rows_per_strip = BASIC_WIPE_STRIP_BYTES / stride;
+        assert_eq!(rows_per_strip, 255);
+        let rgba = (0..65 * 19)
+            .flat_map(|i| {
+                [
+                    ((i * 7) % 256) as u8,
+                    ((i * 5) % 256) as u8,
+                    ((i * 11) % 256) as u8,
+                    [0, 255, 128, 255][i % 4],
+                ]
+            })
+            .collect();
+        let img = RgbaImage {
+            width: 65,
+            height: 19,
+            center_x: 0,
+            center_y: 0,
+            rgba,
+        };
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let mask = images.solid_rgba((70, 20, 125, 180));
+        let base = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            src_clip: Some(ClipRect {
+                left: 1,
+                top: 1,
+                right: 64,
+                bottom: 18,
+            }),
+            dst_clip: Some(ClipRect {
+                left: 3,
+                top: 4,
+                right: 993,
+                bottom: 513,
+            }),
+            alpha: 177,
+            mask_image_id: Some(mask),
+            ..Sprite::default()
+        };
+        // Row splitting must not introduce new mask/clip/opacity behavior;
+        // only the already existing ordinary software operation is compared.
+        let fast = Sprite {
+            visible: true,
+            fit: SpriteFit::PixelRect,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 65,
+                height: 19,
+            },
+            x: -4,
+            y: 249,
+            dst_clip: Some(ClipRect {
+                left: 0,
+                top: 250,
+                right: 60,
+                bottom: 266,
+            }),
+            ..Sprite::default()
+        };
+        let scaled = Sprite {
+            visible: true,
+            fit: SpriteFit::PixelRect,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 701,
+                height: 280,
+            },
+            x: 11,
+            y: 233,
+            src_clip: Some(ClipRect {
+                left: 2,
+                top: 3,
+                right: 61,
+                bottom: 17,
+            }),
+            blend: SpriteBlend::Add,
+            scale_x: 1.0,
+            scale_y: 1.1,
+            ..Sprite::default()
+        };
+        let sprites = [base, fast, scaled];
+        let mut whole = [9, 12, 15, 255].repeat(width as usize * height as usize);
+        for s in &sprites {
+            composite_siglus_sprite(&mut whole, width, height, s, &img, 255);
+        }
+        let mut rows = [9, 12, 15, 255].repeat(width as usize * height as usize);
+        for first in (0..height as usize).step_by(rows_per_strip) {
+            let end = (first + rows_per_strip).min(height as usize);
+            for s in &sprites {
+                composite_siglus_sprite_rows(
+                    &mut rows[first * stride..end * stride],
+                    width,
+                    height,
+                    first as u32..end as u32,
+                    s,
+                    &img,
+                    255,
+                );
+            }
+        }
+        assert_eq!(
+            rows, whole,
+            "both actual strip crossings, nearest/scaled source, clip, mask metadata, and overlap"
+        );
+    }
+
+    #[test]
+    fn basic_wipe_endpoints_and_unrelated_legacy_effect_stay_separate() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let under = images.solid_rgba((0, 0, 240, 255));
+        let old = images.solid_rgba((198, 0, 0, 255));
+        let current = images.solid_rgba((0, 198, 0, 255));
+        let over = images.solid_rgba((12, 24, 36, 255));
+        let make = |handle, x, y| {
+            RenderSprite::new(
+                None,
+                None,
+                Sprite {
+                    visible: true,
+                    fit: SpriteFit::PixelRect,
+                    size_mode: SpriteSizeMode::Explicit {
+                        width: 1,
+                        height: 1,
+                    },
+                    x,
+                    y,
+                    image_id: Some(handle),
+                    ..Sprite::default()
+                },
+            )
+        };
+        let mut wipe = WipeRenderPlan {
+            under: vec![make(under, 2, 0)],
+            next: vec![make(old, 0, 0)],
+            current: vec![make(current, 1, 0)],
+            over: vec![make(over, 2, 1)],
+            wipe_type: 0,
+            progress: 0.,
+            option: vec![],
+            mask_image_id: None,
+            random_seed: 0,
+        };
+        for (kind, progress, first, second) in [
+            (0, 0., [198, 0, 0, 255], [0, 0, 0, 255]),
+            (0, 1., [0, 0, 0, 255], [0, 198, 0, 255]),
+            (1, 0.25, [0, 0, 0, 255], [0, 198, 0, 255]),
+            (2, 0.75, [198, 0, 0, 255], [0, 0, 0, 255]),
+        ] {
+            wipe.wipe_type = kind;
+            wipe.progress = progress;
+            let out = translate_siglus_render_frame(
+                &RenderFrame {
+                    sprites: vec![],
+                    wipe: Some(wipe.clone()),
+                },
+                &images,
+                3,
+                2,
+                1,
+            )
+            .unwrap();
+            let px = out.framebuffer_rgba.as_chunks::<4>().0;
+            assert_eq!(
+                px,
+                &[
+                    first,
+                    second,
+                    [0, 0, 0, 255],
+                    [0, 0, 0, 255],
+                    [0, 0, 0, 255],
+                    [12, 24, 36, 255]
+                ]
+            );
+        }
+        // Manually constructed raw fallback controls remain distinct from
+        // actual native-promoted basic plans. All other kinds retain the old
+        // approximation byte for byte, not a new parity claim.
+        wipe.wipe_type = 220;
+        wipe.progress = 0.25;
+        let mut legacy = [0, 0, 0, 255].repeat(6);
+        for (layer, alpha) in [
+            (&wipe.under, 255),
+            (&wipe.next, 191),
+            (&wipe.current, 64),
+            (&wipe.over, 255),
+        ] {
+            composite_sprite_slice(&mut legacy, 3, 2, layer, &images, alpha, None);
+        }
+        let out = translate_siglus_render_frame(
+            &RenderFrame {
+                sprites: vec![],
+                wipe: Some(wipe),
+            },
+            &images,
+            3,
+            2,
+            1,
+        )
+        .unwrap();
+        assert_eq!(out.framebuffer_rgba, legacy);
     }
 
     #[test]
@@ -2088,29 +2469,31 @@ mod emote_material_lease_tests {
         let (packet, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
         let mut src = frame(packet);
         src.sprites[0].sprite.image_id = Some(images.solid_rgba((255, 0, 0, 255)));
-        for position in 0..4 {
-            let mut layers = std::array::from_fn::<_, 4, _>(|_| Vec::new());
-            layers[position] = src.sprites.clone();
-            let [under, current, next, over] = layers;
-            let wipe = RenderFrame {
-                sprites: Vec::new(),
-                wipe: Some(WipeRenderPlan {
-                    under,
-                    current,
-                    next,
-                    over,
-                    wipe_type: 0,
-                    option: Vec::new(),
-                    progress: 0.5,
-                    mask_image_id: None,
-                    random_seed: 0,
-                }),
-            };
-            let out = translate_siglus_render_frame(&wipe, &images, 64, 48, 0).unwrap();
-            assert!(
-                out.cpu_frame_omits_emote,
-                "ordinary image is not E-mote evidence"
-            );
+        for kind in 0..=2 {
+            for position in 0..4 {
+                let mut layers = std::array::from_fn::<_, 4, _>(|_| Vec::new());
+                layers[position] = src.sprites.clone();
+                let [under, current, next, over] = layers;
+                let wipe = RenderFrame {
+                    sprites: Vec::new(),
+                    wipe: Some(WipeRenderPlan {
+                        under,
+                        current,
+                        next,
+                        over,
+                        wipe_type: kind,
+                        option: Vec::new(),
+                        progress: 0.5,
+                        mask_image_id: None,
+                        random_seed: 0,
+                    }),
+                };
+                let out = translate_siglus_render_frame(&wipe, &images, 64, 48, 0).unwrap();
+                assert!(
+                    out.cpu_frame_omits_emote,
+                    "ordinary image is not E-mote evidence"
+                );
+            }
         }
         src.sprites[0].sprite.emote_render = None;
         let out = translate_siglus_render_frame(&src, &images, 64, 48, 0).unwrap();

@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const B=0x400000, Q=0x100000, W=0x110000, S=W+0x118, PANEL=0x120000,
     A=0x130000, C=0x131000, CTX=0x140000, IMG=0x2000000, SP=0x160000,
     WRAP=0x170000, HWND=101, MUTEX=42, REC=0x180000, OUT=0x181000;
+// Generated dispatcher targets, not claimed native RVA anchors.
+const LOAD_ZERO_RVA=0x1d040, COMPARE_INT_RVA=0x1d240;
 const aliases = {config:'ID_CONFIG',continue:'ID_CONTINUE',new_game:'ID_START'};
 const asWord = n => {const b=Buffer.alloc(4); b.writeUInt32LE(n>>>0); return b;};
 function fixture(opts={}) {
@@ -80,6 +82,8 @@ function fixture(opts={}) {
     if(opts.filter) {
         word(B+0x129664+0x10,B+0x42c0);word(B+0x12b248+0x10,B+0x4c90);
         word(B+0x12b248+0x18,B+0x5a20);word(B+0x129eb0+7*4,B+0x1c5d0);
+        word(B+0x129eb0+4*4,B+(opts.badCompareTable?0x1bf41:0x1bf40));
+        word(B+0x129eb0+2*4,B+LOAD_ZERO_RVA);word(B+0x129eb0+14*4,B+(opts.badCompareDispatch?0x1d1000:COMPARE_INT_RVA));
         for(const [site,hex] of [[0x5be0,'568b742408578bf9'],[0x5c30,'538b5c24085657'],
             [0x5a20,'8b515833c0'],[0x5ca0,'538bd95533ed'],[0x46a20,'e8bbf1fbff'],
             [0x46bcf,'e80cf0fbff'],[0x46a31,'e8faf1fbff'],[0x46bef,'e83cf0fbff']])
@@ -441,7 +445,8 @@ function fixture(opts={}) {
         bytes(IMG+resume-call.length,call);word(CTX+0xbc,resume);word(CTX+0x64,filterStory?storyDepth-1:modalTop);word(CTX+0x34,queryDepth());
     }
     function filterGet(count,{wrongIndex=false,wrongBranch=false,wrongValue=false,noPredicate=false,wrongOwner=false,
-        retireAfterRead=false,foreignScope=false,otherSlot=false,otherResume=false}={}) {
+        retireAfterRead=false,foreignScope=false,otherSlot=false,otherResume=false,
+        comparePositive=false,compareFault='',compareTruth=0xffffffff}={}) {
         const pc=otherSlot||otherResume?0x76643:0x76543;filterPc('GetJoyButtonPushed',pc);
         if(foreignScope&&filterStory) {
             const other=0x3e0000;word(other,0x52cc54);word(other+0x3c,25);
@@ -456,10 +461,31 @@ function fixture(opts={}) {
         if(retireAfterRead)site(0xa31a0,{ecx:CTX+0x10},2);
         if(!noPredicate){
             const cond=1,relative=17;
-            bytes(IMG+pc,Buffer.concat([Buffer.from([7,cond]),asWord(relative)]));word(CTX+0xbc,pc+1);
+            let predicatePc=pc;
+            if(comparePositive){
+                const operand=compareFault==='nonzeroLiteral'?1:0,cmp=compareFault==='wrongOperator'?5:4;
+                const zeroInt=RET_INT+0x40,resultInt=RET_INT+0x80;
+                bytes(IMG+pc,Buffer.concat([Buffer.from([2,0,4]),asWord(operand),Buffer.from([14,cmp])]));
+                word(CTX+0xbc,pc+1);
+                const load=hooks.has(LOAD_ZERO_RVA)&&enter(LOAD_ZERO_RVA,{ecx:CTX},[],0,2);
+                word(zeroInt,0x529da0);word(zeroInt+4,4);word(zeroInt+0x1c,compareFault==='wrongZeroValue'?2:operand);
+                word(VALUES+(queryDepth()+1)*4,zeroInt);word(CTX+0x34,queryDepth()+2);word(CTX+0xbc,pc+7);
+                if(load&&compareFault!=='openLoad')leave(LOAD_ZERO_RVA,load,compareFault==='failedLoad'?1:0);
+                if(compareFault==='wrongGetterObject')word(VALUES+queryDepth()*4,zeroInt);
+                word(CTX+0xbc,pc+8);
+                const compared=hooks.has(COMPARE_INT_RVA)&&enter(COMPARE_INT_RVA,{ecx:CTX},[],0,compareFault==='foreignCompareThread'?1:2);
+                word(resultInt,0x529da0);word(resultInt+4,4);word(resultInt+0x1c,(compareFault==='wrongResult'?(!count):count)?compareTruth:0);
+                word(VALUES+queryDepth()*4,resultInt);word(CTX+0x34,queryDepth()+1);word(CTX+0xbc,pc+9);
+                if(compared&&compareFault!=='openCompare')leave(COMPARE_INT_RVA,compared,compareFault==='failedCompare'?1:0);
+                if(compareFault==='rewrittenResult')word(VALUES+queryDepth()*4,zeroInt);
+                if(compareFault==='sameResultDifferentObject'){word(zeroInt+0x1c,count?compareTruth:0);word(VALUES+queryDepth()*4,zeroInt);}
+                if(compareFault==='retiredCompare')site(0xa31a0,{ecx:CTX+0x10},2);
+                predicatePc=pc+9;
+            }
+            bytes(IMG+predicatePc,Buffer.concat([Buffer.from([7,cond]),asWord(relative)]));word(CTX+0xbc,predicatePc+1);
             if(wrongValue)word(VALUES+queryDepth()*4,RET_INT+4);
             const branch=enter(0x1c5d0,{ecx:CTX},[],0,2);
-            word(CTX+0x34,queryDepth());word(CTX+0xbc,pc+6+(count?relative:0)+(wrongBranch?1:0));
+            word(CTX+0x34,queryDepth());word(CTX+0xbc,predicatePc+6+(count?relative:0)+(wrongBranch?1:0));
             leave(0x1c5d0,branch,0);
         }
         if(foreignScope&&filterStory)word(FRAMES+(storyDepth-1)*4,STORY_WRAP);
@@ -505,7 +531,9 @@ function fixture(opts={}) {
     record(REC,'ROOT/'+aliases[action],opts.notification??0);
     record(OUT,(opts.wrongFull?'OTHER/':'ROOT/')+aliases[action]);
     const scope={ptr:pointer,rpc:{},Date:{now:()=>now},
-        Process:{platform:'windows',arch:'ia32',mainModule:{base:pointer(B),size:0x1d0000,path:'C:/fixture/yosuga.exe'}},
+        Process:{platform:'windows',arch:'ia32',mainModule:{base:pointer(B),size:0x1d0000,path:'C:/fixture/yosuga.exe'},
+            findRangeByAddress(p){const a=p.toUInt32();return a>=B+0x1000&&a<B+0x110000?
+                {base:pointer(B+0x1000),size:0x10f000,protection:opts.badCompareRange?'rw-':'r-x'}:null;}},
         Interceptor:{attach(p,h){const a=p.toUInt32()-B;
             // The exact hosted #650 installer refused the old midpoint.
             // Do not let the synthetic Gum fixture silently accept it.
@@ -1429,7 +1457,8 @@ for(const fault of ['wrongLeaf','wrongFull','wrongNotification','wrongParameter'
 }
 function modalFilter(opts={}) {
     const action=opts.action??'config';
-    const f=fixture({filter:true,action,attachFailure:opts.deferInstallFailure?0x5ca0:undefined});
+    const f=fixture({filter:true,action,badCompareDispatch:opts.badCompareDispatch,badCompareRange:opts.badCompareRange,badCompareTable:opts.badCompareTable,
+        attachFailure:opts.deferInstallFailure?0x5ca0:opts.compareInstallFailure?COMPARE_INT_RVA:undefined});
     const gen=consumeTitle(f,action);
     if(opts.lexical)f.lexicalModal([3,4],[6,7]);else f.scene(true);
     if(opts.deferred)f.nativeFilter(opts); // The actual modal W does not yet own Q.
@@ -1646,6 +1675,58 @@ for(const action of ['config','continue'])for(const key of ['vk_51','vk_25','ent
     assert.notEqual(f.rpc.controlsresult(view.generation),'accepted');
     f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
     assert.equal(f.rpc.controlsresult(view.generation),'accepted');
+}
+// Independently generated native callbacks express the source-documented
+// ordinary count > 0 path, not an assumed true/false getter result. Every
+// positive path still needs real physical release, flush and fresh wait.
+for(const [key,distinct,compareTruth] of [['vk_51',false,0xffffffff],['space',true,1]]) {
+    const f=fixture({story:true,filter:true,storyOutput:true,semanticGlyph:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene({lexical:true});if(distinct)f.newModalOwner();
+    f.storyOutput('zeroGlyphs',distinct?f.ALT_Q:Q,['empty']);f.afterStoryPoll({distinct});
+    f.nativeFilter({storyInput:true,key,lexical:true,distinct});
+    f.filterGet(0,{comparePositive:true});f.afterStoryPoll({distinct});
+    assert.equal(f.rpc.controlsresult(gen),'accepted','closed native count > 0 conditional leases the independent semantic Story wait');
+    assert.equal(f.snap().glyph_presence,'absent');
+    const next=beginAdvance(f,key);f.filterEvent(true);f.filterEvent(false);
+    f.filterGet(1,{comparePositive:true,compareTruth});f.filterFlush();f.retireStoryFrame('AdvScreen::hitret');
+    f.storyScene({lexical:true});f.storyOutput('zeroGlyphs',distinct?f.ALT_Q:Q,['empty']);f.afterStoryPoll({distinct});
+    f.filterGet(0,{comparePositive:true});f.afterStoryPoll({distinct});
+    assert.equal(f.rpc.controlsresult(next),'accepted','fresh independent wait after actual positive comparison and flush');
+    assert.deepEqual(f.snap().offers,[{name:'advance',key}]);
+}
+for(const fault of ['nonzeroLiteral','wrongOperator','wrongZeroValue','openLoad','failedLoad','wrongGetterObject',
+    'foreignCompareThread','wrongResult','openCompare','failedCompare','rewrittenResult','sameResultDifferentObject','retiredCompare']){
+    const f=modalFilter({comparePositive:true,compareFault:fault,lexical:true});
+    assert.deepEqual(f.snap().offers,[],fault);
+}
+for(const fault of ['badCompareDispatch','badCompareRange','badCompareTable','compareInstallFailure']) {
+    const f=modalFilter({comparePositive:true,[fault]:true});assert.deepEqual(f.snap().offers,[],fault);
+    assert.deepEqual(modalFilter({[fault]:true}).snap().offers,[{name:'cancel_request',key:'escape'}],fault);
+}
+{
+    const f=modalFilter({comparePositive:true,lexical:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'escape'}]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1,{comparePositive:true});f.filterFlush();
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.equal(f.rpc.controlsresult(view.generation),'accepted');
+}
+{
+    const f=modalFilter({comparePositive:true}),view=f.snap();
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1);f.filterFlush(); // other predicate form
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.notEqual(f.rpc.controlsresult(view.generation),'accepted');
+}
+for(const fault of ['wrongResult','wrongOperator','nonzeroLiteral','openCompare','failedLoad','rewrittenResult','sameResultDifferentObject','retiredCompare']) {
+    const f=modalFilter({comparePositive:true}),view=f.snap();
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1,{comparePositive:true,compareFault:fault});f.filterFlush();
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.notEqual(f.rpc.controlsresult(view.generation),'accepted',fault);
 }
 for(const opts of [{multipleSlots:true,twoQueries:true},{twoCallers:true},
     {nonEmptyKey:true},{modifiedKey:true},{key:'vk_5b'},{key:'vk_12'},{key:'vk_00'}]){
