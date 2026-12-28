@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_canvas.js'), 'utf8');
 const motionSource = readFileSync(join(__dirname, 'native/hy_sr_motion.js'), 'utf8');
+const rhythmSource = readFileSync(join(__dirname, 'native/hy_sr_rhythm_view.js'), 'utf8');
 const DRAW = 0x419eac, COPY = 0x4cd314, UNLOCK = 0x4abda8, HANDOFF = 0x4aea48;
 const FORM = 0x1010000, DRIVER = 0x1011000, TARGET = 0x1012000, SCRATCH = 0x1013000;
 const FP = 0x1014000, SP = FP - 0x300, RASTER = 0x2000000, VEC = 0x1020000;
@@ -69,7 +70,7 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false, dyna
         Interceptor: {attach(p, listeners) {
             hooks.set(p.toUInt32(), listeners);
             return {detach() { hooks.delete(p.toUInt32()); }};
-        }}
+        }, flush() { /* generated hook activation boundary */ }}
     };
     const make = vm.runInNewContext(source + '\nhySrCanvas', context);
     let t = 1e6;
@@ -111,7 +112,10 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false, dyna
     const local=[],clockFrames=[];
     let clock=null,clockScope=null,clockPair=null,clockOrdinal=0;
     if(clockWitness) {
-        const create=vm.runInNewContext(source+'\n'+motionSource+'\nhySrClockPaint',context);
+        // The stock control catalog passes its one source-pinned native
+        // COMPOSE owner to clock paint. Exercise the same interface here.
+        const create=vm.runInNewContext(source+'\n'+motionSource+'\n'+rhythmSource+
+            '\n({clock:hySrClockPaint,compose:hySrComposeOwner})',context);
         clockPair=vm.runInNewContext(motionSource+'\nhySrClockPaintPair',context);
         const code='558bec81c404feffff5356578955908bd8';
         for(let i=0;i<code.length;i+=2)byte(COMPOSE+i/2,parseInt(code.slice(i,i+2),16));
@@ -120,9 +124,9 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false, dyna
         }
         for(const [p,v] of [[FP-0xa4,SCRATCH],[FORM+0x4d8,ROOT],[SCRATCH+0x48,RASTER2],[SCRATCH+0x4c,pitch]]) word(p,v);
         for(const [p,v] of [[SCRATCH+0x34,1],[SCRATCH+0x40,bpp],[SCRATCH+0x41,format],[SCRATCH+0x42,0]])byte(p,v);
-        clock=create({u8:read,u32:p=>dword(p)>>>0,data:(p,n)=>p>=0x10000&&p<=0x80000000-n},
+        clock=create.clock({u8:read,u32:p=>dword(p)>>>0,data:(p,n)=>p>=0x10000&&p<=0x80000000-n},
             draw=>draw.form===FORM&&draw.thread===9?clockScope:null,
-            (shape,frame)=>clockFrames.push({...frame,generation:++clockOrdinal}));
+            (shape,frame)=>clockFrames.push({...frame,generation:++clockOrdinal}),create.compose());
     }
     const dynamicWitness=dynamic!==null? {
         install(){return [];},drawEnter(){},drawLeave(){},

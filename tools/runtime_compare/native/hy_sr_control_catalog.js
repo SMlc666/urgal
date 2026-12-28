@@ -14,6 +14,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     const dragWait={pressed:hySrClosedWait(false),moved:hySrClosedWait(false)};
     let sliderReadable=false, dragAvailable=false, audioAvailable=false;
     let rhythm = null;
+    const composeOwner=typeof hySrComposeOwner==='function'?hySrComposeOwner():null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     let motion=null, motionRequest=null, motionPump=null, motionResult=null, motionCanvasReady=false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
@@ -239,7 +240,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 const p=motionPump, now=p&&motion.paintScope(p.token,p.ctx);
                 if (p&&now&&sameFields(now.id,scope.id)&&now.phase===scope.phase&&now.visible===scope.visible)
                     p.paintFrame=frame;
-            });
+            },composeOwner);
             // Existing dirty-render/complete-copy/last-unlock/handoff only.
             // The dynamic ROI is owned by the clock probe, not by a route,
             // and the queue deliberately has no remote transport.
@@ -862,7 +863,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 || ![0x4d88d0,0x4d8d6f].every(p => matches(p,[0xff,0x52,0x30]))) return false;
             if (!installStory(expectedPath)) return false;
             if (typeof hySrRhythmView==='function') {
-                rhythm=hySrRhythmView();
+                rhythm=hySrRhythmView(composeOwner);
                 // Unsupported visual/semantic observation never fabricates
                 // a successor; the ordinary control adapter remains usable.
                 if (!rhythm.install()) rhythm=null;

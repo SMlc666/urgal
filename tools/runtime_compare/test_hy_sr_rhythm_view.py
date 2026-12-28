@@ -6,6 +6,85 @@ import subprocess
 import unittest
 
 _SCRIPT = Path(__file__).with_name("native") / "hy_sr_rhythm_view.js"
+_COMPOSE_OWNER_FIXTURE = r"""
+const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm');
+const mode=process.argv[2],site=0x4db194,pin='558bec81c404feffff5356578955908bd8';
+let bytes=Buffer.from(pin,'hex'),hook=null,attachCount=0,flushed=false;
+const ptr=at=>({toUInt32:()=>at,readByteArray:n=>Uint8Array.from(bytes.subarray(0,n)).buffer});
+const owner=vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8')+'\nhySrComposeOwner()',{
+    ptr,Interceptor:{attach(p,callbacks){
+        assert.equal(p.toUInt32(),site);++attachCount;
+        if(mode==='attach_null')return null;
+        if(mode==='attach_throw')throw Error('generated');
+        hook=callbacks;return {detach(){if(mode==='flush_throw')throw Error('generated');hook=null;}};
+    },flush(){bytes[0]=0xe9;flushed=true;if(mode==='flush_throw')throw Error('generated');}}});
+let events=[],faults=[];
+const enter=name=>function(){this.proof=name+':'+this.context.eax.toUInt32();events.push('enter:'+this.proof);};
+const leave=name=>function(rv){
+    assert.equal(this.context.eax.toUInt32(),99);
+    assert.equal(this.proof.startsWith(name+':'),true);
+    events.push('leave:'+this.proof+':'+rv.toUInt32());
+};
+const fault=name=>()=>faults.push(name);
+const add=name=>owner.subscribe(name,enter(name),leave(name),fault(name));
+const invoke=(n)=>{
+    const native={threadId:17,returnAddress:ptr(0x41a223),context:{eax:ptr(n)}};
+    hook.onEnter.call(native);
+    return ()=>{native.context={eax:ptr(99)};hook.onLeave.call(native,ptr(1));};
+};
+if(mode==='wrong_raw'||mode==='preverified_torn') {
+    if(mode==='preverified_torn')assert.equal(owner.verify(),true);
+    bytes[0]=0xe9;assert.equal(add('rhythm'),null);
+    bytes=Buffer.from(pin,'hex');assert.equal(add('clock'),null);
+    assert.equal(attachCount,0);
+} else if(['attach_null','attach_throw','flush_throw'].includes(mode)) {
+    assert.equal(add('rhythm'),null);assert.equal(add('clock'),null);
+    assert.equal(attachCount,1);
+    if(hook)invoke(1)();
+    assert.deepEqual(events,[]);
+} else {
+    const rhythm=mode==='fault'
+        ? owner.subscribe('rhythm',function(){throw Error('generated private fault');},leave('rhythm'),fault('rhythm'))
+        : mode==='leave_fault'
+        ? owner.subscribe('rhythm',enter('rhythm'),function(){throw Error('generated private fault');},fault('rhythm'))
+        : mode==='late_registration'
+        ? owner.subscribe('rhythm',function(){enter('rhythm').call(this);add('clock');},leave('rhythm'),fault('rhythm'))
+        : add('rhythm');
+    assert.ok(rhythm);assert.ok(flushed);
+    const clock=mode==='late_registration'?null:mode==='idle_clock'
+        ? owner.subscribe('clock',enter('clock'),leave('clock'),fault('clock'),()=>false):add('clock');
+    assert.ok(clock||mode==='late_registration');assert.equal(owner.verify(),true);assert.equal(attachCount,1);
+    if(clock)assert.equal(add('clock'),null);
+    assert.equal(add('foreign'),null);
+    const outer=invoke(1);
+    if(mode==='late_registration') {
+        outer();
+        assert.deepEqual(events,['enter:rhythm:1','leave:rhythm:1:1']);
+        events=[];invoke(2)();
+        assert.deepEqual(events,['enter:rhythm:2','enter:clock:2','leave:rhythm:2:1','leave:clock:2:1']);
+    } else if(mode==='detached') {
+        clock.detach();
+        const replacement=add('clock');assert.ok(replacement);
+        outer();
+        assert.deepEqual(events,['enter:rhythm:1','enter:clock:1','leave:rhythm:1:1']);
+        events=[];invoke(2)();
+        assert.deepEqual(events,['enter:rhythm:2','enter:clock:2','leave:rhythm:2:1','leave:clock:2:1']);
+    } else if(mode==='idle_clock') {
+        outer();assert.deepEqual(events,['enter:rhythm:1','leave:rhythm:1:1']);
+    } else if(mode==='fault') {
+        outer();assert.deepEqual(events,['enter:clock:1','leave:clock:1:1']);
+        assert.deepEqual(faults,['rhythm']);
+    } else if(mode==='leave_fault') {
+        outer();assert.deepEqual(events,['enter:rhythm:1','enter:clock:1','leave:clock:1:1']);
+        assert.deepEqual(faults,['rhythm']);
+    } else {
+        const inner=invoke(2);inner();outer();
+        assert.deepEqual(events,['enter:rhythm:1','enter:clock:1','enter:rhythm:2','enter:clock:2',
+            'leave:rhythm:2:1','leave:clock:2:1','leave:rhythm:1:1','leave:clock:1:1']);
+    }
+}
+console.log('PASS');
+"""
 _FIXTURE = r'''
 const fs=require('fs'),vm=require('vm');
 const fault=process.argv[2], cells=new Map(), hooks=new Map();
@@ -140,7 +219,13 @@ if(ready) {
       if(fault!=='unclosed_update') leave(0x43e6c4,u);
     }
     if(fault!=='no_draw') {
-      const c=invoke(0x4db194,{eax:root,edx:fault==='wrong_scratch'?backing:scratch,ebp:fp},0x41a223);
+      const c=invoke(0x4db194,{eax:root,edx:fault==='wrong_scratch'?backing:scratch,ebp:fp},0x41a223,
+          fault==='foreign_compose_thread'?thread+1:thread);
+      if(['nested_foreign_compose','nested_owned_compose'].includes(fault)) {
+          const nested=invoke(0x4db194,{eax:root,edx:scratch,ebp:fp},
+              fault==='nested_foreign_compose'?0x41a224:0x41a223);
+          leave(0x4db194,nested);
+      }
       if(fault!=='no_sheet') {
         const s=invoke(0x43f17c,{eax:unit,edx:sheet,ecx:scratch,esp:sp},0x4d4dfa,fault==='wrong_paint_thread'?thread+1:thread);
         if(fault!=='unclosed_sheet') leave(0x43f17c,s,fault==='failed_sheet'?0:1);
@@ -174,21 +259,32 @@ if(['attach_throw','attach_null','flush_throw','detach_throw'].includes(fault)){
 
 @unittest.skipUnless(shutil.which("node"), "Node callback control required")
 class HyRhythmViewTests(unittest.TestCase):
+    def test_shared_compose_owner_keeps_per_invocation_and_per_observer_private_state(self):
+        for mode in ("shared","fault","leave_fault","detached","late_registration","idle_clock","wrong_raw","preverified_torn",
+                     "attach_null","attach_throw","flush_throw"):
+            with self.subTest(mode=mode):
+                got=subprocess.run(["node","-e",_COMPOSE_OWNER_FIXTURE,str(_SCRIPT),mode],
+                                   text=True,capture_output=True,timeout=10)
+                self.assertEqual(got.returncode,0,got.stderr)
+                self.assertEqual(got.stdout.strip(),"PASS")
+
     def run_fixture(self, fault):
         result = subprocess.run(["node", "-e", _FIXTURE, str(_SCRIPT), fault],
                                 text=True, capture_output=True, check=True, timeout=10)
         return json.loads(result.stdout)
 
     def test_active_actual_callback_chain_and_no_stale_paint(self):
-        self.assertEqual(self.run_fixture("none"),
-                         dict(ready=True, pre=False, after="SR02", again="SR02", stale=None))
+        for case in ("none","nested_foreign_compose"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_fixture(case),
+                                 dict(ready=True, pre=False, after="SR02", again="SR02", stale=None))
 
     def test_wrong_owner_phase_or_unclosed_actual_callback_refuses(self):
         for fault in ("wrong_unit", "wrong_phase", "wrong_owner", "wrong_registration", "story_archive",
                       "hidden_sheet", "unbound_sheet", "detached_sheet", "modal_front", "wrong_receiver",
                       "wrong_update_caller", "unclosed_update", "no_update", "no_draw", "wrong_scratch",
                       "no_sheet", "wrong_paint_thread", "unclosed_sheet", "failed_sheet", "unclosed_compose",
-                      "failed_compose", "changed_at_close"):
+                      "failed_compose", "changed_at_close", "nested_owned_compose", "foreign_compose_thread"):
             with self.subTest(fault=fault):
                 self.assertEqual(self.run_fixture(fault),
                                  dict(ready=True, pre=False, after=None, again=None, stale=None))
