@@ -275,7 +275,10 @@ if (out.ready) for (const call of sample.calls) {
         load(edge.between || []);
         for (const control of edge.clicks || []) controlClickEvent(control);
         for (const event of edge.drags || []) dragEvent(event);
-        if (!edge.unclosed) callback.onLeave.call(invocation,ptr(edge.consumed===false?0:1));
+        if (!edge.unclosed) {
+            if (edge.closeThread !== undefined) invocation.threadId=edge.closeThread;
+            callback.onLeave.call(invocation,ptr(edge.consumed===false?0:1));
+        }
     }
     for (const control of call.controlClicks || []) controlClickEvent(control);
     for (const event of call.drags || []) dragEvent(event);
@@ -4661,6 +4664,154 @@ class HyStoryCatalogTests(unittest.TestCase):
                 # hit remains false, and actual closed successor is separate.
                 self.assertEqual(got["returns"][-5:-1],[False,None,None,None],got)
                 self.assertEqual(got["returns"][-1],receipt if case=="valid" else None,got)
+
+    @staticmethod
+    def story_cleanup_up(*,point=(252,318),count=1,kind=2,edge=None,between=(),during=()):
+        # Existing native FIFO ABI: type byte +0, client x/y +4/+8,
+        # 24-byte front; this is generated input, not a game resource.
+        front=0x79f000
+        rec=bytearray(24)
+        rec[0]=kind
+        struct.pack_into("<ii",rec,4,*point)
+        release=_ctl_edge("up",x=point[0],y=point[1])
+        if edge:release.update(edge)
+        return dict(_ctl_pump((HYP+0x388,u32(count)),(HYP+0x360,u32(front)),(front,list(rec)),
+            between=((HYP+0x388,u32(0)),*between),during=during),controlEdges=[release])
+
+    def test_closed_story_dispatch_result_survives_only_its_later_ordinary_cleanup_up(self):
+        receipt={"id":_STORY_ID,"generation":2,"status":"native_advance_observed",
+                 "host_attributed":False,"successor":"observed"}
+        for audio in (False,True):
+            for requested in (False,True):
+                for drained in (False,True):
+                    with self.subTest(audio=audio,request_before_cleanup=requested,drained=drained):
+                        # An actual native Down may already have dispatched
+                        # and independently closed its next WAIT before the
+                        # host's later ordinary physical Up is drained.
+                        steps=[*self.title_to_story()]
+                        if audio:steps.append(_ctl_rpc("controlAudioResult",1,2))
+                        steps += [*self.watch_story(),self.release_dispatch(),_ctl_pump(),
+                                  _ctl_rpc("controlClickResult")]
+                        if requested:steps.append(_ctl_rpc("requestControlView"))
+                        # It is a cleanup, not a new click: either native
+                        # boolean return is valid, and the same queued
+                        # record may be popped before the root callback.
+                        cleanup=self.story_cleanup_up(edge={"consumed":not drained,
+                            "before":((HYP+0x388,u32(0)),) if drained else ()},
+                            during=(_ctl_rpc("controlClickResult"),_ctl_rpc("controlView"),
+                                    _ctl_rpc("controlHit",2),_ctl_rpc("requestControlView")))
+                        steps += [cleanup,_ctl_rpc("controlClickResult")]
+                        if not requested:steps.append(_ctl_rpc("requestControlView"))
+                        steps += [_ctl_pump(),_ctl_rpc("controlView")]
+                        if audio:steps.append(_ctl_rpc("controlAudioResult",2,3))
+                        got=self.run_catalog(*steps,audio_starts=audio)
+                        rows=got["returns"]
+                        # No public hit/offer or fresh request is admitted
+                        # during this private pump. Only the *previous*
+                        # independently closed receipt is retained.
+                        end=len(rows)-1-int(audio)-int(not requested)
+                        self.assertEqual(rows[end-5:end],[None,None,False,False,
+                            None if requested else receipt],got)
+                        self.assertEqual(rows.count(receipt),1 if requested else 2,got)
+                        self.assertIsInstance(rows[-2 if audio else -1],dict,got)
+                        self.assertEqual(rows[-2 if audio else -1]["generation"],3,got)
+                        self.assertEqual(rows[-2 if audio else -1]["state"]["scene"],"story_wait",got)
+                        if audio:self.assertEqual(rows[-1],{"generation":2,"successor_generation":3,
+                            "status":"observed","starts":[]},got)
+
+    def test_story_cleanup_rejects_unbound_queue_or_unclosed_native_up(self):
+        receipt={"id":_STORY_ID,"generation":2,"status":"native_advance_observed",
+                 "host_attributed":False,"successor":"observed"}
+        clean=self.story_cleanup_up
+        def extra(**args):
+            return dict(clean(),**args)
+        prior_up=dict(_ctl_pump(),controlEdges=[_ctl_edge("up",x=252,y=318)])
+        prior_down=dict(_ctl_pump(),controlEdges=[_ctl_edge("down",x=252,y=318)])
+        prior_move=_ctl_pump(moves=[_ctl_move(252,318)])
+        cases={
+            "wrong_queue_type": (clean(kind=1),{}),
+            "multiple_records": (clean(count=2),{}),
+            "wrong_queue_point": (clean(point=(253,318)),{}),
+            "wrong_callback_point": (clean(edge={"x":253}),{}),
+            "wrong_callback_root": (clean(edge={"root":_STORY_PANEL}),{}),
+            "wrong_callback_thread": (clean(edge={"thread":18}),{}),
+            "wrong_return_thread": (clean(edge={"closeThread":18}),{}),
+            "wrong_callback_button": (clean(edge={"button":1}),{}),
+            "wrong_callback_caller": (clean(edge={"caller":0x4d892d}),{}),
+            "unreturned_up": (clean(edge={"unclosed":True}),{}),
+            "unreturned_pump": (extra(unclosed=True),{}),
+            "wrong_closure_thread": (extra(closeThread=18),{}),
+            "not_observed": (extra(controlEdges=[]),{}),
+            "optional_observer_failed": (extra(controlEdges=[]),{"pointerAttach":"up_throw"}),
+            "duplicate_callback": (extra(controlEdges=[_ctl_edge("up",x=252,y=318)]*2),{}),
+            "competing_down": (extra(controlEdges=[_ctl_edge("down",x=252,y=318),
+                                                   _ctl_edge("up",x=252,y=318)]),{}),
+            "competing_move": (extra(controlMoves=[_ctl_move(252,318)]),{}),
+            "competing_dispatch": (extra(dispatches=self.release_dispatch()["dispatches"][:1]),{}),
+            "competing_story": (extra(storyReleases=self.release_dispatch()["storyReleases"]),{}),
+            "undrained_queue": (clean(between=((HYP+0x388,u32(1)),)),{}),
+            "different_front_at_entry": (clean(edge={"before":((HYP+0x360,u32(0x792000)),),
+                                                       "between":((HYP+0x360,u32(0x79f000)),)}),{}),
+            "different_count_at_return": (clean(edge={"between":((HYP+0x388,u32(2)),)}),{}),
+        }
+        for case,prior in (("previous_up",prior_up),("previous_down",prior_down),
+                           ("previous_move",prior_move),("duplicate_pump",clean()),
+                           ("expired",{"advance":100001})):
+            cases[case]=(clean(),{"prior":prior})
+        # A cleanup already seen in the actual Down/VM successor episode
+        # cannot later be spent again.
+        cases["already_up_before_wait_closed"]=(clean(),{"prior_up_before_close":True})
+        for name,(failure,settings) in cases.items():
+            for requested in (False,True):
+                with self.subTest(case=name,requested=requested):
+                    options=dict(settings)
+                    before=options.pop("prior_up_before_close",False)
+                    prior=options.pop("prior",None)
+                    steps=[*self.title_to_story(),*self.watch_story(),self.release_dispatch(),
+                           prior_up if before else _ctl_pump(),_ctl_rpc("controlClickResult")]
+                    if prior is not None:steps.append(prior)
+                    if requested:steps.append(_ctl_rpc("requestControlView"))
+                    steps += list(failure) if isinstance(failure,tuple) else [failure]
+                    steps += [_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),
+                              _ctl_pump(),_ctl_rpc("controlView")]
+                    got=self.run_catalog(*steps,**options)
+                    self.assertTrue(got["ready"],got)
+                    self.assertEqual(got["returns"].count(receipt),1,got)
+                    self.assertEqual(got["returns"][-3:],[None,False,None],got)
+
+    def test_story_cleanup_rechecks_same_native_wait_at_entry_return_and_idle_close(self):
+        receipt={"id":_STORY_ID,"generation":2,"status":"native_advance_observed",
+                 "host_attributed":False,"successor":"observed"}
+        changes={
+            "owner": ((OWNER+8,u32(18)),(OWNER+8,u32(17))),
+            "window": ((HYP+0x14c,u32(445)),(HYP+0x14c,u32(444))),
+            "cursor": ((_STORY_SNAP+0xdac,u32(742)),(_STORY_SNAP+0xdac,u32(741))),
+            "receiver": ((_STORY_PANEL+0xe4,u32(0)),(_STORY_PANEL+0xe4,u32(_STORY_SUB))),
+            "marker": ((_STORY_MARKER+0x25,[0]),(_STORY_MARKER+0x25,[1])),
+            "mode": ((_STORY_AVG+0x55,[2]),(_STORY_AVG+0x55,[3])),
+            "capture": ((ROOT+0x54,u32(_STORY_PANEL)),(ROOT+0x54,u32(0))),
+        }
+        for name,(bad,good) in changes.items():
+            for stage in ("pump_entry","callback_entry","callback_return","idle_close"):
+                with self.subTest(change=name,stage=stage):
+                    cleanup=self.story_cleanup_up()
+                    edge=cleanup["controlEdges"][0]
+                    if stage=="pump_entry":
+                        cleanup["rows"]=(*cleanup["rows"],bad)
+                        edge["before"]=(good,)
+                    elif stage=="callback_entry":
+                        edge["before"]=(bad,)
+                        edge["between"]=(good,)
+                    elif stage=="callback_return":
+                        edge["between"]=(bad,)
+                        cleanup["between"]=(*cleanup["between"],good)
+                    else:cleanup["between"]=(*cleanup["between"],bad)
+                    got=self.run_catalog(*self.title_to_story(),*self.watch_story(),
+                        self.release_dispatch(),_ctl_pump(),_ctl_rpc("controlClickResult"),
+                        cleanup,_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),
+                        _ctl_pump(good),_ctl_rpc("controlView"))
+                    self.assertEqual(got["returns"].count(receipt),1,got)
+                    self.assertEqual(got["returns"][-3:],[None,False,None],got)
 
     def test_audio_start_phase_anchors_actual_story_release_then_dispatch_successor(self):
         release=dict(self.release_dispatch(),audioBefore=[{}],audioAfter=[{"channel":"bgm"}])
