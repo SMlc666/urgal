@@ -24,12 +24,21 @@ func supports_hosted_patches() -> bool:
 	return true
 
 
-func start_hosted(path: String, parent: Control, detection: Dictionary,
-		patches: Array[UrgalPatchManifest], require_touch: bool) -> Error:
-	_host_error = ""
+func validate_hosted_installation(detection: Dictionary) -> Error:
 	if detection.get("game_id") != SrTitleProfile.new().get_game_id():
 		_host_error = "No authored player for this HyPack profile"
 		return ERR_UNAVAILABLE
+	return OK
+
+
+func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
+	startup_patches = patches
+	return OK
+
+
+func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch: bool) -> Error:
+	if not is_booted or not hosted_mount_ready(parent):
+		return ERR_UNCONFIGURED
 	if is_instance_valid(_hosted_player):
 		return ERR_ALREADY_IN_USE
 	var scene := load("res://scenes/main.tscn") as PackedScene
@@ -45,14 +54,13 @@ func start_hosted(path: String, parent: Control, detection: Dictionary,
 	_hosted_player.input_bus = input_bus
 	_hosted_player.saves = save_sandbox
 	parent.add_child(_hosted_player)
-	var err := _hosted_player.boot_game(path, patches)
+	var err := _hosted_player.present_booted_game()
 	if err == OK and not _hosted_player.is_title_boot_ready(require_touch):
 		_host_error = "Could not load the authored title or entry script"
 		err = ERR_FILE_CORRUPT
 	if err == OK:
 		_hosted_player.exit_requested.connect(request_close)
 	return err
-
 
 func get_player() -> Control:
 	return _hosted_player if is_instance_valid(_hosted_player) else null

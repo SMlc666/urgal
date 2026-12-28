@@ -136,10 +136,13 @@ func boot(p_game_dir: String) -> Error:
 
 
 func attach_player(parent: Control) -> Error:
-	if not is_booted or not is_instance_valid(parent) or not parent.is_inside_tree():
+	if not is_booted or not hosted_mount_ready(parent):
 		return ERR_UNCONFIGURED
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
+	if not UrgalSaveSandbox.prepared_file_replacement_available():
+		_host_error = "Windows Entis requires the Urgal native save bridge (urgal_native.dll)."
+		return ERR_UNAVAILABLE
 	# Only the unified picker owns this app's tree. Standalone AdvPlayer
 	# still uses its own picker and launch lifecycle.
 	if OS.has_feature("android") or UrgalResourcePath.is_saf(game_dir):

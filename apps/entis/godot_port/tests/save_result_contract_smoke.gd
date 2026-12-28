@@ -4,10 +4,59 @@ const AdvPlayerScript = preload("res://scripts/adv_player.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
 const TestSupport = preload("res://tests/test_support.gd")
+const SaveSandbox = preload("res://addons/urgal_core/save/save_sandbox.gd")
 
 
 func _initialize() -> void:
-	call_deferred("_run")
+	if OS.get_cmdline_user_args() == PackedStringArray(["--windows-missing-save-helper"]):
+		call_deferred("_missing_windows_helper")
+	else:
+		call_deferred("_run")
+
+
+func _missing_windows_helper() -> void:
+	# The standalone Windows codec fixture deliberately lacks UrgalCoreHost.
+	# It is a developer-only configuration, never a valid hosted product.
+	expect(OS.get_name() == "Windows" and not SaveSandbox.prepared_file_replacement_available(),
+		"Missing Windows helper fixture must not load the native bridge")
+	var directory := TestSupport.new_save_dir("missing_windows_save_helper")
+	expect(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directory)) == OK, "generated isolated save directory")
+	var host = CsxHostClass.new("")
+	host.save_dir = directory
+	var vm = CsxVMClass.new(host)
+	var files := {"fixture.json": "generated primary", "fixture.json.bak": "generated backup",
+		"config.dat": "generated native primary", "config.dat.bak": "generated native backup"}
+	for name: String in files:
+		var f := FileAccess.open(host.get_save_path(name), FileAccess.WRITE)
+		expect(f != null, "generated old bytes")
+		if f != null:
+			f.store_string(files[name])
+			f.close()
+	var source = CsxVMClass.CsxInstance.new("SaveResultFixture")
+	for name: String in ["fixture.json", "config.dat"]:
+		host.use_cotomi_game_saves = name == "config.dat"
+		var result := host.call_host_function("SaveObject", [name, source], vm)
+		expect(result.get("handled", false) and result.get("result", 0) != 0
+			and host.last_error.begins_with("Windows save requires the Urgal native bridge"), "explicit missing product dependency")
+	for name: String in files:
+		expect(FileAccess.get_file_as_string(host.get_save_path(name)) == files[name], "old primary/backup unchanged " + name)
+	for name: String in ["fixture.json.tmp", "fixture.json.bak.tmp", "config.dat.pending", "config.dat.bak.pending"]:
+		expect(not FileAccess.file_exists(host.get_save_path(name)), "refuse before creating a write stage")
+	var redo := directory.path_join(CsxHostClass.NativeFileCommit.REDO)
+	expect(not DirAccess.dir_exists_absolute(redo), "refuse before creating a redo journal")
+	# A developer-only run must also leave an existing recovery authority
+	# untouched rather than reading or retiring it without the safe primitive.
+	expect(DirAccess.make_dir_absolute(redo) == OK, "generated preexisting recovery directory")
+	var pending := FileAccess.open(redo.path_join("config.dat"), FileAccess.WRITE)
+	expect(pending != null, "generated preexisting recovery bytes")
+	if pending != null:
+		pending.store_string("generated pending")
+		pending.close()
+	var recovery := CsxHostClass.NativeFileCommit.recover(directory)
+	expect(not recovery.get("ok", false) and str(recovery.get("error", "")).begins_with("Windows native save recovery requires")
+		and FileAccess.get_file_as_string(redo.path_join("config.dat")) == "generated pending", "missing dependency preserves the redo authority")
+	TestSupport.remove_test_saves(directory)
+	finish_success("PASS standalone Windows missing save bridge refuses without changing old primary or backup")
 
 
 func _run() -> void:

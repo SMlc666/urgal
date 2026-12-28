@@ -125,8 +125,28 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(by_event["pull_request"], by_event["push"])
 
     def test_save_source_uses_the_windows_godot_contract(self):
-        self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save"})
+        self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save", "windows_entis"})
         self.assertEqual(self.selected("platform", "push", paths=["addons/urgal_core/save/save_sandbox.gd"]), set())
+
+    def test_entis_shared_save_uses_existing_native_windows_lane(self):
+        for path in ("apps/entis/godot_port/scripts/csx_host.gd",
+                     "apps/entis/godot_port/scripts/native_save_file_commit.gd",
+                     "apps/entis/godot_port/tests/save_result_contract_smoke.gd",
+                     "tests/test_entis_shared_save_commit.gd", "tools/prepare_entis.py",
+                     "tools/prepare_entis_player.py", "native/include/urgal_local_file_io.hpp",
+                     "native/src/gdext/core_host_bindings.cpp"):
+            with self.subTest(path=path):
+                self.assertIn("windows_entis", self.selected("platform", "pull_request", paths=[path]))
+                self.assertNotIn("windows_entis", self.selected("platform", "push", paths=[path]))
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_entis"), {"windows_entis"})
+        workflow = (POLICY.parents[1] / ".github/workflows/platform-probes.yml").read_text(encoding="utf-8")
+        self.assertIn("'entis-codec-smoke') -CheckSharedSave", workflow)
+        private = (POLICY.parents[1] / ".github/workflows/native-runtime-profile.yml").read_text(encoding="utf-8")
+        self.assertNotIn("-CheckSharedSave", private)
+        self.assertEqual(private.count("windows_entis_codec/prepare.ps1 -Root $codecRoot -PrepareHostedRuntime"), 3)
+        self.assertEqual(private.count("-PrepareHostedRuntime -NativeBridgeOnly"), 1)
+        self.assertIn("$entisLightTitle = $env:GAME_PROFILE -ceq 'entis-yosuga'", private)
+        self.assertIn("Remove-Item -LiteralPath $entisNativeTarget -Force", private)
 
     def test_the_windows_lock_lane_tracks_the_numbered_slot_harness(self):
         for path in ("tests/test_hy_portable_save.gd", "engines/kogado_hy/main_player.gd"):

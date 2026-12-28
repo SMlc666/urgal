@@ -11,6 +11,19 @@ const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_chan
 const RhythmWindow := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
 
+class CountedHostedHy extends UrgalKogadoHyEngine:
+	var boot_calls := 0
+	var configure_calls := 0
+
+	func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
+		configure_calls += 1
+		return super.configure_hosted_patches(patches)
+
+	func boot(path: String) -> Error:
+		boot_calls += 1
+		return super.boot(path)
+
+
 class IndependentMotionDelivery extends "res://tools/runtime_compare/drivers/hy_logical_motion.gd":
 	var fixture_state := {}
 
@@ -40,7 +53,9 @@ var _title_discovery_exercised := false
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args == PackedStringArray(["--test-owned-motion-delivery"]):
+	if args == PackedStringArray(["--test-shared-host-lifecycle"]):
+		call_deferred("_run_shared_host_lifecycle")
+	elif args == PackedStringArray(["--test-owned-motion-delivery"]):
 		call_deferred("_run_owned_motion_delivery")
 	elif args == PackedStringArray(["--test-owned-slider-fields"]):
 		call_deferred("_run_owned_slider_fields")
@@ -302,6 +317,76 @@ func _check_startup_patch(host: UrgalLauncher) -> void:
 	_check(reset.ok and original != null and original.framebuffer.surface.image.get_pixel(0, 0).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32(),
 		"Removing the overlay must restore the first original title frame")
 	host.stop_game()
+
+
+func _counted_engine(path: String) -> CountedHostedHy:
+	var eng := CountedHostedHy.new()
+	var saves := UrgalSaveSandbox.new()
+	_check(saves.configure_installation("kogado_hy", "symphonic_rain", path, path.path_join("saves")) == OK,
+		"prepare independent real hosted save directory")
+	eng.bind_core(UrgalVFS.new(), UrgalSampleAudioClock.new(), null, UrgalInputBus.new(), saves)
+	return eng
+
+
+func _check_shared_host_lifecycle(path: String) -> void:
+	_make_fixture(path)
+	var detection := {"game_id": "symphonic_rain"}
+	for scope_kind in ["detached", "queued", "ancestor"]:
+		var refused := _counted_engine(path)
+		var bad_parent := Control.new()
+		if scope_kind == "queued":
+			root.add_child(bad_parent)
+			bad_parent.queue_free()
+		elif scope_kind == "ancestor":
+			var retiring := Control.new()
+			root.add_child(retiring)
+			retiring.add_child(bad_parent)
+			retiring.queue_free()
+		var err := refused.start_hosted(path, bad_parent, detection, [], false)
+		_check(err == ERR_UNCONFIGURED and refused.configure_calls == 0 and refused.boot_calls == 0
+			and not refused.is_booted and refused.get_player() == null and bad_parent.get_child_count() == 0,
+			"shared preflight must reject %s mount before configuring or starting core" % scope_kind)
+		refused.shutdown()
+		if scope_kind == "detached":
+			bad_parent.free()
+
+	var eng := _counted_engine(path)
+	var parent := Control.new()
+	root.add_child(parent)
+	_check(eng.start_hosted(path, parent, {"game_id": "foreign"}, [], false) == ERR_UNAVAILABLE
+		and eng.configure_calls == 0 and eng.boot_calls == 0 and parent.get_child_count() == 0,
+		"unsupported title refuses before core configuration or boot")
+	_check(eng.start_hosted(path, parent, detection, [], false) == OK and eng.boot_calls == 1 and eng.configure_calls == 1,
+		"ordinary hosted launch mounts the real native-backed core exactly once")
+	var player := eng.get_player() as KogadoHyMainPlayer
+	_check(player != null and player.is_inside_tree() and player.engine == eng and player.vfs == eng.vfs
+		and player.clock == eng.audio_clock and player.input_bus == eng.input_bus and player.saves == eng.save_sandbox
+		and player.is_title_boot_ready() and player.framebuffer.surface.image.get_pixel(0, 0) == Color.CORNFLOWER_BLUE,
+		"same hosted core's ordinary first title is actually presented")
+	_check(eng.start_hosted(path, parent, detection, [], false) == ERR_ALREADY_IN_USE
+		and eng.boot_calls == 1 and eng.configure_calls == 1 and eng.get_player() == player and eng.is_booted
+		and parent.get_child_count() == 1,
+		"repeat start cannot remount or exchange the active player")
+	eng.shutdown()
+	_check(not eng.is_booted and eng.get_player() == null and parent.get_child_count() == 0,
+		"ordinary hosted shutdown retires the player immediately")
+	var already_booted := _counted_engine(path)
+	_check(already_booted.boot(path) == OK, "mount an independent ordinary standalone core")
+	_check(already_booted.start_hosted(path, parent, detection, [], false) == ERR_ALREADY_IN_USE
+		and already_booted.boot_calls == 1 and already_booted.configure_calls == 0 and parent.get_child_count() == 0,
+		"shared start does not reinitialize an already mounted core without a player")
+	already_booted.shutdown()
+	parent.queue_free()
+
+
+func _run_shared_host_lifecycle() -> void:
+	var fixture := DirAccess.create_temp("urgal-shared-host-hy")
+	_check(fixture != null, "create a fresh generated fixture")
+	if fixture != null:
+		_check_shared_host_lifecycle(fixture.get_current_dir())
+	await process_frame
+	print("HY_SHARED_HOST_LIFECYCLE=%s" % ("PASS" if failures == 0 else "FAIL"))
+	quit(0 if failures == 0 else 1)
 
 
 func _check_read_handoff(host: UrgalLauncher, fixture: String) -> void:
@@ -2356,6 +2441,10 @@ func _run() -> void:
 		await process_frame
 		_check(not previous.is_booted and not is_instance_valid(p) and host.active_engine == null \
 			and host.get_node("VBox").visible, "Teardown must release the player and restore the chooser")
+	var shared_fixture := DirAccess.create_temp("urgal-shared-host-hy")
+	_check(shared_fixture != null, "create independent lifecycle fixture")
+	if shared_fixture != null:
+		_check_shared_host_lifecycle(shared_fixture.get_current_dir())
 	_check_read_handoff(host, fixture)
 	for file in ["SR.pak", "Script.pak", "FixtureRuntime.exe"]:
 		DirAccess.remove_absolute(fixture.path_join(file))

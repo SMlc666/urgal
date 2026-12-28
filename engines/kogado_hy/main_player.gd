@@ -270,22 +270,39 @@ func _ready() -> void:
 		boot_game(sr_dir)
 
 
-func boot_game(sr_dir: String, patches: Array[UrgalPatchManifest] = []) -> Error:
+func _prepare_game_presentation() -> void:
 	_ensure_initialized()
 	if _runtime_trace == null and is_inside_tree():
 		_runtime_trace = UrgalRuntimeTrace.begin("hy_port_v1")
 		if _runtime_trace != null:
 			tree_exiting.connect(_runtime_trace.finish, CONNECT_ONE_SHOT)
+
+
+func boot_game(sr_dir: String, patches: Array[UrgalPatchManifest] = []) -> Error:
+	_prepare_game_presentation()
 	if not hosted_by_launcher and (saves.game_id == "default" or saves.game_id == _standalone_install_save_id):
 		var save_error := saves.configure_installation(engine.get_engine_id(), SrTitleProfile.new().get_game_id(), sr_dir, saves.root_dir)
 		if save_error != OK:
 			return save_error
 		_standalone_install_save_id = saves.game_id
 	_title_presented = false
-	engine.startup_patches = patches
-	var err := engine.boot(sr_dir)
+	var err := engine.configure_hosted_patches(patches)
+	if err == OK:
+		err = engine.boot(sr_dir)
 	if err != OK:
 		return err
+	return present_booted_game()
+
+
+## The ordinary launcher has already mounted the same core once via
+## UrgalEngine.start_hosted. Standalone boot joins this same presentation
+## path after mounting its own core; neither presentation remounts it.
+func present_booted_game() -> Error:
+	if not engine.is_booted:
+		return ERR_UNCONFIGURED
+	_prepare_game_presentation()
+	_title_presented = false
+	var sr_dir := engine.game_dir
 	_cold_title_entry = true
 	audio_mgr.stop_title_bgm(false) # A successful remount opens a distinct title session.
 	surface_renderer.clear_game_asset_cache()

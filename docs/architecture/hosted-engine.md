@@ -3,9 +3,14 @@
 The app scene supplies adapter factories in `engines/builtin_launcher.gd`.
 A launcher selects an adapter through registry detection, resolves patch
 manifests for its declared patch target, and binds fresh core services.
-`UrgalEngine.start_hosted` must supply its actual player; detection or a
-successful filesystem mount alone is not a successful launch. Adapters own
-input, clock/VM scheduling, optional mobile presentation and cleanup.
+`UrgalEngine.start_hosted` is the shared launch transaction. It rejects an
+already mounted engine or a detached/retiring mount tree before configuration
+or core boot, then calls the adapter's installation validation, patch
+configuration, boot and player attachment. A successful launch must supply
+the actual live player beneath that mount, not merely detect or mount files.
+Adapters own input, clock/VM scheduling, optional mobile presentation and
+cleanup. Hy's standalone player and hosted adapter present the same already
+booted core through one presentation path; the launcher does not remount it.
 
 A candidate can load resources before a session is replaced. On a real
 startup or save-handoff failure the old session remains active. Stopping

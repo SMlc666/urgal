@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the shared platform dependencies and CP932 table needed by standalone Entis."""
+"""Stage shared Core dependencies and the CP932 table needed by standalone Entis."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -16,6 +16,7 @@ MARKER = ".urgal-generated.json"
 STANDALONE_CORE = (
     "platform/android_safe_area.gd",
     "platform/android_tree_grant.gd",
+    "save/save_sandbox.gd",
     "vfs/urgal_resource_path.gd",
 )
 
@@ -63,7 +64,7 @@ def stage(check):
             destination = subset / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
-        with staged_tree(subset, TARGET, check, "Entis shared platform files", "prepare_entis.py"):
+        with staged_tree(subset, TARGET, check, "Entis shared Core files", "prepare_entis.py"):
             stage_tree(pages, TARGET.parents[1] / "assets/codepages", check, "Entis CP932", "prepare_entis.py")
 
 
@@ -126,7 +127,7 @@ def main():
     options = parser.parse_args()
     if options.archive_inputs:
         # Outside the live checkout, the same preparation command still owns
-        # copying the three platform dependencies and the independent table.
+        # copying the shared dependencies and the independent table.
         print("apps/entis/godot_port", "tools/prepare_entis.py", "assets/codepages/cp932.tbl",
               *(f"addons/urgal_core/{name}" for name in STANDALONE_CORE), sep="\n")
         return

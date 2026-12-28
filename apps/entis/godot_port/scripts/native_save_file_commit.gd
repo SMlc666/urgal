@@ -6,10 +6,13 @@ const Reader = preload("res://scripts/native_save_context.gd")
 const Profiles = preload("res://scripts/native_profile_merge.gd")
 const Format = preload("res://scripts/native_game_save_format.gd")
 const Bounded = preload("res://scripts/bounded_file_reader.gd")
+const SaveSandbox = preload("res://addons/urgal_core/save/save_sandbox.gd")
 
 const REDO := ".cotomi-publish"
 
 static func publish(directory: String, files: Dictionary, interrupt_before: int = -1) -> Dictionary:
+	if not SaveSandbox.prepared_file_replacement_available():
+		return Format.fail("Windows native save requires the Urgal native bridge (urgal_native.dll).")
 	if directory.is_empty() or not _valid_batch(files):
 		return Format.fail("Invalid Cotomi save transaction.")
 	var recovered := recover(directory)
@@ -45,6 +48,8 @@ static func recover(directory: String, interrupt_before: int = -1) -> Dictionary
 		return Format.fail("Unexpected Cotomi recovery path.")
 	if not folder.dir_exists(REDO):
 		return {"ok": true}
+	if not SaveSandbox.prepared_file_replacement_available():
+		return Format.fail("Windows native save recovery requires the Urgal native bridge (urgal_native.dll).")
 	var pending_path := root.path_join(REDO)
 	var journal := DirAccess.open(pending_path)
 	if journal == null:
@@ -137,11 +142,11 @@ static func _store(directory: String, name: String, bytes: PackedByteArray) -> D
 		folder.remove(name + ".pending")
 		return Format.fail("Could not stage validated save: " + name)
 	if not previous.is_empty():
-		if not _write(folder, root, name + ".bak.pending", previous) or folder.rename(name + ".bak.pending", name + ".bak") != OK:
+		if not _write(folder, root, name + ".bak.pending", previous) or SaveSandbox.replace_prepared_file(root.path_join(name + ".bak.pending"), root.path_join(name + ".bak")) != OK:
 			folder.remove(name + ".bak.pending")
 			folder.remove(name + ".pending")
 			return Format.fail("Could not retain existing Cotomi save: " + name)
-	if folder.rename(name + ".pending", name) != OK:
+	if SaveSandbox.replace_prepared_file(root.path_join(name + ".pending"), root.path_join(name)) != OK:
 		folder.remove(name + ".pending")
 		return Format.fail("Could not publish native save: " + name)
 	return {"ok": true}
