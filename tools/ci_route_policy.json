@@ -37,6 +37,7 @@
           "native/cores/siglus/build_android.sh",
           "native/cores/siglus/Cargo.toml",
           "native/cores/siglus/Cargo.lock",
+          "native/cores/host/**",
           "native/src/urgal_core_loader.cpp",
           "third_party/siglus_rs",
           "tools/checkout_siglus_ci_source.sh"
@@ -410,6 +411,7 @@
           ".gitmodules",
           "third_party/siglus_rs",
           "native/cores/siglus/**",
+          "native/cores/host/**",
           "native/CMakeLists.txt",
           "native/include/urgal_core_api.h",
           "native/include/urgal_core_loader.hpp",
