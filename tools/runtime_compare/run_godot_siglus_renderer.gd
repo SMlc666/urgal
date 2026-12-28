@@ -30,6 +30,151 @@ class NativeLeaseFrame:
 		return FileAccess.get_file_as_bytes(directory.path_join(String(rows[i].file)))
 
 
+# Only this state touches the actual resident renderer on the render thread.
+# The main test consumes typed receipts under a mutex, never shared mutable
+# renderer state. Every explicit capture carries its own submitted generation.
+class ResidentReplay:
+	extends RefCounted
+	var _mailbox := {}
+	var _mutex := Mutex.new()
+	var _renderer: UrgalSiglusGodotRenderer
+	var _target := RID()
+	var _wrong_size := RID()
+	var _lease: NativeLeaseFrame
+	var _last_generation := 0
+	var _tested_failed_frame := false
+
+	func _send(key: String, value: Dictionary) -> void:
+		_mutex.lock()
+		_mailbox[key] = value
+		_mutex.unlock()
+
+	func take(key: String) -> Dictionary:
+		_mutex.lock()
+		var result: Dictionary = _mailbox.get(key, {})
+		_mailbox.erase(key)
+		_mutex.unlock()
+		return result
+
+	func initialize(size: Vector2i, static_rows: Array, native_directory: String) -> void:
+		_renderer = UrgalSiglusGodotRenderer.new()
+		var init := _renderer.initialize_resident_on_render_thread()
+		if not init.ok:
+			_send("init", init)
+			return
+		if _renderer._rd_backend._rd != RenderingServer.get_rendering_device():
+			_send("init", {"ok": false, "error": "Resident renderer did not borrow the actual main device"})
+			return
+		for row: Dictionary in static_rows:
+			var registered := _renderer.register_texture(row.key, row.width, row.height, row.rgba8)
+			if not registered.ok:
+				_send("init", registered)
+				return
+		if not native_directory.is_empty():
+			_lease = NativeLeaseFrame.new()
+			_lease.directory = native_directory
+		_target = _renderer.allocate_resident_target(size)
+		_wrong_size = _renderer.allocate_resident_target(size + Vector2i(1, 0))
+		var third := _renderer.allocate_resident_target(size)
+		if third.is_valid():
+			_renderer.release_resident_target(third)
+			_send("init", {"ok": false, "error": "Resident owner admitted unbounded presentation targets"})
+			return
+		_send("init", {"ok": _target.is_valid() and _wrong_size.is_valid(),
+			"rid": _target, "device": _renderer.get_rd_device_name()})
+
+	func _captured(generation: int, bytes: PackedByteArray) -> void:
+		_send("capture_%d" % generation, {"ok": true, "bytes": bytes})
+
+	func _captured_retained(generation: int, bytes: PackedByteArray) -> void:
+		_send("retained_%d" % generation, {"ok": true, "bytes": bytes})
+
+	func _fail_partial_frame(plan: Dictionary, generation: int, valid_dispatches: int) -> bool:
+		# Append a malformed affine command after actual successful ordinary
+		# draws. Structure is still valid, but the shared packer rejects it
+		# before final resolve. This exercises genuine recorded work cleanup
+		# while the previously presented generation remains unchanged.
+		var rejected := plan.duplicate(true)
+		var commands: Array = rejected.passes[0].commands
+		var malformed: Dictionary = {}
+		for cmd: Dictionary in commands:
+			if cmd.kind == "sprite_2d":
+				malformed = cmd.duplicate(true)
+				break
+		if malformed.is_empty(): return false
+		malformed.transform = {"scale": [1.0]}
+		commands.append(malformed)
+		if not _renderer.resident_plan_supported(rejected): return false
+		var failure := _renderer.execute_resident_draw_plan(rejected, _target, generation + 1)
+		var batch: Dictionary = _renderer._rd_backend.get_batch_stats()
+		if failure.ok or "invalid affine transform" not in failure.get("error", "") 				or batch.dispatches < valid_dispatches - 1 or batch.dispatches < 1 				or batch.active or batch.pending or batch.deferred or batch.submits 				or batch.syncs or batch.readbacks or not _renderer._rd_backend._rt_bytes.is_empty():
+			return false
+		return _renderer.capture_resident_async(_target, generation, _captured_retained)
+
+	func render_pair(items: Array) -> void:
+		for item: Dictionary in items:
+			var generation: int = item.generation
+			var key := "submit_%d" % generation
+			if _lease != null:
+				_lease.rows = item.textures
+				var transfer := _renderer.replace_native_texture_frame(_lease, {})
+				if not transfer.ok:
+					_send(key, transfer)
+					return
+			if _last_generation == 0:
+				if _renderer.execute_draw_plan(item.plan).ok 						or _renderer.execute_resident_draw_plan(item.plan, _wrong_size, generation).ok 						or _renderer.capture_resident_async(_target, generation, _captured):
+					_send(key, {"ok": false, "error": "Unowned/uncaptured resident target was admitted"})
+					return
+				if not _renderer.release_resident_target(_wrong_size) 						or _renderer.release_resident_target(_wrong_size):
+					_send(key, {"ok": false, "error": "Wrong-size target release failed"})
+					return
+				_wrong_size = RID()
+			var submitted := _renderer.execute_resident_draw_plan(item.plan, _target, generation)
+			if not submitted.ok:
+				_send(key, submitted)
+				return
+			var batch: Dictionary = submitted.get("batch_stats", {})
+			if submitted.texture_rid != _target or submitted.generation != generation 					or submitted.execution_backend != "rd_vulkan_resident" or submitted.has("rgba8") 					or not _renderer.get_last_frame_capture().is_empty() or batch.is_empty() 					or batch.active or batch.pending != 0 or batch.deferred != 0 					or batch.submits != 0 or batch.syncs != 0 or batch.readbacks != 0 					or batch.dispatches < 1 or not _renderer._rd_backend._rt_bytes.is_empty():
+				_send(key, {"ok": false, "error": "Resident submission did not close the real main graph"})
+				return
+			# Schedule the exact request-time snapshot *before* writing the
+			# next generation, without a blocking readback or local device.
+			if not _renderer.capture_resident_async(_target, generation, _captured) 					or (_last_generation > 0 and (
+						_renderer.capture_resident_async(_target, _last_generation, _captured) 						or _renderer.execute_resident_draw_plan(item.plan, _target, _last_generation).ok)):
+				_send(key, {"ok": false, "error": "Resident generation or async capture contract failed"})
+				return
+			var failure_control := false
+			if not _tested_failed_frame and batch.dispatches > 1:
+				if not _fail_partial_frame(item.plan, generation, batch.dispatches):
+					_send(key, {"ok": false, "error": "Actual partial main-graph frame did not close/retain prior output"})
+					return
+				_tested_failed_frame = true
+				failure_control = true
+			_last_generation = generation
+			_send(key, {"ok": true, "dispatches": batch.dispatches, "copies": batch.copies,
+				"failure_control": failure_control})
+
+	# Only exercised in the separate-render-thread run after init receipt,
+	# with no render work in flight. Foreign main-thread calls must refuse
+	# before mutating the actual resident renderer or allocating any RID.
+	func rejects_foreign_thread() -> bool:
+		if RenderingServer.is_on_render_thread(): return true
+		return not _renderer.register_texture("foreign", 1, 1, PackedByteArray([1,2,3,255])).ok 			and not _renderer.allocate_resident_target(Vector2i(1,1)).is_valid() 			and not _renderer.release_resident_target(_target)
+
+
+	func dispose_on_render_thread() -> void:
+		var ok := true
+		if _renderer != null:
+			if _target.is_valid(): ok = _renderer.release_resident_target(_target) and ok
+			if _wrong_size.is_valid(): ok = _renderer.release_resident_target(_wrong_size) and ok
+			_renderer.dispose_rd()
+			ok = ok and _renderer._rd_backend == null
+			_renderer = null
+		_target = RID()
+		_wrong_size = RID()
+		_send("disposed", {"ok": ok and RenderingServer.get_rendering_device() != null})
+
+
 func _fail_and_quit(msg: String) -> void:
 	printerr("[FAIL] run_godot_siglus_renderer: %s" % msg)
 	quit(2)
@@ -186,6 +331,7 @@ func _run() -> void:
 	var verify_emote_gpu: bool = false
 	var synchronous_dispatch := false
 	var balanced_dispatch := false
+	var resident_static_check := false
 	var idx: int = 0
 	while idx < user_args.size():
 		var a: String = user_args[idx]
@@ -194,6 +340,9 @@ func _run() -> void:
 			idx += 2
 		elif a == "--balanced-dispatch":
 			balanced_dispatch = true
+			idx += 1
+		elif a == "--resident-static-check":
+			resident_static_check = true
 			idx += 1
 		elif a == "--synchronous-dispatch":
 			synchronous_dispatch = true
@@ -205,8 +354,8 @@ func _run() -> void:
 			positional.append(a)
 			idx += 1
 
-	if positional.size() < 2:
-		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] [--synchronous-dispatch|--balanced-dispatch] <oracle_dir> <out_dir>")
+	if positional.size() < 2 or (resident_static_check and positional.size() != 3):
+		_fail_and_quit("usage: renderer [--backend rd_vulkan|software] [--verify-emote-gpu] [--synchronous-dispatch|--balanced-dispatch] <oracle_dir> <out_dir>; or --backend rd_vulkan --resident-static-check <oracle_dir> <verified_local_dir> <report_dir>")
 		return
 
 	var oracle_dir: String = positional[0]
@@ -234,6 +383,14 @@ func _run() -> void:
 		return
 	var tex_manifest: Dictionary = tex_manifest_var
 	var textures: Array = tex_manifest.get("textures", [])
+
+	if resident_static_check:
+		if backend_mode != "rd_vulkan" or synchronous_dispatch or balanced_dispatch or verify_emote_gpu:
+			_fail_and_quit("Resident check requires actual main Vulkan, not another execution mode")
+			return
+		if await _resident_static_check(oracle_dir, out_dir, positional[2], manifest, textures):
+			quit(0)
+		return
 
 	if (synchronous_dispatch or balanced_dispatch) and backend_mode != "rd_vulkan":
 		_fail_and_quit("dispatch experiments require the real RD Vulkan renderer")
@@ -489,3 +646,295 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 		]
 	)
 	return true
+
+
+func _wait_resident(replay: ResidentReplay, key: String) -> Dictionary:
+	var deadline := Time.get_ticks_msec() + 8000
+	while Time.get_ticks_msec() < deadline:
+		var result := replay.take(key)
+		if not result.is_empty(): return result
+		await process_frame
+	return {"ok": false, "error": "Timed out waiting for actual render-thread receipt: " + key}
+
+
+func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: String,
+		manifest: Dictionary, textures: Array) -> bool:
+	var size := Vector2i(int(manifest.width), int(manifest.height))
+	var local: Variant = _read_json_file(local_dir.path_join("manifest.json"))
+	if not local is Dictionary or local.get("execution_backend") != "rd_vulkan" 			or int(local.get("width", 0)) != size.x or int(local.get("height", 0)) != size.y 			or int(local.get("frame_count", 0)) != int(manifest.frame_count):
+		_fail_and_quit("Missing matching already-verified actual local RD reference")
+		return false
+	var descriptors := {}
+	var static_rows := []
+	var native_frames: Variant = manifest.get("native_texture_frames")
+	for row: Dictionary in textures:
+		if native_frames != null:
+			if descriptors.has(row.key):
+				_fail_and_quit("Duplicate native resident descriptor")
+				return false
+			descriptors[row.key] = row
+		else:
+			static_rows.append({"key": String(row.key), "width": int(row.width), "height": int(row.height),
+				"rgba8": FileAccess.get_file_as_bytes(oracle_dir.path_join(String(row.file)))})
+	if native_frames != null and (not native_frames is Array or native_frames.size() != int(manifest.frame_count)):
+		_fail_and_quit("Invalid native owned texture sequence")
+		return false
+
+	# Discover eligible ordinary passes from actual input plans, not fixed
+	# game/frame identities. The previous independent Stage 1/2/3 local gate
+	# already compared these same native plans to WGPU.
+	var validator := UrgalSiglusGodotRenderer.new()
+	var frames: Array = []
+	var distinct: Dictionary = {}
+	for i in int(manifest.frame_count):
+		var ir_text := FileAccess.get_file_as_string(oracle_dir.path_join("frame_%d_ir.json" % i))
+		var plan: Variant = _coerce_json_ints(JSON.parse_string(ir_text))
+		if not validator.resident_plan_supported(plan):
+			continue
+		if ir_text != FileAccess.get_file_as_string(local_dir.path_join("frame_%d_ir.json" % i)):
+			_fail_and_quit("Resident input plan differs from verified local plan")
+			return false
+		var expected := FileAccess.get_file_as_bytes(local_dir.path_join("frame_%d_fb.rgba" % i))
+		if expected.size() != size.x * size.y * 4:
+			_fail_and_quit("Incomplete actual local reference frame")
+			return false
+		distinct[hash(expected)] = true
+		var rows := []
+		if native_frames != null:
+			var seen := {}
+			for key: Variant in native_frames[i]:
+				if not key is String or not descriptors.has(key) or seen.has(key):
+					_fail_and_quit("Invalid resident native texture ownership")
+					return false
+				seen[key] = true
+				rows.append(descriptors[key])
+		frames.append({"plan": plan, "generation": i + 1, "index": i,
+			"textures": rows, "expected": expected})
+	if frames.size() < 2 or distinct.size() < 2:
+		_fail_and_quit("Resident matrix requires at least two genuinely different ordinary frames")
+		return false
+
+	var replay := ResidentReplay.new()
+	RenderingServer.call_on_render_thread(replay.initialize.bind(size, static_rows,
+		oracle_dir if native_frames != null else ""))
+	var init := await _wait_resident(replay, "init")
+	var display: UrgalFramebuffer
+	var surface_tex: Texture2DRD
+	var viewport: SubViewport
+	var summary: Dictionary
+	if init.ok and not replay.rejects_foreign_thread():
+		init = {"ok": false, "error": "Foreign main thread mutated the resident renderer"}
+	if init.ok:
+		surface_tex = Texture2DRD.new()
+		surface_tex.texture_rd_rid = init.rid
+		viewport = SubViewport.new()
+		viewport.size = size
+		viewport.disable_3d = true
+		viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		root.add_child(viewport)
+		display = UrgalFramebuffer.new()
+		viewport.add_child(display)
+		display.size = Vector2(size)
+		display.configure(size.x, size.y) # actual prior CPU texture, reused on fallback
+		summary = await _compare_resident_pairs(replay, frames, size, display, surface_tex, viewport,
+			static_rows, oracle_dir if native_frames != null else "")
+	else:
+		summary = init
+	# Detach the real Texture2DRD before retiring owned global target RIDs.
+	if display != null: display.texture = null
+	if surface_tex != null: surface_tex.texture_rd_rid = RID()
+	RenderingServer.call_on_render_thread(replay.dispose_on_render_thread)
+	var disposed := await _wait_resident(replay, "disposed")
+	if viewport != null: viewport.queue_free()
+	if not summary.get("ok", false) or not disposed.ok:
+		_fail_and_quit("Resident matrix failed: %s; disposal=%s" % [str(summary), str(disposed)])
+		return false
+	summary["device"] = init.device
+	summary["width"] = size.x
+	summary["height"] = size.y
+	summary["actual_main_graph"] = true
+	if DirAccess.make_dir_recursive_absolute(report_dir) != OK:
+		_fail_and_quit("Cannot create resident result directory")
+		return false
+	var report := FileAccess.open(report_dir.path_join("manifest.json"), FileAccess.WRITE)
+	if report == null:
+		_fail_and_quit("Cannot write resident scalar report")
+		return false
+	report.store_string(JSON.stringify(summary, "  ") + "\n")
+	report.close()
+	print("[RESIDENT] " + JSON.stringify(summary))
+	return true
+
+
+# Scalar diagnostics for these generated reference controls, never raw
+# commercial frame data. Distinguish an incomplete transfer from a byte error.
+static func _resident_diff(expected: PackedByteArray, actual: Variant) -> Dictionary:
+	if not actual is PackedByteArray:
+		return {"expected_bytes": expected.size(), "actual_bytes": 0}
+	if actual.size() != expected.size():
+		return {"expected_bytes": expected.size(), "actual_bytes": actual.size()}
+	var unequal := 0
+	var first := -1
+	var largest := 0
+	for i in expected.size():
+		if actual[i] == expected[i]: continue
+		if first < 0: first = i
+		unequal += 1
+		largest = maxi(largest, absi(int(actual[i]) - int(expected[i])))
+	return {"unequal_bytes": unequal, "first_byte": first, "max_delta": largest,
+		"expected_first": int(expected[first]) if first >= 0 else -1,
+		"actual_first": int(actual[first]) if first >= 0 else -1}
+
+
+# Exercise the actual ordinary local renderer, not a hand-written presentation
+# of reference bytes. The old resident target must remain bound on failure;
+# the next complete local frame must perform exactly one CPU submission.
+func _render_local_fallback(row: Dictionary, display: UrgalFramebuffer, surface_tex: Texture2DRD,
+		static_rows: Array, native_directory: String, observations: Array) -> Dictionary:
+	var local := UrgalSiglusGodotRenderer.new()
+	var result := local.set_backend_mode("rd_vulkan")
+	if result.ok:
+		for entry: Dictionary in static_rows:
+			result = local.register_texture(entry.key, entry.width, entry.height, entry.rgba8)
+			if not result.ok: break
+	if result.ok and not native_directory.is_empty():
+		var lease := NativeLeaseFrame.new()
+		lease.directory = native_directory
+		lease.rows = row.textures
+		result = local.replace_native_texture_frame(lease, {})
+	if result.ok:
+		var invalid: Dictionary = row.plan.duplicate(true)
+		invalid.schema_version = -1
+		var rejected := local.execute_draw_plan(invalid, display, false)
+		if rejected.ok or display.texture != surface_tex or display.surface != null or observations[0] != 0:
+			result = {"ok": false, "error": "Rejected local fallback replaced the displayed resident generation"}
+		else:
+			result = local.execute_draw_plan(row.plan, display, true)
+			if result.ok and (local.get_last_execution_backend() != "rd_vulkan" \
+					or result.get("rgba8") != row.expected or observations[0] != 1 \
+					or observations[1] != row.expected or not display.texture is ImageTexture \
+					or display.surface == null or display.surface.image.get_data() != row.expected):
+				result = {"ok": false, "error": "Actual local fallback did not atomically submit the complete verified frame"}
+	local.dispose_rd()
+	return {"ok": true} if result.ok else result
+
+
+func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector2i,
+		display: UrgalFramebuffer, surface_tex: Texture2DRD, viewport: SubViewport,
+		static_rows: Array, native_directory: String) -> Dictionary:
+	var observations := [0, PackedByteArray()]
+	display.canvas_submitted.connect(func(_seq: int, _time: int, image: Image) -> void:
+		observations[0] += 1
+		observations[1] = image.get_data())
+	var indices := []
+	var dispatches := 0
+	var copies := 0
+	var failed_frame_controls := 0
+	for first in range(0, frames.size(), 2):
+		var pair := frames.slice(first, mini(first + 2, frames.size()))
+		# Two real writes can be queued on the same global graph before either
+		# captured generation completes. No stale/latest-only substitution.
+		RenderingServer.call_on_render_thread(replay.render_pair.bind(pair))
+		for row: Dictionary in pair:
+			var submitted := await _wait_resident(replay, "submit_%d" % row.generation)
+			if not submitted.ok: return submitted
+			var captured := await _wait_resident(replay, "capture_%d" % row.generation)
+			if not captured.ok or captured.get("bytes") != row.expected:
+				return {"ok": false, "error": "Actual main-graph RGBA mismatch at frame %d" % row.index,
+					"diff": _resident_diff(row.expected, captured.get("bytes"))}
+			if submitted.failure_control:
+				var retained := await _wait_resident(replay, "retained_%d" % row.generation)
+				if not retained.ok or retained.get("bytes") != row.expected:
+					return {"ok": false, "error": "Failed actual frame replaced the prior resident generation",
+						"diff": _resident_diff(row.expected, retained.get("bytes"))}
+				failed_frame_controls += 1
+			indices.append(row.index)
+			dispatches += int(submitted.dispatches)
+			copies += int(submitted.copies)
+		if first == 0:
+			for i in 3: await process_frame
+			if not display.present_resident(surface_tex, size):
+				return {"ok": false, "error": "Actual Texture2DRD could not bind the presentation surface"}
+		if display.texture != surface_tex or display.surface != null or observations[0] != 0:
+			return {"ok": false, "error": "Resident submission exposed stale CPU presentation"}
+	if failed_frame_controls != 1:
+		return {"ok": false, "error": "Resident matrix lacks a genuine partial-frame cleanup control"}
+	# Independently present two genuinely different already-verified
+	# ordinary reference frames through the old ImageTexture and the same
+	# resident Texture2DRD. These additional presentation checks are not
+	# counted as extra chronological VM/output coverage. A blank canvas
+	# on both sides cannot pass the distinct-visible-frame requirement.
+	var reference := SubViewport.new()
+	reference.size = size
+	reference.disable_3d = true
+	reference.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	root.add_child(reference)
+	var expected_display := UrgalFramebuffer.new()
+	reference.add_child(expected_display)
+	expected_display.size = Vector2(size)
+	expected_display.configure(size.x, size.y)
+	var choices: Array = [frames[0]]
+	for row: Dictionary in frames:
+		if row.expected != choices[0].expected:
+			choices.append(row)
+			break
+	var generation: int = frames.back().generation
+	var previous_canvas := PackedByteArray()
+	var final_bytes := PackedByteArray()
+	var exact_canvas_frames := 0
+	for candidate: Dictionary in choices:
+		generation += 1
+		var row := candidate.duplicate()
+		row.generation = generation
+		RenderingServer.call_on_render_thread(replay.render_pair.bind([row]))
+		var submitted := await _wait_resident(replay, "submit_%d" % generation)
+		if not submitted.ok:
+			reference.queue_free()
+			return submitted
+		var captured := await _wait_resident(replay, "capture_%d" % generation)
+		if not captured.ok or captured.get("bytes") != row.expected:
+			reference.queue_free()
+			return {"ok": false, "error": "Resident visible control differs from actual reference"}
+		final_bytes = row.expected
+		expected_display.surface.image.set_data(size.x, size.y, false, Image.FORMAT_RGBA8, final_bytes)
+		expected_display.present()
+		for i in 3: await process_frame
+		await RenderingServer.frame_post_draw
+		var actual_canvas := viewport.get_texture().get_image()
+		var expected_canvas := reference.get_texture().get_image()
+		var exact_display := actual_canvas != null and expected_canvas != null 			and actual_canvas.get_size() == expected_canvas.get_size() 			and actual_canvas.get_format() == expected_canvas.get_format() 			and actual_canvas.get_data() == expected_canvas.get_data() 			and actual_canvas.get_data() != previous_canvas
+		if not exact_display:
+			reference.queue_free()
+			return {"ok": false, "error": "Actual resident canvas differs or failed to display a changed frame",
+				"diff": _resident_diff(expected_canvas.get_data() if expected_canvas != null else PackedByteArray(),
+					actual_canvas.get_data() if actual_canvas != null else null)}
+		previous_canvas = actual_canvas.get_data()
+		exact_canvas_frames += 1
+	if exact_canvas_frames != 2 or display.present_resident(surface_tex, size + Vector2i(1,0)):
+		reference.queue_free()
+		return {"ok": false, "error": "Resident canvas or size-ownership mismatch"}
+	# The first choice is independently known to differ from the last
+	# displayed resident frame, so a stale resident image cannot pass.
+	var fallback := _render_local_fallback(choices[0], display, surface_tex, static_rows,
+		native_directory, observations)
+	if not fallback.ok:
+		reference.queue_free()
+		return fallback
+	expected_display.surface.image.set_data(size.x, size.y, false, Image.FORMAT_RGBA8, choices[0].expected)
+	expected_display.present()
+	for i in 3: await process_frame
+	await RenderingServer.frame_post_draw
+	var cpu_canvas := viewport.get_texture().get_image()
+	var reference_canvas := reference.get_texture().get_image()
+	reference.queue_free()
+	if cpu_canvas == null or reference_canvas == null or cpu_canvas.get_size() != reference_canvas.get_size() \
+			or cpu_canvas.get_format() != reference_canvas.get_format() \
+			or cpu_canvas.get_data() != reference_canvas.get_data() or cpu_canvas.get_data() == previous_canvas \
+			or observations[0] != 1:
+		return {"ok": false, "error": "Actual local fallback canvas stayed resident or differed from reference",
+			"diff": _resident_diff(reference_canvas.get_data() if reference_canvas != null else PackedByteArray(),
+				cpu_canvas.get_data() if cpu_canvas != null else null)}
+	return {"ok": true, "exact_frames": indices.size(), "frame_indices": indices,
+		"dispatches": dispatches, "copies": copies, "explicit_async_captures": indices.size() + exact_canvas_frames + failed_frame_controls,
+		"failed_frame_retained": failed_frame_controls, "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
+		"exact_canvas_frames": exact_canvas_frames, "cpu_fallback_rebound": true}

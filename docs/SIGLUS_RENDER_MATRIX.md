@@ -231,3 +231,56 @@ this device/fixture, without a hardware-independent speed claim. The direct Vulk
 GPU-only copy, later red overwrite, independent snapshot and final target,
 then deferred retirement and failure cleanup before a fresh frame. Headless
 lifetime recording validates fence/resource order only, not GPU rendering.
+
+### Main-graph resident ordinary 2D output (shared renderer work, #808)
+
+The explicit resident entrypoint uses the same validated ordinary single
+main-pass commands, sprite packer, shader and GPU Overlay copy as the
+qualified local renderer, on Godot's actual main RenderingDevice render
+thread. It records one final packed RGBA8 storage-buffer-to-sampling-texture
+resolve into a fixed-size reusable owned texture (at most two live targets
+for an explicit old/new presentation handoff). It does not allocate
+an ImageTexture copy, read the final framebuffer into CPU memory, or submit/
+sync the main device. Godot 4.7 (5b4e0cb0f) records draw-graph dependencies
+when each compute list closes; free_rid queues resources for the current
+frame's deferred disposal and _begin_frame waits the corresponding fence
+before destroying them. Uniform sets retire before backing buffers; the
+main-graph logical retirement budget is not a fake physical fence. Command
+and temporary upload limits count the whole logical frame, while the
+ordinary stateless target budget accounts for clears and Overlay's reused
+snapshot. The local command submission and shader/numerical gates do not
+change. The first explicit scope refuses mesh, global wipe and E-mote
+history, foreign/oversized targets and resident generation reuse.
+
+A resident target advances its generation only after recording the actual
+resolve. An observer can explicitly request an asynchronous snapshot of
+that exact still-current generation; older generations cannot be
+re-requested after overwrite. Godot's texture_get_data_async captures
+request-time bytes. The normal submission returns the texture owner and
+generation, not CPU pixels or a scanout assertion. A caller binds the
+Texture2DRD on the scene thread and detaches it before releasing the target
+on the render thread. The shared framebuffer never emits its CPU-image
+signal or exposes stale CPU pixels on this attachment; a subsequent CPU
+presentation atomically rebinds its own ImageTexture only after preparing
+the complete new frame, including first use and resolution changes. A
+rejected local render retains the old display and emits no CPU submission.
+
+The existing hosted Vulkan job additionally discovers eligible ordinary
+frames from its already-qualified rich plans and authored VM interruption/
+restart sequence at both small resolutions. It uses the same actual local
+comparison output, then reads distinct exact generations asynchronously
+(including two writes before the first callback), requires all pixels
+byte-exact and zero ordinary CPU readback/local-submit/sync counters, and
+compares two distinct actual Texture2DRD canvas outputs with their
+independent ImageTexture presentations. An appended invalid affine draw
+fails after genuine earlier GPU work; its cleanup must leave the prior
+resident generation byte-exact and ready for a later fresh frame.
+Wrong-size/generation, bounded target ownership and actual teardown are
+checked. The fallback control executes the normal independent local renderer
+on a genuinely different verified plan while the resident target is still
+bound. A rejected plan must preserve the resident owner; the successful
+retry must emit exactly one CPU-image submission and a distinct exact
+visible canvas, not a provisional black frame. These are explicit main-graph acceptance
+tests, not default gameplay, commercial-original parity or handset
+performance claims. Product integration must preserve VM/input pacing and
+owned capture generations; the existing normal local path remains default.

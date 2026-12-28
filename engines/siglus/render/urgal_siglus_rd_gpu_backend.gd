@@ -1072,8 +1072,11 @@ void main() {
 """
 
 const _CommandBatch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const _ResidentTargets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
 
 var _rd: RenderingDevice = null
+var _global_graph := false
+var _resident: _ResidentTargets
 var _batch: _CommandBatch
 var _rt_bytes: Dictionary = {}
 var _device_name: String = ""
@@ -1108,15 +1111,35 @@ func get_init_error() -> String:
 	return _init_error
 
 
+func is_global_graph() -> bool:
+	return _global_graph and is_ready()
+
+
 func initialize() -> Dictionary:
 	if is_ready():
-		return {"ok": true, "device_name": _device_name}
-	_rd = RenderingServer.create_local_rendering_device()
-	if _rd == null:
+		return {"ok": not _global_graph, "device_name": _device_name}
+	var local := RenderingServer.create_local_rendering_device()
+	if local == null:
 		_init_error = "RenderingServer.create_local_rendering_device() returned null (Vulkan driver not active)"
 		return {"ok": false, "error": _init_error}
+	return _initialize_device(local, false)
 
-	_batch = _CommandBatch.new(_rd)
+
+func initialize_main_graph() -> Dictionary:
+	if not RenderingServer.is_on_render_thread():
+		return {"ok": false, "error": "Resident renderer requires the main render thread"}
+	if is_ready():
+		return {"ok": _global_graph, "device_name": _device_name}
+	var global := RenderingServer.get_rendering_device()
+	if global == null:
+		return {"ok": false, "error": "Main RenderingDevice unavailable"}
+	return _initialize_device(global, true)
+
+
+func _initialize_device(device: RenderingDevice, global_graph: bool) -> Dictionary:
+	_rd = device
+	_global_graph = global_graph
+	_batch = _CommandBatch.new(_rd, _global_graph)
 	_device_name = _rd.get_device_name()
 	var s1 := _compile_compute(_GLSL_SPRITE_2D, "sprite_2d")
 	if not bool(s1.get("ok", false)):
@@ -1125,26 +1148,35 @@ func initialize() -> Dictionary:
 	_sprite_shader = s1["shader"]
 	_sprite_pipeline = s1["pipeline"]
 
-	var s2 := _compile_compute(_GLSL_WIPE_COMPOSITE, "wipe_composite")
-	if not bool(s2.get("ok", false)):
-		dispose()
-		return s2
-	_wipe_shader = s2["shader"]
-	_wipe_pipeline = s2["pipeline"]
+	# This first resident contract admits ordinary 2D only. Do not compile
+	# unused local-history/wipe/mesh pipelines into the main graph yet.
+	if _global_graph:
+		_resident = _ResidentTargets.new()
+		var initialized := _resident.initialize(_rd)
+		if not initialized.ok:
+			dispose()
+			return initialized
+	else:
+		var s2 := _compile_compute(_GLSL_WIPE_COMPOSITE, "wipe_composite")
+		if not bool(s2.get("ok", false)):
+			dispose()
+			return s2
+		_wipe_shader = s2["shader"]
+		_wipe_pipeline = s2["pipeline"]
 
-	var s3 := _compile_compute(_GLSL_MESH_3D, "mesh_3d")
-	if not bool(s3.get("ok", false)):
-		dispose()
-		return s3
-	_mesh3d_shader = s3["shader"]
-	_mesh3d_pipeline = s3["pipeline"]
+		var s3 := _compile_compute(_GLSL_MESH_3D, "mesh_3d")
+		if not bool(s3.get("ok", false)):
+			dispose()
+			return s3
+		_mesh3d_shader = s3["shader"]
+		_mesh3d_pipeline = s3["pipeline"]
 
-	var s4 := _compile_compute(_GLSL_EMOTE_SPRITE, "emote_sprite")
-	if not bool(s4.get("ok", false)):
-		dispose()
-		return s4
-	_emote_shader = s4["shader"]
-	_emote_pipeline = s4["pipeline"]
+		var s4 := _compile_compute(_GLSL_EMOTE_SPRITE, "emote_sprite")
+		if not bool(s4.get("ok", false)):
+			dispose()
+			return s4
+		_emote_shader = s4["shader"]
+		_emote_pipeline = s4["pipeline"]
 
 	var dummy_bytes: PackedByteArray = PackedByteArray([0, 0, 0, 0])
 	_dummy_rid = _rd.storage_buffer_create(4, dummy_bytes)
@@ -1299,6 +1331,8 @@ func create_rt_buffer(rgba8: PackedByteArray) -> RID:
 func snapshot_overlay_backdrop(source_rid: RID, width: int, height: int, reuse: RID = RID()) -> Dictionary:
 	if not is_ready() or not source_rid.is_valid() or source_rid == reuse or _batch.is_retired(source_rid) or _batch.is_retired(reuse) or width <= 0 or height <= 0 or width > 16384 or height > 16384:
 		return {"ok": false, "error": "Invalid Overlay backdrop copy"}
+	if not _batch.reserve_upload(0):
+		return {"ok": false, "error": "Resident frame command budget exhausted"}
 	var byte_count := width * height * 4
 	var snapshot := reuse if reuse.is_valid() else _track_rt(_rd.storage_buffer_create(byte_count), byte_count)
 	if not snapshot.is_valid():
@@ -1316,7 +1350,7 @@ func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
 	if not rt_rid.is_valid() or _batch.is_retired(rt_rid):
 		return PackedByteArray()
 	# This is a real CPU observation (including E-mote target materialization).
-	_batch.readback_boundary()
+	if not _batch.readback_boundary(): return PackedByteArray()
 	return _rd.buffer_get_data(rt_rid)
 
 
@@ -1350,7 +1384,8 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 			return {"ok": false, "error": "Missing compute upload"}
 		else:
 			upload_bytes += binding.size()
-	_batch.reserve_upload(upload_bytes)
+	if not _batch.reserve_upload(upload_bytes):
+		return {"ok": false, "error": "Resident frame command/upload budget exhausted"}
 
 	var uploads: Array[RID] = []
 	var uniforms: Array[RDUniform] = []
@@ -1508,13 +1543,44 @@ func dispatch_emote_sprite(
 	])
 
 
+func allocate_resident_target(size: Vector2i) -> RID:
+	return _resident.allocate(size) if is_global_graph() else RID()
+
+
+func accepts_resident_target(target: RID, size: Vector2i, generation: int) -> bool:
+	return is_global_graph() and _resident != null and _resident.accepts(target, size, generation)
+
+
+func resolve_resident_target(source: RID, target: RID, size: Vector2i, generation: int) -> bool:
+	return is_global_graph() and not _batch.is_retired(source) and _resident.resolve(
+		source, int(_rt_bytes.get(source, -1)), target, size, generation, _batch)
+
+
+func capture_resident_async(target: RID, generation: int, callback: Callable) -> bool:
+	return is_global_graph() and _resident.capture_async(target, generation, callback)
+
+
+func release_resident_target(target: RID) -> bool:
+	return is_global_graph() and _resident.release(target)
+
+
 func dispose() -> void:
 	if _rd == null:
 		return
+	if _global_graph and not RenderingServer.is_on_render_thread():
+		push_error("Resident renderer disposal must run on its render thread")
+		return
 	finish_frame_batch()
 	clear_textures()
+	# All normal frame temporaries have already been retired. A global
+	# owner also closes any exceptional remaining tracked target here.
+	if _global_graph:
+		for rid: RID in _rt_bytes.keys(): free_rt_buffer(rid)
 	_rt_bytes.clear()
 	_batch = null
+	if _resident != null:
+		_resident.dispose()
+		_resident = null
 	for rid in [_sampled_dummy, _sampled_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
@@ -1532,12 +1598,19 @@ func dispose() -> void:
 	# Local RenderingDevices are created and used on the scene thread;
 	# their destructor must run here, not on the global rendering thread.
 	var rd_to_free := _rd
+	var local := not _global_graph
 	_rd = null
-	rd_to_free.free()
+	_global_graph = false
+	if local: rd_to_free.free()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _rd != null:
-		# Normal owners dispose explicitly. A failed headless init must not
-		# call another instance method while this script is being destroyed.
-		_rd.free()
+		# The global device is borrowed, never destroyed by this renderer.
+		# Its owning render-thread session must explicitly dispose its RIDs.
+		if _global_graph:
+			push_error("Resident renderer released without render-thread disposal")
+		else:
+			# A failed headless init must not call another instance method
+			# while this script is being destroyed.
+			_rd.free()
