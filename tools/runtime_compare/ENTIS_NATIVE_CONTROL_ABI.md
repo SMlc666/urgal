@@ -795,6 +795,51 @@ never game strings. If the actual script stores, transforms or passes
 this value through another function before a branch, that is a different
 unverified path, not a reason to forge immediate predicate consumption.
 
+The project's preserved original-runtime input note in
+`apps/entis/godot_port/scripts/csx_host.gd` explicitly records the ordinary
+`GetJoyButtonPushed(...) > 0` test. The independent authored CSX decoder
+uses opcode 2, mode 0, Int tag 4 for an immediate integer and opcode 14,
+operand 4 for greater-than. The original profile must not refuse this
+normal form simply because the getter is not immediately followed by
+opcode 7. The exact pinned native dispatcher table `0x129eb0` has the
+independently known Enter and branch targets at slots 4 and 7; its actual
+current slots 2 and 14 identify the native handlers, not guessed RVAs.
+Both targets must be distinct executable, non-writable mapped addresses
+inside the verified original module, and the dispatcher entries must
+still agree on every observed callback. Failure to install this optional
+pair does not veto the established direct getter/branch path.
+
+The same live getter receipt must first retain its exact typed Int
+object, stack depth and current context/frame across the actual closed
+zero-literal load (`02 00 04 00 00 00 00`). The next exact native
+comparison (`0e 04`) must pop that getter object and newly loaded zero,
+close normally and leave a typed Int with the correct *native truth*
+(zero for observed count zero, nonzero for count one). The proven
+`0x406d0` native truth primitive does not require the port's `-1`
+encoding. Preserve the exact observed Int object and its raw value;
+the direct conditional handler independently proves consumption of
+**that result**, the actual cursor branch, and restored stack depth. Both
+callbacks recheck the same attached owner, receiver, scope, thread and
+real technical cursor. No game string, expression source, or protected
+content is exported. Different comparison, nonzero operand, wrong or
+replaced stack value, an open/failed callback, retired scope, or any
+intervening unproved instruction remains unknown. The predicate form
+is part of the local lease; an observed zero comparison followed by a
+different direct positive predicate does not close that lease.
+
+The generated native callbacks reproduce the old empty-font-layout
+Story refusal with this ordinary compare form and then prove two real
+closed semantic Story waits through physical down/up, positive count,
+comparison, branch, script flush and genuine native Leave. They cover both `0xffffffff` and `1` as generated positive Int
+returns and refuse a wrong truth or a substituted object even with
+identical numeric value. They also prove ordinary modal navigation
+and the failure cases above. Independent
+file-backed, generated Godot CSX executes `> 0` with the normal Window
+and direct InputFilter receivers and advances two fresh waits in each.
+This source-based gap has not yet established that original run 762
+actually executed this comparison, or that the missing native glyphs
+have been repaired. A subsequent normal original-led run is required.
+
 `FlushJoyButtonPushed` (`0x513c0`) is independent: its optional second
 argument defaults to -1 at `0x513f8`. At `0x5140d–0x5141a` the native
 helper `0x7990` receives bank first and index second, unlike Get's
@@ -834,8 +879,8 @@ nominate one ordinary key deterministically by numeric VK, not a
 different logical slot. A live map mutation, filter/window retirement,
 or unsupported mapping makes the corresponding offer unavailable.
 
-A current same-owner/same-modal zero getter and its closed immediate
-typed conditional nominate a navigation request. The next independently
+A current same-owner/same-modal zero getter and its closed direct or
+explicit zero-comparison typed conditional nominate a navigation request. The next independently
 closed same-scope Window poll settles that observed interval; a locked
 view alone cannot promote a just-observed getter. Multiple distinct
 qualified slots, receivers or consuming branches in one interval
@@ -878,8 +923,8 @@ offers any of those keys.
 
 The actual owned wrapper/filter callbacks must produce the matched
 logical count, close both down and up, and the same modal must read
-that positive count, immediately execute the selected conditional
-branch and flush it through the real script/native method. A fresh
+that positive count, execute the proven direct or zero-comparison
+conditional branch and flush it through the real script/native method. A fresh
 Title view under the original retained script/frame lineage, plus
 the actual native Leave retirement of the modal frame, is independently
 required; neither a consumed predicate nor a zeroed count alone
@@ -891,7 +936,7 @@ getter, direct conditional branch, and flush callback closures.
 A real Leave of any in-flight predicate frame retires that pending
 receipt, even if its address is reused. Retiring the modal too early
 or the accepted Title at any time refuses the input lease. A filter retiring before the
-release/flush receipt, a transformed predicate, non-direct mapping,
+release/flush receipt, any other transformed predicate, non-direct mapping,
 or separately unknown successor remains partial. The generated
 production-hook fixtures exercise this complete narrow closure and
 negative gates; no real title Exit, native modal Cancel, or Story
@@ -902,7 +947,7 @@ Advance acceptance has yet been established.
 The same source-bound InputFilter bridge admits `advance` only
 when a *live* map and the independently settled Story wait qualify a
 unique direct ordinary keyboard request by the same real getter,
-closed immediate typed conditional, and completed Window poll
+closed direct or zero-comparison typed conditional, and completed Window poll
 interval. It does not presume an authored physical key. The current Story getter must
 retain the actual named Starting/ScenarioLoop/scenario/Hitret/
 AdvScreen::hitret identities and typed saved boundaries of the
@@ -917,9 +962,10 @@ The same ordinary owned host key-pair helper sends only the actual
 leased physical key, with no held selected key or modifier. The
 actual matched wrapper/filter/translation must commit the native
 press counter and close down and up. The actual current script must
-read that positive count, consume the exact typed Int in its immediate
-conditional handler, and clear the native count through its own
-closed flush. A transformed predicate or unproved close-before-release
+read that positive count, consume the exact typed Int or independently
+closed zero-comparison result in its conditional handler, and clear the
+native count through its own closed flush. Any other transformed
+predicate or unproved close-before-release
 remains unknown.
 
 Advance is **not** proven by a second identical ready scene or by a
@@ -979,7 +1025,7 @@ vectors. The adapter retains that proof internally, without publishing
 a visible-text-ready observation or an action from the empty latch.
 
 Only the independently owned InputFilter's real mapped slot, normal
-zero getter (`0x51310`/`0x7950`), immediate native conditional
+zero getter (`0x51310`/`0x7950`), direct or proven `> 0` native conditional
 (`0x1c5d0`) and subsequent closed same-context idle/locked Window
 poll qualifies an ordinary input offer for such a wait. There is no
 assumed keyboard alias. After a real down/up, positive getter and

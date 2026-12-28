@@ -841,22 +841,33 @@
         return [2,3].some(argc=>resume>=10+units*2 &&
             matches(image+resume-10-units*2,prefix+argc.toString(16).padStart(2,'0')+'000000'+length+name)) ? resume : null;
     }
-    function topInt(ctx, expected, used) {
+    function typedIntAt(ctx,used,index) {
         const n=u32(ctx+0x34), values=u32(ctx+0x30);
-        if (n!==used || n<1 || n>4096 || !bounded(values,n*4)) throw Error();
-        const value=u32(values+(n-1)*4);
-        if (!native(u32(value),0x129da0) || u32(value+4)!==4 || u32(value+0x1c)!==expected) throw Error();
+        if(n!==used||index<0||index>=n||n>4096||!bounded(values,n*4))throw Error();
+        const value=u32(values+index*4);
+        if(!native(u32(value),0x129da0)||u32(value+4)!==4)throw Error();
+        return {value,integer:u32(value+0x1c)};
+    }
+    function stackInt(ctx,expected,used,index) {
+        const {value,integer}=typedIntAt(ctx,used,index);
+        if(integer!==expected)throw Error();
         return value;
     }
+    const topInt=(ctx,expected,used)=>stackInt(ctx,expected,used,used-1);
+    function sameReadScope(q) {
+        const scope=inputScope(q.b);
+        return Boolean(scope&&scope.key===q.scope.key&&scope.top===q.scope.top&&scope.boundary===q.scope.boundary);
+    }
+    const predicateKind=q=>q.test?'greater_zero':'direct';
     function filterIdleIdentity(i) {
         return JSON.stringify([i.scope.key,i.binding.n,i.binding.epoch,
-            i.mapping.bank,i.mapping.index,i.mapping.vk,i.resume]);
+            i.mapping.bank,i.mapping.index,i.mapping.vk,i.resume,i.predicateKind]);
     }
     function recordFilterIdle(q) {
-        // Only a closed zero getter and its exact immediate predicate
+        // Only a closed zero getter and its exact direct or >0 predicate
         // contribute one logical navigation candidate. A later closed
         // same-scope Window poll settles the complete observed interval.
-        const i={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+        const i={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,predicateKind:predicateKind(q),time:Date.now()};
         if(!filterPending||!validTime(filterPending)||filterPending.key!==i.scope.key)
             filterPending={key:i.scope.key,records:new Map(),time:i.time};
         const identity=filterIdleIdentity(i);
@@ -884,10 +895,10 @@
                 !sameFilter(filterOwners.get(i.binding.n),i.binding) ||
                 u32(slot(i.binding,i.mapping.bank,i.mapping.index))!==0) return null;
             return {name:s.state.scene==='front_modal'?'cancel_request':'advance',key:i.mapping.key,
-                binding:i.binding,mapping:i.mapping,scope:i.scope,resume:i.resume};
+                binding:i.binding,mapping:i.mapping,scope:i.scope,resume:i.resume,predicateKind:i.predicateKind};
         } catch (_) {return null;}
     }
-    function keyOfferIdentity(o) {return [o.name,o.key,o.binding.n,o.binding.epoch,o.mapping.bank,o.mapping.index,o.scope.key,o.resume];}
+    function keyOfferIdentity(o) {return [o.name,o.key,o.binding.n,o.binding.epoch,o.mapping.bank,o.mapping.index,o.scope.key,o.resume,o.predicateKind];}
     function installInputFilter() {
         // Optional capability: a refused native filter hook never turns an
         // unknown keyboard action into a pass or disables valid EButtons.
@@ -1024,19 +1035,22 @@
             });
             listen(0x1c5d0,{
                 onEnter(){const q=filterReads.get(tid(this));if(!q)return;filterReads.delete(tid(this));
-                    try {const ctx=q.b.ctx,pc=contextPc(ctx),image=scriptImage(ctx),scope=inputScope(q.b);
-                        if(!validTime(q)||reg(this,'ecx')!==ctx||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary||
-                            pc!==q.resume+1||topInt(ctx,q.count,q.used+1)!==q.value||byte(image+q.resume)!==7) return;
+                    try {const ctx=q.b.ctx,pc=contextPc(ctx),image=scriptImage(ctx),
+                        test=q.test??{resume:q.resume,value:q.value,count:q.count};
+                        if(!validTime(q)||reg(this,'ecx')!==ctx||!sameReadScope(q)||
+                            q.comparePhase&&q.comparePhase!=='compared'||
+                            pc!==test.resume+1||topInt(ctx,test.count,q.used+1)!==test.value||byte(image+test.resume)!==7) return;
                         const flag=byte(image+pc),rel=ptr(image+pc+1).readS32(),next=pc+5;
                         if(![0,1].includes(flag)||!csxOffset(next+rel))return;
-                        this.branch={q,next:(q.count!==0)===(flag!==0)?next+rel:next};
+                        this.branch={q,next:(test.count!==0)===(flag!==0)?next+rel:next};
                     }catch(_){}},
                 onLeave(result){try {const x=this.branch;if(!x)return;const {q,next}=x,ctx=q.b.ctx,scope=inputScope(q.b);
                     if(result.toInt32()!==0||contextPc(ctx)!==next||u32(ctx+0x34)!==q.used||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary)return;
                     if(q.count===0&&(!keyAttempt||keyAttempt.completed||nextStoryFilterScope(keyAttempt,q.scope)))recordFilterIdle(q);
                     const a=keyAttempt;
                     if(q.count===1&&a&&!a.completed&&!a.failed&&a.downNative&&!a.predicate&&sameFilter(a.binding,q.b)&&
-                        a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume)a.predicate=true;
+                        a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume&&
+                        a.predicateKind===predicateKind(q))a.predicate=true;
                 }catch(_){}}
             });
             listen(0x513c0,{
@@ -1070,6 +1084,74 @@
             Interceptor.flush();installed.push(...hooks);filterAvailable=true;
         } catch (_) {let clean=true;for(const h of hooks)try{h.detach();}catch(_){clean=false;}
             filterAvailable=false;if(!clean)throw Error();}
+    }
+    function installFilterPositiveComparison() {
+        // An authored press count is often tested as > 0 rather than
+        // consumed directly as a Boolean. Use the verified native opcode
+        // dispatcher, not a guessed handler RVA or a game callsite.
+        const hooks=[];
+        const handler=opcode=>{
+            const mod=Process.mainModule,address=u32(BASE+0x129eb0+opcode*4);
+            const range=Process.findRangeByAddress(ptr(address));
+            if(!range||range.protection!=='r-x'||address<BASE||address>=BASE+mod.size||
+                address<range.base.toUInt32()||address>=range.base.toUInt32()+range.size)throw Error();
+            return address;
+        };
+        const drop=(inv,q)=>{if(filterReads.get(tid(inv))===q)filterReads.delete(tid(inv));};
+        try {
+            if(!filterAvailable||!native(u32(BASE+0x129eb0+4*4),0x1bf40)||
+                !native(u32(BASE+0x129eb0+7*4),0x1c5d0))return;
+            const load=handler(2),compare=handler(14);
+            if(load===compare||native(load,0x1c5d0)||native(compare,0x1c5d0))return;
+            const current=(inv,opcode,address,phase)=>{
+                const q=filterReads.get(tid(inv));if(!q)return null;
+                try {
+                    if(q.comparePhase!==phase||!validTime(q)||reg(inv,'ecx')!==q.b.ctx||
+                        handler(opcode)!==address||!sameReadScope(q)||!csxOffset(q.resume+9))throw Error();
+                    return q;
+                }catch(_){drop(inv,q);return null;}
+            };
+            const closed=(inv,phase,result)=>{
+                const q=inv.comparison;
+                return q&&filterReads.get(tid(inv))===q&&q.comparePhase===phase&&
+                    validTime(q)&&result.toInt32()===0&&sameReadScope(q)?q:null;
+            };
+            // The ordinary immediate Int-zero load is a separate closed
+            // native callback. Never accept a later arbitrary stack zero.
+            hooks.push(Interceptor.attach(ptr(load),{
+                onEnter(){const q=current(this,2,load,undefined);if(!q)return;
+                    try {const ctx=q.b.ctx,image=scriptImage(ctx);
+                        if(contextPc(ctx)!==q.resume+1||!matches(image+q.resume,'02000400000000')||
+                            topInt(ctx,q.count,q.used+1)!==q.value)throw Error();
+                        q.comparePhase='loading';this.comparison=q;
+                    }catch(_){drop(this,q);}},
+                onLeave(result){const seen=this.comparison;if(!seen)return;
+                    try {const q=closed(this,'loading',result),ctx=seen.b.ctx;
+                        if(!q||contextPc(ctx)!==q.resume+7||stackInt(ctx,q.count,q.used+2,q.used)!==q.value)throw Error();
+                        q.zero=topInt(ctx,0,q.used+2);if(q.zero===q.value)throw Error();
+                        q.comparePhase='loaded';
+                    }catch(_){drop(this,seen);}}
+            }));
+            hooks.push(Interceptor.attach(ptr(compare),{
+                onEnter(){const q=current(this,14,compare,'loaded');if(!q)return;
+                    try {const ctx=q.b.ctx,image=scriptImage(ctx);
+                        if(contextPc(ctx)!==q.resume+8||!matches(image+q.resume+7,'0e04')||
+                            stackInt(ctx,q.count,q.used+2,q.used)!==q.value||topInt(ctx,0,q.used+2)!==q.zero)throw Error();
+                        q.comparePhase='comparing';this.comparison=q;
+                    }catch(_){drop(this,q);}},
+                onLeave(result){const seen=this.comparison;if(!seen)return;
+                    try {const q=closed(this,'comparing',result),ctx=seen.b.ctx;
+                        if(!q||contextPc(ctx)!==q.resume+9)throw Error();
+                        const {value,integer:count}=typedIntAt(ctx,q.used+1,q.used);
+                        // The verified native Int truth primitive accepts
+                        // nonzero, not a presumed port Boolean bit pattern.
+                        if((count!==0)!==(q.count===1))throw Error();
+                        q.test={resume:q.resume+9,value,count};q.comparePhase='compared';
+                    }catch(_){drop(this,seen);}}
+            }));
+            Interceptor.flush();installed.push(...hooks);
+        }catch(_){let clean=true;for(const hook of hooks)try{hook.detach();}catch(_){clean=false;}
+            if(!clean)throw Error();}
     }
     function installDeferredFilter() {
         // The same typed F may be parked in W+0x588 by a normal
@@ -1660,6 +1742,7 @@
             installStage='flush';
             Interceptor.flush();
             installInputFilter();
+            installFilterPositiveComparison();
             installDeferredFilter();
             installStoryOutput();
             installStoryFontProducer();
