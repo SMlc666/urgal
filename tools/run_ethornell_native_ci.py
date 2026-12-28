@@ -194,6 +194,14 @@ def main() -> None:
     print(contract, end="")
     if "AFFINE_PLAN_CONTRACT=PASS RETIREMENT_ACK=PASS" not in contract or "SCRIPT ERROR" in contract:
         raise RuntimeError("Affine packet/retirement contract failed")
+    handoff = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                   "--script", "res://tests/ethornell/native_affine_handoff.gd",
+                   "--", core, game], env=env, capture=True, timeout=30)
+    print(handoff, end="")
+    if ("ETHORNELL_NATIVE_AFFINE_HANDOFF=PASS ACTUAL_GDEXT_IR SAME_OWNER_GENERATION "
+            "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in handoff
+            or "SCRIPT ERROR" in handoff or "ObjectDB instance" in handoff):
+        raise RuntimeError("Actual native affine admission failed")
     for mode in ("disabled", "selected"):
         receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                        "--script", "res://tests/ethornell/normal_native_launch.gd", "--",

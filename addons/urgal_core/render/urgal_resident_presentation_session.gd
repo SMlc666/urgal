@@ -187,6 +187,9 @@ var _owner_thread := OS.get_thread_caller_id()
 var _source: RefCounted
 var _epoch := RefCounted.new()
 var _display: _Framebuffer
+# The parent can retire this session after its display has already exited
+# the tree. Remember the actual scene owner weakly while it is attached.
+var _scene_owner: WeakRef
 var _worker: RenderOwner
 var _wrappers: Dictionary = {} # RID -> Texture2DRD; scene thread only
 var _sizes: Dictionary = {}
@@ -207,8 +210,15 @@ var _closed := false
 
 func _init(display: _Framebuffer, renderer_factory: Callable, source: RefCounted) -> void:
 	_display = display
+	if is_instance_valid(display) and display.is_inside_tree():
+		_scene_owner = weakref(display.get_tree())
 	_source = source
 	_worker = RenderOwner.new(renderer_factory, source, _epoch)
+
+
+func retirement_tree() -> SceneTree:
+	if not _on_scene() or _scene_owner==null: return null
+	return _scene_owner.get_ref() as SceneTree
 
 
 func _on_scene() -> bool: return OS.get_thread_caller_id() == _owner_thread

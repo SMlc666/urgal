@@ -52,6 +52,19 @@ func _batch_contract() -> void:
 	batch.finish()
 
 
+# Real scene removal not simulated shutdown order: Godot exits children
+# before their parent. The live render session must retain its original
+# SceneTree weakly and hand off even when the display is no longer attached.
+class ParentRetiring extends Node:
+	var display: Framebuffer
+	var session: Session
+	var handed_off := false
+	func _exit_tree() -> void:
+		assert(not display.is_inside_tree())
+		handed_off=Retire.retire(session)
+		if handed_off: session=null
+
+
 func _initialize() -> void:
 	_batch_contract()
 	var host := GeneratedHost.new()
@@ -125,5 +138,18 @@ func _initialize() -> void:
 		await process_frame
 	assert(witness.get_ref() == null)
 	assert(not root.has_node("UrgalResidentRetirement"))
-	print("AFFINE_PLAN_CONTRACT=PASS RETIREMENT_ACK=PASS")
+	var parent := ParentRetiring.new()
+	root.add_child(parent)
+	parent.display=Framebuffer.new()
+	parent.add_child(parent.display)
+	parent.session=Session.new(parent.display,func(): return Renderer.new(),source.source())
+	var removed_owner: WeakRef=weakref(parent.session)
+	root.remove_child(parent)
+	assert(parent.handed_off)
+	parent.free()
+	limit=Time.get_ticks_msec()+4000
+	while (removed_owner.get_ref()!=null or root.has_node("UrgalResidentRetirement")) and Time.get_ticks_msec()<limit:
+		await process_frame
+	assert(removed_owner.get_ref()==null and not root.has_node("UrgalResidentRetirement"))
+	print("AFFINE_PLAN_CONTRACT=PASS RETIREMENT_ACK=PASS PARENT_EXIT_ACK=PASS")
 	quit()

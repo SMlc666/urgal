@@ -6,6 +6,7 @@ const FramebufferScript := preload("res://addons/urgal_core/render/urgal_framebu
 const TexturePacket := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
 const TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const ResidentSessionContract := preload("res://tests/siglus/resident_presentation_session_contract.gd")
+const ResidentTargets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
 
 ## Godot 4.7 runner for UrgalSiglusGodotRendererScript (supports Vulkan RenderingDevice GPU
 ## execution via `--backend rd_vulkan` as well as headless `--backend software`).
@@ -204,6 +205,14 @@ class ResidentReplay:
 		_target = RID()
 		_wrong_size = RID()
 		_send("disposed", {"ok": ok and RenderingServer.get_rendering_device() != null})
+
+
+	func retirement_state() -> void:
+		var rd := RenderingServer.get_rendering_device()
+		var owned := RenderingServer.is_on_render_thread() and rd != null \
+			and _renderer == null and not _target.is_valid() and not _wrong_size.is_valid()
+		_send("retirement", {"ok": owned, "frame_delay": rd.get_frame_delay() if owned else 0,
+			"capture_budget": ResidentTargets._capture_budget.snapshot() if owned else {}})
 
 
 func _fail_and_quit(msg: String) -> void:
@@ -688,6 +697,34 @@ func _wait_resident(replay: ResidentReplay, key: String) -> Dictionary:
 	return {"ok": false, "error": "Timed out waiting for actual render-thread receipt: " + key}
 
 
+# Godot's main graph defers physical RID destruction to a later frame slot.
+# An owned disposal receipt is not that retirement. With every test viewport
+# destroyed, wait a full real frame ring plus the current frame. This is only
+# the fixture's final teardown, never a stall in an ordinary render step.
+func _drain_resident_graph(replay: ResidentReplay) -> Dictionary:
+	RenderingServer.call_on_render_thread(replay.retirement_state)
+	var before := await _wait_resident(replay, "retirement")
+	var delay: int = int(before.get("frame_delay", 0))
+	if not before.ok or delay <= 0:
+		return {"ok": false, "error": "Actual retired main graph unavailable"}
+	var draws := [0]
+	var count_draw := func() -> void: draws[0] += 1
+	# Godot emits frame_post_draw on the scene thread after rasterizer end;
+	# one signal is one actual completed draw, not one process callback.
+	RenderingServer.frame_post_draw.connect(count_draw)
+	var deadline := Time.get_ticks_msec() + 8000
+	while draws[0] < delay + 1 and Time.get_ticks_msec() < deadline:
+		await process_frame
+	RenderingServer.frame_post_draw.disconnect(count_draw)
+	if draws[0] < delay + 1:
+		return {"ok": false, "error": "Actual main graph retirement draws timed out"}
+	RenderingServer.call_on_render_thread(replay.retirement_state)
+	var after := await _wait_resident(replay, "retirement")
+	if not after.ok or after.frame_delay != delay or after.capture_budget != {"count": 0, "bytes": 0}:
+		return {"ok": false, "error": "Actual graph retirement or capture budget did not close"}
+	return {"ok": true, "frame_delay": delay, "post_draws": draws[0], "capture_budget": after.capture_budget}
+
+
 func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: String,
 		manifest: Dictionary, textures: Array) -> bool:
 	var size := Vector2i(int(manifest.width), int(manifest.height))
@@ -783,12 +820,14 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	# Detach the real Texture2DRD before retiring owned global target RIDs.
 	if display != null: display.texture = null
 	if surface_tex != null: surface_tex.texture_rd_rid = RID()
+	surface_tex = null
 	RenderingServer.call_on_render_thread(replay.dispose_on_render_thread)
 	var disposed := await _wait_resident(replay, "disposed")
-	if viewport != null: viewport.queue_free()
-	if not summary.get("ok", false) or not disposed.ok:
-		_fail_and_quit("Resident matrix failed: %s; disposal=%s" % [str(summary), str(disposed)])
+	var viewport_retired := await ResidentSessionContract.retire_viewports(self, [viewport]) if viewport != null else false
+	if not summary.get("ok", false) or not disposed.ok or not viewport_retired:
+		_fail_and_quit("Resident matrix failed: %s; disposal=%s; viewport retired=%s" % [str(summary), str(disposed), viewport_retired])
 		return false
+	var retired_viewports: int = int(summary.retired_viewports) + 1
 	if native_frames != null:
 		var session_lease := NativeLeaseFrame.new()
 		session_lease.directory = oracle_dir
@@ -797,6 +836,13 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 			_fail_and_quit("Actual resident presentation session failed: " + str(session_result))
 			return false
 		summary["session"] = session_result
+		retired_viewports += int(session_result.retired_viewports)
+	var retirement := await _drain_resident_graph(replay)
+	if not retirement.ok or retired_viewports != (4 if native_frames != null else 2):
+		_fail_and_quit("Actual resident teardown did not close: %s" % str(retirement))
+		return false
+	summary["retired_viewports"] = retired_viewports
+	summary["retirement"] = retirement
 	summary["device"] = init.device
 	summary["width"] = size.x
 	summary["height"] = size.y
@@ -1025,7 +1071,8 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	await RenderingServer.frame_post_draw
 	var cpu_canvas := viewport.get_texture().get_image()
 	var reference_canvas := reference.get_texture().get_image()
-	reference.queue_free()
+	var reference_retired := await ResidentSessionContract.retire_viewports(self, [reference])
+	if not reference_retired: return {"ok": false, "error": "Resident reference viewport did not retire"}
 	if cpu_canvas == null or reference_canvas == null or cpu_canvas.get_size() != reference_canvas.get_size() \
 			or cpu_canvas.get_format() != reference_canvas.get_format() \
 			or cpu_canvas.get_data() != reference_canvas.get_data() or cpu_canvas.get_data() == previous_canvas \
@@ -1038,4 +1085,4 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 		"capture_bound_verified": true,
 		"failed_frame_retained": failed_frame_controls, "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
 		"exact_canvas_frames": exact_canvas_frames, "cpu_fallback_rebound": true,
-		"native_packet_handoff": stream != null, "packet_source_reads": before_fallback_reads}
+		"native_packet_handoff": stream != null, "packet_source_reads": before_fallback_reads, "retired_viewports": 1}

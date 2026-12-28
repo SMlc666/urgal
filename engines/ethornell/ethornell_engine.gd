@@ -237,7 +237,9 @@ func _queue_native_affine() -> Dictionary:
 	var captured := _texture_capture.capture(core_host,{},generation)
 	if not captured.ok: return captured
 	var plan: Dictionary = raw
-	plan.logical_size = [header.size.x,header.size.y]
+	# Dot assignment would insert a StringName key into a parsed JSON
+	# Dictionary; the resident handoff requires actual String keys.
+	plan["logical_size"] = [header.size.x,header.size.y]
 	var requested := _capture_requested
 	if not _resident.submit_owned(plan,captured.packet,generation,requested):
 		return {"ok":false,"error":"Native BGI resident plan was not accepted"}
@@ -354,8 +356,7 @@ func shutdown() -> void:
 	_audio.detach_player(_audio_player)
 	_audio_player = null
 	if _resident != null:
-		var tree := _player.get_tree() if is_instance_valid(_player) else null
-		if _ResidentRetirement.retire(_resident,tree): _resident = null
+		if _ResidentRetirement.retire(_resident): _resident = null
 		else: push_error("Native BGI resident retirement could not be transferred")
 	_texture_capture = null
 	_capture_requested = false

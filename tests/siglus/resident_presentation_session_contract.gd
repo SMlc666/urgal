@@ -41,6 +41,29 @@ static func _surface(tree: SceneTree, size: Vector2i) -> Dictionary:
 	return {"viewport": viewport, "display": display}
 
 
+# queue_free only schedules deletion. The actual owners used by this GPU
+# fixture must be gone before reporting completed teardown or quitting.
+static func retire_viewports(tree: SceneTree, viewports: Array, timeout_ms := 8000) -> bool:
+	var witnesses: Array[WeakRef] = []
+	var ids := {}
+	for viewport: Variant in viewports:
+		if not is_instance_valid(viewport) or not viewport is SubViewport or ids.has(viewport.get_instance_id()):
+			return false
+		ids[viewport.get_instance_id()] = true
+		witnesses.append(weakref(viewport))
+	for viewport: SubViewport in viewports:
+		viewport.queue_free()
+	var deadline := Time.get_ticks_msec() + timeout_ms
+	while true:
+		var remaining := false
+		for witness: WeakRef in witnesses:
+			if witness.get_ref() != null: remaining = true
+		if not remaining: return true
+		if Time.get_ticks_msec() >= deadline: return false
+		await tree.process_frame
+	return false
+
+
 static func _canvas_pixels(tree: SceneTree, viewport: SubViewport) -> PackedByteArray:
 	for i in 3: await tree.process_frame
 	await RenderingServer.frame_post_draw
@@ -215,10 +238,12 @@ static func verify(tree: SceneTree, frames: Array, lease: Object, size: Vector2i
 		var disposed := await _wait(tree, session, "close")
 		if result.ok and not disposed.ok: result = disposed
 	local.dispose_rd()
-	actual.viewport.queue_free()
-	reference.viewport.queue_free()
+	var retired := await retire_viewports(tree, [actual.viewport, reference.viewport])
+	if result.ok and not retired: result = _fail("Resident session viewports did not retire")
 	if result.ok and submissions[0] != 0: result = _fail("Resident session emitted unowned CPU presentation")
-	if result.ok: result["cpu_submissions"] = 0
+	if result.ok:
+		result["cpu_submissions"] = 0
+		result["retired_viewports"] = 2
 	return result
 
 
@@ -296,3 +321,15 @@ static func verify_headless_refusal(tree: SceneTree, check: Callable) -> void:
 		and (await _wait(tree, recovery, "close")).ok and display.texture == previous,
 		"One lost close marker requeues a real exact FIFO termination barrier before teardown")
 	display.free()
+	# Real headless Node lifecycle, including a zero-time pending deletion
+	# refusal. It cannot claim GPU graph retirement without the main device.
+	var retiring := SubViewport.new()
+	var other := SubViewport.new()
+	tree.root.add_child(retiring)
+	tree.root.add_child(other)
+	var retiring_ref: WeakRef = weakref(retiring)
+	var other_ref: WeakRef = weakref(other)
+	check.call(not (await retire_viewports(tree, [retiring], 0)) and retiring_ref.get_ref() != null,
+		"Pending viewport deletion cannot complete the retirement contract")
+	check.call((await retire_viewports(tree, [retiring, other])) and retiring_ref.get_ref() == null
+		and other_ref.get_ref() == null, "Both actual viewports are destroyed before accepting retirement")

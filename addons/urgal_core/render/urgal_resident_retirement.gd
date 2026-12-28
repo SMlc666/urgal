@@ -11,8 +11,11 @@ var _session: _Session
 var _failed := false
 
 
-static func retire(session: _Session, tree: SceneTree) -> bool:
-	if session == null or tree == null or not is_instance_valid(tree.root):
+static func retire(session: _Session, tree: SceneTree = null) -> bool:
+	if session == null: return false
+	var scene := session.retirement_tree()
+	if scene == null or (tree != null and tree != scene) or not is_instance_valid(scene.root) \
+			or not scene.root.is_inside_tree() or scene.root.is_queued_for_deletion():
 		return false
 	if not session.begin_close(): return false
 	var owner := new()
@@ -20,7 +23,7 @@ static func retire(session: _Session, tree: SceneTree) -> bool:
 	owner._session = session
 	# Root can be busy when the old player is removed inside a notification.
 	# call_deferred retains the Node argument until it becomes scene-owned.
-	tree.root.add_child.call_deferred(owner)
+	scene.root.add_child.call_deferred(owner)
 	return true
 
 
