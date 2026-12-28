@@ -150,6 +150,7 @@ trap - INT TERM
 
 direct_tests=(\
     tests/test_core_contracts.gd \
+    tests/test_urgal_pcm_generator_sink.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
     tests/test_urgal_native_local_files.gd \

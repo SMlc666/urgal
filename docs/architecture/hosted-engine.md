@@ -56,6 +56,39 @@ into the software mixer queue from frames consumed; neither is a physical
 speaker measurement.
 
 
+## Shared PCM presentation
+
+`UrgalPcmGeneratorSink` is the common main-thread Godot generator
+boundary, not an engine or a decoder. Each actual fresh playback has an
+independent lease, physical free/buffered capacity, atomic packet writes,
+accepted frame count and monotonic consumed software-mixer frame count.
+Zero accepted frames means backpressure; a retired lease is refused. A
+producer selecting a partial prefix must retain its remainder independently.
+The common conversion functions implement PCM16LE mono/stereo and sanitized
+float32 stereo; audio formats and native sample positions stay with the
+producing engine. Neither accepted nor consumed counts claim speaker time.
+
+- `UrgalNativeAudioHost` (Ethornell and the existing Siglus alias) owns
+  native F32 pulls, underrun count and peak/RMS; the sink replaces its former
+  duplicated generator/ring/count/format implementation. An unrelated
+  player cannot stop or retire the current transport.
+- The Entis MEI sink obtains the same factory and ring lease and accepted
+  count for its actual detached primed playback. Native codec packing,
+  transport epoch, authored loop/seek phase, refill watermarks, pause and
+  explicit playback owner remain Entis responsibilities. Its separately
+  built standalone player stages exactly the shared source file.
+- Hy's ordinary video PCM path uses the same generator and signed PCM
+  conversion, admits an explicit prefix, and retires its actual playback
+  lease at stop. Rhythm/voice/SE and the authored sample clock are unchanged.
+
+`test_urgal_pcm_generator_sink.gd` uses real Godot playbacks and normal Hy
+and native-host calls to detect stale ownership, incomplete PCM, partial
+backpressure or wrong accepted counts. The existing Siglus native PCM
+mixer test and Entis real-mixer seek/loop/starvation/native-pack tests
+remain independent regressions. This is generated, asset-free behavior;
+commercial original/audio-device parity is not implied.
+
+
 The SR-specific save codec, original layout and ending timeline live in
 `engines/kogado_hy/profiles`. Save formats and the `HySaveFormat`,
 `HyOriginalLayout` and `HyEndingTimeline` script-class names remain
