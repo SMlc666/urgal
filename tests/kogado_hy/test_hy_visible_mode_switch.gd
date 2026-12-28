@@ -292,6 +292,20 @@ func _mode_menu_rows(to_novel: bool, released: bool, protected: bool, right: boo
 	var phase := v.Pause.MODE_SWITCH_RELEASED if released else v.Pause.MODE_SWITCH
 	var ticks := v.pause_ticks
 	_assert(v.pause_phase == phase and v.pc == 16 and v.dispatch_override == protected, tag + ": authored checkpoint")
+	# The port's shared Auto shortcut must honor the same live native
+	# state-5/state-1 action eligibility as the actual MenuWin row, not
+	# toggle a hidden scheduled advance just after the handoff releases.
+	_press(KEY_A)
+	_assert(p.avg_auto_mode == not released and not p.avg_skip_mode and v.pc == 16
+		and v.pause_phase == phase and v.pause_ticks == ticks, tag + ": keyboard Auto uses the same runtime mask")
+	_press(KEY_A)
+	_assert(not p.avg_auto_mode and not p.avg_skip_mode and v.pc == 16, tag + ": eligibility does not leave Auto latched")
+	# Neither persistent-mode restriction nor its shortcut consumes the
+	# independent physical Ctrl hold or its global release.
+	_key(KEY_CTRL, true)
+	_assert(p._forms.ctrl_skip_held(), tag + ": independent momentary Ctrl down")
+	_key(KEY_CTRL, false)
+	_assert(not p._forms.ctrl_skip_held() and not p.avg_skip_mode and v.pc == 16, tag + ": physical Ctrl release")
 	if right:
 		_button(p, MOUSE_BUTTON_RIGHT)
 	else:
