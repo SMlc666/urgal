@@ -694,6 +694,7 @@ function fixture(opts={}) {
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,storyScene,storyReveal,
         modalButtons,modalMove,modalDown,modalUp,modalPoll,afterModal,
+        changeModalParentID:value=>spriteID(PANEL+0x12c,value,PANEL+0x500),
         storyOutput,clearStoryOutput,hideStoryOutput,
         nativeFilter,completeDeferredFilter,filterGet,filterEvent,filterFlush,afterFilterPoll,afterStoryPoll,
         detachDeferredFilter:(direct)=>site(direct?0x5ca0:0x5a20,{ecx:NF}),
@@ -1355,6 +1356,32 @@ function pressPath(f,node,distinct=false,fault='') {
     return view.generation;
 }
 fixture({pathButtons:true,badPathProducer:true,expectedRefusal:'module_sites'});
+// #772: a unique independently discovered leaf must remain comparable
+// across implementations even when their complete attached ancestry differs.
+// The unmodified producer's full ID and source ownership are still required.
+for(const semanticGlyph of [false,true])for(const distinct of [false,true]){
+    const ids=[slotLeaf,'ID_GENERATED_OTHER'];
+    const f=openedDynamicModal({ids,distinct,pathButtons:true,semanticGlyph});
+    assert.deepEqual(f.snap().offers.map(o=>o.name),ids.map(dynamicButton).sort());
+    const gen=pressDynamic(f,A,slotLeaf,distinct,{notification:3,parameter:7});
+    f.modalPoll(false,distinct);f.afterModal(distinct);
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    const next=f.snap();
+    assert.deepEqual(JSON.parse(JSON.stringify(f.rpc.controlscommand(gen,next.generation))),{
+        id_sha256:commandDigest(slotLeaf),full_id_sha256:commandDigest(slotPath(A)),
+        control_sha256:commandDigest(slotLeaf),notification:3,parameter:7});
+    // The same unique leaf changes its ancestry while the old lease is
+    // current. A later observation must create a new lease, not bless it.
+    f.changeModalParentID('PARENT_RENAMED');f.afterModal(distinct);
+    assert.notEqual(f.snap().generation,next.generation);
+    assert.equal(f.rpc.controlsbegin(next.generation,dynamicButton(slotLeaf),next.hwnd),false);
+    // A second eligible sibling with that leaf, even without a valid click
+    // point, cannot leave a silently ambiguous leaf action.
+    const dup=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,pathButtons:true,semanticGlyph});
+    dup.word(C+0x818,0);dup.afterModal(distinct);
+    assert.deepEqual(dup.snap().offers.map(o=>o.name),[dynamicButton(slotPath(A))]);
+}
+
 for(const semanticGlyph of [false,true])for(const distinct of [false,true]){
     const old=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,semanticGlyph});
     assert.deepEqual(old.snap().offers,[]); // real old leaf ambiguity
