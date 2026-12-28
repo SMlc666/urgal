@@ -102,41 +102,55 @@ function hySrStoryWaitProfile(m) {
         return end && same(begin.witness,end.witness) ? end : null;
     }
     const sameOwner = (a,b) => b && ['owner','hyp','thread','avg','vm','sub','window'].every(k=>a[k]===b[k]);
-    function releaseEntry(before,ctx) {
+    // The optional callback reports the first existing failed predicate
+    // only. It does not expose any field values or change the null result.
+    const refused = (why,gate) => { if (typeof why==='function') why(gate); return null; };
+    function releaseEntry(before,ctx,why) {
         const s=read(ctx,true), sp=ctx.esp;
-        if (!s || !same(s.witness,before.witness) || ctx.receiver!==s.avg || ctx.caller!==0x436a3c
-            || !data(sp,56) || u32(sp+4)!==s.sub || u32(sp+8)!==(s.novel?0x4377a6:0x4377f6)
+        if (!s) return refused(why,'release_entry_wait');
+        if (!same(s.witness,before.witness)) return refused(why,'release_entry_witness');
+        if (ctx.receiver!==s.avg || ctx.caller!==0x436a3c) return refused(why,'release_entry_receiver');
+        if (!data(sp,56) || u32(sp+4)!==s.sub || u32(sp+8)!==(s.novel?0x4377a6:0x4377f6)
             || u32(sp+12)!==(s.novel?0x4323dc:0x431b74) || u32(sp+16)!==s.panel
-            || u32(sp+24)!==0x4d4c1f || u32(sp+52)!==0x4d87e3 || u8(s.panel+0x51)!==1) return null;
+            || u32(sp+24)!==0x4d4c1f || u32(sp+52)!==0x4d87e3) return refused(why,'release_entry_stack');
+        if (u8(s.panel+0x51)!==1) return refused(why,'release_entry_pressed');
         return {before, sample:s};
     }
-    function releaseExit(entry,ctx) {
+    function releaseExit(entry,ctx,why) {
         const s=scope(ctx), old=entry.sample;
         // The mode-3 confirm consumes the current wait directly. Its marker
         // is cleared before it returns, but next-PC is still the old barrier.
-        if (!sameOwner(old,s) || ![1,2,4].includes(u8(s.avg+0x55)) || u8(SNAP)!==1
-            || !running() || !same(cursor(),old.site) || !typed(old.marker,BUTTON,0x170)
-            || u32(s.sub+old.markerRequest)!==0 || u8(old.marker+0x25)!==0) return null;
+        if (!sameOwner(old,s)) return refused(why,'release_exit_owner');
+        if (![1,2,4].includes(u8(s.avg+0x55)) || u8(SNAP)!==1 || !running())
+            return refused(why,'release_exit_mode');
+        if (!same(cursor(),old.site)) return refused(why,'release_exit_cursor');
+        if (!typed(old.marker,BUTTON,0x170) || u32(s.sub+old.markerRequest)!==0 || u8(old.marker+0x25)!==0)
+            return refused(why,'release_exit_marker');
         return {entry, status:'native_advance_observed', host_attributed:false, successor:'unobserved'};
     }
-    function firstDispatch(release,ctx,ordinal) {
+    function firstDispatch(release,ctx,ordinal,why) {
         const old=release.entry.sample, s=scope(ctx);
         // Called by the existing dispatch-one onEnter, BEFORE it filters
         // out nonbarrier opcodes. Only the first such call may be supplied.
-        if (!sameOwner(old,s) || ctx.receiver!==s.vm || ctx.caller!==0x424a6d || u8(s.avg+0x55)!==1
-            || u8(SNAP)!==0 || u8(s.vm+0x64)!==0 || !running() || !same(cursor(),old.site)
-            || !Number.isSafeInteger(ordinal) || ordinal<=0) return null;
+        if (!sameOwner(old,s) || ctx.receiver!==s.vm || ctx.caller!==0x424a6d)
+            return refused(why,'first_dispatch_owner');
+        if (u8(s.avg+0x55)!==1 || u8(SNAP)!==0 || u8(s.vm+0x64)!==0 || !running())
+            return refused(why,'first_dispatch_mode');
+        if (!same(cursor(),old.site)) return refused(why,'first_dispatch_cursor');
+        if (!Number.isSafeInteger(ordinal) || ordinal<=0) return refused(why,'first_dispatch_ordinal');
         return {release, ordinal};
     }
-    function successor(first,closedBarrier,pumpEntry,ctx) {
+    function successor(first,closedBarrier,pumpEntry,ctx,why) {
         // A fresh closed pump, after the existing typed dispatch-one normal
         // return. Read only metadata; a fresh WAIT need not contain dialogue.
         const s=sealWait(pumpEntry,ctx), old=first.release.entry.sample, f=closedBarrier.fields;
-        if (!sameOwner(old,s) || closedBarrier.first!==first || closedBarrier.event!=='hy.vm.dispatch'
+        if (!sameOwner(old,s)) return refused(why,'next_wait_changed');
+        if (closedBarrier.first!==first || closedBarrier.event!=='hy.vm.dispatch'
             || !Number.isSafeInteger(closedBarrier.ordinal)
             || closedBarrier.ordinal<first.ordinal || !f || f.after_kind!==1 || f.after_halted!==false
-            || f.after_pending!==false || f.avg_mode!==3 || f.yielded!==true
-            || !same(s.site,[f.after_script,f.after_crc,f.after_pc])) return null;
+            || f.after_pending!==false || f.avg_mode!==3 || f.yielded!==true)
+            return refused(why,'next_wait_barrier');
+        if (!same(s.site,[f.after_script,f.after_crc,f.after_pc])) return refused(why,'next_wait_cursor');
         return {action:'advance',state:{scene:'story_wait',selection:'none'},native_advance_observed:true,
             host_attributed:false,dialogue_emitted:'unverified'};
     }
