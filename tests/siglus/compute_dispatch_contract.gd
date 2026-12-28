@@ -2,6 +2,7 @@ extends RefCounted
 
 const Backend := preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 const Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const Resident := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
 
 
 # This records only resource/fence order, never pixels or a GPU success.
@@ -70,8 +71,83 @@ static func _batch_lifetime(check: Callable) -> void:
 		"An unknown-size external resource is never retained behind unfinished commands")
 
 
+static func _capture_budget_lifetime(check: Callable) -> void:
+	var budget := Resident.CaptureBudget.new()
+	var first := budget.reserve(16)
+	var retained := budget.reserve(16)
+	var next := budget.reserve(16)
+	check.call(first > 0 and retained > first and next > retained and budget.reserve(1) == 0
+		and budget.snapshot() == {"count": 3, "bytes": 48},
+		"Only three explicit resident capture requests can remain outstanding")
+	check.call(not budget.complete(0) and not budget.complete(next + 1) and budget.complete(retained)
+		and not budget.complete(retained) and budget.snapshot() == {"count": 2, "bytes": 32},
+		"Only the exact admission ticket may release its capture memory, once")
+	var after_error := budget.reserve(Resident.CaptureBudget.MAX_BYTES - 32)
+	check.call(after_error > next and budget.reserve(1) == 0
+		and budget.snapshot() == {"count": 3, "bytes": Resident.CaptureBudget.MAX_BYTES},
+		"Resident capture count and raw payload bytes are independently bounded")
+	check.call(budget.complete(after_error) and budget.complete(first) and budget.complete(next)
+		and budget.snapshot() == {"count": 0, "bytes": 0},
+		"Failed request and out-of-order actual completions release only their respective tickets")
+	var maximum := budget.reserve(Resident.CaptureBudget.MAX_BYTES)
+	check.call(maximum > after_error and budget.reserve(1) == 0 and budget.complete(maximum)
+		and budget.reserve(0) == 0 and budget.reserve(-1) == 0
+		and budget.reserve(Resident.CaptureBudget.MAX_BYTES + 1) == 0,
+		"A single full-size allowed capture consumes the entire byte budget; malformed sizes are refused")
+
+
+static func _global_graph_lifetime(check: Callable) -> void:
+	var device := FenceRecorder.new()
+	var other := FenceRecorder.new()
+	var batch := Batch.new(device, true)
+	var uniform := _new_rid()
+	var upload := _new_rid()
+	var target := _new_rid()
+	var uploads: Array[RID] = [upload]
+	check.call(not batch.reserve_upload(0) and batch.begin(true)
+		and batch.owns_global_graph(device) and not batch.owns_global_graph(other),
+		"Main-graph command lifetime requires active matching device ownership")
+	check.call(batch.reserve_upload(Batch.MAX_UPLOAD_BYTES), "A bounded global frame upload is admitted")
+	batch.recorded_dispatch(uniform, uploads, Batch.MAX_UPLOAD_BYTES)
+	check.call(not batch.reserve_upload(1) and not batch.readback_boundary()
+		and batch.snapshot().submits == 0 and batch.snapshot().syncs == 0,
+		"Main graph has no fake local fence/readback and its per-frame upload budget survives retirement")
+	batch.retire(target, 4)
+	batch.finish()
+	check.call(device.calls == [uniform, upload, target] and batch.snapshot().readbacks == 0
+		and not batch.snapshot().active and batch.snapshot().pending == 0 and batch.snapshot().deferred == 0,
+		"Main graph retires dependent resources in order without submit/sync")
+	check.call(batch.begin(true) and batch.reserve_upload(0), "A fresh owned global frame has a fresh budget")
+	for i in Batch.MAX_COMMANDS:
+		if not batch.reserve_upload(0):
+			check.call(false, "Main-graph command limit rejected a legal slot")
+			break
+		batch.recorded_copy()
+	check.call(not batch.reserve_upload(0) and batch.snapshot().copies == Batch.MAX_COMMANDS
+		and batch.snapshot().submits == 0, "Main-graph command cap is per whole owned frame, not reset by logical flush")
+	batch.finish()
+
+
+static func _resident_surface_boundary(check: Callable) -> void:
+	var fb := UrgalFramebuffer.new()
+	fb.configure(4, 3)
+	var original: Texture2D = fb.texture
+	var alternate := ImageTexture.create_from_image(Image.create(4, 3, false, Image.FORMAT_RGBA8))
+	fb.texture = alternate
+	check.call(not fb.present_resident(Texture2DRD.new(), Vector2i(4, 3)) and fb.texture == alternate,
+		"Unowned/invalid resident target cannot replace existing presentation")
+	fb.surface.image.fill(Color(1,0,0,1))
+	fb.present()
+	check.call(fb.texture == original and fb.surface.image.get_pixel(0,0) == Color(1,0,0,1),
+		"CPU update explicitly returns to its original texture after alternate presentation")
+	fb.free()
+
+
 static func run(check: Callable, real_backend: Variant) -> void:
 	_batch_lifetime(check)
+	_global_graph_lifetime(check)
+	_capture_budget_lifetime(check)
+	_resident_surface_boundary(check)
 	var cold := Backend.new()
 	var empty_params := PackedFloat32Array()
 	check.call(not cold.dispatch_sprite_2d(RID(), 1, 1, "", "", {}, empty_params).ok,

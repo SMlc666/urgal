@@ -1,15 +1,18 @@
 class_name UrgalRdCommandBatch
 extends RefCounted
 
-## Local RenderingDevice command lifetime, independent of engine/shader ABI.
+## RenderingDevice command lifetime, independent of engine/shader ABI.
 ## Each caller already closed an individual compute list or recorded a copy.
-## The device graph orders their resource hazards; keep every borrowed/uploaded
-## RID alive until the actual submit/sync boundary. This is not a draw planner.
+## Local devices fence explicitly; the main graph records resource hazards
+## now and owns frame-deferred physical deletion. Never submit/sync the main
+## device. This is not a draw planner.
 const MAX_COMMANDS := 256
 const MAX_UPLOAD_BYTES := 16 * 1024 * 1024
 const MAX_RETIRED_BYTES := 64 * 1024 * 1024
 
 var _device: Object
+var _global_graph: bool
+var _global_upload_bytes := 0
 var _active := false
 var _aggregate := false
 var _pending := 0
@@ -22,8 +25,9 @@ var _retired: Dictionary = {}
 var _stats: Dictionary = {}
 
 
-func _init(device: Object) -> void:
+func _init(device: Object, global_graph := false) -> void:
 	_device = device
+	_global_graph = global_graph
 	_reset_stats()
 
 
@@ -38,21 +42,33 @@ func begin(aggregate: bool) -> bool:
 	_active = true
 	_aggregate = aggregate
 	_retired.clear()
+	_global_upload_bytes = 0
 	_reset_stats()
 	return true
 
 
-func reserve_upload(bytes: int) -> void:
-	# A single large legal dispatch keeps the historical synchronous path;
-	# it does not increase the residency of an already pending batch.
+func owns_global_graph(device: Object) -> bool:
+	return _active and _global_graph and _device == device
+
+
+func reserve_upload(bytes: int) -> bool:
+	if bytes < 0: return false
+	# Main-device retirement is frame-deferred, not a physical memory fence.
+	# Its budget counts the entire owned logical frame, not each flush.
+	if _global_graph and (not _active or _stats.dispatches + _stats.copies >= MAX_COMMANDS 			or _global_upload_bytes + bytes > MAX_UPLOAD_BYTES):
+		return false
+	# A single large legal local dispatch keeps the historical synchronous
+	# path; it does not increase the residency of an already pending batch.
 	if _pending != 0 and _upload_bytes + bytes > MAX_UPLOAD_BYTES:
 		flush()
+	return true
 
 
 func recorded_dispatch(uniform_set: RID, uploads: Array[RID], bytes: int) -> void:
 	_uniform_sets.append(uniform_set)
 	_uploads.append_array(uploads)
 	_upload_bytes += bytes
+	if _global_graph: _global_upload_bytes += bytes
 	_stats.dispatches += 1
 	_stats.peak_upload_bytes = maxi(_stats.peak_upload_bytes, _upload_bytes)
 	_note_recorded()
@@ -90,19 +106,28 @@ func retire(rid: RID, bytes: int) -> void:
 	_stats.peak_retired_bytes = maxi(_stats.peak_retired_bytes, _retired_bytes)
 
 
-func readback_boundary() -> void:
+func readback_boundary() -> bool:
+	# Main-graph captures must explicitly schedule an asynchronous texture
+	# snapshot. Ordinary rendering may not turn one into a blocking readback.
+	if _global_graph: return false
 	flush()
 	_stats.readbacks += 1
+	return true
 
 
 func flush() -> void:
 	if _pending == 0:
 		return
-	_device.submit()
-	_stats.submits += 1
-	_device.sync()
-	_stats.syncs += 1
-	# Uniform sets must be freed before their backing uploads/resources.
+	if not _global_graph:
+		_device.submit()
+		_stats.submits += 1
+		_device.sync()
+		_stats.syncs += 1
+	# Godot 4.7's main RenderingDevice::free_rid records actual physical
+	# disposal against the current frame. _begin_frame waits that frame's
+	# fence before _free_pending_resources. Compute lists already closed and
+	# established their graph dependencies. The local path instead fenced
+	# above. In either case release uniform sets before their backings.
 	for list: Array in [_uniform_sets, _uploads, _resources]:
 		for rid: RID in list:
 			_device.free_rid(rid)

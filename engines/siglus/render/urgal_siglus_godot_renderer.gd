@@ -3,6 +3,7 @@ extends RefCounted
 
 const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
 const _RdGpuBackend = preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
+const _CommandBatch = preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
@@ -77,6 +78,39 @@ func set_backend_mode(mode: String) -> Dictionary:
 	return {"ok": true, "mode": "rd_vulkan", "rd_device_name": get_rd_device_name()}
 
 
+## Explicit resident renderer ownership. Create, register texture leases,
+## execute and dispose this instance only on the main render thread. The
+## normal local/Vulkan synchronous entrypoint remains separate.
+func _owns_resident_backend() -> bool:
+	return _rd_backend is _RdGpuBackend and _rd_backend.is_global_graph()
+
+
+func _resident_thread_allowed() -> bool:
+	return not _owns_resident_backend() or RenderingServer.is_on_render_thread()
+
+
+func initialize_resident_on_render_thread() -> Dictionary:
+	if not RenderingServer.is_on_render_thread():
+		return _fail("Resident renderer requires the main render thread")
+	if _rd_backend == null:
+		_rd_backend = _RdGpuBackend.new()
+	if not _rd_backend is _RdGpuBackend:
+		return _fail("Resident renderer requires the real RenderingDevice backend")
+	return _rd_backend.initialize_main_graph()
+
+
+func allocate_resident_target(size: Vector2i) -> RID:
+	return _rd_backend.allocate_resident_target(size) if RenderingServer.is_on_render_thread() and _owns_resident_backend() else RID()
+
+
+func capture_resident_async(target: RID, generation: int, callback: Callable) -> bool:
+	return RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.capture_resident_async(target, generation, callback)
+
+
+func release_resident_target(target: RID) -> bool:
+	return RenderingServer.is_on_render_thread() and _owns_resident_backend() and _rd_backend.release_resident_target(target)
+
+
 func get_last_execution_backend() -> String:
 	return _last_execution_backend
 
@@ -89,6 +123,9 @@ func get_rd_device_name() -> String:
 
 func dispose_rd() -> void:
 	if _rd_backend != null:
+		if _owns_resident_backend() and not RenderingServer.is_on_render_thread():
+			push_error("Resident renderer must be disposed on its render thread")
+			return
 		_rd_backend.dispose()
 		_rd_backend = null
 
@@ -100,6 +137,9 @@ func _ensure_rd_backend() -> Dictionary:
 
 
 func clear_textures() -> void:
+	if not _resident_thread_allowed():
+		push_error("Resident texture mutation requires its render thread")
+		return
 	_emote_targets.clear()
 	_textures.clear()
 	if _rd_backend != null:
@@ -129,6 +169,8 @@ func _bind(table: Dictionary, name: String, entry: Dictionary) -> void:
 
 
 func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray, alias := "") -> Dictionary:
+	if not _resident_thread_allowed():
+		return _fail("Resident texture mutation requires its render thread")
 	if key.is_empty():
 		return _fail("register_texture: empty key")
 	if width <= 0 or height <= 0:
@@ -146,6 +188,8 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 ## first so a malformed frame cannot retire or partially replace the last one.
 ## "uploaded" counts newly transferred pixel views; device buffers are allocated on use.
 func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary) -> Dictionary:
+	if not _resident_thread_allowed():
+		return _fail("Resident texture mutation requires its render thread")
 	var next: Dictionary = {}
 	var uploaded := 0
 	var has_hash := host.has_method("get_render_ir_texture_hash")
@@ -1161,7 +1205,9 @@ func _execute_draw_plan_rd_vulkan(
 	passes: Array,
 	rd_res: Dictionary,
 	target_fb: Variant,
-	detailed: bool
+	detailed: bool,
+	resident_target := RID(),
+	resident_generation := 0
 ) -> Dictionary:
 	var rt_rids: Dictionary = {} # rt_name -> RID
 	var executed_passes: PackedStringArray = PackedStringArray()
@@ -1357,8 +1403,13 @@ func _execute_draw_plan_rd_vulkan(
 		if detailed: executed_passes.append(pass_kind)
 
 	var final_rgba: PackedByteArray = PackedByteArray()
+	var resident := resident_target.is_valid()
 	if err_out.is_empty():
-		if rt_rids.has("swapchain"):
+		if resident:
+			if not rt_rids.has("swapchain") or not _rd_backend.resolve_resident_target(
+					rt_rids["swapchain"], resident_target, Vector2i(lw, lh), resident_generation):
+				err_out = "Failed to resolve actual main-graph frame to resident texture"
+		elif rt_rids.has("swapchain"):
 			final_rgba = _rd_backend.readback_rt_buffer(rt_rids["swapchain"])
 		elif frame.cached_outputs.has("swapchain"):
 			final_rgba = frame.cached_outputs["swapchain"].rgba8
@@ -1374,18 +1425,21 @@ func _execute_draw_plan_rd_vulkan(
 	if not err_out.is_empty():
 		_finish_targets(frame, false)
 		return _fail(err_out)
+	if resident:
+		# This is a recorded GPU submission, not CPU pixels or a scanout
+		# attestation. The target owner may explicitly request its generation.
+		_finish_targets(frame, true)
+		_last_execution_backend = "rd_vulkan_resident"
+		return {"ok": true, "width": lw, "height": lh, "generation": resident_generation,
+			"texture_rid": resident_target, "execution_backend": _last_execution_backend,
+			"batch_stats": _rd_backend.get_batch_stats()}
 	if final_rgba.size() != lw * lh * 4:
 		_finish_targets(frame, false)
 		return _fail("RenderingDevice did not produce a complete RGBA8 frame")
 
-	if target_fb != null:
-		if target_fb.logical_size.x != lw or target_fb.logical_size.y != lh or target_fb.surface == null:
-			target_fb.configure(lw, lh)
-		if target_fb.surface == null or target_fb.surface.image == null:
-			_finish_targets(frame, false)
-			return _fail("Unable to bind the Render IR frame to its presentation surface")
-		target_fb.surface.image.set_data(lw, lh, false, Image.FORMAT_RGBA8, final_rgba)
-		target_fb.present()
+	if target_fb != null and not target_fb.present_rgba8(Vector2i(lw, lh), final_rgba):
+		_finish_targets(frame, false)
+		return _fail("Unable to bind the Render IR frame to its presentation surface")
 
 	_finish_targets(frame, true)
 	_last_execution_backend = "rd_vulkan"
@@ -1415,9 +1469,67 @@ func _execute_draw_plan_rd_vulkan(
 	return response
 
 
+# First resident scope: one independent ordinary main pass, using the same
+# renderer validator/packer and source pixels. Persistent history, mesh/wipe
+# and unsupported scopes still belong to the existing qualified local path.
+func _resident_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
+	if not rd_res.ok:
+		return rd_res
+	var size := Vector2i(int(rd_res.logical_size[0]), int(rd_res.logical_size[1]))
+	var passes: Array = plan.passes
+	if size.x > 8192 or size.y > 8192 or passes.size() != 1 			or rd_res.rd_passes[0].pass_kind != "main_scene" 			or passes[0].get("render_target", "swapchain") != "swapchain" 			or passes[0].has("target_size") or passes[0].has("target_version"):
+		return _fail("Plan is not an independent ordinary resident main pass")
+	var commands: Array = passes[0].commands
+	var target_count := 1
+	var overlay := false
+	var gpu_commands := 1 # final resolve
+	for i in commands.size():
+		var cmd: Dictionary = commands[i]
+		match cmd.kind:
+			"clear":
+				target_count += 1
+			"sprite_2d":
+				gpu_commands += 1
+				if int(rd_res.rd_passes[0].draws[i].blend_code) == 5:
+					overlay = true
+					gpu_commands += 1 # conservative one copy per Overlay draw
+				for key: Variant in cmd.texture_keys.values():
+					if key is String and (key.begins_with("rt_") 							or key.begins_with("__emote_") or key == "swapchain"):
+						return _fail("Resident ordinary pass cannot borrow a historical target")
+			_:
+				return _fail("Unsupported resident command kind")
+	if overlay: target_count += 1 # one reused backdrop buffer
+	if gpu_commands > _CommandBatch.MAX_COMMANDS 			or target_count * size.x * size.y * 4 > _CommandBatch.MAX_RETIRED_BYTES:
+		return _fail("Resident ordinary pass exceeds the bounded frame resources")
+	return {"ok": true, "size": size}
+
+
+func resident_plan_supported(plan: Variant) -> bool:
+	var rd_res := _prepare_plan(plan, false)
+	return rd_res.ok and _resident_scope(plan, rd_res).ok
+
+
+func execute_resident_draw_plan(plan: Variant, target: RID, generation: int) -> Dictionary:
+	if not RenderingServer.is_on_render_thread() or not _owns_resident_backend():
+		return _fail("Resident draw requires an owned main-graph renderer")
+	_last_execution_backend = ""
+	_last_capture = {}
+	var rd_res := _prepare_plan(plan, false)
+	if not rd_res.ok: return rd_res
+	var eligible := _resident_scope(plan, rd_res)
+	if not eligible.ok: return eligible
+	var size: Vector2i = eligible.size
+	if not _rd_backend.accepts_resident_target(target, size, generation):
+		return _fail("Wrong resident output owner, dimensions or generation")
+	return _execute_draw_plan_rd_vulkan(size.x, size.y, plan.passes, rd_res,
+		null, false, target, generation)
+
+
 ## Direct/diagnostic callers retain full descriptors, capture, and digest by default.
 ## Normal gameplay only needs success; get_last_frame_capture() remains available.
 func execute_draw_plan(plan: Variant, target_fb: Variant = null, detailed: bool = true) -> Dictionary:
+	if _owns_resident_backend():
+		return _fail("A main-graph renderer requires explicit resident output ownership")
 	_last_execution_backend = ""
 	_last_capture = {}
 	var rd_res := _prepare_plan(plan, detailed)
