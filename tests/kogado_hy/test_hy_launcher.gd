@@ -595,6 +595,10 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					chart = "352800,4,key1,w\n529200,6,key1,l"
 				"live_overlap":
 					chart = "88200,1,key1,d\n88280,1,key1,d"
+				"live_natural_batch":
+					# Two generated manual events expire on the very same update.
+					# A single natural receipt may not pick one by fiat.
+					chart = "88200,1,key1,d\n88200,1,key1,f\n352800,4,key1,l"
 				"live_skip_overlap":
 					chart = "88200,1,key1,d\n88280,1,key1,f\n238140,2.7,key1,i\n423360,4.8,key1,d"
 				"live_far":
@@ -645,7 +649,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio", "--generated-system-identity_motion"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_full_natural_batch", "--generated-system-identity_full_natural_far", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio", "--generated-system-identity_motion"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -664,8 +668,10 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var identity_motion := system_menus == "identity_motion"
 	if identity_story or identity_motion:
 		system_menus = "identity_open"
-	if system_menus == "identity_full":
-		rhythm = "ready"
+	if system_menus in ["identity_full", "identity_full_natural_batch", "identity_full_natural_far"]:
+		rhythm = "live_natural_batch" if system_menus == "identity_full_natural_batch" \
+			else "live_far" if system_menus == "identity_full_natural_far" else "ready"
+		system_menus = "identity_full"
 		album = "open"
 	var extra_art := {}
 	if identity_motion:

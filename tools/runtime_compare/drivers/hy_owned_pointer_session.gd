@@ -617,27 +617,43 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	return result
 
 
+static func _natural_unverified(reason: String) -> Dictionary:
+	# Only a finite owner/receipt refusal category leaves this child. Never
+	# report clock positions, chart rows, keys, media or an unclosed sample.
+	return {"status": "unverified", "reason": reason}
+
+
 func _capture_natural_judgment() -> Dictionary:
 	# Same ordinary Play owner, no extra input or chart-row selection.
-	var unverified := {"status": "unverified"}
 	var owner := _rhythm_owner()
 	if owner.is_empty():
-		return unverified
+		return _natural_unverified("owner_unverified")
 	var chart := _engine.musicu
 	var renderer := _player.musicu_renderer
 	var transport := _player._performance
-	if chart.full_auto or renderer == null:
-		return unverified
+	if chart.full_auto:
+		return _natural_unverified("automatic_performance")
+	if renderer == null:
+		return _natural_unverified("renderer_unavailable")
 	var same_owner := func() -> bool:
 		return _rhythm_owner() == owner and _engine.musicu == chart and not chart.full_auto \
 			and _player.musicu_renderer == renderer and _player._performance == transport
-	var receipt := {"sample": {}, "prior_seq": -1, "closed": false, "invalid": false}
+	var receipt := {"sample": {}, "prior_seq": -1, "closed": false, "invalid": false, "reason": ""}
+	var reject := func(reason: String) -> void:
+		receipt.invalid = true
+		receipt.reason = reason
 	var receive := func(tier: int, before: Array, after: Array) -> void:
 		if receipt.closed or receipt.invalid:
 			return
-		if not same_owner.call() or not receipt.sample.is_empty() or tier != HyMusicuController.Judgment.MISS \
-				or before.size() != 3 or after != [chart.score, chart.gauge, chart.streak]:
-			receipt.invalid = true
+		if not same_owner.call():
+			reject.call("owner_changed")
+			return
+		if not receipt.sample.is_empty():
+			reject.call("multiple_before_submit")
+			return
+		if tier != HyMusicuController.Judgment.MISS or before.size() != 3 \
+				or after != [chart.score, chart.gauge, chart.streak]:
+			reject.call("signal_unverified")
 			return
 		# The actual ordinary natural branch has already called its clef
 		# reaction. This is the logical phase, not the renderer's image.
@@ -647,22 +663,36 @@ func _capture_natural_judgment() -> Dictionary:
 	var painted := func(framebuffer: UrgalFramebuffer, source: HyMusicuController, seq: int) -> void:
 		if receipt.closed or receipt.invalid or receipt.sample.is_empty():
 			return
-		if not same_owner.call() or framebuffer != _fb or source != chart or seq <= receipt.prior_seq \
+		if not same_owner.call():
+			reject.call("owner_changed")
+			return
+		if framebuffer != _fb or source != chart or seq <= receipt.prior_seq \
 				or seq != _fb.perf_submit_sequence or renderer.curtain != null:
-			receipt.invalid = true
+			reject.call("paint_unverified")
 			return
 		receipt.closed = true
 	chart.natural_miss_committed.connect(receive)
 	renderer.musicu_cpu_submitted.connect(painted)
+	var entry_pcm := chart.current_pcm_pos
+	var clock_advanced := false
 	var deadline := Time.get_ticks_msec() + NATURAL_RETURN_MS
 	while same_owner.call() and not receipt.closed and not receipt.invalid and Time.get_ticks_msec() < deadline:
 		await _host.get_tree().process_frame
+		clock_advanced = clock_advanced or chart.current_pcm_pos > entry_pcm
 	if chart.natural_miss_committed.is_connected(receive):
 		chart.natural_miss_committed.disconnect(receive)
 	if is_instance_valid(renderer) and renderer.musicu_cpu_submitted.is_connected(painted):
 		renderer.musicu_cpu_submitted.disconnect(painted)
-	if not same_owner.call() or receipt.invalid or not receipt.closed or Time.get_ticks_msec() >= deadline:
-		return unverified
+	if not same_owner.call():
+		return _natural_unverified("owner_changed")
+	if receipt.invalid:
+		return _natural_unverified(receipt.reason)
+	if not receipt.closed:
+		if receipt.sample.is_empty():
+			return _natural_unverified("no_natural_miss" if clock_advanced else "clock_stalled")
+		return _natural_unverified("paint_unclosed")
+	if Time.get_ticks_msec() >= deadline:
+		return _natural_unverified("deadline")
 	return {"status": "observed", "natural": receipt.sample}
 
 
