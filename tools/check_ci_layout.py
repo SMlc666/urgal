@@ -25,7 +25,7 @@ BUDGETS = {
 ACTION = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)", re.MULTILINE)
 PERMISSIONS = re.compile(r"^permissions:[ \t]*\n((?:[ \t][^\n]*\n|\n)*)", re.MULTILINE)
 FULL_PIN = re.compile(r"[a-zA-Z0-9._/-]+@[0-9a-f]{40}")
-ENGINE = re.compile(r"siglus|kogado|entis|symphonic|yosuga", re.I)
+ENGINE = re.compile(r"siglus|kogado|entis|symphonic|yosuga|ethornell|buriko", re.I)
 
 
 def workflow_errors(root: Path) -> tuple[list[str], int]:

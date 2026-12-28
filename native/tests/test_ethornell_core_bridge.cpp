@@ -1,0 +1,377 @@
+// Source-authored BURIKO ARC20/BP, ordinary core loader and production VFS.
+#include "core_host_state.hpp"
+#include "urgal_core_loader.hpp"
+#include "urgal_local_vfs_path.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string_view>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using urgal::gdext::UrgalCoreHostInstance;
+using urgal::local_vfs::to_utf8;
+using Bytes = std::vector<uint8_t>;
+
+struct Scratch {
+    fs::path path;
+    Scratch() {
+        path = fs::temp_directory_path() / ("urgal-ethornell-core-" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        assert(fs::create_directory(path));
+        path = fs::canonical(path);
+    }
+    ~Scratch() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+Bytes read(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    assert(file);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+void write(const fs::path& path, const Bytes& bytes) {
+    fs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    assert(file);
+}
+void u32(Bytes& data, size_t at, uint32_t v) {
+    assert(at + 4 <= data.size());
+    for (size_t i = 0; i < 4; ++i) data[at + i] = static_cast<uint8_t>(v >> (i * 8));
+}
+
+void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullptr,
+             bool interactive = false, bool blue = false, bool modal = false) {
+    // Real BP graph calls create an opaque, authored 800x600 solid bitmap
+    // and bind it as the native background. No external game asset is used.
+    Bytes bp{0x00, 10, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 1, 0x90, 0x11,
+             0x00, 10, 0x02, 0x00, 0x00, 0xc8, 0x00, 0x90, 0x13,
+             0x00, 10, 0x90, 0x40, 0x00, 1, 0x00, 1, 0x90, 0x4c};
+    if (blue) { bp[15] = 200; bp[17] = 0; } // same native bitmap call, authored blue
+    if (!interactive && !modal) bp.insert(bp.end(), {0x80, first_call});
+    size_t text_opcode = 0;
+    if (tone) {
+        text_opcode = bp.size() + 2;
+        bp.insert(bp.end(), {0x00, 0x00, 0x05, 0, 0, 0x01, 0x80, 0x00, 0xa0, 0x10,
+                             0x00, 0, 0x00, 1, 0xa0, 0x14});
+    }
+    if (modal) {
+        // Ordinary native confirmation request. A host without response
+        // capability must not manufacture an answer and reach the save.
+        const size_t string_opcode = bp.size();
+        bp.insert(bp.end(), {0x05, 0, 0, 0x00, 0, 0xb0, 0x81,
+                             0x80, 0x81, 0x80, 0x5f, 0x17});
+        const auto offset = static_cast<uint16_t>(bp.size() - string_opcode);
+        bp[string_opcode + 1] = static_cast<uint8_t>(offset);
+        bp[string_opcode + 2] = static_cast<uint8_t>(offset >> 8);
+        const std::string prompt = "Generated confirmation";
+        bp.insert(bp.end(), prompt.begin(), prompt.end());
+        bp.push_back(0);
+    } else if (interactive) {
+        // Ordinary genuine native authored wait: VM queries current Enter
+        // descriptor. Until it is held, yield and loop; neither idle nor
+        // unrelated pointer/key activity saves or advances.
+        const size_t loop = bp.size();
+        bp.insert(bp.end(), {0x80, 0x5f, 0x00, 13, 0x80, 0x11});
+        const auto rel = static_cast<uint16_t>(static_cast<int16_t>(
+            static_cast<int64_t>(loop) - static_cast<int64_t>(bp.size())));
+        bp.insert(bp.end(), {0x15, 0x09, static_cast<uint8_t>(rel), static_cast<uint8_t>(rel >> 8),
+                             0x80, 0x81});
+        // A second real bitmap mutation after accepted key input.
+        bp.insert(bp.end(), {0x00, 10, 0x02, 0x00, 0xc8, 0x00, 0x00, 0x90, 0x13,
+                             0x00, 10, 0x90, 0x40, 0x00, 1, 0x90, 0x00, 0x80, 0x5f, 0x17});
+    } else {
+        bp.insert(bp.end(), {0x80, 0x5f, 0x00, 1, 0x91, 0,
+                             0x80, 0x5f, 0x80, 0x5f, 0x17});
+    }
+    if (tone) {
+        const auto offset = static_cast<uint16_t>(bp.size() - text_opcode);
+        bp[text_opcode + 1] = static_cast<uint8_t>(offset);
+        bp[text_opcode + 2] = static_cast<uint8_t>(offset >> 8);
+        const std::string name = "tone.ogg";
+        bp.insert(bp.end(), name.begin(), name.end());
+        bp.push_back(0);
+    }
+    const size_t entries = tone ? 2 : 1;
+    Bytes arc(16 + 128 * entries);
+    const std::string magic = "BURIKO ARC20";
+    std::copy(magic.begin(), magic.end(), arc.begin());
+    u32(arc, 12, static_cast<uint32_t>(entries));
+    const std::string name = "ipl._bp";
+    std::copy(name.begin(), name.end(), arc.begin() + 16);
+    u32(arc, 16 + 100, static_cast<uint32_t>(bp.size()));
+    if (tone) {
+        const std::string audio_name = "tone.ogg";
+        std::copy(audio_name.begin(), audio_name.end(), arc.begin() + 16 + 128);
+        u32(arc, 16 + 128 + 96, static_cast<uint32_t>(bp.size()));
+        u32(arc, 16 + 128 + 100, static_cast<uint32_t>(tone->size()));
+    }
+    arc.insert(arc.end(), bp.begin(), bp.end());
+    if (tone) arc.insert(arc.end(), tone->begin(), tone->end());
+    write(root / "system.arc", arc);
+}
+
+struct Session {
+    const UrgalCoreApiV1& api;
+    UrgalCoreHostInstance host;
+    Session(const UrgalCoreApiV1& api, const fs::path& game, const fs::path& save) : api(api) {
+        host.api = &api;
+        host.game_dir = to_utf8(game);
+        host.save_dir = save.empty() ? "" : to_utf8(save);
+        if (!save.empty()) fs::create_directories(save);
+        urgal::gdext::core_host::init_host_tables(&host);
+    }
+    UrgalCreateDescV1 desc() {
+        return {sizeof(UrgalCreateDescV1), URGAL_ENGINE_ETHORNELL, URGAL_NLS_SHIFT_JIS,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER, 320, 240, 48000, 2, host.game_dir.c_str(),
+            host.save_dir.c_str(), &host.vfs.owned_read.base, &host.host_cb};
+    }
+    int create() {
+        auto d = desc();
+        return api.create(&d, &host.core_instance);
+    }
+    UrgalStepResultV1 step(uint64_t us) {
+        UrgalStepResultV1 result{sizeof(result), 0, 0, 0, 0};
+        const auto status = api.step(host.core_instance, us, &result);
+        if (status) std::fprintf(stderr, "step %d: %s\n", status, api.last_error(host.core_instance));
+        assert(status == 0);
+        return result;
+    }
+    UrgalFramebufferViewV1 acquire() {
+        UrgalFramebufferViewV1 view{};
+        view.struct_size = sizeof(view);
+        assert(api.acquire_framebuffer(host.core_instance, &view) == 0);
+        assert(view.width && view.height && view.stride_bytes == view.width * 4 &&
+               view.byte_len == static_cast<size_t>(view.stride_bytes) * view.height &&
+               view.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 && view.pixels);
+        return view;
+    }
+    void release(const UrgalFramebufferViewV1& view) { api.release_framebuffer(host.core_instance, &view); }
+    std::vector<float> pcm(uint32_t frames) {
+        std::vector<float> samples(frames * 2, 9.0f);
+        const auto got = api.audio_pull_f32(host.core_instance, samples.data(), frames, 2);
+        assert(got >= 0 && got <= static_cast<int32_t>(frames));
+        samples.resize(static_cast<size_t>(got) * 2);
+        return samples;
+    }
+};
+}
+
+int main(int argc, char** argv) {
+    // Reuse the exact source-authored fixture for ordinary Godot launcher
+    // acceptance, without copying an installed game or duplicating bytecode.
+    if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--fixture") {
+        const fs::path root(argv[2]);
+        assert(fs::create_directory(root));
+        auto tone = read(fs::path(argv[3]));
+        assert(tone.size() == 4630 && std::string(tone.begin(), tone.begin() + 4) == "OggS");
+        fixture(root, 0x81, &tone, true, argc == 5 && std::string_view(argv[4]) == "blue");
+        return 0;
+    }
+    if (argc == 6 && std::string_view(argv[1]) == "--writer-scope") {
+        auto loaded = urgal::UrgalCoreLoader::instance().load(argv[2]);
+        assert(loaded.ok());
+        Session session(*loaded.api, fs::canonical(argv[3]), fs::absolute(argv[4]));
+        const auto mode = std::string_view(argv[5]);
+        const auto status = session.create();
+        if (mode == "busy") {
+            assert(status == URGAL_CORE_ERR_IO && !session.host.core_instance);
+            assert(session.host.save_writer_token == 0 && !session.host.save_writer.active());
+            assert(!session.host.message_boxes.empty() &&
+                session.host.message_boxes.back() == "The installation save root is already in use");
+            std::puts("WRITER_BUSY=PASS");
+            return 0;
+        }
+        assert(mode == "open" || mode == "hold");
+        assert(status == 0 && session.host.save_writer_token != 0);
+        assert(session.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        auto view = session.acquire();
+        assert(view.width == 800 && view.height == 600 && view.pixels[0] == 200);
+        session.release(view);
+        if (mode == "hold") {
+            std::puts("WRITER_READY");
+            std::fflush(stdout);
+            std::string release;
+            assert(std::getline(std::cin, release) && release == "release");
+        }
+        session.host.destroy_instance();
+        assert(!session.host.save_writer.active() && session.host.save_writer_token == 0);
+        std::puts("WRITER_OPEN=PASS");
+        return 0;
+    }
+    assert(argc == 3);
+    auto loaded = urgal::UrgalCoreLoader::instance().load(argv[1]);
+    if (!loaded.ok()) std::fprintf(stderr, "%s\n", loaded.error.c_str());
+    assert(loaded.ok());
+    const auto& api = *loaded.api;
+    assert(api.engine_kind == URGAL_ENGINE_ETHORNELL);
+    assert(api.struct_size == sizeof(UrgalCoreApiV1));
+    assert(api.supported_render_modes == (1u << URGAL_RENDER_MODE_CPU_FRAMEBUFFER));
+    assert(!urgal::input_observation_api(&api));
+    const auto tone = read(fs::path(argv[2]));
+    assert(tone.size() == 4630 && std::string(tone.begin(), tone.begin() + 4) == "OggS");
+    Scratch scratch;
+    const auto root = scratch.path;
+    fixture(root / "a", 0x81, &tone);
+    fixture(root / "b", 0x80);
+    {
+        Session old(api, root / "a", root / "old_save");
+        auto d = old.desc();
+        UrgalVfsV1 prefix = old.host.vfs.owned_read.base;
+        prefix.struct_size = sizeof(prefix);
+        d.vfs = &prefix;
+        assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(!old.host.core_instance);
+        // The previous, complete descriptor ABI is still valid for
+        // read-only sessions, but cannot certify exclusive writable storage.
+        auto previous = old.host.vfs.owned_read;
+        previous.base.struct_size = sizeof(previous);
+        d = old.desc();
+        d.vfs = &previous.base;
+        assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(!old.host.core_instance && !old.host.save_writer.active());
+        d = old.desc();
+        d.render_mode = URGAL_RENDER_MODE_RENDER_IR;
+        assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(!old.host.core_instance);
+    }
+    {
+        Session first(api, root / "a", root / "save_a");
+        Session other(api, root / "b", root / "save_b");
+        assert(first.create() == 0 && other.create() == 0);
+        {
+            Session duplicate(api, root / "b", root / "save_a");
+            assert(duplicate.create() == URGAL_CORE_ERR_IO && !duplicate.host.core_instance);
+            assert(duplicate.host.save_writer_token == 0);
+        }
+        assert(first.host.save_writer.active() && other.host.save_writer.active());
+        assert(first.pcm(1).empty() && other.pcm(1).empty());
+        const auto r = first.step(16000);
+        assert((r.flags & URGAL_STEP_FLAG_FRAME_DIRTY) && r.frame_index == 1);
+        assert(r.flags & URGAL_STEP_FLAG_AUDIO_ACTIVE);
+        assert(fs::is_regular_file(root / "save_a" / "BGI.gdb"));
+        assert(!fs::exists(root / "a" / "BGI.gdb"));
+        assert(!fs::exists(root / "save_b" / "BGI.gdb"));
+        auto view = first.acquire();
+        const Bytes snapshot(view.pixels, view.pixels + view.byte_len);
+        assert(view.width == 800 && view.height == 600);
+        assert(snapshot[0] == 200 && snapshot[1] == 0 && snapshot[2] == 0 && snapshot[3] == 255);
+        auto again = view;
+        assert(api.acquire_framebuffer(first.host.core_instance, &again) == URGAL_CORE_ERR_INVALID_ARG);
+        // Raw VM owner calls fail off-thread, while the genuine mixer output
+        // can be read independently on a foreign audio thread.
+        std::vector<float> audible;
+        std::thread audio([&] {
+            UrgalStepResultV1 invalid{sizeof(invalid), 0, 0, 0, 0};
+            assert(api.step(first.host.core_instance, 1000, &invalid) == URGAL_CORE_ERR_INVALID_ARG);
+            audible = first.pcm(768);
+        });
+        audio.join();
+        assert(audible.size() == 1536);
+        assert(std::all_of(audible.begin(), audible.end(), [](float v) { return std::isfinite(v); }));
+        assert(std::any_of(audible.begin(), audible.end(), [](float v) { return std::abs(v) > 0.001f; }));
+        assert(first.pcm(1).empty());
+        assert(other.pcm(1).empty());
+        assert(api.on_key(first.host.core_instance, URGAL_KEY_DOWN, 13, 0, 0, 0) == 0);
+        assert(api.on_pointer(first.host.core_instance, URGAL_POINTER_DOWN, 2, 3, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+        assert(api.on_pointer(first.host.core_instance, URGAL_POINTER_UP, 2, 3, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+        assert(api.on_resize(first.host.core_instance, 640, 480) == 0);
+        const auto next = first.step(16000);
+        assert(next.frame_index == 2);
+        assert(snapshot == Bytes(view.pixels, view.pixels + view.byte_len));
+        first.release(view);
+        auto second = first.acquire();
+        assert(second.generation > view.generation);
+        first.release(view); // stale release must not free current view
+        assert(api.acquire_framebuffer(first.host.core_instance, &again) == URGAL_CORE_ERR_INVALID_ARG);
+        first.release(second);
+        assert(api.on_key(first.host.core_instance, URGAL_KEY_UP, 13, 0, 0, 0) == 0);
+        assert(first.pcm(1000).size() == 1536);
+        assert(other.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        auto silent = other.pcm(768);
+        assert(silent.size() == 1536);
+        assert(std::all_of(silent.begin(), silent.end(), [](float v) { return v == 0.0f; }));
+        assert(first.host.open_files.empty() && other.host.open_files.empty());
+        bool ended = false;
+        for (int i=0; i<5 && !ended; ++i) {
+            ended = first.step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED;
+            first.pcm(1000);
+        }
+        assert(ended);
+    }
+    {
+        // No explicit save capability must never fall back to the game
+        // directory, even when the genuine BP asks to write BGI.gdb.
+        Session no_save(api, root / "a", {});
+        assert(no_save.create() == 0);
+        UrgalStepResultV1 result{sizeof(result), 0, 0, 0, 0};
+        assert(api.step(no_save.host.core_instance, 16000, &result) == URGAL_CORE_ERR_IO);
+        assert(std::string(api.last_error(no_save.host.core_instance)).find("save path denied") != std::string::npos);
+        assert(!fs::exists(root / "a" / "BGI.gdb"));
+    }
+    {
+        fixture(root / "modal", 0x81, nullptr, false, false, true);
+        Session modal(api, root / "modal", root / "modal_save");
+        assert(modal.create() == 0);
+        UrgalStepResultV1 result{sizeof(result), 0, 0, 0, 0};
+        assert(api.step(modal.host.core_instance, 16000, &result) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(std::string(api.last_error(modal.host.core_instance)).find("response capability") != std::string::npos);
+        assert(api.step(modal.host.core_instance, 16000, &result) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(!fs::exists(root / "modal_save" / "BGI.gdb"));
+    }
+    // A fresh session restores the existing save from the same explicit root.
+    {
+        const auto before = read(root / "save_a" / "BGI.gdb");
+        assert(!before.empty());
+        Session restored(api, root / "b", root / "save_a");
+        assert(restored.create() == 0);
+        assert(restored.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        assert(read(root / "save_a" / "BGI.gdb") == before);
+        assert(!fs::exists(root / "b" / "BGI.gdb"));
+    }
+    // Input acceptance is proven by native BP state, not merely return 0
+    // from the event forwarding function. A no-input or wrong-input step
+    // must leave the authored wait and save unchanged.
+    {
+        fixture(root / "interactive", 0x81, &tone, true);
+        Session s(api, root / "interactive", root / "save_interactive");
+        assert(s.create() == 0);
+        assert(s.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        auto red = s.acquire();
+        assert(red.pixels[0] == 200 && red.pixels[1] == 0);
+        s.pcm(1000);
+        assert(!fs::exists(root / "save_interactive" / "BGI.gdb"));
+        assert(api.on_pointer(s.host.core_instance, URGAL_POINTER_DOWN, 100, 100, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+        assert(api.on_key(s.host.core_instance, URGAL_KEY_DOWN, 27, 0, 0, 0) == 0);
+        assert(!(s.step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED));
+        s.pcm(1000);
+        assert(!fs::exists(root / "save_interactive" / "BGI.gdb"));
+        assert(api.on_pointer(s.host.core_instance, URGAL_POINTER_UP, 100, 100, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+        assert(api.on_key(s.host.core_instance, URGAL_KEY_UP, 27, 0, 0, 0) == 0);
+        assert(api.on_resize(s.host.core_instance, 640, 480) == 0);
+        assert(api.on_key(s.host.core_instance, URGAL_KEY_DOWN, 13, 0, 0, 0) == 0);
+        assert(s.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        assert(fs::is_regular_file(root / "save_interactive" / "BGI.gdb"));
+        assert(red.pixels[0] == 200 && red.pixels[1] == 0); // old actual frame immutable
+        s.release(red);
+        auto green = s.acquire();
+        assert(green.width == 800 && green.height == 600); // viewport is not game canvas
+        assert(green.pixels[0] == 0 && green.pixels[1] == 200);
+        s.release(green);
+        assert(api.on_key(s.host.core_instance, URGAL_KEY_UP, 13, 0, 0, 0) == 0);
+        assert(s.step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
+    }
+    std::puts("[PASS] Ethornell native ordinary archive, VM, immutable framebuffer, isolated PCM, real key transition, resize, save restore, VFS and owner leases");
+}

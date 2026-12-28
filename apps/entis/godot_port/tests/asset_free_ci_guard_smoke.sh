@@ -155,4 +155,17 @@ expect_guard_rejection "staged native output despite post-build mode" "Protected
 rm -- "$library"
 git -C "$repo" rm --cached -q native/bin/linux/liburgal_native.so
 
-printf 'PASS asset-free CI guard failure smoke (19 cases)\n'
+# An exact new native core output is allowed only after a reviewed build,
+# never at checkout or in the Git index.
+eth="$repo/native/bin/linux/liburgal_ethornell_core.so"
+: > "$eth"
+if "$guard" "$repo" "$tmp_root" >/dev/null 2>&1; then
+  echo "FAIL source guard accepted an existing Ethornell native core" >&2
+  exit 1
+fi
+"$guard" --after-build "$repo" "$tmp_root"
+git -C "$repo" add -f native/bin/linux/liburgal_ethornell_core.so
+expect_guard_rejection "staged Ethornell native output" "Protected game asset suffix in index"
+git -C "$repo" rm --cached -q native/bin/linux/liburgal_ethornell_core.so
+rm -- "$eth"
+printf 'PASS asset-free CI guard failure smoke (21 cases)\n'

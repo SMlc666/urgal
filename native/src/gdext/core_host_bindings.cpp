@@ -167,6 +167,29 @@ void call_core_host_set_overlay_dir(void*, GDExtensionClassInstancePtr instance,
     inst->overlay_dir = std::move(dir);
 }
 
+void call_core_host_exclude_base_resource(void*, GDExtensionClassInstancePtr instance,
+    const GDExtensionConstVariantPtr* args, GDExtensionInt argc,
+    GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_change_core(*inst) || inst->core_instance || inst->read_provider) {
+        set_return_bool(r_ret, false);
+        return;
+    }
+    std::string path;
+    if (!sanitize_relative_path(variant_to_std_string(args[0]), path, false) ||
+        path == "@save" || path.starts_with("@save/")) {
+        set_return_bool(r_ret, false);
+        return;
+    }
+    auto& exclusions = inst->pending_base_exclusions;
+    if (std::find(exclusions.begin(), exclusions.end(), path) == exclusions.end()) {
+        if (exclusions.size() >= 1024) { set_return_bool(r_ret, false); return; }
+        exclusions.push_back(std::move(path));
+    }
+    set_return_bool(r_ret, true);
+}
+
 void call_core_host_validate_local_child(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     const auto root = variant_to_std_string(args[0]);
     const auto raw_relative = variant_to_std_string(args[1]);
@@ -256,7 +279,7 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
 
     std::unique_ptr<core_host::VfsReadProvider> provider;
     if (with_provider) {
-        if (inst->core_instance || !inst->overlay_dir.empty()) {
+        if (inst->core_instance || !inst->overlay_dir.empty() || !inst->pending_base_exclusions.empty()) {
             inst->last_error = "create_instance_with_read_provider: requires inactive host and no physical overlay";
             set_return_bool(r_ret, false);
             return;
@@ -273,6 +296,7 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
     inst->game_dir = std::move(game_dir);
     inst->save_dir = std::move(save_dir);
     inst->read_provider = std::move(provider);
+    inst->base_exclusions = std::exchange(inst->pending_base_exclusions, {});
     init_host_tables(inst);
 
     UrgalCreateDescV1 desc{};
@@ -286,7 +310,7 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
     desc.audio_channels = 2u;
     desc.game_root_utf8 = inst->game_dir.empty() ? nullptr : inst->game_dir.c_str();
     desc.save_root_utf8 = inst->save_dir.empty() ? nullptr : inst->save_dir.c_str();
-    desc.vfs = &inst->vfs.base;
+    desc.vfs = &inst->vfs.owned_read.base;
     desc.host_callbacks = &inst->host_cb;
 
     UrgalCoreInstance* created = nullptr;
@@ -369,6 +393,10 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
     int32_t rc = inst->api->step(inst->core_instance, dt_us, &res);
     if (rc != URGAL_CORE_OK) {
         inst->last_error = "step: core step failed with status " + std::to_string(rc);
+        if (inst->api->last_error) {
+            if (const auto* reason = inst->api->last_error(inst->core_instance); reason && *reason)
+                inst->last_error += ": " + std::string(reason);
+        }
         set_return_int(r_ret, rc);
         return;
     }
@@ -769,9 +797,15 @@ void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr
         });
 
         if (auto rows = PixelRows::checked(view, StridePolicy::ZeroMeansTight)) {
-            rows->copy_rgba(out);
             inst->fb_width = view.width;
             inst->fb_height = view.height;
+            // The return helper synchronously copies into Godot-owned bytes.
+            // A tightly packed RGBA lease needs no intermediate C++ vector.
+            if (!rows->bgra && rows->stride == rows->row_bytes) {
+                set_return_raw_bytes(r_ret, rows->pixels, rows->packed_bytes);
+                return;
+            }
+            rows->copy_rgba(out);
         }
     } catch (const std::bad_alloc&) {
         out.clear();
@@ -997,6 +1031,8 @@ void register_core_host_bindings() {
         register_method(cls, "get_supported_render_modes", call_core_host_get_supported_render_modes, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "set_overlay_dir", call_core_host_set_overlay_dir, GDEXTENSION_VARIANT_TYPE_NIL,
             {{"overlay_dir", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "exclude_base_resource", call_core_host_exclude_base_resource, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"relative_path", GDEXTENSION_VARIANT_TYPE_STRING}});
         register_method(cls, "validate_local_child", call_core_host_validate_local_child, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"root", GDEXTENSION_VARIANT_TYPE_STRING}, {"relative", GDEXTENSION_VARIANT_TYPE_STRING}}, true);
         register_method(cls, "replace_file_same_fs", call_core_host_replace_file_same_fs, GDEXTENSION_VARIANT_TYPE_INT,

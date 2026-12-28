@@ -5,7 +5,6 @@
 #include "urgal_vfs_api.h"
 
 #include <limits>
-#include <vector>
 
 namespace urgal::local_vfs {
 
@@ -75,6 +74,26 @@ inline int32_t same_opened_path(HANDLE file, const fs::path& expected) {
 }
 #endif
 
+#if !defined(_WIN32)
+inline int32_t open_owned_directory(const fs::path& expected, OwnedNativeRead& out) {
+    if (!out.empty() || !expected.is_absolute()) return -EINVAL;
+    OwnedNativeRead directory;
+    directory.fd = ::open(expected.root_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (directory.fd < 0) return last_errno();
+    size_t depth = 0;
+    for (const auto& part : expected.relative_path()) {
+        if (part.empty()) continue;
+        if (++depth > 2 * kMaxPathComponents || !safe_segment(to_utf8(part))) return -EINVAL;
+        const int next = ::openat(directory.fd, part.c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) return last_errno();
+        ::close(std::exchange(directory.fd, next));
+    }
+    out.fd = std::exchange(directory.fd, -1);
+    return 0;
+}
+#endif
+
 inline int32_t open_owned_resource(const std::string& root, const std::string& rel,
                                    OwnedNativeRead& out) {
     if (!out.empty()) return -EINVAL;
@@ -107,24 +126,11 @@ inline int32_t open_owned_resource(const std::string& root, const std::string& r
     // nonblocking until fstat proves it is a regular file (not a FIFO/device).
     // A rename after opening cannot retarget the acquired descriptor.
     OwnedNativeRead dir;
-    dir.fd = ::open(expected.root_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir.fd < 0) return last_errno();
-    std::vector<fs::path> components;
-    for (const auto& part : expected.relative_path()) {
-        if (part.empty()) continue;
-        if (!safe_segment(to_utf8(part)) || components.size() >= 2 * kMaxPathComponents)
-            return -EINVAL;
-        components.push_back(part);
-    }
-    if (components.empty()) return -EISDIR;
-    for (size_t i = 0; i + 1 < components.size(); ++i) {
-        const int next = ::openat(dir.fd, components[i].c_str(),
-                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (next < 0) return last_errno();
-        ::close(std::exchange(dir.fd, next));
-    }
+    const auto parent = open_owned_directory(expected.parent_path(), dir);
+    if (parent != 0) return parent;
+    if (!safe_segment(to_utf8(expected.filename()))) return -EINVAL;
     OwnedNativeRead candidate;
-    candidate.fd = ::openat(dir.fd, components.back().c_str(),
+    candidate.fd = ::openat(dir.fd, expected.filename().c_str(),
                             O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (candidate.fd < 0) return last_errno();
     struct stat info{};

@@ -11,6 +11,7 @@
   - `engines/kogado_hy/`：工画堂 Hy 引擎完整垂直切片（*Symphonic Rain* `SR01` 脚本虚拟机、`Stageu` 640×480 舞台、`Musicu` 音游判定与 `+96` 满槽计分、`Sreffect` 雨滴/水波纹/光晕 Shader、`SRSys.sav` & `SR%02d.sav` 存档编解码）。
   - `engines/entis_gls/`：`SMlc666/entis-gls-godot`（Cotopha/EntisGLS）第二引擎适配器与自动探测验证。
   - `engines/siglus/`：Siglus 家族适配器与专属渲染、音频、输入。可选 Rust Core（`native/cores/siglus/`）承载 Siglus、RealLive、AVG32；UK2 当前明确返回不支持，不提供占位画面。使用边界见 [Siglus 集成](docs/SIGLUS_INTEGRATION_REVIEW.md)。
+  - `engines/ethornell/`：Ethornell/BURIKO 原生宿主，复用 Rust Core V1、VFS、音频、输入与 CPU 显示接口；当前仅有无商业资源的普通启动验收，具体边界见 [Ethornell 集成](native/cores/ethornell/README.md)。
 
 
 ## 单仓开发：三个入口，一份共享实现

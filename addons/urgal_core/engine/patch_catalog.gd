@@ -18,6 +18,7 @@ static func resolve(
 		return {"ok": true, "error": "", "ordered": []}
 
 	var manifests: Array = []
+	var native_exclusions := PackedStringArray()
 	for mp: String in manifest_paths:
 		var load_res: Dictionary = UrgalPatchManifest.load_from_file(mp)
 		if not bool(load_res.get("ok", false)):
@@ -27,6 +28,9 @@ static func resolve(
 				"ordered": [],
 			}
 		var manifest: UrgalPatchManifest = load_res["manifest"]
+		for exclusion: String in _native_base_exclusions(game_dir, mp, manifest):
+			if not native_exclusions.has(exclusion):
+				native_exclusions.append(exclusion)
 		if disabled_ids.has(manifest.id):
 			continue
 		manifests.append(manifest)
@@ -47,7 +51,42 @@ static func resolve(
 		"ok": true,
 		"error": "",
 		"ordered": resolved.get("ordered", []),
+		# Physical patch origins are management data, not ordinary base
+		# resources. Active overlays reappear only at their declared mount.
+		"native_base_exclusions": native_exclusions,
 	}
+
+
+static func _native_base_exclusions(root_path: String, manifest_path: String, manifest: UrgalPatchManifest) -> PackedStringArray:
+	var out := PackedStringArray()
+	if UrgalResourcePath.is_saf(root_path):
+		return out
+	var root := UrgalResourcePath.canonical(root_path).rstrip("/")
+	if root.is_empty():
+		return out
+	var patch_root := UrgalResourcePath.canonical(manifest.patch_root).rstrip("/")
+	var prefix := root + "/"
+	if patch_root.begins_with(prefix):
+		# A nested, verified manifest directory is a named Urgal patch
+		# origin. Do not classify unmanifested game directories as patches.
+		var relative := patch_root.substr(prefix.length())
+		if UrgalResourcePath.is_safe_relative(relative):
+			out.append(relative)
+		return out
+	if patch_root != root:
+		return out # External origin is not present in the base inventory.
+	# A root-level manifest cannot hide the game root itself. Hide only
+	# the explicitly declared physical overlay sources.
+	for item: Dictionary in manifest.file_overlays + manifest.archive_overlays:
+		var path := String(item.get("path", "")).replace("\\", "/")
+		if UrgalResourcePath.is_safe_relative(path) and not out.has(path):
+			out.append(path)
+	var manifest_file := UrgalResourcePath.canonical(manifest_path)
+	if manifest_file.begins_with(prefix):
+		var relative := manifest_file.substr(prefix.length())
+		if UrgalResourcePath.is_safe_relative(relative) and not out.has(relative):
+			out.append(relative)
+	return out
 
 
 static func inspect(

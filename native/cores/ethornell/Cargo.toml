@@ -1,0 +1,19 @@
+[package]
+name = "urgal_ethornell_core"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+urgal_core_host = { path = "../host" }
+ethornell-vm = { path = "../../../third_party/ethornell-rs/crates/ethornell-vm", default-features = false, features = ["embedded-core"] }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+opt-level = 3

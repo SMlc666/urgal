@@ -47,6 +47,7 @@ typedef enum UrgalEngineKind {
     URGAL_ENGINE_SIGLUS    = 1,
     URGAL_ENGINE_ENTIS_GLS = 2,
     URGAL_ENGINE_KOGADO_HY = 3,
+    URGAL_ENGINE_ETHORNELL = 4,
     URGAL_ENGINE_MOCK      = 1000
 } UrgalEngineKind;
 

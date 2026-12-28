@@ -98,6 +98,35 @@ int64_t file_time_to_unix_ms(const fs::file_time_type& ft) noexcept {
     return static_cast<int64_t>(file_ms - file_now_ms + system_now_ms);
 }
 
+// Exclusions describe only exact physical patch origins from the launch
+// catalog. Never exclude the overlay's virtual mount or the private save root.
+bool base_excluded(const UrgalCoreHostInstance& host, std::string_view rel) {
+    if (rel.empty()) return false;
+    const auto same = [](std::string_view a, std::string_view b) {
+#if defined(_WIN32)
+        const auto aw = urgal::local_vfs::from_utf8(a).native();
+        const auto bw = urgal::local_vfs::from_utf8(b).native();
+        return CompareStringOrdinal(aw.data(), static_cast<int>(aw.size()), bw.data(),
+                                    static_cast<int>(bw.size()), TRUE) == CSTR_EQUAL;
+#else
+        return a == b;
+#endif
+    };
+    for (const auto& exclusion : host.base_exclusions) {
+        std::string_view prefix(exclusion), rest(rel);
+        for (;;) {
+            const auto a = prefix.find('/');
+            const auto b = rest.find('/');
+            if (!same(prefix.substr(0, a), rest.substr(0, b))) break;
+            if (a == std::string_view::npos) return true;
+            if (b == std::string_view::npos) break;
+            prefix.remove_prefix(a + 1);
+            rest.remove_prefix(b + 1);
+        }
+    }
+    return false;
+}
+
 int32_t resolve_read_path(const UrgalCoreHostInstance& host, const std::string& rel, CheckedPath& out,
                           bool& from_overlay) {
     if (is_save_path(rel)) {
@@ -113,7 +142,7 @@ int32_t resolve_read_path(const UrgalCoreHostInstance& host, const std::string& 
         }
     }
     from_overlay = false;
-    if (host.game_dir.empty()) return -ENOENT;
+    if (host.game_dir.empty() || base_excluded(host, rel)) return -ENOENT;
     return checked_child(host.game_dir, rel, false, false, out);
 }
 
@@ -187,17 +216,19 @@ int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, vo
         return 0;
     }
 
-    std::vector<fs::path> dirs;
+    struct Directory { fs::path path; bool base; };
+    std::vector<Directory> dirs;
     if (is_save_path(rel)) {
         CheckedPath found;
         bool unused_overlay = false;
         const int32_t rc = resolve_read_path(*host, rel, found, unused_overlay);
         if (rc != 0) return rc;
         if (!fs::is_directory(found.status)) return -ENOTDIR;
-        dirs.push_back(std::move(found.path));
+        dirs.push_back({std::move(found.path), false});
     } else {
         for (const auto* root : {&host->overlay_dir, &host->game_dir}) {
-            if (root->empty()) continue;
+            const bool base = root == &host->game_dir;
+            if (root->empty() || (base && base_excluded(*host, rel))) continue;
             CheckedPath found;
             const int32_t rc = checked_child(*root, rel, false, false, found);
             if (rc == -ENOENT) continue;
@@ -206,7 +237,7 @@ int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, vo
                 if (dirs.empty()) return -ENOTDIR;
                 continue; // A confirmed overlay directory shadows a file in base.
             }
-            dirs.push_back(std::move(found.path));
+            dirs.push_back({std::move(found.path), base});
         }
     }
     if (dirs.empty()) return -ENOENT;
@@ -215,13 +246,14 @@ int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, vo
     std::unordered_set<std::string> seen;
     for (const auto& d : dirs) {
         ec.clear();
-        fs::directory_iterator it(d, ec);
+        fs::directory_iterator it(d.path, ec);
         if (ec) return map_fs_error(ec);
         fs::directory_iterator end;
         while (it != end) {
             const auto& entry = *it;
             const auto name = to_utf8(entry.path().filename());
-            if (!name.empty() && !(rel.empty() && is_save_path(name)) && seen.insert(name).second) {
+            const bool hidden = d.base && base_excluded(*host, rel.empty() ? name : rel + "/" + name);
+            if (!hidden && !name.empty() && !(rel.empty() && is_save_path(name)) && seen.insert(name).second) {
                 fs::file_status status;
                 const int32_t rc = inspect_no_link(entry.path(), status);
                 if (rc != 0 && rc != -ELOOP && rc != -EACCES) return rc;
@@ -300,7 +332,7 @@ int32_t vfs_open_owned_read(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV
         }
         if (rc != -ENOENT) return rc; // A denied overlay must never select the base.
     }
-    if (host.game_dir.empty()) return -ENOENT;
+    if (host.game_dir.empty() || base_excluded(host, rel)) return -ENOENT;
     const auto rc = urgal::local_vfs::open_owned_resource(host.game_dir, rel, file);
     if (rc == 0) file.transfer(*out);
     return rc;
@@ -487,6 +519,35 @@ int32_t vfs_remove_dir_all(void* ctx, const char* path_utf8) {
     return ec ? map_fs_error(ec) : count > 0 ? 0 : -ENOENT;
 }
 
+int32_t vfs_acquire_save_writer(void* ctx, uint64_t* out_token) {
+    if (!ctx || !out_token) return -EINVAL;
+    *out_token = 0;
+    auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call || host->save_writer_token) return -EBUSY;
+    if (host->save_dir.empty()) return -EROFS;
+    const auto rc = host->save_writer.acquire(host->save_dir);
+    if (rc != 0) return rc;
+    // Opaque monotonic session token, independently verified on release.
+    const auto token = reinterpret_cast<uintptr_t>(new_file_token());
+    if (!token) {
+        host->save_writer.reset();
+        return -EMFILE;
+    }
+    *out_token = host->save_writer_token = static_cast<uint64_t>(token);
+    return 0;
+}
+
+int32_t vfs_release_save_writer(void* ctx, uint64_t token) {
+    if (!ctx || !token) return -EINVAL;
+    auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call || host->save_writer_token != token) return -EINVAL;
+    host->save_writer.reset();
+    host->save_writer_token = 0;
+    return 0;
+}
+
 int32_t vfs_canonicalize(void*, const char* path_utf8, char* out_buf, size_t out_cap, size_t* out_len) {
     if (!path_utf8) return -EINVAL;
     std::string rel;
@@ -527,10 +588,10 @@ uint64_t host_monotonic_time_us(void* user_data) {
 } // namespace
 
 void init_host_tables(UrgalCoreHostInstance* host) {
-    host->vfs = UrgalVfsOwnedReadApiV1{};
-    auto& vfs = host->vfs.base;
+    host->vfs = UrgalVfsSaveWriterApiV1{};
+    auto& vfs = host->vfs.owned_read.base;
     vfs.abi_version = URGAL_VFS_ABI_VERSION_1;
-    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsOwnedReadApiV1));
+    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsSaveWriterApiV1));
     vfs.ctx = host;
     vfs.stat = CAbi<vfs_stat>::call;
     vfs.read_dir = CAbi<vfs_read_dir>::call;
@@ -545,8 +606,11 @@ void init_host_tables(UrgalCoreHostInstance* host) {
     vfs.remove_file = CAbi<vfs_remove_file>::call;
     vfs.remove_dir_all = CAbi<vfs_remove_dir_all>::call;
     vfs.canonicalize = CAbi<vfs_canonicalize>::call;
-    host->vfs.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
-    host->vfs.open_owned_read = CAbi<vfs_open_owned_read>::call;
+    host->vfs.owned_read.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
+    host->vfs.owned_read.open_owned_read = CAbi<vfs_open_owned_read>::call;
+    host->vfs.save_writer_version = URGAL_VFS_SAVE_WRITER_VERSION_1;
+    host->vfs.acquire_save_writer = CAbi<vfs_acquire_save_writer>::call;
+    host->vfs.release_save_writer = CAbi<vfs_release_save_writer>::call;
 
     host->host_cb = UrgalHostCallbacksV1{};
     host->host_cb.struct_size = static_cast<uint32_t>(sizeof(UrgalHostCallbacksV1));

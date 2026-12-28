@@ -13,15 +13,19 @@ use std::borrow::Borrow;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
 use crate::abi::{
     URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, URGAL_VFS_OWNED_READ_UNSUPPORTED,
-    URGAL_VFS_OWNED_READ_VERSION_1, URGAL_VFS_SEEK_CUR, URGAL_VFS_SEEK_END, URGAL_VFS_SEEK_SET,
-    UrgalVfsFileHandle, UrgalVfsOpenOwnedReadFn, UrgalVfsOwnedReadApiV1, UrgalVfsOwnedReadV1,
-    UrgalVfsStat, UrgalVfsV1, validate_vfs_v1,
+    URGAL_VFS_OWNED_READ_VERSION_1, URGAL_VFS_SAVE_WRITER_UNSUPPORTED,
+    URGAL_VFS_SAVE_WRITER_VERSION_1, URGAL_VFS_SEEK_CUR, URGAL_VFS_SEEK_END, URGAL_VFS_SEEK_SET,
+    UrgalVfsAcquireSaveWriterFn, UrgalVfsFileHandle, UrgalVfsOpenOwnedReadFn,
+    UrgalVfsOwnedReadApiV1, UrgalVfsOwnedReadV1, UrgalVfsReleaseSaveWriterFn,
+    UrgalVfsSaveWriterApiV1, UrgalVfsStat, UrgalVfsV1, validate_vfs_v1,
 };
 
 const MAX_VFS_READ_BYTES: usize = 256 * 1024 * 1024;
@@ -219,6 +223,8 @@ unsafe extern "C" fn rust_vfs_alloc_cb(
 struct DirCollector {
     entries: Vec<VfsDirEntry>,
     invalid: bool,
+    limit: usize,
+    overflow: bool,
 }
 
 unsafe extern "C" fn rust_vfs_dir_entry_cb(
@@ -233,6 +239,10 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
         }
         // SAFETY: `user_data` points to our stack-pinned `DirCollector` during `read_dir`.
         let collector = unsafe { &mut *(user_data.cast::<DirCollector>()) };
+        if collector.entries.len() >= collector.limit {
+            collector.overflow = true;
+            return 1;
+        }
         let len = name_len as usize;
         // SAFETY: Host guarantees `name_utf8` points to at least `name_len` readable bytes.
         let slice = unsafe { core::slice::from_raw_parts(name_utf8.cast::<u8>(), len) };
@@ -259,9 +269,36 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
     .unwrap_or(-1)
 }
 
+/// Owner-only exclusive writer token; released after the runtime and its
+/// save store have dropped. Native resources can remain independently leased.
+///
+/// ```compile_fail
+/// use urgal_core_host::vfs::SaveWriterLease;
+/// fn requires_send<T: Send>() {}
+/// requires_send::<SaveWriterLease>();
+/// ```
+pub struct SaveWriterLease {
+    client: Arc<UrgalVfsClient>,
+    token: u64,
+    // Unlike read descriptors, releasing this token invokes the owner VFS.
+    _owner_only: PhantomData<Rc<()>>,
+}
+
+impl Drop for SaveWriterLease {
+    fn drop(&mut self) {
+        if self.client.check_owner().is_ok()
+            && let Some((_, release)) = self.client.save_writer
+        {
+            // A valid lease releases exactly its session-owned token.
+            let _ = unsafe { release(self.client.table.ctx, self.token) };
+        }
+    }
+}
+
 pub struct UrgalVfsClient {
     table: UrgalVfsV1,
     owned_read: Option<UrgalVfsOpenOwnedReadFn>,
+    save_writer: Option<(UrgalVfsAcquireSaveWriterFn, UrgalVfsReleaseSaveWriterFn)>,
     owner: ThreadId,
 }
 
@@ -309,10 +346,49 @@ impl UrgalVfsClient {
         } else {
             None
         };
+        let save_writer = if (size as usize) >= core::mem::size_of::<UrgalVfsSaveWriterApiV1>() {
+            // SAFETY: The advertised size covers the complete optional tail.
+            let extension = unsafe { &*raw.cast::<UrgalVfsSaveWriterApiV1>() };
+            if extension.save_writer_version == URGAL_VFS_SAVE_WRITER_VERSION_1
+                && extension.save_writer_reserved == 0
+            {
+                extension
+                    .acquire_save_writer
+                    .zip(extension.release_save_writer)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
             table,
             owned_read,
+            save_writer,
             owner: thread::current().id(),
+        })
+    }
+
+    /// Acquire the existing host's exclusive explicit save root, not a path
+    /// of the core's choosing. The valid owner must retain it until VM drop.
+    pub fn acquire_save_writer(self: &Arc<Self>) -> Result<SaveWriterLease, VfsError> {
+        self.check_owner()?;
+        let (acquire, _) = self.save_writer.ok_or(VfsError::Unsupported)?;
+        let mut token = 0;
+        let status = unsafe { acquire(self.table.ctx, &mut token) };
+        if status == URGAL_VFS_SAVE_WRITER_UNSUPPORTED {
+            return Err(VfsError::Unsupported);
+        }
+        if status != 0 {
+            return Err(VfsError::Io(status));
+        }
+        if token == 0 {
+            return Err(VfsError::Io(-5));
+        }
+        Ok(SaveWriterLease {
+            client: self.clone(),
+            token,
+            _owner_only: PhantomData,
         })
     }
 
@@ -521,12 +597,24 @@ impl UrgalVfsClient {
     }
 
     pub fn list_dir(&self, rel_path: &str) -> Result<Vec<VfsDirEntry>, VfsError> {
+        self.list_dir_bounded(rel_path, usize::MAX)
+    }
+
+    /// Refuse an incomplete directory enumeration, rather than returning a
+    /// partial result when an engine's resource budget is exceeded.
+    pub fn list_dir_bounded(
+        &self,
+        rel_path: &str,
+        limit: usize,
+    ) -> Result<Vec<VfsDirEntry>, VfsError> {
         self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, true)?;
         let read_dir_fn = self.table.read_dir.ok_or(VfsError::InvalidAbi)?;
         let mut collector = DirCollector {
             entries: Vec::new(),
             invalid: false,
+            limit,
+            overflow: false,
         };
         // SAFETY: `collector` lives for the entire synchronous `read_dir_fn` call.
         let rc = unsafe {
@@ -537,6 +625,9 @@ impl UrgalVfsClient {
                 (&mut collector as *mut DirCollector).cast::<c_void>(),
             )
         };
+        if collector.overflow {
+            return Err(VfsError::TooLarge);
+        }
         if rc != 0 {
             return Err(VfsError::Io(rc));
         }

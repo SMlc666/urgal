@@ -141,6 +141,7 @@ func _start_candidate(game_dir: String, source_identity: String, patch_options: 
 	var candidate := HostedSession.new()
 	candidate.engine = eng
 	candidate.patches.assign(patch_plan["ordered"])
+	eng.native_base_exclusions = patch_plan.get("native_base_exclusions", PackedStringArray())
 	var next_saves := UrgalSaveSandbox.new()
 	var identity := source_identity if not source_identity.is_empty() else canonical_root
 	var err := next_saves.configure_installation(eid, title_id, identity, save_root)

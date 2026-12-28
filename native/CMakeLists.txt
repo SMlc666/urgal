@@ -118,9 +118,20 @@ if(BUILD_TESTING AND NOT ANDROID)
     endif()
     add_dependencies(test_core_loader urgal_mock_core)
 
+    # The real Rust core is built independently. This target supplies an
+    # ordinary C ABI/production VFS test and the same authored launcher fixture.
+    add_executable(test_ethornell_core_bridge EXCLUDE_FROM_ALL
+        src/urgal_core_loader.cpp src/gdext/core_host_state.cpp src/gdext/core_host_vfs.cpp
+        tests/test_ethornell_core_bridge.cpp)
+    target_include_directories(test_ethornell_core_bridge PRIVATE include src/gdext)
+    target_link_libraries(test_ethornell_core_bridge PRIVATE Threads::Threads)
+    if(UNIX)
+        target_link_libraries(test_ethornell_core_bridge PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+
     # Release optimizations must not erase the generated coverage: these
     # fixture executables intentionally use C/C++ assertions as their oracle.
-    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read test_core_loader)
+    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read test_core_loader test_ethornell_core_bridge)
         if(MSVC)
             target_compile_options(${test_name} PRIVATE /UNDEBUG)
         else()
@@ -144,6 +155,7 @@ if(BUILD_TESTING AND NOT ANDROID)
         endforeach()
         target_compile_options(urgal_mock_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
         target_compile_options(test_core_loader PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_compile_options(test_ethornell_core_bridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
 endif()
 

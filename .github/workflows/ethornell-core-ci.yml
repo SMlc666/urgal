@@ -4,6 +4,28 @@ on:
   pull_request:
     paths:
       - "third_party/ethornell-rs"
+      - "native/cores/ethornell/**"
+      - "native/cores/host/**"
+      - "native/cores/build_android_core.sh"
+      - "native/CMakeLists.txt"
+      - "native/include/**"
+      - "native/src/**"
+      - "native/codecs/**"
+      - "native/tests/test_ethornell_core_bridge.cpp"
+      - "engines/ethornell/**"
+      - "engines/builtin_launcher.gd"
+      - "addons/urgal_core/**"
+      - "core/launcher/**"
+      - "scenes/urgal_main.tscn"
+      - "project.godot"
+      - "urgal.gdextension"
+      - "tests/ethornell/**"
+      - "tests/fixture_audio_retirement.gd"
+      - "tools/run_ethornell_native_ci.py"
+      - "tools/install_ci_godot_windows.ps1"
+      - "tools/prepare_entis_player.py"
+      - "apps/entis/godot_port/tools/install_ci_godot.sh"
+      - "tools/check_urgal_apk.py"
       - ".gitmodules"
       - "tools/checkout_engine_ci_source.sh"
       - "tools/asset_free_ci_guard.sh"
@@ -13,6 +35,28 @@ on:
   push:
     paths:
       - "third_party/ethornell-rs"
+      - "native/cores/ethornell/**"
+      - "native/cores/host/**"
+      - "native/cores/build_android_core.sh"
+      - "native/CMakeLists.txt"
+      - "native/include/**"
+      - "native/src/**"
+      - "native/codecs/**"
+      - "native/tests/test_ethornell_core_bridge.cpp"
+      - "engines/ethornell/**"
+      - "engines/builtin_launcher.gd"
+      - "addons/urgal_core/**"
+      - "core/launcher/**"
+      - "scenes/urgal_main.tscn"
+      - "project.godot"
+      - "urgal.gdextension"
+      - "tests/ethornell/**"
+      - "tests/fixture_audio_retirement.gd"
+      - "tools/run_ethornell_native_ci.py"
+      - "tools/install_ci_godot_windows.ps1"
+      - "tools/prepare_entis_player.py"
+      - "apps/entis/godot_port/tools/install_ci_godot.sh"
+      - "tools/check_urgal_apk.py"
       - ".gitmodules"
       - "tools/checkout_engine_ci_source.sh"
       - "tools/asset_free_ci_guard.sh"
@@ -33,7 +77,9 @@ jobs:
   embedded-core:
     name: Embedded host (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Existing upstream contracts and new real native build are separate
+    # bounded steps; no old test timeout is extended to hide a failure.
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +120,7 @@ jobs:
           "ETHORNELL_FONT=$font" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "ETHORNELL_TEST_PROPORTIONAL_FONT=$font" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify actual core dependency and host contracts
+        timeout-minutes: 40
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/ethornell-core
         shell: bash
@@ -99,6 +146,27 @@ jobs:
             export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
           fi
           bash tools/asset_free_ci_guard.sh
+
+      - name: Install pinned Godot 4.7 on Linux
+        if: runner.os == 'Linux'
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Install pinned Godot 4.7 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $godot = & ./tools/install_ci_godot_windows.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'ethornell-godot')
+          "GODOT_BIN=$godot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build and verify real Urgal native launcher and independent VM
+        timeout-minutes: 35
+        shell: bash
+        run: python -B tools/run_ethornell_native_ci.py --godot "$GODOT_BIN" --scratch "$RUNNER_TEMP/ethornell-native"
+      - name: Verify source-only checkout after actual builds
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
+          fi
+          bash tools/asset_free_ci_guard.sh --after-build
 
   existing-gpu-host:
     name: Existing embedded GPU host (Linux Vulkan)
@@ -129,9 +197,9 @@ jobs:
       - run: bash tools/asset_free_ci_guard.sh
 
   android-core:
-    name: Embedded core (Android AArch64 cross-check)
+    name: Embedded core and real linked ARM64 Android library
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -154,3 +222,17 @@ jobs:
           fi
           cargo check --locked -p ethornell-vm --no-default-features --features embedded-core --target aarch64-linux-android --lib
       - run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare exact Android NDK r28b
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/28.1.13356709"
+          if [[ ! -f "$ndk/source.properties" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;28.1.13356709'
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Link production Ethornell ARM64 C ABI with 16 KiB pages
+        timeout-minutes: 35
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/ethornell-android-native
+        run: bash native/cores/ethornell/build_android.sh
+      - run: bash tools/asset_free_ci_guard.sh --after-build

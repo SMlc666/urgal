@@ -40,6 +40,9 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "pull_request",
                                        paths=["native/cores/host/src/vfs.rs"]),
                          {"siglus_packaging"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["native/cores/build_android_core.sh"]),
+                         {"siglus_packaging"})
         self.assertEqual(self.selected("android", "pull_request", paths=["addons/urgal_core/engine/model.gd"]),
                          {"urgal"})
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
@@ -91,6 +94,15 @@ class CiRoutes(unittest.TestCase):
         header = workflow.read_text(encoding="utf-8").split("\npermissions:", 1)[0]
         dependencies = (
             "third_party/ethornell-rs",
+            "native/cores/ethornell/src/lib.rs",
+            "native/cores/host/src/instance.rs",
+            "native/cores/build_android_core.sh",
+            "native/src/gdext/core_host_vfs.cpp",
+            "addons/urgal_core/engine/patch_catalog.gd",
+            "addons/urgal_core/audio/urgal_native_audio_host.gd",
+            "tests/ethornell/normal_native_launch.gd",
+            "tools/run_ethornell_native_ci.py",
+            "tools/install_ci_godot_windows.ps1",
             ".gitmodules",
             "tools/checkout_engine_ci_source.sh",
             "tools/asset_free_ci_guard.sh",

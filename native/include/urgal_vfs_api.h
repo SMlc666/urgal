@@ -150,6 +150,27 @@ typedef struct UrgalVfsOwnedReadApiV1 {
     int32_t (*open_owned_read)(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV1* out_file);
 } UrgalVfsOwnedReadApiV1;
 
+/*
+ * Optional session writer lease for cores that require an exclusive local
+ * save store. The complete V1 and owned-read prefixes remain unchanged.
+ * The owner acquires before restoring or writing saves, releases the exact
+ * nonzero token after its runtime drops, and never holds it across sessions.
+ * No game/resource path is supplied; only the pre-authorized @save root is
+ * eligible. Older hosts and providers may return unsupported. A busy owner
+ * cannot be displaced. Other applications not participating in this lease
+ * are not covered.
+ */
+#define URGAL_VFS_SAVE_WRITER_VERSION_1 1u
+#define URGAL_VFS_SAVE_WRITER_BUSY (-16)
+#define URGAL_VFS_SAVE_WRITER_UNSUPPORTED (-95)
+typedef struct UrgalVfsSaveWriterApiV1 {
+    UrgalVfsOwnedReadApiV1 owned_read;
+    uint32_t save_writer_version;
+    uint32_t save_writer_reserved;
+    int32_t (*acquire_save_writer)(void* ctx, uint64_t* out_token);
+    int32_t (*release_save_writer)(void* ctx, uint64_t token);
+} UrgalVfsSaveWriterApiV1;
+
 static inline int32_t urgal_vfs_validate_v1(const UrgalVfsV1* api) {
     if (!api) return 0;
     if (api->abi_version != URGAL_VFS_ABI_VERSION_1) return 0;

@@ -5,6 +5,7 @@ on:
     paths:
       - "native/cores/siglus/**"
       - "native/cores/host/**"
+      - "native/CMakeLists.txt"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -60,6 +61,7 @@ on:
       - "tools/runtime_compare/siglus_publisher_replay.py"
       - "tools/runtime_compare/test_siglus_publisher_replay.py"
       - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/engine/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
@@ -69,6 +71,7 @@ on:
     paths:
       - "native/cores/siglus/**"
       - "native/cores/host/**"
+      - "native/CMakeLists.txt"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -124,6 +127,7 @@ on:
       - "tools/runtime_compare/siglus_publisher_replay.py"
       - "tools/runtime_compare/test_siglus_publisher_replay.py"
       - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/engine/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
@@ -877,7 +881,7 @@ jobs:
               --script res://tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd -- \
               --generated-siglus-mwnd-next "--game-dir=$TMP_DIR/fixture" \
               > "$TMP_DIR/next-$i.out" 2> "$TMP_DIR/next-$i.err"; then
-              tail -30 "$TMP_DIR/next-$i.out" "$TMP_DIR/next-$i.err"
+              tail -n 30 "$TMP_DIR/next-$i.out" "$TMP_DIR/next-$i.err"
               exit 1
             fi
           done

@@ -1,7 +1,7 @@
 extends SceneTree
 
 ## Asset-free Godot 4.7 test for PR #6:
-##   1. Built-in launcher composition registers kogado_hy, entis_gls, and siglus.
+##   1. Built-in launcher composition registers kogado_hy, entis_gls, siglus and ethornell.
 ##   2. UrgalEngineRegistry auto-detects siglus / reallive / avg32 / uk2 game layouts.
 ##   3. UrgalLauncher.boot_game_dir() auto-scans game_dir/patches/*/urgal_patch.toml,
 ##      resolves dependencies/conflicts via UrgalPatchManifest.resolve_set(), and applies
@@ -43,14 +43,15 @@ func _remove_dir_recursive(dir_path: String) -> void:
 	DirAccess.remove_absolute(dir_path)
 
 
-func _test_builtin_engines_and_4_family_detection() -> void:
+func _test_builtin_engines_and_family_detection() -> void:
 	var launcher: UrgalLauncher = preload("res://engines/builtin_launcher.gd").new()
 	launcher._register_engines()
 	var ids: PackedStringArray = launcher.registry.list_engine_ids()
 	assert(ids.has("kogado_hy"), "Missing builtin engine: kogado_hy")
 	assert(ids.has("entis_gls"), "Missing builtin engine: entis_gls")
 	assert(ids.has("siglus"), "Missing builtin engine: siglus")
-	assert(ids.size() == 3, "Expected 3 builtin engines, got: " + str(ids))
+	assert(ids.has("ethornell"), "Missing builtin engine: ethornell")
+	assert(ids.size() == 4, "Expected 4 builtin engines, got: " + str(ids))
 
 	# 1. Siglus layout
 	var sig_dir: String = _tmp_root.path_join("detect_siglus")
@@ -90,8 +91,17 @@ func _test_builtin_engines_and_4_family_detection() -> void:
 	assert(bool(det_uk2["matched"]) and String(det_uk2["engine_id"]) == "siglus", "Failed to detect uk2 via siglus engine")
 	assert(String(det_uk2_details["family"]) == "uk2", "Expected family=uk2")
 
+	# Native BGI bootstrap detection requires archive magic; a random
+	# system.arc is not enough to claim a playable engine.
+	var bgi_dir := _tmp_root.path_join("detect_bgi")
+	_write_text(bgi_dir.path_join("system.en.arc"), "BURIKO ARC20")
+	var det_bgi := launcher.registry.detect_game(bgi_dir)
+	assert(bool(det_bgi["matched"]) and String(det_bgi["engine_id"]) == "ethornell", "Expected native BGI language archive detection")
+	_write_text(bgi_dir.path_join("system.en.arc"), "not a BURIKO archive")
+	assert(not bool(launcher.registry.detect_game(bgi_dir)["matched"]), "Invalid BGI archive signature must be rejected")
+
 	launcher.free()
-	print("[PASS] Builtin engines registered & siglus/reallive/avg32/uk2 detected via UrgalEngineRegistry")
+	print("[PASS] Builtin engines registered & siglus/reallive/avg32/uk2/ethornell detected via UrgalEngineRegistry")
 
 
 func _stop_and_observe(launcher: UrgalLauncher, engine: UrgalSiglusEngine) -> bool:
@@ -302,7 +312,7 @@ func _run() -> void:
 	_tmp_root = OS.get_cache_dir().path_join("urgal_launcher_siglus_patches_%d" % OS.get_process_id())
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
-	_test_builtin_engines_and_4_family_detection()
+	_test_builtin_engines_and_family_detection()
 	var passed: bool = _test_universal_patch_stack_in_launcher()
 	var lifetime: Variant = await SessionLifetime.new().run(self, _tmp_root, _audio_retirement)
 	_remove_dir_recursive(_tmp_root)

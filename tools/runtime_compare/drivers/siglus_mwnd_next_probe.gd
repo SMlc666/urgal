@@ -37,6 +37,10 @@ func _run() -> void:
 	var playback_bound := retirement.watch(engine._audio_player)
 	var fb := engine.framebuffer
 	fb.perf_sample = true
+	var submitted_sizes: Array[Vector2i] = []
+	var resize_frames: Array[int] = []
+	fb.canvas_submitted.connect(func(_sequence: int, _stamp: int, image: Image) -> void:
+		submitted_sizes.append(image.get_size()))
 	var host := engine.core_host
 	var rows := []
 	var times := []
@@ -92,6 +96,7 @@ func _run() -> void:
 			if send_release:
 				release_route_us = Time.get_ticks_usec() - route_begin
 		var before := fb.perf_submit_sequence
+		submitted_sizes.clear()
 		var old_size := fb.logical_size
 		var t0 := Time.get_ticks_usec()
 		launcher._process(0.016)
@@ -103,8 +108,12 @@ func _run() -> void:
 			_fail("non-CPU or stale frame submission")
 			return
 		var sequence := fb.perf_submit_sequence - before
-		if sequence != (1 if old_size == fb.logical_size else 2):
-			_fail("native CPU delivery missing or surplus")
+		if old_size != fb.logical_size:
+			resize_frames.append(frame_no)
+		# A resize must publish only the complete native frame. The old
+		# configure()+present() sequence inserted a provisional blank image.
+		if sequence != 1 or submitted_sizes != [fb.logical_size]:
+			_fail("native CPU delivery missing, surplus or provisional")
 			return
 		var image := fb.surface.image
 		var rgba := image.get_data()
@@ -222,11 +231,14 @@ func _run() -> void:
 	if down_frame <= 0 or release_frame != down_frame + 1 or receipt_frame != release_frame or new_ink_frame <= receipt_frame or next_wait_frame <= new_ink_frame or next_stable < 2 or not saw_clear or z_hash.is_empty():
 		_fail("actual down/release/second-page completion witness absent")
 		return
+	if resize_frames != [1]:
+		_fail("authored native initial resize witness missing or repeated")
+		return
 	launcher.stop_game()
 	if not playback_bound or not await retirement.wait_for_all(self):
 		_fail("ordinary software playback did not retire")
 		return
-	print("MWND_NEXT_PHASES ", JSON.stringify({"down": down_frame, "release": release_frame, "receipt": receipt_frame, "first_wait_seq": first_wait, "first_new_ink": new_ink_frame, "next_wait": next_wait_frame, "next_wait_seq": next_wait_seq, "rows": rows.size(), "virtual_ms": (new_ink_frame - receipt_frame) * 16, "release_route_us": release_route_us, "receipt_cpu_us": release_route_us + int(times[release_frame - 1]), "release_to_ink_cpu_service_us": release_route_us + release_to_ink_cpu_us, "blank": blank_hash, "first_a": a_hash, "first_z": z_hash}))
+	print("MWND_NEXT_PHASES ", JSON.stringify({"down": down_frame, "release": release_frame, "receipt": receipt_frame, "first_wait_seq": first_wait, "first_new_ink": new_ink_frame, "next_wait": next_wait_frame, "next_wait_seq": next_wait_seq, "rows": rows.size(), "resize_frames": resize_frames, "virtual_ms": (new_ink_frame - receipt_frame) * 16, "release_route_us": release_route_us, "receipt_cpu_us": release_route_us + int(times[release_frame - 1]), "release_to_ink_cpu_service_us": release_route_us + release_to_ink_cpu_us, "blank": blank_hash, "first_a": a_hash, "first_z": z_hash}))
 	print("MWND_NEXT_ROWS ", JSON.stringify(rows))
 	print("MWND_NEXT_TIMES ", JSON.stringify(times))
 	quit(0)

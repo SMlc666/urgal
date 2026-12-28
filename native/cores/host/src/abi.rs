@@ -185,6 +185,22 @@ pub struct UrgalVfsOwnedReadApiV1 {
     pub open_owned_read: Option<UrgalVfsOpenOwnedReadFn>,
 }
 
+pub const URGAL_VFS_SAVE_WRITER_VERSION_1: u32 = 1;
+pub const URGAL_VFS_SAVE_WRITER_BUSY: i32 = -16;
+pub const URGAL_VFS_SAVE_WRITER_UNSUPPORTED: i32 = -95;
+pub type UrgalVfsAcquireSaveWriterFn = unsafe extern "C" fn(*mut c_void, *mut u64) -> i32;
+pub type UrgalVfsReleaseSaveWriterFn = unsafe extern "C" fn(*mut c_void, u64) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalVfsSaveWriterApiV1 {
+    pub owned_read: UrgalVfsOwnedReadApiV1,
+    pub save_writer_version: u32,
+    pub save_writer_reserved: u32,
+    pub acquire_save_writer: Option<UrgalVfsAcquireSaveWriterFn>,
+    pub release_save_writer: Option<UrgalVfsReleaseSaveWriterFn>,
+}
+
 pub fn validate_vfs_v1(api: &UrgalVfsV1) -> bool {
     if api.abi_version != URGAL_VFS_ABI_VERSION_1 {
         return false;
@@ -219,6 +235,7 @@ pub const URGAL_ENGINE_UNKNOWN: u32 = 0;
 pub const URGAL_ENGINE_SIGLUS: u32 = 1;
 pub const URGAL_ENGINE_ENTIS_GLS: u32 = 2;
 pub const URGAL_ENGINE_KOGADO_HY: u32 = 3;
+pub const URGAL_ENGINE_ETHORNELL: u32 = 4;
 pub const URGAL_ENGINE_MOCK: u32 = 1000;
 
 pub const URGAL_NLS_SHIFT_JIS: u32 = 0;
@@ -536,6 +553,12 @@ mod tests {
         layout!(UrgalVfsOwnedReadV1, 24, native_handle, 16);
         layout!(UrgalVfsOwnedReadApiV1, 136, open_owned_read, 128);
         assert_eq!(offset_of!(UrgalVfsOwnedReadApiV1, base), 0);
+        layout!(UrgalVfsSaveWriterApiV1, 160, acquire_save_writer, 144);
+        assert_eq!(offset_of!(UrgalVfsSaveWriterApiV1, owned_read), 0);
+        assert_eq!(
+            offset_of!(UrgalVfsSaveWriterApiV1, release_save_writer),
+            152
+        );
         layout!(UrgalHostCallbacksV1, 48, monotonic_time_us, 40);
         layout!(UrgalCreateDescV1, 64, vfs, 48);
         layout!(UrgalStepResultV1, 24, frame_index, 8);

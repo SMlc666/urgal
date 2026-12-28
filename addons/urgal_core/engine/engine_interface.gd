@@ -14,6 +14,7 @@ var input_bus: UrgalInputBus = null
 var save_sandbox: UrgalSaveSandbox = null
 var game_dir: String = ""
 var is_booted: bool = false
+var native_base_exclusions := PackedStringArray()
 
 func get_engine_id() -> String:
 	return "base"

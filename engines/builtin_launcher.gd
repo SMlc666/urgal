@@ -6,6 +6,7 @@ func _register_engines() -> void:
 	registry.register_engine("kogado_hy", func() -> UrgalEngine: return UrgalKogadoHyEngine.new())
 	registry.register_engine("entis_gls", func() -> UrgalEngine: return UrgalEntisGlsEngine.new())
 	registry.register_engine("siglus", func() -> UrgalEngine: return UrgalSiglusEngine.new())
+	registry.register_engine("ethornell", func() -> UrgalEngine: return UrgalEthornellEngine.new())
 
 
 func _create_folder_grants() -> UrgalAndroidTreeGrant:
