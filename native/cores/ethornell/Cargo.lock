@@ -1196,6 +1196,7 @@ name = "urgal_ethornell_core"
 version = "0.1.0"
 dependencies = [
  "ethornell-vm",
+ "serde_json",
  "urgal_core_host",
 ]
 

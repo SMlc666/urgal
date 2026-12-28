@@ -46,6 +46,8 @@ use siglus_scene_vm::runtime::{
 };
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
+pub(crate) use urgal_core_host::render::RenderIrLease;
+use urgal_core_host::render::{PixelLease, RenderTextureSource, VecRgba};
 
 use crate::abi::{
     URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
@@ -58,7 +60,7 @@ use crate::abi::{
     URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
     URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE, URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY,
     URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1, UrgalFramebufferViewV1,
-    UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
+    UrgalHostCallbacksV1, UrgalStepResultV1,
 };
 use crate::render_backend::{
     MAX_VIEWPORT_DIM, RenderFrameCache, translate_flat_rgba_frame, validate_logical_dimensions,
@@ -756,14 +758,6 @@ pub(crate) struct FramebufferLease {
     _pixels: Arc<Vec<u8>>,
 }
 
-pub(crate) struct RenderIrLease {
-    pub(crate) view: UrgalRenderIrViewV1,
-    pub(crate) textures: Box<[UrgalTextureViewV1]>,
-    _commands: Arc<Vec<u8>>,
-    _flat_pixels: Option<Arc<Vec<u8>>>,
-    _images: Vec<(u32, FrameTexture)>,
-}
-
 pub struct EngineHost {
     engine_kind: EngineKind,
     runtime: ActiveRuntime,
@@ -787,11 +781,9 @@ pub struct EngineHost {
     last_error: CString,
     ir_json: Arc<Vec<u8>>,
     ir_command_count: u32,
-    ir_generation: u64,
     framebuffer: CapturedFramebuffer,
     fb_generation: u64,
     retained_images: Vec<(u32, FrameTexture)>,
-    texture_views: Vec<UrgalTextureViewV1>,
 }
 
 impl EngineHost {
@@ -1001,12 +993,10 @@ impl EngineHost {
             last_error: CString::new("").unwrap_or_default(),
             ir_json: Arc::new(Vec::new()),
             ir_command_count: 0,
-            ir_generation: 0,
             // The owner captures the first frame before publishing this instance.
             framebuffer: CapturedFramebuffer::eager(Vec::new()),
             fb_generation: 0,
             retained_images: Vec::new(),
-            texture_views: Vec::new(),
         };
 
         with_runtime_io(
@@ -1120,43 +1110,6 @@ impl EngineHost {
         self.last_error = CString::new(sanitized).unwrap_or_default();
     }
 
-    fn rebuild_texture_views_from_retained(&mut self) {
-        self.texture_views.clear();
-        for (tex_id, img) in &self.retained_images {
-            self.texture_views.push(UrgalTextureViewV1 {
-                struct_size: size_of::<UrgalTextureViewV1>() as u32,
-                texture_id: *tex_id,
-                width: img.width,
-                height: img.height,
-                stride_bytes: img.width.saturating_mul(4),
-                pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
-                generation: self.fb_generation,
-                pixels: img.rgba().as_ptr(),
-                byte_len: img.rgba().len(),
-            });
-        }
-    }
-
-    fn rebuild_texture_view_from_framebuffer(&mut self) {
-        self.retained_images.clear();
-        self.texture_views.clear();
-        let rgba = self
-            .framebuffer
-            .materialized()
-            .expect("flat engine framebuffer");
-        self.texture_views.push(UrgalTextureViewV1 {
-            struct_size: size_of::<UrgalTextureViewV1>() as u32,
-            texture_id: 1,
-            width: self.logical_width,
-            height: self.logical_height,
-            stride_bytes: self.logical_width.saturating_mul(4),
-            pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
-            generation: self.fb_generation,
-            pixels: rgba.as_ptr(),
-            byte_len: rgba.len(),
-        });
-    }
-
     fn capture_current_frame(&mut self) -> Result<bool, i32> {
         let frame_index = self.clock.frame_index();
         let cpu_frame_omits_emote = match &mut self.runtime {
@@ -1182,11 +1135,9 @@ impl EngineHost {
                 self.logical_height = out.logical_height;
                 self.ir_json = Arc::new(out.ir_json);
                 self.ir_command_count = out.command_count;
-                self.ir_generation = self.ir_generation.saturating_add(1);
                 self.framebuffer = out.framebuffer_rgba;
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.retained_images = out.referenced_images;
-                self.rebuild_texture_views_from_retained();
                 out.cpu_frame_omits_emote
             }
             ActiveRuntime::RealLive(engine) => {
@@ -1204,10 +1155,9 @@ impl EngineHost {
                 self.logical_height = h;
                 self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
-                self.ir_generation = self.ir_generation.saturating_add(1);
                 self.framebuffer = CapturedFramebuffer::eager(surf.rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
-                self.rebuild_texture_view_from_framebuffer();
+                self.retained_images.clear();
                 false
             }
             ActiveRuntime::Avg32(engine) => {
@@ -1225,10 +1175,9 @@ impl EngineHost {
                 self.logical_height = h;
                 self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
-                self.ir_generation = self.ir_generation.saturating_add(1);
                 self.framebuffer = CapturedFramebuffer::eager(rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
-                self.rebuild_texture_view_from_framebuffer();
+                self.retained_images.clear();
                 false
             }
         };
@@ -1881,24 +1830,6 @@ impl EngineHost {
         Ok(())
     }
 
-    fn fill_render_ir_view(&self, out_view: &mut UrgalRenderIrViewV1) -> Result<(), i32> {
-        if (out_view.struct_size as usize) < size_of::<UrgalRenderIrViewV1>() {
-            return Err(URGAL_CORE_ERR_ABI_MISMATCH);
-        }
-        out_view.ir_version = 1;
-        out_view.command_count = self.ir_command_count;
-        out_view.texture_count = self.texture_views.len() as u32;
-        out_view.generation = self.ir_generation;
-        out_view.command_bytes = self.ir_json.as_ptr();
-        out_view.command_byte_len = self.ir_json.len();
-        out_view.textures = if self.texture_views.is_empty() {
-            core::ptr::null()
-        } else {
-            self.texture_views.as_ptr()
-        };
-        Ok(())
-    }
-
     pub(crate) fn framebuffer_lease(&self, generation: u64) -> FramebufferLease {
         let mut view = UrgalFramebufferViewV1 {
             struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
@@ -1920,47 +1851,32 @@ impl EngineHost {
         }
     }
 
-    pub(crate) fn render_ir_lease(&self, generation: u64) -> RenderIrLease {
-        let mut view = UrgalRenderIrViewV1 {
-            struct_size: size_of::<UrgalRenderIrViewV1>() as u32,
-            ir_version: 0,
-            command_count: 0,
-            texture_count: 0,
-            generation,
-            command_bytes: core::ptr::null(),
-            command_byte_len: 0,
-            textures: core::ptr::null(),
-        };
-        self.fill_render_ir_view(&mut view)
-            .expect("native view size");
-        let mut textures = self.texture_views.clone().into_boxed_slice();
-        for tex in &mut textures {
-            tex.generation = generation;
-        }
-        view.generation = generation;
-        view.textures = if textures.is_empty() {
-            core::ptr::null()
-        } else {
-            textures.as_ptr()
-        };
-        RenderIrLease {
-            view,
-            textures,
-            _commands: Arc::clone(&self.ir_json),
-            // Siglus leases only own their referenced native images; a
-            // flat engine's IR texture instead points into its eager CPU
-            // framebuffer. Acquiring native Siglus IR must not materialize
-            // an unrelated CPU fallback or retain historical full frames.
-            _flat_pixels: match &self.runtime {
-                ActiveRuntime::RealLive(_) | ActiveRuntime::Avg32(_) => Some(Arc::clone(
+    pub(crate) fn render_ir_lease(&self, generation: u64) -> Result<RenderIrLease, i32> {
+        let sources = match &self.runtime {
+            ActiveRuntime::Siglus(_) => self
+                .retained_images
+                .iter()
+                .map(|(id, image)| RenderTextureSource::from_frame(*id, image))
+                .collect(),
+            ActiveRuntime::RealLive(_) | ActiveRuntime::Avg32(_) => vec![RenderTextureSource::new(
+                1,
+                self.logical_width,
+                self.logical_height,
+                PixelLease::from_arc::<_, VecRgba>(Arc::clone(
                     self.framebuffer
                         .materialized()
                         .expect("flat engine framebuffer"),
                 )),
-                ActiveRuntime::Siglus(_) => None,
-            },
-            _images: self.retained_images.clone(),
-        }
+            )],
+        };
+        RenderIrLease::new(
+            1,
+            self.ir_command_count,
+            generation,
+            self.ir_json.clone(),
+            sources,
+        )
+        .map_err(|_| URGAL_CORE_ERR_INTERNAL)
     }
 
     pub(crate) fn audio_output(&self) -> Option<PullAudioOutput> {

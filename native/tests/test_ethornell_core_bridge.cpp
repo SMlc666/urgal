@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <string_view>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -126,7 +128,8 @@ void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullp
 struct Session {
     const UrgalCoreApiV1& api;
     UrgalCoreHostInstance host;
-    Session(const UrgalCoreApiV1& api, const fs::path& game, const fs::path& save) : api(api) {
+    uint32_t render_mode;
+    Session(const UrgalCoreApiV1& api, const fs::path& game, const fs::path& save, uint32_t mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER) : api(api), render_mode(mode) {
         host.api = &api;
         host.game_dir = to_utf8(game);
         host.save_dir = save.empty() ? "" : to_utf8(save);
@@ -135,7 +138,7 @@ struct Session {
     }
     UrgalCreateDescV1 desc() {
         return {sizeof(UrgalCreateDescV1), URGAL_ENGINE_ETHORNELL, URGAL_NLS_SHIFT_JIS,
-            URGAL_RENDER_MODE_CPU_FRAMEBUFFER, 320, 240, 48000, 2, host.game_dir.c_str(),
+            render_mode, 320, 240, 48000, 2, host.game_dir.c_str(),
             host.save_dir.c_str(), &host.vfs.owned_read.base, &host.host_cb};
     }
     int create() {
@@ -218,7 +221,7 @@ int main(int argc, char** argv) {
     const auto& api = *loaded.api;
     assert(api.engine_kind == URGAL_ENGINE_ETHORNELL);
     assert(api.struct_size == sizeof(UrgalCoreApiV1));
-    assert(api.supported_render_modes == (1u << URGAL_RENDER_MODE_CPU_FRAMEBUFFER));
+    assert(api.supported_render_modes == ((1u << URGAL_RENDER_MODE_CPU_FRAMEBUFFER) | (1u << URGAL_RENDER_MODE_RENDER_IR)));
     assert(!urgal::input_observation_api(&api));
     const auto tone = read(fs::path(argv[2]));
     assert(tone.size() == 4630 && std::string(tone.begin(), tone.begin() + 4) == "OggS");
@@ -243,7 +246,7 @@ int main(int argc, char** argv) {
         assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
         assert(!old.host.core_instance && !old.host.save_writer.active());
         d = old.desc();
-        d.render_mode = URGAL_RENDER_MODE_RENDER_IR;
+        d.render_mode = URGAL_RENDER_MODE_HYBRID;
         assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
         assert(!old.host.core_instance);
     }
@@ -372,6 +375,112 @@ int main(int argc, char** argv) {
         s.release(green);
         assert(api.on_key(s.host.core_instance, URGAL_KEY_UP, 13, 0, 0, 0) == 0);
         assert(s.step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
+    }
+    {
+        // Same ordinary native script, disjoint host/save ownership, two
+        // real presentation capabilities. No CPU compositor executes in
+        // the draw-plan instance.
+        fixture(root / "plan_interactive", 0x81, &tone, true);
+        Session cpu(api, root / "plan_interactive", root / "plan_cpu");
+        Session plan(api, root / "plan_interactive", root / "plan_ir", URGAL_RENDER_MODE_RENDER_IR);
+        assert(cpu.create() == 0 && plan.create() == 0);
+        auto texture_key = [](const UrgalTextureViewV1& texture) {
+            uint64_t hash = 0xcbf29ce484222325ull;
+            auto add = [&](uint8_t byte) { hash ^= byte; hash *= 0x100000001b3ull; };
+            for (uint32_t dimension : {texture.width,texture.height}) {
+                for (unsigned i=0;i<4;++i) add(static_cast<uint8_t>(dimension >> (8*i)));
+            }
+            for (size_t i=0;i<texture.byte_len;++i) add(texture.pixels[i]);
+            std::ostringstream key;
+            key << "img_" << std::hex << std::setfill('0') << std::setw(16) << hash;
+            return key.str();
+        };
+        auto acquire_ir = [&](Session& session, uint64_t frame_index, uint8_t r, uint8_t g) {
+            UrgalRenderIrViewV1 view{};
+            view.struct_size = sizeof(view);
+            assert(api.acquire_render_ir(session.host.core_instance,&view) == URGAL_CORE_OK);
+            assert(view.ir_version == 2 && view.command_count >= 2 && view.texture_count == 1 &&
+                view.textures && view.command_bytes && view.command_byte_len);
+            const auto& tex = view.textures[0];
+            assert(tex.generation == view.generation && tex.width == 800 && tex.height == 600 &&
+                tex.stride_bytes == 3200 && tex.byte_len == 800u*600u*4u && tex.pixels);
+            assert(tex.pixels[0] == r && tex.pixels[1] == g && tex.pixels[2] == 0 && tex.pixels[3] == 255);
+            const std::string json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+            assert(json.find(R"("schema":"urgal.render.affine.v1")") != std::string::npos);
+            assert(json.find(R"("frame_index":)" + std::to_string(frame_index)) != std::string::npos);
+            assert(json.find(R"("logical_width":800)") != std::string::npos &&
+                json.find(R"("logical_height":600)") != std::string::npos);
+            assert(json.find(texture_key(tex)) != std::string::npos);
+            assert(json.find(R"("blend":"replace")") != std::string::npos);
+            assert(json.find(R"("op":"texture")") != std::string::npos);
+            UrgalTextureViewV1 query{};
+            query.struct_size = sizeof(query);
+            assert(api.acquire_texture(session.host.core_instance,tex.texture_id,&query) == URGAL_CORE_OK);
+            assert(query.pixels == tex.pixels && query.generation == view.generation);
+            assert(api.acquire_texture(session.host.core_instance,tex.texture_id+1,&query) == URGAL_CORE_ERR_NOT_FOUND);
+            return view;
+        };
+        auto cpu_step = cpu.step(16000);
+        auto plan_step = plan.step(16000);
+        assert((cpu_step.flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0);
+        assert((plan_step.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0);
+        assert((plan_step.flags & URGAL_STEP_FLAG_FRAME_DIRTY) == 0);
+        auto red_cpu = cpu.acquire();
+        auto red_plan = acquire_ir(plan,plan_step.frame_index,200,0);
+        assert(std::equal(red_cpu.pixels,red_cpu.pixels+red_cpu.byte_len,red_plan.textures[0].pixels));
+        const auto first_pcm = cpu.pcm(1000);
+        assert(first_pcm == plan.pcm(1000));
+        assert(std::any_of(first_pcm.begin(),first_pcm.end(),[](float v){return std::abs(v)>0.001f;}));
+        UrgalFramebufferViewV1 no_frame{};
+        no_frame.struct_size = sizeof(no_frame);
+        assert(api.acquire_framebuffer(plan.host.core_instance,&no_frame) == URGAL_CORE_ERR_NOT_FOUND);
+        UrgalRenderIrViewV1 no_ir{};
+        no_ir.struct_size = sizeof(no_ir);
+        assert(api.acquire_render_ir(cpu.host.core_instance,&no_ir) == URGAL_CORE_ERR_INVALID_ARG);
+        assert(api.acquire_render_ir(plan.host.core_instance,&no_ir) == URGAL_CORE_ERR_INVALID_ARG);
+        // Wrong release cannot retire the held immutable packet.
+        auto forged = red_plan;
+        ++forged.generation;
+        api.release_render_ir(plan.host.core_instance,&forged);
+        assert(api.acquire_render_ir(plan.host.core_instance,&no_ir) == URGAL_CORE_ERR_INVALID_ARG);
+        for (auto* session : {&cpu,&plan}) {
+            assert(api.on_key(session->host.core_instance, URGAL_KEY_DOWN,27,0,0,0) == 0);
+            auto wait = session->step(16000);
+            assert(!(wait.flags & URGAL_STEP_FLAG_QUIT_REQUESTED));
+            if (session == &plan) assert(!(wait.flags & URGAL_STEP_FLAG_IR_DIRTY));
+            assert(api.on_key(session->host.core_instance, URGAL_KEY_UP,27,0,0,0) == 0);
+        }
+        assert(cpu.pcm(1000) == plan.pcm(1000));
+        assert(!fs::exists(root/"plan_cpu"/"BGI.gdb") && !fs::exists(root/"plan_ir"/"BGI.gdb"));
+        for (auto* session : {&cpu,&plan}) {
+            assert(api.on_resize(session->host.core_instance,640,480) == 0);
+            assert(api.on_key(session->host.core_instance,URGAL_KEY_DOWN,13,0,0,0) == 0);
+        }
+        assert(cpu.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        plan_step = plan.step(16000);
+        assert((plan_step.flags & URGAL_STEP_FLAG_IR_DIRTY) && !(plan_step.flags & URGAL_STEP_FLAG_FRAME_DIRTY));
+        assert(red_plan.textures[0].pixels[0] == 200 && red_cpu.pixels[0] == 200);
+        const auto old_id = red_plan.textures[0].texture_id;
+        const auto old_key = texture_key(red_plan.textures[0]);
+        cpu.release(red_cpu);
+        api.release_render_ir(plan.host.core_instance,&red_plan);
+        UrgalTextureViewV1 no_texture{};
+        no_texture.struct_size = sizeof(no_texture);
+        assert(api.acquire_texture(plan.host.core_instance,old_id,&no_texture) == URGAL_CORE_ERR_INVALID_ARG);
+        auto green_cpu = cpu.acquire();
+        auto green_plan = acquire_ir(plan,plan_step.frame_index,0,200);
+        assert(green_plan.textures[0].texture_id == old_id && texture_key(green_plan.textures[0]) != old_key);
+        assert(std::equal(green_cpu.pixels,green_cpu.pixels+green_cpu.byte_len,green_plan.textures[0].pixels));
+        assert(cpu.pcm(1000) == plan.pcm(1000));
+        assert(fs::is_regular_file(root/"plan_cpu"/"BGI.gdb") &&
+            fs::is_regular_file(root/"plan_ir"/"BGI.gdb"));
+        cpu.release(green_cpu);
+        api.release_render_ir(plan.host.core_instance,&green_plan);
+        for (auto* session : {&cpu,&plan}) {
+            assert(api.on_key(session->host.core_instance,URGAL_KEY_UP,13,0,0,0) == 0);
+            assert(session->step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
+        }
+        std::puts("ETHORNELL_NATIVE_PLAN=PASS REAL_VM_RED_GREEN EXACT_CPU_BITMAP PCM_INPUT_SAVE_QUIT IMMUTABLE_IR_LEASE NO_CPU_FRAME");
     }
     std::puts("[PASS] Ethornell native ordinary archive, VM, immutable framebuffer, isolated PCM, real key transition, resize, save restore, VFS and owner leases");
 }

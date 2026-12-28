@@ -42,3 +42,28 @@ containment. Each engine retains its own VM and declares its own optional
 semantics; it does not link another engine. The bounded inventory collector
 rejects excess entries before retaining them, rather than silently skipping
 resources.
+
+## Native texture ownership
+
+`PixelLease` is a read-only projection of an original immutable Arc; its
+engine-specific type marker does not require an engine dependency or a
+second wrapper allocation. Shared content keys and weak memo use original
+allocation identity, dimensions and the projection type. They never retain
+pixels after the last lease. The Siglus material/sprite registry retains its
+native IDs and alias semantics but uses this one common implementation.
+
+`RevisionTextureStore` admits source pixels with bounded size/count and
+monotonic stream-local IDs/revisions. A complete snapshot validates every
+owner, revision, geometry and duplicate before giving independent immutable
+leases to renderer consumers. It uses the native IR cap (512 descriptors,
+128 MiB normalized bytes, 16,384-pixel dimension); lower device-specific
+limits remain renderer admissions. The store is creator-only and leases
+may cross to the consumer, without linking an engine or rasterizing a frame.
+
+`RenderIrLease` owns complete ABI command bytes, immutable source
+allocations, and its exact generation-scoped texture descriptors. Both
+Siglus and Ethornell use this same native ABI ownership, rather than
+building independent raw-pointer tables. Acquiring a native Siglus IR
+lease does not materialize or retain its lazy CPU fallback; only a flat
+engine's already-created image is referenced by the flat texture lease.
+Malformed, duplicate, zero-ID or over-budget packets are rejected in full.

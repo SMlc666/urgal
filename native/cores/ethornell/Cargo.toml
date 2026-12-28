@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 urgal_core_host = { path = "../host" }
+serde_json = "1"
 ethornell-vm = { path = "../../../third_party/ethornell-rs/crates/ethornell-vm", default-features = false, features = ["embedded-core"] }
 
 [profile.release]

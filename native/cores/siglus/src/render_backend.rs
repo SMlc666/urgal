@@ -1678,7 +1678,7 @@ pub fn translate_flat_rgba_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_texture::RECENT_IMAGE_HASHES;
+    use crate::render_texture::{RECENT_IMAGE_HASHES, hash_sprite};
 
     #[test]
     fn native_sprite_affine_metadata_is_present_only_when_relevant() {
@@ -2309,13 +2309,14 @@ mod tests {
         assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
         assert_eq!(held.referenced_images.len(), 1);
         assert_eq!(memo.image_hashes.len(), 1); // same allocation as sprite and both masks
-        assert!(Arc::ptr_eq(
-            &held.referenced_images[0].1.owner,
-            &baseline.referenced_images[0].1.owner
-        ));
+        assert!(
+            held.referenced_images[0]
+                .1
+                .same_allocation(&baseline.referenced_images[0].1)
+        );
         drop(baseline);
 
-        let old_owner = Arc::downgrade(&held.referenced_images[0].1.owner);
+        let old_owner = held.referenced_images[0].1.weak_owner();
         let old_ir = String::from_utf8_lossy(&held.ir_json);
         let old_key = image.key();
         images
@@ -2345,10 +2346,11 @@ mod tests {
             actual.referenced_images[0].1.rgba().as_ptr(),
             current.rgba.as_ptr()
         ));
-        assert!(!Arc::ptr_eq(
-            &actual.referenced_images[0].1.owner,
-            &held.referenced_images[0].1.owner
-        ));
+        assert!(
+            !actual.referenced_images[0]
+                .1
+                .same_allocation(&held.referenced_images[0].1)
+        );
         assert_eq!(memo.image_hashes.len(), 2);
         drop(held);
         assert!(old_owner.upgrade().is_none()); // memo must never extend pixel lifetime
@@ -2358,10 +2360,10 @@ mod tests {
         assert_eq!(foreign.key(), old_key);
         let foreign = other.get(&foreign).unwrap();
         assert_eq!(
-            memo.image_hashes.hash(&foreign),
+            hash_sprite(&mut memo.image_hashes, &foreign),
             hash_rgba_image(foreign.width, foreign.height, &foreign.rgba)
         );
-        assert_ne!(memo.image_hashes.hash(&foreign), new_hash);
+        assert_ne!(hash_sprite(&mut memo.image_hashes, &foreign), new_hash);
     }
 
     #[test]
@@ -2389,7 +2391,7 @@ mod tests {
         let first = cache.translate(&frame, &images, 64, 48, 1).unwrap();
         assert_eq!(first.referenced_images.len(), 1);
         let (id, mask) = &first.referenced_images[0];
-        let weak_first = Arc::downgrade(&mask.owner);
+        let weak_first = mask.weak_owner();
         let first_key = mask.key();
         assert_eq!((*id, mask.width, mask.height), (u32::MAX, 64, 48));
         assert!(
@@ -2399,7 +2401,7 @@ mod tests {
         );
         frame.wipe.as_mut().unwrap().progress = 0.7;
         let next = cache.translate(&frame, &images, 64, 48, 2).unwrap();
-        assert!(Arc::ptr_eq(&mask.owner, &next.referenced_images[0].1.owner));
+        assert!(mask.same_allocation(&next.referenced_images[0].1));
         assert_eq!(next.referenced_images[0].1.key(), first_key);
         // Another ordinary sprite with the same pixels binds the same physical
         // content key and never gets shadowed by a lease-local material id.
@@ -2433,7 +2435,7 @@ mod tests {
         drop(first);
         drop(next);
         assert!(weak_first.upgrade().is_none()); // neither cache nor hash memo pins old pixels
-        let weak_reseeded = Arc::downgrade(&reseeded.referenced_images[0].1.owner);
+        let weak_reseeded = reseeded.referenced_images[0].1.weak_owner();
         let resized = cache.translate(&frame, &images, 65, 49, 5).unwrap();
         assert_eq!(
             (
@@ -2442,13 +2444,14 @@ mod tests {
             ),
             (65, 49)
         );
-        assert!(!Arc::ptr_eq(
-            &resized.referenced_images[0].1.owner,
-            &reseeded.referenced_images[0].1.owner
-        ));
+        assert!(
+            !resized.referenced_images[0]
+                .1
+                .same_allocation(&reseeded.referenced_images[0].1)
+        );
         drop(reseeded);
         assert!(weak_reseeded.upgrade().is_none());
-        let weak_resized = Arc::downgrade(&resized.referenced_images[0].1.owner);
+        let weak_resized = resized.referenced_images[0].1.weak_owner();
         // External masks take precedence and retire the inactive generated cache.
         frame.wipe.as_mut().unwrap().wipe_type = 900;
         frame.wipe.as_mut().unwrap().mask_image_id = Some(image.clone());
@@ -2462,7 +2465,7 @@ mod tests {
         wipe.wipe_type = 40;
         wipe.mask_image_id = None;
         let held = cache.translate(&frame, &images, 64, 48, 7).unwrap();
-        let weak_held = Arc::downgrade(&held.referenced_images[0].1.owner);
+        let weak_held = held.referenced_images[0].1.weak_owner();
         frame.wipe = None;
         let ordinary = cache.translate(&frame, &images, 64, 48, 8).unwrap();
         assert!(ordinary.referenced_images.is_empty());
@@ -2474,22 +2477,22 @@ mod tests {
     fn memo_weak_lru_is_bounded_and_does_not_follow_copy_on_write() {
         let mut memo = ImageHashMemo::default();
         let mut image = Arc::new(memo_test_image(201, 1));
-        let old_hash = memo.hash(&image);
+        let old_hash = hash_sprite(&mut memo, &image);
         let witness = Arc::downgrade(&image);
         assert_eq!(Arc::strong_count(&image), 1);
         Arc::make_mut(&mut image).rgba[0] = 19;
         assert!(witness.upgrade().is_none());
-        let live_hash = memo.hash(&image);
+        let live_hash = hash_sprite(&mut memo, &image);
         assert_ne!(live_hash, old_hash);
 
         for i in 0..=RECENT_IMAGE_HASHES * 2 {
             let next = Arc::new(memo_test_image((i % 251) as u8, 0));
             assert_eq!(
-                memo.hash(&next),
+                hash_sprite(&mut memo, &next),
                 hash_rgba_image(next.width, next.height, &next.rgba)
             );
             assert_eq!(Arc::strong_count(&next), 1);
-            assert_eq!(memo.hash(&image), live_hash);
+            assert_eq!(hash_sprite(&mut memo, &image), live_hash);
             assert!(memo.len() <= RECENT_IMAGE_HASHES);
         }
         assert_eq!(memo.len(), RECENT_IMAGE_HASHES);
@@ -2500,9 +2503,12 @@ mod tests {
             center_y: 0,
             rgba: vec![0, 1, 2, 255],
         });
-        assert_eq!(memo.hash(&tiny), hash_rgba_image(1, 1, &tiny.rgba));
+        assert_eq!(
+            hash_sprite(&mut memo, &tiny),
+            hash_rgba_image(1, 1, &tiny.rgba)
+        );
         assert_eq!(Arc::weak_count(&tiny), 0);
-        assert!(!memo.contains_sprite(&witness)); // evicted
+        assert!(!memo.contains_allocation(&witness)); // evicted
         let live_owner = Arc::downgrade(&image);
         drop(image);
         assert!(live_owner.upgrade().is_none());
