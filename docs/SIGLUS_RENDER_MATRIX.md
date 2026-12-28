@@ -329,3 +329,25 @@ visible canvas, not a provisional black frame. These are explicit main-graph acc
 tests, not default gameplay, commercial-original parity or handset
 performance claims. Product integration must preserve VM/input pacing and
 owned capture generations; the existing normal local path remains default.
+
+The shared `UrgalRenderTexturePacket` separates native capture from renderer
+allocation. An owner-thread capture stream holds at most the preceding
+complete frame, deduplicates content keys and alias bindings and transfers
+changed content once. Its packet contains a distinct stream token, sequence,
+and an explicitly witnessed native step index when the caller has acquired
+the exact matching IR on the same live host. Capture refuses a changed step,
+owner, thread, ambiguous alias or malformed descriptor before publication;
+it inherits the native bridge's existing 512-descriptor / 128 MiB complete
+packed-byte bound (including duplicate descriptors), before backing reads;
+legacy generated replay has an unlabeled native step and separate sequence.
+PackedByteArray is reference-shared in Godot: the payload detaches once
+from the host, exposes read-only metadata and copies only on explicit
+inspection. Audited internal renderer upload/reference paths borrow that
+backing read-only; each consuming renderer owns its own bindings, RID and
+retirement. The ordinary synchronous path uses this same packet contract.
+The existing hosted main-graph lifecycle replay now captures the actual
+native-lease fixture packets on the scene thread, queues two distinct
+immutable packets to the render thread and later executes the ordinary local
+fallback from the same earlier held packet without rereading the source.
+This enables (but does not yet activate) a production asynchronous main-graph
+presentation session with separately owned input/VM/frame epochs.

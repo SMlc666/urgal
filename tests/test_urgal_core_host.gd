@@ -226,6 +226,16 @@ func _test_native_read_provider() -> void:
 	var ir_key := String(host.call("get_render_ir_texture_key", 0))
 	var ir_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
 	assert(not ir_key.is_empty() and ir_pixels.size() == 64 * 48 * 4, "Generated IR texture must be real")
+	var capture_stream := UrgalRenderTextureCapture.new()
+	var first_capture := capture_stream.capture(host, {}, int(host.call("get_frame_index")))
+	assert(first_capture.ok and first_capture.uploaded == 1 and first_capture.packet.native_frame_index() == 0
+		and first_capture.packet.copy_rgba8(ir_key) == ir_pixels, "Packet must capture the actual native owner texture at frame 0")
+	var off_owner := Thread.new()
+	assert(off_owner.start(func() -> Dictionary:
+		var wrong := UrgalRenderTextureCapture.new()
+		return wrong.capture(host, {}, 0)) == OK)
+	assert(not off_owner.wait_to_finish().ok,
+		"Fresh stream on a foreign thread cannot treat the host's denied neutral frame 0 as an empty native capture")
 	assert(int(host.call("step", 16, 16)) >= 0 and provider.reentry_status < 0 and provider.reentry_ir.is_empty(),
 		"Provider callback must not recursively enter a live core")
 	assert(int(host.call("get_frame_index")) == 1, "Only the owning step may advance")
@@ -278,6 +288,12 @@ func _test_native_read_provider() -> void:
 		and fresh_pixels == host.call("acquire_framebuffer_rgba8")
 		and fresh_key == "img_" + source_hash,
 		"Reused texture identity must not hide changed bytes or content hash")
+	var fresh_capture := capture_stream.capture(host, {}, int(host.call("get_frame_index")))
+	assert(fresh_capture.ok and fresh_capture.uploaded == 1 and fresh_capture.packet.native_frame_index() == 2
+		and fresh_capture.packet.copy_rgba8(fresh_key) == fresh_pixels
+		and first_capture.packet.copy_rgba8(ir_key) == ir_pixels
+		and not capture_stream.capture(host, {}, 0).ok,
+		"Actual native same texture ID changed bytes in a new packet while the old captured backing stayed owned")
 	assert(String(host.call("acquire_render_ir_json")) == fresh_plan
 		and String(host.call("get_render_ir_texture_hash", 0)) == source_hash
 		and String(host.call("get_render_ir_texture_key", 0)) == fresh_key
@@ -376,6 +392,10 @@ func _test_native_read_provider() -> void:
 	host.call("destroy_instance")
 	assert(int(host.call("get_render_ir_texture_count")) == 0,
 		"Destroyed instances must retire cached texture contents")
+	assert(first_capture.packet.copy_rgba8(ir_key) == ir_pixels
+		and fresh_capture.packet.copy_rgba8(fresh_key) == fresh_pixels
+		and not capture_stream.capture(host, {}, 0).ok,
+		"Detached old/new packets survive native destruction; dead owner cannot create a new packet")
 	assert(provider_lifetime.get_ref() == null and _live_descriptors(descriptors) == 0,
 		"Owner destroy must close remaining leases then release its provider")
 

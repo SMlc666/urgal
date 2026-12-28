@@ -499,6 +499,7 @@ func tick(delta_sec: float) -> void:
 	# The producer explicitly chose IR for this frame. A refusal is not a
 	# successful frame and must not fall through to an older CPU readback.
 	if (last_step_flags & IR_DIRTY) != 0:
+		var native_frame_index := int(core_host.call("get_frame_index")) if core_host.has_method("get_frame_index") else -1
 		var ir_json: String = String(core_host.call("acquire_render_ir_json"))
 		if ir_json.is_empty():
 			_fail_step("Native core marked Render IR dirty without providing a frame")
@@ -507,7 +508,7 @@ func tick(delta_sec: float) -> void:
 		if not bool(norm.get("ok", false)):
 			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
 			return
-		var sync_res := _sync_render_ir_textures(norm["plan"])
+		var sync_res := _sync_render_ir_textures(norm["plan"], native_frame_index)
 		if not bool(sync_res.get("ok", false)):
 			_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
 			return
@@ -531,7 +532,7 @@ func tick(delta_sec: float) -> void:
 			_fail_step(String(pump.get("error", "Unable to deliver native audio")))
 
 
-func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
+func _sync_render_ir_textures(plan: Dictionary, expected_frame_index := -1) -> Dictionary:
 	if not has_native_render_ir_texture_bridge():
 		return {"ok": true, "uploaded": 0}
 	# Collect non-img_ aliases (e.g. reallive_<hash>, avg32_<hash>) referenced by commands.
@@ -560,7 +561,7 @@ func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
 					arr.append(t0)
 					hash_aliases[ih] = arr
 
-	return renderer.replace_native_texture_frame(core_host, hash_aliases)
+	return renderer.replace_native_texture_frame(core_host, hash_aliases, expected_frame_index)
 
 
 func _fail_step(message: String) -> void:

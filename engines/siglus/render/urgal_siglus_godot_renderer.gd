@@ -4,6 +4,8 @@ extends RefCounted
 const _RenderIR = preload("res://addons/urgal_core/render/urgal_render_ir.gd")
 const _RdGpuBackend = preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 const _CommandBatch = preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const _TexturePacket = preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const _TextureCapture = preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 
 ## Exhaustive fail-closed Siglus / Urgal Render IR executor & Godot RD pass builder.
 ##
@@ -56,6 +58,13 @@ const BLEND_CODE_TO_NAME: Dictionary = {
 # copy and one device slot. Native entries live only for the published IR frame;
 # ordinary registrations and E-mote feedback have independent lifetimes.
 var _textures: Dictionary = {}
+# Capture and consumer lifetimes are deliberately independent of native host
+# and device state. The legacy local path owns its capture stream; an explicit
+# separate renderer can instead bind the same immutable stream token.
+var _native_capture := _TextureCapture.new()
+var _native_packet_source: RefCounted = _native_capture.source()
+var _native_packet: _TexturePacket
+var _native_entries: Dictionary = {}
 var _emote_targets: Dictionary = {} # Only compositor-owned, successfully presented entries.
 var _next_texture_id := 0
 var _last_capture: Dictionary = {}
@@ -142,6 +151,10 @@ func clear_textures() -> void:
 		return
 	_emote_targets.clear()
 	_textures.clear()
+	_native_packet = null
+	_native_entries.clear()
+	_native_capture = _TextureCapture.new()
+	_native_packet_source = _native_capture.source()
 	if _rd_backend != null:
 		_rd_backend.clear_textures()
 
@@ -184,47 +197,63 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 	return {"ok": true}
 
 
-## A native lease is a COMPLETE per-frame view, not a delta. Build its bindings
-## first so a malformed frame cannot retire or partially replace the last one.
-## "uploaded" counts newly transferred pixel views; device buffers are allocated on use.
-func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary) -> Dictionary:
+## An explicit renderer consumer starts with a fresh stream token, not a
+## native host instance. Never replace an active stream implicitly.
+func bind_native_texture_stream(source: RefCounted) -> bool:
+	if not _resident_thread_allowed() or source == null or _native_packet != null or not _native_entries.is_empty():
+		return false
+	_native_packet_source = source
+	return true
+
+
+## Local/device bindings are separate from the immutable CPU payload. Aliases
+## share one local allocation; a second renderer can consume the same packet
+## without another host read or pixel copy, but never shares the device IDs.
+func apply_native_texture_packet(packet: _TexturePacket) -> Dictionary:
 	if not _resident_thread_allowed():
 		return _fail("Resident texture mutation requires its render thread")
+	if packet == null or not packet.belongs_to(_native_packet_source) \
+			or (_native_packet != null and packet.sequence() <= _native_packet.sequence()):
+		return _fail("Wrong native texture packet owner or stale sequence")
 	var next: Dictionary = {}
-	var uploaded := 0
-	var has_hash := host.has_method("get_render_ir_texture_hash")
-	for i in int(host.call("get_render_ir_texture_count")):
-		var key := String(host.call("get_render_ir_texture_key", i))
-		var w := int(host.call("get_render_ir_texture_width", i))
-		var h := int(host.call("get_render_ir_texture_height", i))
-		if key.is_empty() or w <= 0 or h <= 0:
-			return _fail("Invalid native Render IR texture descriptor at index %d" % i)
-		var entry: Dictionary = next.get(key, _textures.get(key, {}))
-		if entry.get("native_key") != key:
-			var pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", i)
-			if pixels.size() != w * h * 4:
-				return _fail("Native Render IR texture '%s' size mismatch (%d != %d)" % [key, pixels.size(), w * h * 4])
-			entry = _texture_entry(w, h, pixels)
-			entry["native_key"] = key
-			uploaded += 1
-		elif entry["width"] != w or entry["height"] != h:
-			return _fail("Native Render IR texture '%s' changed dimensions without changing its content key" % key)
-		var names := PackedStringArray([key])
-		if has_hash:
-			names.append_array(aliases_by_hash.get(String(host.call("get_render_ir_texture_hash", i)), PackedStringArray()))
-		for name: String in names:
-			if next.has(name):
-				if not is_same(next[name], entry):
-					return _fail("Ambiguous native Render IR texture binding '%s'" % name)
-				continue
-			next[name] = entry
-
+	var entries: Dictionary = {}
+	for name: String in packet.names():
+		var record := packet._entry_for_renderer(name)
+		var descriptor := record.descriptor()
+		var key: String = descriptor.native_key
+		var entry: Dictionary = entries.get(key, {})
+		if entry.is_empty():
+			entry = _native_entries.get(key, {})
+			if entry.is_empty() or entry.refs <= 0 or not is_same(entry.packet_record, record):
+				_next_texture_id += 1
+				# This internal borrow feeds only existing read-only shader/upload
+				# paths. Never expose it through packet inspection or modify it.
+				entry = {"width": descriptor.width, "height": descriptor.height, "rgba8": record._borrow_for_renderer(),
+					"native_key": key, "packet_record": record, "id": _next_texture_id, "refs": 0}
+			entries[key] = entry
+		next[name] = entry
 	for name: String in next:
 		_bind(_textures, name, next[name])
 	for name: String in _textures.keys():
 		if not next.has(name) and _textures[name].has("native_key"):
 			_bind(_textures, name, {})
-	return {"ok": true, "uploaded": uploaded}
+	_native_entries = entries
+	_native_packet = packet
+	return {"ok": true}
+
+
+## The existing synchronous path uses that same immutable capture/consumer
+## protocol. `uploaded` still counts only actual newly transferred host views.
+func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary, expected_frame_index := -1) -> Dictionary:
+	if not _resident_thread_allowed():
+		return _fail("Resident texture mutation requires its render thread")
+	if _native_packet_source != _native_capture.source():
+		return _fail("Explicit native texture stream requires immutable packet handoff")
+	var captured := _native_capture.capture(host, aliases_by_hash, expected_frame_index)
+	if not captured.ok: return captured
+	var applied := apply_native_texture_packet(captured.packet)
+	if not applied.ok: return applied
+	return {"ok": true, "uploaded": captured.uploaded}
 
 
 func register_solid_texture(key: String, width: int, height: int, color: Color) -> Dictionary:
