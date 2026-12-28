@@ -12,7 +12,7 @@ const LogicalMotion := preload("res://tools/runtime_compare/drivers/hy_logical_m
 const SONG_ACTIONS := ["back", "next", "exit"]
 const CHOICE_ACTIONS := ["choose_0", "choose_1", "choose_2", "choose_3"]
 const SETTLE_MS := 5000
-const NATURAL_RETURN_MS := 7500 # Only a short generated scope, no long song waits.
+const NATURAL_RETURN_MS := 7500 # Fixed passive window; never extends the overall accepted Play bound.
 
 var _host: UrgalLauncher
 var _player: KogadoHyMainPlayer
@@ -43,6 +43,7 @@ var _system_enabled: bool
 var _action_events: bool
 var _identity_drag := false
 var _audio_starts: bool
+var _audio_roles: bool
 var _identity_source_sha := ""
 var _identity_sources := {}
 var _logical_motion := false
@@ -51,7 +52,7 @@ var _logical_motion := false
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false) -> void:
+		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false, audio_roles := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -69,6 +70,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_identity_source_sha = identity_source_sha if _system_enabled else ""
 	_identity_drag = identity_drag and not _identity_source_sha.is_empty()
 	_audio_starts = audio_starts and not _identity_source_sha.is_empty() and not _action_events
+	_audio_roles = audio_roles and _audio_starts
 	_logical_motion = logical_motion and not _identity_source_sha.is_empty()
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
@@ -396,7 +398,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var event_window: ActionEvents
 	if _action_events or _audio_starts:
 		event_window = ActionEvents.new()
-		event_window.attach(_player, _same_session, _audio_starts)
+		event_window.attach(_player, _same_session, _audio_starts, _audio_roles)
 	if _story_timing and offer.scope == &"story":
 		dialogue_witness = DialogueWitness.new()
 		dialogue_witness.attach(_player, _vm, _same_session)
@@ -494,6 +496,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	else:
 		_forms.pointer_release_received.disconnect(on_release)
 	var result := {}
+	var settlement_deadline := -1
 	var supervisor_return := return_to_title and _same_session() and _player.app_state == _player.AppState.TITLE_RETURN
 	var system_exit: bool = _identity_config_exit(offer.commands.get(action, {})) if identity_system \
 		else action in ["config_exit", "load_exit"]
@@ -502,6 +505,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	if accepted and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action]:
 		result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 		var deadline := Time.get_ticks_msec() + _settle_ms
+		settlement_deadline = deadline
 		var saw_wipe := false
 		var wipe_tail := -1
 		while _same_session() and Time.get_ticks_msec() < deadline:
@@ -594,7 +598,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	if _logical_motion and result.get("kind") == "action":
 		result["logical_motion"] = {"status": "not_applicable"}
 		if result.state.get("scene") == "story_wait" or result.state.get("scene") == "rhythm_ready":
-			result["logical_motion"] = await _capture_logical_motion() if result.state.scene == "story_wait" else await _capture_natural_judgment()
+			result["logical_motion"] = await _capture_logical_motion() if result.state.scene == "story_wait" else await _capture_natural_judgment(settlement_deadline)
 			if _settled_state() != result.state:
 				result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
@@ -649,10 +653,15 @@ static func _natural_absence_reason(chart: HyMusicuController, entry_scope: int,
 		else "manual_timeout_clock_short"
 
 
-func _capture_natural_judgment() -> Dictionary:
+static func _natural_window_deadline(settlement_deadline: int, now: int) -> int:
+	# The original maximum remains settlement + the existing passive window.
+	return mini(settlement_deadline + NATURAL_RETURN_MS, now + NATURAL_RETURN_MS)
+
+
+func _capture_natural_judgment(settlement_deadline: int) -> Dictionary:
 	# Same ordinary Play owner, no extra input or chart-row selection.
 	var owner := _rhythm_owner()
-	if owner.is_empty():
+	if owner.is_empty() or settlement_deadline < 0:
 		return _natural_unverified("owner_unverified")
 	var chart := _engine.musicu
 	var renderer := _player.musicu_renderer
@@ -664,6 +673,9 @@ func _capture_natural_judgment() -> Dictionary:
 	var same_owner := func() -> bool:
 		return _rhythm_owner() == owner and _engine.musicu == chart and not chart.full_auto \
 			and _player.musicu_renderer == renderer and _player._performance == transport
+	var entry_counts := chart.counts.duplicate()
+	var expected_counts := entry_counts.duplicate()
+	expected_counts[HyMusicuController.Judgment.MISS] += 1
 	var receipt := {"sample": {}, "prior_seq": -1, "closed": false, "invalid": false, "reason": ""}
 	var reject := func(reason: String) -> void:
 		receipt.invalid = true
@@ -676,6 +688,9 @@ func _capture_natural_judgment() -> Dictionary:
 			return
 		if not receipt.sample.is_empty():
 			reject.call("multiple_before_submit")
+			return
+		if chart.counts != expected_counts:
+			reject.call("manual_timeout_state_changed")
 			return
 		if tier != HyMusicuController.Judgment.MISS or before.size() != 3 \
 				or after != [chart.score, chart.gauge, chart.streak]:
@@ -702,12 +717,47 @@ func _capture_natural_judgment() -> Dictionary:
 	var entry_pcm := chart.current_pcm_pos
 	var nominal_horizon := entry_pcm + int(NATURAL_RETURN_MS * HyMusicuController.AUDIO_UNITS_PER_SEC / 1000)
 	var entry_scope := chart.pending_manual_timeout_scope(nominal_horizon)
-	var entry_counts := chart.counts.duplicate()
 	var clock_advanced := false
-	var deadline := Time.get_ticks_msec() + NATURAL_RETURN_MS
+	var now := Time.get_ticks_msec()
+	# The first CPU submission can precede an eligible natural timeout by
+	# a long intro. Use only the *remaining* accepted action settlement
+	# budget to reach ordinary clock eligibility, not an additional wait.
+	# Observe the actual signal and paint throughout; never seek, pick a
+	# chart row, suppress a commit, or manufacture clock progress.
+	# The native grace defines the actual manual judgment phase. An
+	# event just inside a wall-duration-sized *future* horizon still has
+	# no slack for ordinary PCM/Timer delivery or its closed paint.
+	var phase := chart.pending_manual_timeout_scope(entry_pcm + HyMusicuController.WIN_BAD)
+	var awaiting_eligibility := phase == HyMusicuController.ManualTimeoutScope.BEYOND and now < settlement_deadline
+	var deadline := settlement_deadline if awaiting_eligibility else _natural_window_deadline(settlement_deadline, now)
+	var progress_deadline := now + NATURAL_RETURN_MS
+	var last_pcm := entry_pcm
 	while same_owner.call() and not receipt.closed and not receipt.invalid and Time.get_ticks_msec() < deadline:
 		await _host.get_tree().process_frame
+		now = Time.get_ticks_msec()
+		if not same_owner.call() or receipt.closed or receipt.invalid:
+			break
 		clock_advanced = clock_advanced or chart.current_pcm_pos > entry_pcm
+		if chart.current_pcm_pos < last_pcm or (receipt.sample.is_empty() and chart.counts != entry_counts):
+			reject.call("manual_timeout_state_changed")
+			break
+		if awaiting_eligibility and receipt.sample.is_empty() and now < deadline:
+			if chart.current_pcm_pos > last_pcm:
+				progress_deadline = now + NATURAL_RETURN_MS
+				var scope := chart.pending_manual_timeout_scope(chart.current_pcm_pos + HyMusicuController.WIN_BAD)
+				if scope == HyMusicuController.ManualTimeoutScope.WITHIN:
+					awaiting_eligibility = false
+					entry_scope = scope
+					entry_pcm = chart.current_pcm_pos
+					clock_advanced = false
+					deadline = _natural_window_deadline(settlement_deadline, now)
+				elif scope == HyMusicuController.ManualTimeoutScope.NONE:
+					reject.call("manual_timeout_state_changed")
+					break
+			if awaiting_eligibility and now >= progress_deadline:
+				reject.call("clock_stalled")
+				break
+		last_pcm = chart.current_pcm_pos
 	if chart.natural_miss_committed.is_connected(receive):
 		chart.natural_miss_committed.disconnect(receive)
 	if is_instance_valid(renderer) and renderer.musicu_cpu_submitted.is_connected(painted):
@@ -727,10 +777,14 @@ func _capture_natural_judgment() -> Dictionary:
 
 
 func _capture_logical_motion() -> Dictionary:
-	var evidence := {"status": "observed", "samples": {}, "paint": "unverified"}
-	if not _story_ready() or _story_renderer.logical_motion_observer.is_valid() \
-			or _story_renderer.logical_clock_paint_observer.is_valid():
+	var evidence := {"status": "observed", "samples": {}, "paint": "unverified", "delivery": "admission_refused"}
+	if not _story_ready():
 		return evidence
+	if _story_renderer.logical_motion_observer.is_valid() \
+			or _story_renderer.logical_clock_paint_observer.is_valid():
+		evidence.delivery = "observer_unavailable"
+		return evidence
+	evidence.delivery = "window_unobserved"
 	var epoch := _vm.click_wait_epoch
 	var eligible := func() -> bool: return _story_vm_ready() and _vm.click_wait_epoch == epoch
 	var reader := LogicalMotion.new(_player, eligible)
@@ -752,9 +806,12 @@ func _capture_logical_motion() -> Dictionary:
 			_story_renderer.avg_cpu_submitted.disconnect(reader.submitted_avg)
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(reader.submitted_canvas):
 		_fb.canvas_submitted.disconnect(reader.submitted_canvas)
-	if eligible.call() and reader.observed:
-		evidence.samples = reader.samples
-		evidence.paint = reader.paint
+	if eligible.call() and reader.delivery_closed:
+		if reader.observed:
+			evidence.samples = reader.samples
+			evidence.paint = reader.paint
+		evidence.delivery = ("closed_unqualified" if evidence.samples.is_empty() and evidence.paint == "unverified"
+			else "closed_observed")
 	return evidence
 
 

@@ -212,11 +212,12 @@ class ColdReplayIni:
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                    pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None,
-                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False, logical_motion=False):
+                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False, logical_motion=False, audio_roles=False):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
     if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
         raise NativeLaunchRefused("inline_site_unavailable")
-    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts, logical_motion))
+    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts, logical_motion, audio_roles))
+            or audio_roles and not audio_starts
             or (opening_skip or control_drag or audio_starts or logical_motion) and not control_catalog):
         raise NativeLaunchRefused("inline_site_unavailable")
     if control_catalog:
@@ -277,7 +278,8 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             progress("install_" + name)
             if control_catalog:
                 if audio_starts:
-                    installed = script.exports_sync.install_controls(str(exe), control_drag, True)
+                    installed = (script.exports_sync.install_controls(str(exe), control_drag, True, True) if audio_roles
+                                 else script.exports_sync.install_controls(str(exe), control_drag, True))
                 else:
                     installed = (script.exports_sync.install_controls(str(exe), True) if control_drag
                                  else script.exports_sync.install_controls(str(exe)))
@@ -325,7 +327,8 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
         progress("wait_title")
         yield SimpleNamespace(pid=child, ui=scripts[0], inbox=inbox,
                               overflow=overflow, detached=detached, host_usec=host_usec,
-                              compat=compat, ink=ink)
+                              compat=compat, ink=ink,
+                              **({"logical_motion_available": available} if logical_motion else {}))
     finally:
         progress("stop_child")
         try:

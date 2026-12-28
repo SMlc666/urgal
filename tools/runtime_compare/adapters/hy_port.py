@@ -31,6 +31,8 @@ HY_PORT_NATURAL_OUTCOMES = frozenset({
     "no_pending_manual_timeout", "manual_timeout_state_changed", "manual_timeout_due_unobserved",
     "manual_timeout_crossing_unsettled", "manual_timeout_beyond_window", "manual_timeout_clock_short",
 })
+HY_PORT_MOTION_OUTCOMES = frozenset({"admission_refused", "observer_unavailable", "window_unobserved",
+                                      "closed_unqualified", "closed_observed", "unclassified"})
 HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
 HY_LOCAL_CHOICE_EVENTS = {
     "hy.local_ready": {"fields": {"scene": "str", "selection": "str", "site": "str"}},
@@ -74,10 +76,31 @@ _HY_AUDIO_COVERAGE_COMPARE = {"optional_event_domains": {"hy.audio.coverage": ("
                               "ordered_event_domains": ("hy.audio.coverage",)}
 
 
-def raw_control_events(control_drag=False, audio_starts=False, logical_motion=False):
+# Role playback success is not source identity. The second domain remains
+# explicitly unknown whenever a role starts; no original source ID is read.
+_HY_AUDIO_ROLE_EVENTS = {
+    "hy.audio.role_started": {"fields": {"channel": "str", "phase": "str"}},
+    "hy.audio.role_coverage": {"fields": {"status": "str"}},
+    "hy.audio.role_identity": {"fields": {"channel": "str", "phase": "str", "source": "str"}},
+    "hy.audio.role_identity_coverage": {"fields": {"status": "str"}},
+}
+_HY_AUDIO_ROLE_COMPARE = {
+    "optional_event_domains": {
+        **_HY_AUDIO_COVERAGE_COMPARE["optional_event_domains"],
+        "hy.audio.role_coverage": ("hy.audio.role_started",),
+        "hy.audio.role_identity_coverage": ("hy.audio.role_identity",),
+    },
+    "ordered_event_domains": (*_HY_AUDIO_COVERAGE_COMPARE["ordered_event_domains"], "hy.audio.role_coverage"),
+}
+
+
+def raw_control_events(control_drag=False, audio_starts=False, logical_motion=False, audio_roles=False):
     # One raw identity profile with independently selected evidence domains.
+    _check(type(audio_roles) is bool and (not audio_roles or audio_starts))
     events = (_HY_CONTROL_DRAG_AUDIO_EVENTS if control_drag and audio_starts else
               _HY_AUDIO_START_EVENTS if audio_starts else _HY_CONTROL_DRAG_EVENTS if control_drag else _HY_POINTER_EVENTS)
+    if audio_roles:
+        events = {**events, **_HY_AUDIO_ROLE_EVENTS}
     return {**events, **MOTION_EVENTS} if logical_motion else events
 
 HY_POINTER_REFUSALS = {
@@ -467,19 +490,44 @@ def hy_audio_start_rows(rows):
 
 
 
-def hy_audio_window_rows(packet):
+def hy_audio_window_rows(packet, audio_roles=False):
     # The producer must distinguish a closed semantic episode with unknown
     # audio from a malformed or unclosed episode. No START may accompany an
     # unknown domain; silence is only an observed empty sequence.
     if packet == {"status": "incomplete"}:
         raise _IncompleteMedia("explore_media_coverage")
-    _check(type(packet) is dict)
+    _check(type(packet) is dict and type(audio_roles) is bool)
+    roles = None
+    if audio_roles:
+        _check("roles" in packet)
+        roles = packet["roles"]
+        packet = {key: value for key, value in packet.items() if key != "roles"}
     if packet == {"status": "unverified"}:
         rows, status = (), "unverified"
     else:
         _check(packet.keys() == {"status", "starts"} and packet["status"] == "observed")
         rows, status = hy_audio_start_rows(packet["starts"]), "observed"
-    return (*rows, {"event": "hy.audio.coverage", "fields": {"status": status}, "t_us": 0})
+    result = (*rows, {"event": "hy.audio.coverage", "fields": {"status": status}, "t_us": 0})
+    if not audio_roles:
+        return result
+    _check(type(roles) is dict)
+    if roles == {"status": "unverified"}:
+        role_rows, role_status = (), "unverified"
+    else:
+        _check(roles.keys() == {"status", "starts"} and roles["status"] == "observed"
+               and type(roles["starts"]) is list and len(rows) + len(roles["starts"]) <= 96)
+        role_rows, after = [], False
+        for fields in roles["starts"]:
+            _check(type(fields) is dict and fields.keys() == {"channel", "phase"}
+                   and fields["channel"] in ("voice", "se") and fields["phase"] in ("before", "after")
+                   and (not after or fields["phase"] == "after"))
+            after = fields["phase"] == "after"
+            role_rows.append({"event": "hy.audio.role_started", "fields": fields, "t_us": 0})
+        role_status = "observed"
+    return (*result, *role_rows,
+            {"event": "hy.audio.role_coverage", "fields": {"status": role_status}, "t_us": 0},
+            {"event": "hy.audio.role_identity_coverage", "fields": {
+                "status": "observed" if role_status == "observed" and not role_rows else "unverified"}, "t_us": 0})
 
 
 class HyActionEventPort(OwnedPort):
@@ -540,12 +588,15 @@ class HyControlIdentityPort(OwnedPort):
     """Current raw DFM field names, not a registry of global action opcodes."""
     MAX_RECORD_BYTES = 8192
 
-    def __init__(self, *args, control_drag=False, audio_starts=False, logical_motion=False, **kwargs):
-        _check(all(type(v) is bool for v in (control_drag, audio_starts, logical_motion)))
+    def __init__(self, *args, control_drag=False, audio_starts=False, logical_motion=False, audio_roles=False, **kwargs):
+        _check(all(type(v) is bool for v in (control_drag, audio_starts, logical_motion, audio_roles))
+               and (not audio_roles or audio_starts))
         self.control_drag, self.audio_starts, self.logical_motion = control_drag, audio_starts, logical_motion
+        self.audio_roles = audio_roles
         self.MAX_RECORD_BYTES = 32 * 1024 if audio_starts else 16 * 1024 if logical_motion else type(self).MAX_RECORD_BYTES
         self._prior_scene = None
         self.natural_outcomes = {}
+        self.motion_outcomes = {}
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
@@ -565,7 +616,7 @@ class HyControlIdentityPort(OwnedPort):
         before = _config_value_rows("before", packet["config_before"]) if "config_before" in keys else ()
         after = _config_value_rows("after", packet["config_after"]) if "config_after" in keys else ()
         gesture = _control_drag_row(action, packet["gesture"]) if self.control_drag else ()
-        audio = hy_audio_window_rows(packet["audio"]) if self.audio_starts else ()
+        audio = hy_audio_window_rows(packet["audio"], self.audio_roles) if self.audio_starts else ()
         motion = ()
         if self.logical_motion:
             sample = packet["motion"]
@@ -588,9 +639,16 @@ class HyControlIdentityPort(OwnedPort):
             elif scene != "story_wait":
                 _check(sample == {"status": "not_applicable"})
             else:
-                _check(type(sample) is dict and sample.keys() == {"status", "samples", "paint"}
+                _check(type(sample) is dict and sample.keys() in ({"status", "samples", "paint"},
+                                                                  {"status", "samples", "paint", "delivery"})
                        and sample["status"] == "observed" and type(sample["samples"]) is dict)
                 motion = (*motion_rows(sample["samples"]), *motion_paint_rows(sample["paint"]))
+                reason = sample.get("delivery", "unclassified")
+                _check(type(reason) is str and reason in HY_PORT_MOTION_OUTCOMES)
+                if "delivery" in sample:
+                    _check(reason != "unclassified" and (reason == "closed_observed") ==
+                           (bool(sample["samples"]) or sample["paint"] != "unverified"))
+                self.motion_outcomes[reason] = min(65535, self.motion_outcomes.get(reason, 0) + 1)
         return (*before, *gesture, *audio, *after, *motion, state)
 
     _FORMS = {"title": "ttitlemenu", "album": "talbummenu", "song_select": "tsongselectmenu",
@@ -616,27 +674,29 @@ class HyControlIdentityPort(OwnedPort):
 
 
 def start_hy_authored_control_identity_port(godot, profile, game, *, port_tree, dfm_source_sha,
-                                           project=PROJECT, progress=lambda _: None, audio_starts=False, logical_motion=False):
+                                           project=PROJECT, progress=lambda _: None, audio_starts=False, logical_motion=False, audio_roles=False):
     """Raw DFM class.field actions in the ordinary mixed owned session.
 
     Trusted caller pins the precise executable providing the component tree;
     no action name, native pointer, or guessed alias selects that source.
     """
     _check(type(dfm_source_sha) is str and re.fullmatch(r"[0-9a-f]{64}", dfm_source_sha)
-           and type(audio_starts) is bool and type(logical_motion) is bool)
+           and all(type(v) is bool for v in (audio_starts, logical_motion, audio_roles))
+           and (not audio_roles or audio_starts))
     events = profile.get("events")
     control_drag = type(events) is dict and "hy.control.drag" in events
-    _check(events == raw_control_events(control_drag, audio_starts, logical_motion))
+    _check(events == raw_control_events(control_drag, audio_starts, logical_motion, audio_roles))
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_CONTROL_IDENTITY_ADAPTER)
     return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-catalog-diagnostic-v1",
                             (str(game), "--owned-control-identities", dfm_source_sha)
                             + (("--owned-control-drag",) if control_drag else ())
                             + (("--owned-audio-starts",) if audio_starts else ())
-                            + (("--owned-logical-motion",) if logical_motion else ()),
+                            + (("--owned-logical-motion",) if logical_motion else ())
+                            + (("--owned-audio-roles",) if audio_roles else ()),
                             header, b"HY_POINTER_CHANNEL_V1 ", {},
                             partial(_hy_pointer_state, rhythm_entry=True, album_entry=True, control_identity=True),
-                            session_factory=partial(HyControlIdentityPort, control_drag=control_drag, audio_starts=audio_starts, logical_motion=logical_motion,
+                            session_factory=partial(HyControlIdentityPort, control_drag=control_drag, audio_starts=audio_starts, logical_motion=logical_motion, audio_roles=audio_roles,
                                                     closed_refusals=HY_POINTER_REFUSALS),
                             timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
                             verify_saves=partial(_verify_hy_pointer_saves, system_menus=True))

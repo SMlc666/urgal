@@ -101,6 +101,33 @@ An independently accepted native `play` can become the port-compatible
 `hy.audio.started` only within the existing ordinary-input/semantic
 receipt/settlement bracket, with verified channel/source and aligned
 before/after phase. Do not concatenate pre-existing or later events.
+An independently selected role domain (`--control-audio-roles`, requiring
+`--control-identities-audio`) projects only successful common Play returns
+from the uniquely owned `+3C8h` voice and `+3D8h` numbered-SE slots into
+ordered channel/phase rows. These are observed ordinary playback API
+submissions, not proof of a particular voice, effect, audible waveform,
+or output timing. The port observes its ordinary in-tree
+`AudioStreamPlayer.play` submission and current playing stream, using a
+role-only signal; it exports no voice/SE ID, text, pathname, or PCM.
+
+The existing action closure authorizes independent role and symbolic
+UI/BGM coverage markers. A failed or ambiguous role binding, wrong
+owner/manager, refused Play, or unclosed media call cannot become
+observed silence. A nonnull role slot must still be an independently
+typed wrapper belonging to the same manager at both boundaries; a null
+slot isn't an unsupported wrapper. A binding torn across two domains
+invalidates both, while same-domain tears invalidate only that domain.
+The port also checks the same manager and exact two owned in-tree
+players at arm, submission and close; owner detachment/replacement
+cannot be mistaken for empty coverage. Unknown symbolic sources don't erase separately
+qualified role success (nor vice versa). The role-source identity
+coverage is explicitly unverified whenever a role starts, even when
+both role sequences match; it is observed empty only for an independently
+closed empty role window. This allows real missing/extra role submissions
+to differ without claiming source or audible parity. No extra hook or
+engine-wide observer is installed; the opt-in is not enabled in the
+existing workflow until separately verified on real story progression.
+
 The new typed Stop evidence needs a corresponding port observation before
 comparison. The standalone source does not buffer or install itself and
 never starts a stock process; generated tests exercise the production

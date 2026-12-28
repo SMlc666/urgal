@@ -144,7 +144,7 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.pointer && !sample.missingPointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
     + (sample.retainedNatural ? '\n' + probe() : '')
     + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
-    + (sample.audioStarts ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_audio_transport.js'),'utf8') : '')
+    + (sample.audioStarts && !sample.missingAudioTransport ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_audio_transport.js'),'utf8') : '')
     + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
     + (sample.rhythmView||sample.clockPaint ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
     + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
@@ -162,7 +162,7 @@ try {
         : [executable, null, false, false, false, false];
     // Frida 17.25.2 GumJS message-dispatcher calls exports with ...args,
     // data; the no-binary Python request supplies null as the trailing arg.
-    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, sample.controlDrag===true, sample.audioStarts===true, null)
+    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, sample.controlDrag===true, sample.audioStarts===true, sample.audioRoles===true, null)
         : scope.rpc.exports.install(...args, null);
 } catch (err) {
     if (!sample.installDiagnostic) throw err;
@@ -193,6 +193,14 @@ function audioCall(event) {
         if (!pendingAudioRequest) throw Error('no generated outstanding request');
         leave(pendingAudioRequest,1);pendingAudioRequest=null;return;
     }
+    if (['voice','se'].includes(event.channel)) {
+        // Common actual normal Play entry/return, with no guessed request or source.
+        const voice=event.channel==='voice';
+        const play=invoke(voice?0x4b2d24:0x4b1d6c,voice?0x790000:0x791000,0,0,0x430000);
+        load(event.between || []);
+        if (event.unclosed!==true) leave(play,event.retval ?? 1);
+        return;
+    }
     const b=event.channel==='bgm', key=0x781004;
     const request=invoke(b?0x4173b4:0x419280,0x702000,b?0:key,b?14:0,b?0x4177be:0x442e71);
     if (event.deferRequest===true) {
@@ -201,6 +209,7 @@ function audioCall(event) {
     }
     if (event.requestOnly!==true) {
         const play=invoke(b?0x4b2d24:0x4b1d6c,b?0x784000:0x783000,0,0,b?0x4174df:0x4193c6);
+        load(event.between || []);
         if (event.unclosed!==true) leave(play,event.retval ?? 1);
     }
     leave(request,1);
@@ -3117,6 +3126,13 @@ def _audio_control_memory():
     return rows
 
 
+def _audio_role_memory():
+    rows=[(HYP+0x3c8,u32(0x790000)),(HYP+0x3d8,u32(0x791000))]
+    for p,typ,com in [(0x790000,0x5c34d0,0x792000),(0x791000,0x5c3618,0x793000)]:
+        rows += [(p,u32(typ)),(p+0x24,[1]),(p+0x38,u32(0x782000)),(p+0x3c,u32(com))]
+    return rows
+
+
 def _audio_rhythm_fixture():
     """Generated typed Perform successor, independent of audio/ordinary click."""
     unit,panel,sheet,scratch,vector,fp,sp=0x760000,0x766000,0x767000,0x768000,0x769000,0x76a100,0x76b100
@@ -4340,7 +4356,7 @@ class HyControlCatalogTests(unittest.TestCase):
             script.exports_sync.install.assert_not_called()
             device.kill.assert_called_once_with(device.spawn.return_value)
             source = session.create_script.call_args.args[0]
-            self.assertIn('function hySrControlCatalog(dragEnabled = false, audioStarts = false)',source)
+            self.assertIn('function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles = false)',source)
             self.assertNotIn('function hySrAudioTransport',source)
             self.assertIn('function hySrSemanticState(view)',source)
             self.assertIn('function hySrStoryWaitProfile(m)',source)
@@ -4416,15 +4432,15 @@ def _story_memory():
 @unittest.skipUnless(shutil.which('node'), 'Node is required for generated Hy story catalog controls')
 class HyStoryCatalogTests(unittest.TestCase):
     title_id='ttitlemenu.btnstart'
-    def run_catalog(self,*steps,rows=(),audio_starts=False,motion=False,**settings):
+    def run_catalog(self,*steps,rows=(),audio_starts=False,motion=False,audio_roles=False,**settings):
         title = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
                 ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
             (MENU+0x28,[0]),(MENU+0x58,u32(0)),(RANK+0x28,[0]),(RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
             (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
         ]
-        return run(*steps,controls=True,controlProjection=True,story=True,audioStarts=audio_starts,motion=motion,
+        return run(*steps,controls=True,controlProjection=True,story=True,audioStarts=audio_starts,audioRoles=audio_roles,motion=motion,
                    rows=_ctl_sample()+title+[(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]
-                   +(_audio_control_memory() if audio_starts else [])+list(rows),**settings)
+                   +(_audio_control_memory() if audio_starts else [])+(_audio_role_memory() if audio_roles else [])+list(rows),**settings)
 
     def title_to_story(self,*rows):
         return (_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
@@ -4477,14 +4493,17 @@ class HyStoryCatalogTests(unittest.TestCase):
         motion_state += component(sep,0x5c9d20,time,(35,2,11,21),children=(0x773100,))
         event=dict(receiver=avg,ticks=2,caller=0x41b6ab,thread=17,
                    between=[(sub+0x5ec,u32(16)),(sep+0x25,[0])])
-        for fault in (None,"unclosed","wrong_caller","wrong_thread","pump_unclosed"):
+        for fault in (None,"unclosed","wrong_caller","wrong_thread","pump_unclosed","stage_untyped","stage_null","stage_foreign"):
             with self.subTest(fault=fault):
-                e=dict(event)
+                e=dict(event);state=list(motion_state)
+                if fault=="stage_untyped":state += [(stage,u32(0x5875ec)),(0x5fd114,[0])]
+                if fault=="stage_null":state += [(avg+0x6c,u32(0)),(0x5fd114,[0])]
+                if fault=="stage_foreign":state += [(avg+0x6c,u32(sub)),(0x5fd114,[0])]
                 if fault=="unclosed":e["unclosed"]=True
                 if fault=="wrong_caller":e["caller"]=0x435a67
                 if fault=="wrong_thread":e["thread"]=18
                 pump_call=dict(_ctl_pump(),motionUpdates=[e],unclosed=fault=="pump_unclosed")
-                result=self.run_catalog(*self.title_to_story(*motion_state),
+                result=self.run_catalog(*self.title_to_story(*state),
                     _ctl_rpc("requestControlMotion",1),_ctl_rpc("requestControlMotion",2),
                     pump_call,_ctl_rpc("controlMotionResult",2),_ctl_rpc("controlMotionResult",2),
                     rows=pins,motion=True)
@@ -4492,13 +4511,81 @@ class HyStoryCatalogTests(unittest.TestCase):
                 self.assertEqual(result["returns"][-4:-2],[False,True],result)
                 got=result["returns"][-2]
                 self.assertIsNone(result["returns"][-1])
-                if fault:
+                if fault in ("unclosed","wrong_caller","wrong_thread","pump_unclosed"):
                     self.assertIsNone(got,result)
                 else:
                     self.assertEqual(got["generation"],2)
                     self.assertEqual(got["sample"]["clock"],
                         {"status":"observed","before":[14,1],"after":[16,0]})
                     self.assertEqual(got["sample"]["rain"],{"status":"unverified"})
+
+    def test_motion_same_visible_calendar_slide_must_reach_ordinary_settled_delivery(self):
+        import re
+        from test_hy_sr_motion import _NODE
+        pins=[(int(p,16),list(bytes.fromhex(h))) for p,h in
+              re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]",_NODE.split("const [owner")[0])]
+        stage,time,sep=0x770000,0x771000,0x772000
+        avg,sub=_STORY_AVG,_STORY_SUB
+        # Generated clipped visible envelope, not an asserted stock enum or
+        # position. Its actual recorded endpoint follows the documented
+        # ordinary diagonal show and settled TimeWin state.
+        state=[(avg+0x6c,u32(stage)),(stage,u32(0x5868a0)),(avg+0xac,u32(0x7fffffff)),
+               (sub+0xcc,u32(time)),(sub+0xd8,u32(sep)),(sub+0x5d9,[2]),
+               (sub+0x5ec,u32(14)),(0x5fd114,[1]),(0x5e13d7,[1])]
+        state+=component(_STORY_AVG_PANEL,0x5c9d20,ROOT,(0,0,640,480),
+            children=(0x760100,_STORY_PANEL,_STORY_MARKER,time))
+        state+=component(time,0x5c9d20,_STORY_AVG_PANEL,(620,(-19)&0xffffffff,81,26),children=(0x773000,sep))
+        state+=component(sep,0x5c9d20,time,(35,2,11,21),children=(0x773100,))
+        def pulse(phase,rows=()):
+            return dict(_ctl_pump(),motionUpdates=[dict(receiver=avg,ticks=1,caller=0x41b6ab,thread=17,
+                between=[(sub+0x5ec,u32(phase)),(sep+0x25,[int(phase<15)]),*rows])])
+        first=pulse(15,[(time+0x68,u32(600)),(time+0x6c,u32((-13)&0xffffffff))])
+        settle=pulse(16,[(sub+0x5d9,[1]),(time+0x68,u32(559)),(time+0x6c,u32(0))])
+        stable=pulse(17)
+        packet=self.run_catalog(*self.title_to_story(*state),_ctl_rpc("requestControlMotion",2),
+            first,_ctl_rpc("controlMotionResult",2),settle,_ctl_rpc("controlMotionResult",2),
+            stable,_ctl_rpc("controlMotionResult",2),rows=pins,motion=True)["returns"][-4:]
+        self.assertEqual(packet[:3],[True,None,None],packet)
+        self.assertEqual(packet[-1]["sample"]["clock"],{"status":"observed","before":[16,0],"after":[17,0]},packet)
+        self.assertEqual(packet[-1]["sample"]["rain"],{"status":"unverified"})
+        for fault in ("disabled","reverse","hidden","foreign","lost_wait","unclosed"):
+            with self.subTest(fault=fault):
+                initial=[*state]
+                between=[]
+                if fault=="disabled":initial.append((0x5e13d7,[0]))
+                if fault=="reverse":between=[(time+0x68,u32(620)),(time+0x6c,u32((-19)&0xffffffff))]
+                if fault=="hidden":between=[(time+0x25,[0])]
+                if fault=="foreign":between=[(sub+0xd8,u32(0x778000))]
+                if fault=="lost_wait":between=[(_STORY_SNAP+0xdac,u32(912))]
+                replaced=pulse(16,between)
+                if fault=="unclosed":replaced["motionUpdates"][0]["unclosed"]=True
+                terminal=pulse(17,[(0x5e13d7,[1]),(time+0x25,[1]),(sub+0xd8,u32(sep)),
+                    (_STORY_SNAP+0xdac,u32(731)),(sub+0x5d9,[1]),(time+0x68,u32(559)),(time+0x6c,u32(0))])
+                got=self.run_catalog(*self.title_to_story(*initial),_ctl_rpc("requestControlMotion",2),
+                    first,_ctl_rpc("controlMotionResult",2),replaced,_ctl_rpc("controlMotionResult",2),
+                    terminal,_ctl_rpc("controlMotionResult",2),pulse(18),_ctl_rpc("controlMotionResult",2),
+                    rows=pins,motion=True)["returns"][-5:]
+                self.assertTrue(all(x is None or x["sample"]["clock"]["status"]=="unverified" for x in got[1:]),got)
+        # A different genuinely active facet already closed on the first
+        # pump. A later calendar settle cannot replace that earlier positive.
+        stage_panel,rain,rain2,mask=0x775000,0x776000,0x777000,0x778000
+        weather=stage+0x1c4
+        positive=[*state,(0x5fd114,[0]),(stage+0xa1,[1]),(stage+0x50,u32(stage_panel)),
+            (stage+0x70,u32(rain)),(stage+0x90,u32(rain2)),(stage+0x880,u32(0)),
+            (weather,[1]),(weather+8,u32(mask)),(weather+0xc,u32(5)),(weather+0x10,u32(1))]
+        positive+=component(_STORY_AVG_PANEL,0x5c9d20,ROOT,(0,0,640,480),
+            children=(0x760100,_STORY_PANEL,_STORY_MARKER,time,stage_panel))
+        positive+=component(stage_panel,0x5c9d20,_STORY_AVG_PANEL,(0,0,640,480),children=(0x779000,rain,rain2))
+        positive+=component(rain,0x5c9d20,stage_panel,(0,0,640,480),children=(0x77a000,))
+        positive+=component(rain2,0x5c9d20,stage_panel,(0,0,640,480),children=(0x77b000,))
+        positive += [(rain+0x140,u32(0x42e340)),(rain+0x144,u32(stage)),(rain2+0x25,[0])]
+        first_rain=pulse(15,[(time+0x68,u32(600)),(time+0x6c,u32((-13)&0xffffffff)),(weather+0x10,u32(0))])
+        got=self.run_catalog(*self.title_to_story(*positive),_ctl_rpc("requestControlMotion",2),
+            first_rain,_ctl_rpc("controlMotionResult",2),settle,stable,_ctl_rpc("controlMotionResult",2),
+            rows=pins,motion=True)["returns"][-3:]
+        self.assertEqual(got[1]["sample"]["rain"],{"status":"observed","before":[1],"after":[0],"regenerated":True},got)
+        self.assertEqual(got[1]["sample"]["clock"],{"status":"unverified"})
+        self.assertIsNone(got[2],got)
 
     def test_rejected_read_only_story_hud_does_not_interrupt_same_wait_motion(self):
         import re
@@ -5180,6 +5267,104 @@ class HyStoryCatalogTests(unittest.TestCase):
         self.assertEqual(got["returns"][-3],{"generation":2,"id":_STORY_ID,
             "status":"native_advance_observed","host_attributed":False,"successor":"observed"},got)
         self.assertEqual(got["returns"][-1]["generation"],3,got)
+
+    def test_closed_story_role_starts_are_independent_of_symbolic_identity_and_success(self):
+        for case in ("normal","voice_refused","unknown_symbol","unmapped","binding_changed",
+                     "unclosed","foreign_thread","no_role","disabled"):
+            with self.subTest(case=case):
+                voice={"channel":"voice"}
+                se={"channel":"se"}
+                before=[{} , voice]
+                after=[{"channel":"bgm"},se]
+                roles=True
+                rows=[]
+                if case=="voice_refused":
+                    voice["retval"]=0
+                elif case=="unknown_symbol":
+                    before[0]={"retval":0}
+                elif case=="unmapped":
+                    voice["before"]=[(HYP+0x3e8,u32(0x790000))]
+                elif case=="binding_changed":
+                    voice["between"]=[(0x790000+0x3c,u32(0x792004))]
+                elif case=="unclosed":
+                    voice["unclosed"]=True
+                elif case=="foreign_thread":
+                    voice["thread"]=23
+                elif case=="no_role":
+                    before=before[:1];after=after[:1]
+                elif case=="disabled":
+                    roles=False;rows=_audio_role_memory()
+                release=dict(self.release_dispatch(),audioBefore=before,audioAfter=after)
+                got=self.run_catalog(*self.title_to_story(),_ctl_rpc("controlAudioResult",1,2),
+                    *self.watch_story(),release,_ctl_pump(),_ctl_rpc("controlClickResult"),
+                    _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+                    _ctl_rpc("controlAudioResult",2,3),_ctl_rpc("controlAudioResult",2,3),
+                    audio_starts=True,audio_roles=roles,rows=rows)
+                self.assertTrue(got["ready"],got)
+                packet=got["returns"][-2]
+                self.assertIsNone(got["returns"][-1],got)
+                self.assertEqual(packet["generation"],2,got)
+                self.assertEqual(packet["successor_generation"],3,got)
+                if case in ("unmapped","foreign_thread","unclosed","unknown_symbol"):
+                    self.assertEqual(packet["status"],"unverified",got)
+                else:
+                    self.assertEqual(packet["status"],"observed",got)
+                if not roles:
+                    self.assertNotIn("roles",packet)
+                elif case in ("voice_refused","unmapped","binding_changed","unclosed","foreign_thread"):
+                    self.assertEqual(packet["roles"],{"status":"unverified"},got)
+                else:
+                    self.assertEqual(packet["roles"],{"status":"observed","starts":[] if case=="no_role" else [
+                        {"channel":"voice","phase":"before"},{"channel":"se","phase":"after"}]},got)
+
+    def test_role_scope_boundary_and_cross_domain_binding_tears_never_certify_silence(self):
+        for case in ("voice_to_ui","ui_to_voice","voice_to_se","unsupported_arm","unsupported_close",
+                     "invalid_manager","null_roles","inactive_typed_role","disabled_cross_domain"):
+            with self.subTest(case=case):
+                before=[{}];after=[{"channel":"bgm"}];rows=[];roles=True
+                if case in ("voice_to_ui","disabled_cross_domain"):
+                    before.append({"channel":"voice","between":[(HYP+0x3c8,u32(0)),(HYP+0x41c,u32(0x790000))]})
+                    if case=="disabled_cross_domain":
+                        roles=False;rows=_audio_role_memory()
+                elif case=="ui_to_voice":
+                    before[0]["between"]=[(HYP+0x41c,u32(0)),(HYP+0x3c8,u32(0x783000))]
+                elif case=="voice_to_se":
+                    before.append({"channel":"voice","between":[(HYP+0x3c8,u32(0)),(HYP+0x3d8,u32(0x790000))]})
+                elif case=="unsupported_arm":
+                    rows=[(0x790000,u32(0x5c33a4))]
+                elif case=="unsupported_close":
+                    after[0]["between"]=[(0x790000,u32(0x5c33a4))]
+                elif case=="invalid_manager":
+                    after[0]["between"]=[(HYP+0x4d4,u32(0))]
+                elif case=="null_roles":
+                    rows=[(HYP+0x3c8,u32(0)),(HYP+0x3d8,u32(0))]
+                elif case=="inactive_typed_role":
+                    rows=[(0x790000+0x24,[0]),(0x790000+0x3c,u32(0))]
+                got=self.run_catalog(*self.title_to_story(),_ctl_rpc("controlAudioResult",1,2),
+                    *self.watch_story(),dict(self.release_dispatch(),audioBefore=before,audioAfter=after),
+                    _ctl_pump(),_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),_ctl_pump(),
+                    _ctl_rpc("controlView"),_ctl_rpc("controlAudioResult",2,3),
+                    audio_starts=True,audio_roles=roles,rows=rows)
+                packet=got["returns"][-1]
+                self.assertEqual(packet["status"],"unverified" if case in ("voice_to_ui","ui_to_voice","invalid_manager")
+                                 else "observed",got)
+                if not roles:
+                    self.assertNotIn("roles",packet,got)
+                elif case in ("null_roles","inactive_typed_role"):
+                    self.assertEqual(packet["roles"],{"status":"observed","starts":[]},got)
+                else:
+                    self.assertEqual(packet["roles"],{"status":"unverified"},got)
+
+    def test_optional_role_transport_unavailable_preserves_ordinary_story_admission(self):
+        for settings,rows in (({"missingAudioTransport":True},[]),({},[(0x419280,[0xcc])])):
+            with self.subTest(settings=settings):
+                got=self.run_catalog(*self.title_to_story(),_ctl_rpc("controlAudioResult",1,2),
+                    *self.watch_story(),self.release_dispatch(),_ctl_pump(),_ctl_rpc("controlClickResult"),
+                    _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+                    _ctl_rpc("controlAudioResult",2,3),audio_starts=True,audio_roles=True,rows=rows,**settings)
+                self.assertTrue(got["ready"],got)
+                self.assertEqual(got["returns"][-1],{"generation":2,"successor_generation":3,
+                    "status":"unverified","roles":{"status":"unverified"}},got)
 
     def test_story_reveal_auto_and_stale_dispatch_remain_unknown(self):
         for rows in (((_STORY_AVG+0x55,[2]),),((_STORY_AVG+0x81,[1]),)):

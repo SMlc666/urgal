@@ -3888,6 +3888,32 @@ def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, alb
 
 
 class HyPointerCatalogContractTests(unittest.TestCase):
+    def test_role_receipts_refuse_identity_or_unknown_rows_and_preserve_orthogonal_coverage(self):
+        from adapters.hy_port import hy_audio_window_rows
+        starts=[{"channel":"voice","phase":"before"},{"channel":"se","phase":"after"}]
+        packet={"status":"unverified","roles":{"status":"observed","starts":starts}}
+        rows=hy_audio_window_rows(packet,True)
+        self.assertEqual(rows[0]["fields"],{"status":"unverified"})
+        self.assertEqual([r["fields"] for r in rows if r["event"]=="hy.audio.role_started"],starts)
+        self.assertEqual(rows[-2]["fields"],{"status":"observed"})
+        self.assertEqual(rows[-1]["fields"],{"status":"unverified"})
+        empty=hy_audio_window_rows({"status":"observed","starts":[],"roles":{"status":"observed","starts":[]}},True)
+        self.assertEqual(empty[-1]["fields"],{"status":"observed"})
+        unknown=hy_audio_window_rows({"status":"observed","starts":[],"roles":{"status":"unverified"}},True)
+        self.assertEqual(unknown[-2]["fields"],{"status":"unverified"})
+        self.assertEqual(unknown[-1]["fields"],{"status":"unverified"})
+        for role in ({"status":"unverified","starts":starts},
+                     {"status":"observed","starts":[dict(starts[0],source="unverified")]},
+                     {"status":"observed","starts":starts[::-1]},
+                     {"status":"observed","starts":[{"channel":"environment","phase":"before"}]},
+                     {"status":"observed","starts":starts*49},None):
+            with self.subTest(role=role), self.assertRaises(Refused):
+                hy_audio_window_rows({"status":"unverified","roles":role},True)
+        with self.assertRaises(Refused):
+            hy_audio_window_rows(packet)
+        with self.assertRaises(Refused):
+            hy_audio_window_rows({"status":"unverified"},True)
+
     def test_raw_identity_map_only_canonical_current_ordinals(self):
         from adapters.hy_port import HyControlIdentityPort
         port = object.__new__(HyControlIdentityPort)

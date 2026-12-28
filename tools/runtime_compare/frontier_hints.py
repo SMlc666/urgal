@@ -31,6 +31,8 @@ PROFILE_SCOPES = {
         ("clock_roi_change_only", "clock_roi_and_natural_judgment_only")),
     "hy_live_control_drag_audio_motion": ("semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
         ("audio_starts_and_clock_roi_change_only", "audio_starts_clock_roi_and_natural_judgment_only")),
+    "hy_live_control_drag_audio_motion_roles": ("semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
+        ("audio_starts_clock_roi_and_natural_judgment_only",)),
     "hy_live_control_audio_motion": ("semantic_state_audio_starts_and_logical_motion",
         ("audio_starts_and_clock_roi_change_only", "audio_starts_clock_roi_and_natural_judgment_only")),
     "hy_live_control_drag_motion": ("semantic_state_and_nine_config_tracks_and_logical_motion",
@@ -101,6 +103,13 @@ def encode_hints(paths):
 
 def _profile_scope_matches(profile, native):
     scope, media = PROFILE_SCOPES[profile]
+    if profile == "hy_live_control_drag_audio_motion_roles":
+        # Only the existing owner-expanded role producer has this scope.
+        # Its logical audio starts supply priorities, not fresh role evidence.
+        if native.get("role_media_comparison") != "role_starts_only_source_identity_unverified":
+            return False
+    elif "role_media_comparison" in native:
+        return False
     return native.get("scope") == scope and native.get("media_comparison") in media
 
 

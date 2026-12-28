@@ -1,7 +1,7 @@
 'use strict';
 
 // Pinned Hy adapter. No game method invocation or input. See HY_UI_PUMP_WIRE.md.
-function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
+function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles = false) {
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
     const types = new Set([PANEL, BUTTON, 0x5ca008, 0x5ca484]);
     const code = (p, n = 1) => p >= 0x401000 && p + n <= 0x57c400;
@@ -31,28 +31,39 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     // admitted request/Play or closed arm/successor sample.
                     const manager=u32(v.hyp+0x4d4);
                     if (audio.seenManager===null) audio.seenManager=manager;
-                    else if (audio.seenManager!==manager) audio.bad=true;
+                    else if (audio.seenManager!==manager) audio.bad=audio.roleBad=true;
                     return v.hyp;
                 }
             } catch (_) {}
-            audio.bad=true; return 0;
+            audio.bad=audio.roleBad=true; return 0;
         },row=>{
             if (!audio) return;
+            if (audioRoles && row.channel==='unmapped' && row.kind!=='stop') audio.roleBad=true;
+            if (audioRoles && ['voice','se'].includes(row.channel)) {
+                if (row.kind==='stop') return;
+                // Only the actual owned role's successful Play wrapper is
+                // known. No loader/source identity or audio samples.
+                if (audio.roleBad) return;
+                if (row.kind!=='play' || (!audio.bad ? audio.rows.length : 0)+audio.roleRows.length>=96) audio.roleBad=true;
+                else audio.roleRows.push({channel:row.channel,phase:audio.consumed?'after':'before'});
+                return;
+            }
             if (row.channel==='unmapped' || ['ui_se','bgm'].includes(row.channel)) {
-                if (row.kind==='stop') return; // STOP is outside the common domain.
+                if (row.kind==='stop' || audio.bad) return; // STOP is outside the common domain.
                 if (row.kind!=='play' || !/^(sysse[a-z0-9_]{1,19}|track(?:[0-9]{2}|1[0-9]{2}|2[0-4][0-9]|25[0-5]))$/.test(row.source)
-                    || (row.channel==='ui_se')!==row.source.startsWith('sysse') || audio.rows.length>=96) {
+                    || (row.channel==='ui_se')!==row.source.startsWith('sysse') || audio.rows.length+(audio.roleBad?0:audio.roleRows.length)>=96) {
                     audio.bad=true; return;
                 }
                 audio.rows.push({channel:row.channel,source:row.source,phase:audio.consumed?'after':'before'});
             }
-        },true) : null;
+        },true,audioRoles) : null;
     function armAudio(w) {
         if (!audio || audio.watch!==w) return;
         // The actual arm closes on the owned native pump; use that
         // independent boundary, not an arbitrary host-time manager read.
         audio.manager=audioAvailable?transport.ownerProof(w.view.thread):null;
-        if (!audio.manager || !transport.idle()) audio.bad=true;
+        if (!audio.manager || !transport.idle()) audio.bad=audio.roleBad=true;
+        if (audioRoles && (!audioAvailable || !transport.rolesCurrent(w.view.thread,audio.manager))) audio.roleBad=true;
     }
     function consumeAudio(w) {
         if (!audio) return;
@@ -71,11 +82,15 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             && p.ctx.owner===v.owner && p.ctx.hyp===v.hyp && p.ctx.thread===v.thread
             && closed.owner===v.owner && closed.hyp===v.hyp && closed.thread===v.thread
             && generation>v.generation;
-        const observed=qualified && !audio.bad && audioAvailable && transport.idle()
+        const common=qualified && audioAvailable && transport.idle()
             && transport.ownerCurrent(v.thread,audio.manager)
             && (audio.seenManager===null || audio.seenManager===audio.manager.sound);
+        const rolesBound=audioRoles && common && !audio.roleBad && transport.rolesCurrent(v.thread,audio.manager);
+        const roleObserved=rolesBound && !audio.roleBad;
+        const observed=common && !audio.bad;
         audioReceipt={generation:v.generation, successor_generation:generation,
-            ...(observed?{status:'observed',starts:audio.rows}:{status:qualified?'unverified':'incomplete'})};
+            ...(observed?{status:'observed',starts:audio.rows}:{status:qualified?'unverified':'incomplete'}),
+            ...(qualified && audioRoles ? {roles:roleObserved?{status:'observed',starts:audio.roleRows}:{status:'unverified'}} : {})};
         audio=null;
     }
     function storyFailure(gate) {
@@ -308,6 +323,27 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         motionRequest=null;
         if (r.sample)motionResult={generation:r.generation,view:r.view,sample:r.sample};
     }
+    function observeMotionCalendar(r,ctx,closedDelivery=false) {
+        if(!r.calendarChecked) {
+            r.calendarChecked=true;
+            const first=motion.clockEnvelope(ctx);
+            r.calendar=first&&!first.settled?first:null;
+        } else if(r.calendar) {
+            const prior=r.calendar,current=motion.clockEnvelope(ctx);
+            if(!current||!sameFields(current.id,prior.id)
+                ||(closedDelivery?(current.position[0]>prior.position[0]||current.position[1]<prior.position[1]
+                   ||prior.settled&&!current.settled):!sameFields(current.position,prior.position)
+                   ||current.settled!==prior.settled)) {
+                r.calendar=null;
+                if(r.deferredClock){finishMotion(r);return false;}
+            } else r.calendar=current;
+        }
+        return true;
+    }
+    function anyMotion(sample) {
+        return sample.clock.status==='observed'||sample.rain.status==='observed'
+            ||sample.actors.some(a=>a.eye.status==='observed'||a.feather.status==='observed');
+    }
     function installMotionPaint() {
         if (typeof hySrCanvas!=='function' || typeof hySrClockPaint!=='function') return;
         let observer=null, hooks=[];
@@ -347,8 +383,10 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     const p=motionPump;
                     if (!p || this.threadId!==p.ctx.thread) return;
                     try {
+                        const ticks=this.context.edx.toUInt32();
+                        if(ticks>0)p.positiveMotionAttempt=true;
                         if (candidate.enterUpdate(p.token,{...p.ctx,receiver:this.context.eax.toUInt32(),
-                            elapsedTicks:this.context.edx.toUInt32(),caller:this.returnAddress.toUInt32()}))this.motionProof=p;
+                            elapsedTicks:ticks,caller:this.returnAddress.toUInt32()}))this.motionProof=p;
                     } catch (_) { clearMotion(); }
                 },
                 onLeave() {
@@ -1015,6 +1053,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             const ctx=context(owner,hyp,thread),current=story.readWait(ctx);
             if(!current || !sameFields(current.witness,r.view.story.witness)){clearMotion();return null;}
             if(Date.now()>=r.deadline){finishMotion(r);return null;}
+            if(!observeMotionCalendar(r,ctx))return null;
             const token=motion.beginPump(ctx);
             if(!token){r.previousFrame=null;return null;}
             return motionPump={r,ctx,token};
@@ -1027,10 +1066,36 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             const paintScope=motionCanvasReady&&motion.paintScope(p.token,p.ctx);
             const sample=motion.closePump(p.token,p.ctx);
             const r=p.r;
-            if(!sample) {r.previousFrame=null;return;} // no closed logical update to bind paint
+            if(!sample) {
+                r.previousFrame=null;
+                // Without a genuine closed delivery, even an otherwise
+                // owned envelope cannot account a calendar position change.
+                if(r.calendar) {
+                    if(p.positiveMotionAttempt) {
+                        r.calendar=null;
+                        if(r.deferredClock)finishMotion(r);
+                    } else observeMotionCalendar(r,p.ctx);
+                }
+                return;
+            }
             const current=story.readWait(p.ctx);
             if(!current||!sameFields(current.witness,r.view.story.witness)){clearMotion();return;}
-            if(!r.sample)r.sample=sample;
+            if(!observeMotionCalendar(r,p.ctx,true))return;
+            if(!r.sample) {
+                r.sample=sample;
+                // The first complete owned delivery can precede this same
+                // visible calendar's ordinary settle. Only an entirely
+                // unknown sample may be replaced; no earlier evidence or
+                // unrelated late-arriving object can be borrowed.
+                r.deferredClock=!!r.calendar&&!anyMotion(sample);
+            }
+            if(r.deferredClock) {
+                if(Date.now()>=r.deadline){finishMotion(r);return;}
+                if(!r.calendar?.settled||sample.clock.status!=='observed')return;
+                r.sample={...sample,rain:{status:'unverified'},actors:sample.actors.map(a=>
+                    ({slot:a.slot,eye:{status:'unverified'},feather:{status:'unverified'}}))};
+                r.deferredClock=false;
+            }
             const frame=p.paintFrame;
             if (paintScope&&frame&&sameFields(frame.id,paintScope.id)&&frame.visible===paintScope.visible
                 &&sample.clock.status==='observed'&&sample.clock.after[1]===+frame.visible) {
@@ -1428,6 +1493,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             if (audioStarts) {
                 audioReceipt=null;
                 audio={watch:watched,consumed:false,successorRequested:false,scopeBad:false,rows:[],
+                    roleRows:[],roleBad:!audioAvailable || !transport.idle(),
                     bad:!audioAvailable || !transport.idle(),manager:null,seenManager:null,start:Date.now()};
             }
             return true;

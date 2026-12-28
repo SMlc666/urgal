@@ -17,6 +17,11 @@ var _rows: Array[Dictionary] = []
 var _bad := false
 var _audio_unknown := false
 var _starts_only := false
+var _role_starts := false
+var _role_rows: Array[Dictionary] = []
+var _role_unknown := false
+var _role_voice: AudioStreamPlayer
+var _role_se: AudioStreamPlayer
 var _opened := -1
 var _frame := {}
 var _frame_at := -1
@@ -27,7 +32,7 @@ var _visible := -1
 var _message := ""
 
 
-func attach(player: KogadoHyMainPlayer, same: Callable, starts_only := false) -> void:
+func attach(player: KogadoHyMainPlayer, same: Callable, starts_only := false, role_starts := false) -> void:
 	_p = player
 	_same = same
 	_fb = player.framebuffer
@@ -35,9 +40,20 @@ func attach(player: KogadoHyMainPlayer, same: Callable, starts_only := false) ->
 	_vm = player.engine.vm
 	_renderer = player.surface_renderer
 	_starts_only = starts_only
+	_role_starts = role_starts and starts_only
 	_opened = Time.get_ticks_usec()
 	if _starts_only:
 		_audio.playback_submitted.connect(_started)
+		if _role_starts:
+			_role_voice = _audio.voice_player
+			_role_se = _audio.se_player
+			if _same_role_owners():
+				_audio.role_playback_submitted.connect(_role_started)
+				_audio.tree_exiting.connect(_role_manager_lost)
+				_role_voice.tree_exiting.connect(_role_owner_lost)
+				_role_se.tree_exiting.connect(_role_owner_lost)
+			else:
+				_role_unknown = true
 		return # The enclosing action still independently seals its real CPU successor.
 	_fb.canvas_submitted.connect(_canvas)
 	_audio.playback_submitted.connect(_started)
@@ -54,7 +70,7 @@ func _append(event: String, fields: Dictionary, stamp: int) -> void:
 	if not _same.call() or elapsed < 0 or elapsed > MAX_US or (_starts_only and stamp - _opened > MAX_US):
 		_bad = true
 		return
-	if _rows.size() >= MAX_ROWS - 1:
+	if _rows.size() + (0 if _role_unknown else _role_rows.size()) >= MAX_ROWS - 1:
 		if _starts_only:
 			_audio_unknown = true
 		else:
@@ -106,10 +122,53 @@ func _started(channel: String, path: String) -> void:
 		"phase": "before" if _anchor < 0 else "after"}, Time.get_ticks_usec())
 
 
+func _role_owner_lost() -> void:
+	_role_unknown = true
+
+
+func _role_manager_lost() -> void:
+	_audio_unknown = true
+	_role_unknown = true
+
+
+func _same_role_owners() -> bool:
+	if not is_instance_valid(_audio) or not is_instance_valid(_p) or _p.audio_mgr != _audio \
+			or _audio.get_parent() != _p or not _audio.is_inside_tree() or _audio.is_queued_for_deletion():
+		_role_manager_lost()
+		return false
+	if not is_instance_valid(_role_voice) or not is_instance_valid(_role_se) \
+			or _role_voice == _role_se or _audio.voice_player != _role_voice or _audio.se_player != _role_se:
+		return false
+	for player: AudioStreamPlayer in [_role_voice, _role_se]:
+		if player.get_parent() != _audio or not player.is_inside_tree() or player.is_queued_for_deletion():
+			return false
+	return true
+
+
+func _role_started(channel: String) -> void:
+	if _bad or _role_unknown:
+		return
+	var stamp := Time.get_ticks_usec()
+	if not _same.call() or stamp - _opened > MAX_US or (_anchor >= 0 and stamp < _anchor):
+		_bad = true
+		return
+	if not _same_role_owners() or channel not in ["voice", "se"] \
+			or (0 if _audio_unknown else _rows.size()) + _role_rows.size() >= MAX_ROWS - 1:
+		_role_unknown = true
+		return
+	var player := _role_voice if channel == "voice" else _role_se
+	if not player.playing or player.stream == null:
+		_role_unknown = true
+		return
+	_role_rows.append({"channel": channel, "phase": "before" if _anchor < 0 else "after"})
+
+
 func accepted() -> void:
 	if _anchor >= 0 or not _same.call():
 		_bad = true
 		return
+	if _role_starts and not _same_role_owners():
+		_role_unknown = true
 	_anchor = Time.get_ticks_usec()
 	_seq = _fb.perf_submit_sequence
 	if _starts_only:
@@ -195,9 +254,13 @@ func finish(sequence: int) -> Dictionary:
 		# This same-session receiver and new exact CPU submission close the
 		# semantic gesture independently. A failed symbolic audio projection
 		# is not observed silence and cannot supply partial START rows.
-		if _audio_unknown:
-			return {"status": "unverified"}
-		return {"status": "observed", "starts": _rows.map(func(row: Dictionary): return row.fields)}
+		if _role_starts and not _same_role_owners():
+			_role_unknown = true
+		var packet := {"status": "unverified"} if _audio_unknown else {
+			"status": "observed", "starts": _rows.map(func(row: Dictionary): return row.fields)}
+		if _role_starts:
+			packet["roles"] = {"status": "unverified"} if _role_unknown else {"status": "observed", "starts": _role_rows}
+		return packet
 	_bgm_slot("after")
 	var elapsed := Time.get_ticks_usec() - _anchor
 	if _bad or _anchor < 0 or elapsed < 0 or elapsed > MAX_US or sequence != _seq \
@@ -213,6 +276,13 @@ func detach() -> void:
 		_fb.canvas_submitted.disconnect(_canvas)
 	if is_instance_valid(_audio) and _audio.playback_submitted.is_connected(_started):
 		_audio.playback_submitted.disconnect(_started)
+	if is_instance_valid(_audio) and _audio.role_playback_submitted.is_connected(_role_started):
+		_audio.role_playback_submitted.disconnect(_role_started)
+	if is_instance_valid(_audio) and _audio.tree_exiting.is_connected(_role_manager_lost):
+		_audio.tree_exiting.disconnect(_role_manager_lost)
+	for player in [_role_voice, _role_se]:
+		if is_instance_valid(player) and player.tree_exiting.is_connected(_role_owner_lost):
+			player.tree_exiting.disconnect(_role_owner_lost)
 	if _vm != null and _vm.dialogue_emitted.is_connected(_emitted):
 		_vm.dialogue_emitted.disconnect(_emitted)
 	if _renderer != null and _renderer.avg_cpu_submitted.is_connected(_projected):

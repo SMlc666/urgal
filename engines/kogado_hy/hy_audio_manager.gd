@@ -30,6 +30,8 @@ signal placement_changed
 # Playback submission, not a decode request, waveform or mixer/output receipt.
 # Source is local to the engine; the owned profile projects a bounded ID.
 signal playback_submitted(channel: String, source: String)
+# Role-only normal Play submission. Never publishes a voice/SE ID or path.
+signal role_playback_submitted(channel: String)
 
 var voice_placement := SourcePlacement.new()
 var se_placement := SourcePlacement.new()
@@ -718,6 +720,8 @@ func play_se_id(se_id: int, loop: bool = false, pair: Vector2i = Vector2i.ZERO) 
 		se_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
 		_play_stream(se_player, wav)
+		if role_playback_submitted.has_connections() and se_player.is_inside_tree() and se_player.playing and se_player.stream == wav:
+			role_playback_submitted.emit("se")
 	return wav
 
 
@@ -842,6 +846,8 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 		voice_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
 		_play_stream(voice_player, wav)
+		if role_playback_submitted.has_connections() and voice_player.is_inside_tree() and voice_player.playing and voice_player.stream == wav:
+			role_playback_submitted.emit("voice")
 	return wav
 
 
