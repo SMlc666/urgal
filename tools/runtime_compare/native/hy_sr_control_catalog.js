@@ -1357,13 +1357,21 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     }
                     return p.move={p,w,drag:true};
                 }
+                // An ordinary same-point root Move can be delivered
+                // while a previously certified button press remains
+                // held. It is not a new hover. Spend the private hit
+                // first and restore it only after the exact held path
+                // independently returns unchanged in this invocation.
+                const priorHeld=!w.drag && !w.target.story && w.hit ? w.held : null;
                 w.hit=false;
                 if (!event || event.thread!==w.view.thread || event.root!==w.view.root
-                    || !sameFields(event.point,w.target.point) || Date.now()>w.deadline
-                    // A legitimate move starts before this route is
-                    // selected. It must nevertheless start on the exact
-                    // current typed binding, not an ABA-restored one.
-                    || route(w,false,false)!==true) return null;
+                    || !sameFields(event.point,w.target.point) || Date.now()>w.deadline) return null;
+                // Every legitimate move starts on the exact current
+                // typed binding, not an ABA-restored one.
+                const before=route(w,false,false);
+                if (priorHeld && before===null && heldShape(w)===priorHeld)
+                    return p.move={p,w,held:priorHeld};
+                if (before!==true) return null;
                 return p.move={p,w};
             } catch (_) { p.bad=true; return null; }
         },
@@ -1378,6 +1386,13 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         && dragCapture(w,true) && dragValue(w)===p.dragProof.value)
                         p.dragMoveClosed=true;
                     else badDrag(p,w,'root_move_return');
+                } else if (proof.held) {
+                    // Not an idle move certificate. Restore only the
+                    // earlier closed private hit, with the same capture,
+                    // route, typed binding, owner and ordinary return.
+                    if (!p.bad && w===watched && thread===w.view.thread && consumed
+                        && Date.now()<=w.deadline && w.held===proof.held
+                        && route(w,false)===null && heldShape(w)===proof.held) w.hit=true;
                 } else if (!p.bad && w===watched && thread===w.view.thread && consumed
                     && route(w,false)===true) p.moveSeen=true;
                 // The queue may still contain the remaining ordinary

@@ -4755,6 +4755,38 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(values(rows, "after"), {})
             port.verify_retained_close()
 
+    def test_raw_config_repeated_radio_and_arrow_keep_owned_readback(self):
+        # The native #763 failures were second occurrences of AnimeON
+        # and ASkipBtnL. Exercise both actual ordinary repeats within
+        # the existing action budget in a separate retained session.
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            profile, launch = self._start_raw_identity_fixture(project, game, control_drag=True)
+            delay = "tconfigmenu.askipslider"
+            def values(rows, phase):
+                return {r["fields"]["name"]: r["fields"]["value"] for r in rows
+                        if r["event"] == "hy.config.value" and r["fields"]["phase"] == phase}
+            with launch() as port:
+                with port.actions["ttitlemenu.btnconfig"]() as window:
+                    initial = values(read_trace(profile, "right", window), "after")
+                self.assertEqual(len(initial), 9)
+                self.assertGreaterEqual(int(initial[delay]), 200)
+                for button in ("tconfigmenu.animeon", "tconfigmenu.animeon",
+                               "tconfigmenu.askipbtnl", "tconfigmenu.askipbtnl"):
+                    expected = dict(initial)
+                    if button.endswith("askipbtnl"):
+                        expected[delay] = str(((int(initial[delay]) - 1) // 100) * 100)
+                    with port.actions[button]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertNotIn("hy.control.drag", [r["event"] for r in rows])
+                    self.assertEqual(values(rows, "before"), initial)
+                    self.assertEqual(values(rows, "after"), expected)
+                    initial = expected
+                with port.actions["tconfigmenu.btnexit"]() as window:
+                    rows = read_trace(profile, "right", window)
+                self.assertEqual(values(rows, "before"), initial)
+                self.assertEqual(values(rows, "after"), {})
+            port.verify_retained_close()
+
     def test_raw_start_only_media_uses_same_config_field_and_semantic_wait(self):
         from hashlib import sha256
         from adapters.hy_port import _HY_AUDIO_START_EVENTS, HY_CONTROL_IDENTITY_ADAPTER, start_hy_authored_control_identity_port
