@@ -254,7 +254,10 @@ if (out.ready) for (const call of sample.calls) {
         controlMove.onEnter.call(invocation);
         load(move.between || []);
         for (const event of move.drags || []) dragEvent(event);
-        if (!move.unclosed) controlMove.onLeave.call(invocation,ptr(move.consumed===false?0:1));
+        if (!move.unclosed) {
+            if (move.closeThread !== undefined) invocation.threadId=move.closeThread;
+            controlMove.onLeave.call(invocation,ptr(move.consumed===false?0:1));
+        }
     }
     function controlClickEvent(control) {
         load(control.before || []);
@@ -2540,6 +2543,39 @@ def _slider_sample():
     return rows
 
 
+def _repeat_config_sample():
+    rows=_slider_sample()
+    vmt=0x58bb64
+    # Generated field slots and synthetic Anime method, with the
+    # independently documented ASkip left-arrow handler address.
+    # These are dynamic published identities, not recovered PE fields.
+    names=((0x110,'AnimeON',0x421000,0x75a000,(250,60,70,24)),
+           (0x114,'ASkipBtnL',0x447c64,0x75b000,(250,100,70,24)))
+    def short(name):return bytes([len(name)])+name.encode('ascii')
+    cls,slots,table,mt=vmt+0x500,vmt+0x540,vmt+0x300,vmt+0xa00
+    fields=b''.join(struct.pack('<IH',o,0)+short(n) for o,n,*_ in _SLIDER_SPECS)
+    fields+=b''.join(struct.pack('<IH',o,1)+short(n) for o,n,*_ in names)
+    methods=[]
+    for _,n,down,move,*_ in _SLIDER_SPECS:
+        methods.extend(((down,n+'MouseDown'),(move,n+'MouseMove')))
+    methods.extend((cb,n+'Click') for _,n,cb,_,_ in names)
+    methoddata=bytearray(struct.pack('<H',len(methods)))
+    for cb,n in methods:
+        entry=struct.pack('<I',cb)+short(n)
+        methoddata+=struct.pack('<H',len(entry)+2)+entry
+    rows.extend(((table,list(struct.pack('<HI',len(_SLIDER_SPECS)+len(names),cls)+fields)),
+                 (cls,list(struct.pack('<HII',2,slots,slots+4))),
+                 (slots,u32(0x5c9d20)),(slots+4,u32(0x5c9e94)),(mt,list(methoddata))))
+    members=(*_SLIDER_CONTROLS,*(r[3] for r in names))
+    rows+=component(_SLIDER_PANEL,0x5c9d20,ROOT,(0,0,640,480),children=(_SLIDER_VEC,*members))
+    rows.extend(((_SLIDER_PANEL+0x27,[0,0]),(_SLIDER_PANEL+0x58,u32(0))))
+    for o,_,cb,sender,bounds in names:
+        rows+=component(sender,0x5c9e94,_SLIDER_PANEL,bounds,callback=cb,children=(0,))
+        rows.extend(((sender+0xb4,u32(_SLIDER_FORM)),(_SLIDER_FORM+o,u32(sender)),
+                     (sender+0x28,[0]),(sender+0x51,[0]),(sender+0x58,u32(0)),(sender+0xc,u32(0))))
+    return rows,names,members
+
+
 @unittest.skipUnless(shutil.which('node'), 'Node is required for native pump controls')
 class HySliderCatalogTests(unittest.TestCase):
     def run_drag(self, *steps, rows=()):
@@ -3499,6 +3535,129 @@ class HyControlCatalogTests(unittest.TestCase):
         # native button Click wrapper calls the common bridge.
         up=input_pump(2,clicks=(_ctl_click(START,before=clear),))
         return init,watch,hover,held,clear,down,up,input_pump
+
+    def repeat_config_episode(self, case, shape='flat', fault=None, audio=False):
+        rows,names,members=_repeat_config_sample()
+        _,name,_,sender,rect=names[case]
+        identity='tconfigmenu.'+name.lower()
+        point=(rect[0]+rect[2]//2,rect[1]+rect[3]//2)
+        chain=(ROOT,_SLIDER_PANEL,sender)
+        nodes=(ROOT,_SLIDER_PANEL,*members)
+        route=((ROOT+0x58,u32(_SLIDER_PANEL)),(_SLIDER_PANEL+0x58,u32(sender)))
+        flat=tuple((p+0x54,u32(sender)) for p in nodes)
+        linked=tuple((p+0x54,u32(q)) for p,q in zip(chain,chain[1:]+(0,)))
+        hold=(flat if shape=='flat' else linked)+((sender+0x51,[1]),)
+        clear=tuple((p+0x54,u32(0)) for p in nodes)+((sender+0x51,[0]),)
+        def lease(g,hover=True):
+            return (_ctl_rpc('watchControlClick',g,identity),_ctl_pump(),_ctl_rpc('controlPoint',g),
+                    _ctl_pump(moves=(_ctl_move(*point,between=route),) if hover else ()),
+                    _ctl_rpc('controlHit',g))
+        def input_pump(kind,edge=None,moves=()):
+            return dict(_ctl_pump((HYP+0x360,u32(RELEASE)),(HYP+0x388,u32(1)),
+                (RELEASE,[kind]),(RELEASE+4,u32(point[0])),(RELEASE+8,u32(point[1])),
+                between=((HYP+0x388,u32(0)),),moves=moves),controlEdges=[edge] if edge else [])
+        def down():
+            return input_pump(1,_ctl_edge('down',*point,between=hold))
+        def up(value):
+            # The second selected radio is a no-op; the independently
+            # read ASkip slider is actually decremented by each arrow.
+            change=() if case==0 else ((0x5fd110,u32(value)),(_SLIDER_CONTROLS[6]+0xc,u32(value)))
+            return input_pump(2,_ctl_edge('up',*point,clicks=[_ctl_click(sender,before=clear,between=change)]))
+        move=_ctl_move(*point)
+        tail=()
+        if fault=='wrong_point':move['x']+=1
+        elif fault=='wrong_root':move['root']=_SLIDER_PANEL
+        elif fault=='wrong_thread':move['thread']=18
+        elif fault=='wrong_return_thread':move['closeThread']=18
+        elif fault=='unconsumed':move['consumed']=False
+        elif fault in ('unreturned','overlap'):move['unclosed']=True
+        elif fault in ('foreign_capture','partial_capture','wrong_selected','wrong_owner','changed_tag','geometry','other_shape'):
+            before,restore={
+                'foreign_capture':(((ROOT+0x54,u32(members[0])),),hold),
+                'partial_capture':(((_SLIDER_PANEL+0x54,u32(0)),),hold),
+                'wrong_selected':(((_SLIDER_PANEL+0x58,u32(members[0])),),route),
+                'wrong_owner':(((OWNER+8,u32(18)),),((OWNER+8,u32(17)),)),
+                'changed_tag':(((sender+0xc,u32(1)),),((sender+0xc,u32(0)),)),
+                'geometry':(((sender+0x68,u32(rect[0]+1)),),((sender+0x68,u32(rect[0])),)),
+                'other_shape':(((linked if shape=='flat' else flat)),hold),
+            }[fault]
+            move.update(before=before,between=restore)
+        elif fault=='return_capture':
+            move['between']=((ROOT+0x54,u32(members[0])),)
+            tail=hold
+        elif fault=='return_selected':
+            move['between']=((_SLIDER_PANEL+0x58,u32(members[0])),)
+            tail=route
+        elif fault=='return_tag':
+            move['between']=((sender+0xc,u32(1)),)
+            tail=((sender+0xc,u32(0)),)
+        elif fault=='return_geometry':
+            move['between']=((sender+0x68,u32(rect[0]+1)),)
+            tail=((sender+0x68,u32(rect[0])),)
+        elif fault=='closure_capture':
+            tail=((ROOT+0x54,u32(members[0])),)
+        elif fault=='invalid_then_same':
+            move['x']+=1
+        additional=(_ctl_move(*point),) if fault in ('invalid_then_same','overlap') else ()
+        mid=_ctl_pump(moves=() if fault=='none' else (move,*additional),between=tail)
+        prefix=[_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                *lease(1),down(),up(2400),_ctl_rpc('controlClickResult',True),
+                _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView')]
+        if audio:prefix.append(_ctl_rpc('controlAudioResult',1,2))
+        elapsed=({'advance':4100},) if fault=='expiry' else ()
+        steps=(*prefix,*lease(2,hover=fault!='no_prior_hover'),down(),_ctl_rpc('controlHit',2),
+               *elapsed,mid,_ctl_rpc('controlHit',2),up(2300),{'advance':4100},_ctl_rpc('controlClickResult',True))
+        if fault in (None,'none'):
+            steps+=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
+            if audio:steps+=(_ctl_rpc('controlAudioResult',2,3),)
+        return run(*steps,controls=True,controlProjection=True,controlDrag=True,audioStarts=audio,
+                   rows=rows+(_audio_control_memory() if audio else [])),identity
+
+    def test_repeated_config_same_point_held_move_keeps_only_prior_native_click(self):
+        # #763's two failed action windows were second presses of the
+        # same already successfully closed control. Reproduce both
+        # independent no-op/decrement successors with a genuine root
+        # Move in the prior exact held path, not a fabricated callback.
+        for case in (0,1):
+            for shape in ('flat','chain'):
+                for audio in (False,True):
+                    for middle in (None,'none'):
+                        with self.subTest(case=case,shape=shape,audio=audio,middle=middle):
+                            got,identity=self.repeat_config_episode(case,shape,middle,audio)
+                            self.assertTrue(got['ready'],got)
+                            rows=got['returns']
+                            for g in (1,2):
+                                self.assertIn({'id':identity,'generation':g,'status':'native_click_observed',
+                                    'host_attributed':False,'successor':'unobserved'},rows,got)
+                            end=len(rows)-int(audio)
+                            # Public hit still cannot be delivered from either
+                            # closed held pump; the source is a prior private hit.
+                            self.assertEqual(rows[end-5:end-3],[False,False],got)
+                            self.assertEqual(rows[end-1]['generation'],3,got)
+                            self.assertEqual(rows[end-1]['state']['scene'],'config',got)
+                            field=next(x for x in rows[end-1]['config_values'] if x['name']=='tconfigmenu.askipslider')
+                            self.assertEqual(field['value'],2500 if case==0 else 2300,got)
+                            if audio:
+                                self.assertIn({'generation':1,'successor_generation':2,'status':'observed','starts':[]},rows,got)
+                                self.assertEqual(rows[-1],{'generation':2,'successor_generation':3,
+                                    'status':'observed','starts':[]},got)
+
+    def test_repeated_config_held_move_cannot_recreate_an_invalid_or_absent_hit(self):
+        for case in (0,1):
+            for shape in ('flat','chain'):
+                for fault in ('no_prior_hover','wrong_point','wrong_root','wrong_thread','wrong_return_thread',
+                              'unconsumed','unreturned','overlap','foreign_capture','partial_capture','wrong_selected',
+                              'wrong_owner','changed_tag','geometry','other_shape','return_capture','return_selected',
+                              'return_tag','return_geometry','closure_capture','expiry','invalid_then_same'):
+                    with self.subTest(case=case,shape=shape,fault=fault):
+                        got,identity=self.repeat_config_episode(case,shape,fault)
+                        self.assertTrue(got['ready'],got)
+                        rows=got['returns']
+                        self.assertIn({'id':identity,'generation':1,'status':'native_click_observed',
+                            'host_attributed':False,'successor':'unobserved'},rows,got)
+                        self.assertNotIn({'id':identity,'generation':2,'status':'native_click_observed',
+                            'host_attributed':False,'successor':'unobserved'},rows,got)
+                        self.assertEqual(rows[-3:-1],[False,False],got)
 
     def test_fresh_native_hover_survives_separate_down_and_held_pumps_until_release(self):
         # Pinned native closure is the observed receipt, not a host claim.

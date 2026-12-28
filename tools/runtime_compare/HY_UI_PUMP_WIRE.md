@@ -727,7 +727,33 @@ Only the already pinned ordinary bridge and actual callback/pump
 normal return can close the click. A new move still requires its own
 fresh idle proof; an incomplete capture, stale catalog or changed
 selected route is not repaired by restoration before the callback.
-The independently qualified story WAIT path remains strict. Generated
-negative controls distinguish these invalid cases from merely queued
+The independently qualified story WAIT path remains strict. A redundant
+ordinary root Move at the **same already certified client point** can also
+be delivered during a previously closed button hold. Its normal
+`416D68 → 4D82E4` root callback is not a new hover. Preserve no hit
+unless the earlier closed private hit, exact selected complete chain or
+flat capture, pressed state, typed binding, point, native owner/thread
+and deadline are all current at entry and the actual ordinary return.
+A different point, capture shape, geometry, owner, selected route,
+unreturned/overlapping move or late return cannot regenerate that hit.
+The enclosing pump still independently checks the held shape and the
+public idle hit remains false; only the actual ordinary Click and its
+separate fresh successor can close the action.
+
+Actual expanded run #763 closed first AnimeOn and ASkipBtnL action
+windows, then refused their repeated same-control occurrences with
+`watch_expired/consumed/flat/consumed/lease_refused` and
+`armed_binding_lost/consumed/flat/consumed/lease_refused`, respectively.
+A generated dynamically bound TConfigMenu control fixture reproduces
+both exact old refusal receipts after an additional ordinary same-point
+held root Move; the selected radio no-op preserves its catalog, while
+the separately simulated preceding ASkip stored value changes. Removing
+only that Move closes both already-closed ordinary callback paths.
+The private retention correction passes that generated sequence and
+strict negatives without adding hooks, native fields or new action
+routes. The stock scalar does not independently identify a redundant
+Move; a further actual run is needed to attribute these two refusals.
+
+Generated negative controls distinguish these invalid cases from merely queued
 Down/Up. A further stock run must determine which of the observed
 #702 failures this explains; no original pass is inferred from a fixture.
