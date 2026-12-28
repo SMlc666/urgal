@@ -98,11 +98,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - name: Install public CJK font on Linux
+      - name: Install public CJK font and real Vulkan desktop on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk libvulkan1 mesa-vulkan-drivers xvfb xauth
           echo "ETHORNELL_TEST_PROPORTIONAL_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" >> "$GITHUB_ENV"
       - name: Install pinned OFL CJK font on Windows
         if: runner.os == 'Windows'
@@ -159,7 +159,10 @@ jobs:
       - name: Build and verify real Urgal native launcher and independent VM
         timeout-minutes: 35
         shell: bash
-        run: python -B tools/run_ethornell_native_ci.py --godot "$GODOT_BIN" --scratch "$RUNNER_TEMP/ethornell-native"
+        run: |
+          renderer=()
+          if [[ "$RUNNER_OS" == Linux ]]; then renderer+=(--gpu-normal); fi
+          python -B tools/run_ethornell_native_ci.py --godot "$GODOT_BIN" --scratch "$RUNNER_TEMP/ethornell-native" "${renderer[@]}"
       - name: Verify source-only checkout after actual builds
         shell: bash
         run: |
@@ -183,7 +186,7 @@ jobs:
       - name: Install Vulkan software device and CJK font
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers fonts-noto-cjk xvfb xauth
           echo "ETHORNELL_TEST_PROPORTIONAL_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" >> "$GITHUB_ENV"
       - name: Run original GPU-enabled host contract
         env:
@@ -193,8 +196,25 @@ jobs:
           set -euo pipefail
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/ethornell-xdg"
           mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export ETHORNELL_HOST_PLAN_FIXTURE_DIR="$RUNNER_TEMP/ethornell-affine-oracle"
           cargo test --locked -p ethornell-vm --no-default-features --features embedded --lib --test embedded -- --test-threads=2
-      - run: bash tools/asset_free_ci_guard.sh
+          test -s "$ETHORNELL_HOST_PLAN_FIXTURE_DIR/matrix.json"
+      - name: Install pinned Godot 4.7 for independent hardware oracle
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Compare generated actual WGPU and Godot hardware affine pixels plus resident presentation
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/ethornell-xdg"
+          # Matrix uses generated, immutable source texture descriptors; no
+          # native core/library is needed by this separate renderer oracle.
+          "$GODOT_BIN" --headless --editor --path . --import --quit
+          timeout --kill-after=10s 150s xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/ethornell/affine_vulkan_oracle.gd -- "$RUNNER_TEMP/ethornell-affine-oracle" | tee "$RUNNER_TEMP/ethornell-affine-matrix.log"
+          grep -Fx 'ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=7 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST' "$RUNNER_TEMP/ethornell-affine-matrix.log"
+      - run: bash tools/asset_free_ci_guard.sh --after-build
 
   android-core:
     name: Embedded core and real linked ARM64 Android library

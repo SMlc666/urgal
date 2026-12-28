@@ -23,6 +23,7 @@ var _uniform_sets: Array[RID] = []
 var _uploads: Array[RID] = []
 var _resources: Array[RID] = []
 var _retired: Dictionary = {}
+var _drawn_framebuffers: Dictionary = {}
 var _stats: Dictionary = {}
 
 
@@ -33,7 +34,7 @@ func _init(device: Object, global_graph := false) -> void:
 
 
 func _reset_stats() -> void:
-	_stats = {"dispatches": 0, "copies": 0, "submits": 0, "syncs": 0,
+	_stats = {"dispatches": 0, "copies": 0, "draw_lists": 0, "draw_calls": 0, "raster_commands": 0, "submits": 0, "syncs": 0,
 		"readbacks": 0, "peak_upload_bytes": 0, "peak_retired_bytes": 0}
 
 
@@ -43,6 +44,7 @@ func begin(aggregate: bool) -> bool:
 	_active = true
 	_aggregate = aggregate
 	_retired.clear()
+	_drawn_framebuffers.clear()
 	_global_upload_bytes = 0
 	_reset_stats()
 	return true
@@ -64,7 +66,9 @@ func reserve_upload(bytes: int) -> bool:
 	if bytes < 0: return false
 	# Main-device retirement is frame-deferred, not a physical memory fence.
 	# Its budget counts the entire owned logical frame, not each flush.
-	if _global_graph and (not _active or _stats.dispatches + _stats.copies >= MAX_COMMANDS 			or _global_upload_bytes + bytes > MAX_UPLOAD_BYTES):
+	if _global_graph and (not _active \
+			or _stats.dispatches + _stats.copies + _stats.raster_commands >= MAX_COMMANDS \
+			or _global_upload_bytes + bytes > MAX_UPLOAD_BYTES):
 		return false
 	# A single large legal local dispatch keeps the historical synchronous
 	# path; it does not increase the residency of an already pending batch.
@@ -82,6 +86,32 @@ func recorded_dispatch(uniform_set: RID, uploads: Array[RID], bytes: int) -> voi
 	_stats.peak_upload_bytes = maxi(_stats.peak_upload_bytes, _upload_bytes)
 	_note_recorded()
 
+
+
+## Hardware raster lists share the same lifetime and logical frame budget as
+## compute lists. Reserve the complete draw count before starting a list;
+## never flush, free or submit while a render pass is open.
+func reserve_draw_count(count: int) -> bool:
+	if count < 0 or count > MAX_COMMANDS or not _active or not owns_device(_device):
+		return false
+	var cost := maxi(1, count) # a clear-only render list is still real work
+	return _stats.dispatches + _stats.copies + _stats.raster_commands + cost <= MAX_COMMANDS
+
+
+func recorded_draw_list(framebuffer: RID, uniform_sets: Array[RID], draw_count: int) -> bool:
+	if not framebuffer.is_valid() or not reserve_draw_count(draw_count):
+		return false
+	_uniform_sets.append_array(uniform_sets)
+	_stats.draw_lists += 1
+	_stats.draw_calls += draw_count
+	_stats.raster_commands += maxi(1, draw_count)
+	_drawn_framebuffers[framebuffer] = true
+	_note_recorded()
+	return true
+
+
+func has_recorded_draw_list(framebuffer: RID) -> bool:
+	return _active and _drawn_framebuffers.has(framebuffer)
 
 func recorded_copy() -> void:
 	_stats.copies += 1
@@ -151,6 +181,7 @@ func finish() -> void:
 	_active = false
 	_aggregate = false
 	_retired.clear()
+	_drawn_framebuffers.clear()
 
 
 func snapshot() -> Dictionary:

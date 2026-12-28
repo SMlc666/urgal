@@ -67,3 +67,27 @@ The Android build uses the common native core cross-build helper:
 `bash native/cores/ethornell/build_android.sh` with the pinned Android NDK.
 See the CI workflow for the ARM64 library/export/16-KiB alignment checks;
 the library link alone is not an APK or an on-device test.
+
+## Shared hardware presentation gate
+
+A normal graphical Godot installation selects native RenderIR when an actual
+RenderingDevice and the native capability are present. A CPU-only host remains
+an explicit compatibility path. The hardware compositor lowers the typed
+native affine plan into one real ordered raster draw list, using the common
+immutable texture bindings, shared sampled texture cache, device command
+lifetimes and resident RGBA8 target owner. It does not materialize or submit a
+software framebuffer for ordinary frames. Unsupported native blend selectors
+are explicit failures, not a silent approximation.
+
+The Linux CI builds the real core once and exercises normal builtin launcher
+input, PCM, two patch configurations, retained save writer and quit on both
+CPU and real hardware modes (the hosted Vulkan software device is a real
+GPU API implementation, not a phone-performance measurement). Its independent
+WGPU job generates seven source-authored typed-plan cases and actual WGPU
+reference pixels (independent device output; the upstream test does not
+record a precise WGPU backend enum), then explicitly exercises the common
+Godot Vulkan hardware renderer with
+explicit resident captures and displayed canvas comparison. Both complete
+pixel stages are gated; unknown blend, wrong owner and headless GPU absence
+are failures rather than substitutes. Android still requires real device/SAF
+validation.

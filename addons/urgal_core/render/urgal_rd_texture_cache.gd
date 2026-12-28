@@ -14,6 +14,8 @@ var _thread := 0
 var _device_epoch: RefCounted
 var _tex_rids: Dictionary[int, RID] = {}
 var _sampled_tex_rids: Dictionary[int, RID] = {}
+var _base_tex_rids: Dictionary[int, RID] = {}
+var _base_samplers: Dictionary[bool, RID] = {}
 var _sampled_sampler := RID()
 var _sampled_dummy := RID()
 var _dummy_rid := RID()
@@ -185,6 +187,45 @@ func _invalidate_epoch(id: int, epoch: RefCounted) -> bool:
 	return epoch != null and epoch == _device_epoch and invalidate(id)
 
 
+
+## Native one-level sampled images for hardware raster compositors. Upload
+## tightly packed pixels once per logical content allocation; no CPU mipmap
+## generation or copy of the framebuffer. Nearest and bilinear samplers share
+## the same immutable GPU texture and exact existing device ownership.
+func sampled_base_uniform(binding: int, key: String, textures: Dictionary, linear: bool) -> RDUniform:
+	if not _ready_on_owner() or binding < 0: return null
+	var entry := _owned_entry(key,textures)
+	if entry.is_empty(): return null
+	var id: int = entry.id
+	if not _base_tex_rids.has(id):
+		var format := RDTextureFormat.new()
+		format.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+		format.width = int(entry.width)
+		format.height = int(entry.height)
+		format.mipmaps = 1
+		format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+		var texture := _rd.texture_create(format,RDTextureView.new(),[entry.rgba8])
+		if not texture.is_valid(): return null
+		_base_tex_rids[id] = texture
+	if not _base_samplers.has(linear):
+		var state := RDSamplerState.new()
+		state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR if linear else RenderingDevice.SAMPLER_FILTER_NEAREST
+		state.min_filter = state.mag_filter
+		state.mip_filter = RenderingDevice.SAMPLER_FILTER_NEAREST
+		state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+		state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+		state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+		state.max_lod = 0.0
+		var sampler := _rd.sampler_create(state)
+		if not sampler.is_valid(): return null
+		_base_samplers[linear] = sampler
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(_base_samplers[linear])
+	uniform.add_id(_base_tex_rids[id])
+	return uniform
+
 ## The logical owner uses monotonically allocated entry IDs. Only this
 ## device's current caches can retire a matching RID; an old ID after reset
 ## cannot name a new attachment. Unknown-size texture backings retain the
@@ -193,7 +234,7 @@ func invalidate(id: int) -> bool:
 	if not _ready_on_owner() or id <= 0:
 		return false
 	var found := false
-	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
+	for cache: Dictionary in [_tex_rids, _sampled_tex_rids, _base_tex_rids]:
 		if cache.has(id):
 			var rid: RID = cache[id]
 			cache.erase(id)
@@ -208,7 +249,7 @@ func clear() -> bool:
 	if not _ready_on_owner():
 		return false
 	_batch.flush()
-	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
+	for cache: Dictionary in [_tex_rids, _sampled_tex_rids, _base_tex_rids]:
 		for rid: RID in cache.values():
 			if rid.is_valid():
 				_rd.free_rid(rid)
@@ -223,6 +264,9 @@ func dispose() -> bool:
 		return true
 	if not clear():
 		return false
+	for rid: RID in _base_samplers.values():
+		if rid.is_valid(): _rd.free_rid(rid)
+	_base_samplers.clear()
 	for rid: RID in [_sampled_dummy, _sampled_sampler, _dummy_rid]:
 		if rid.is_valid():
 			_rd.free_rid(rid)

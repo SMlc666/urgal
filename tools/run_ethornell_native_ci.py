@@ -18,6 +18,7 @@ TONE = ROOT / "third_party/ethornell-rs/crates/ethornell-vm/testdata/sine-440hz-
 TONE_SHA = "2fffea1406534113711883b13680a38218a3ee9d61d1ef34ebd42a3496914e99"
 WINDOWS_FONT_SHA = "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5"
 PASS = "ETHORNELL_NORMAL_LAUNCH=PASS"
+GPU_PASS = "ETHORNELL_NORMAL_GPU_LAUNCH=PASS"
 WINDOWS = os.name == "nt"
 
 
@@ -99,7 +100,12 @@ def main() -> None:
     parser.add_argument("--godot", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--debug", action="store_true", help="local same-product build without release optimizations")
+    parser.add_argument("--gpu-normal", action="store_true",
+                        help="also verify the ordinary hardware launcher on a real Linux Vulkan device")
     args = parser.parse_args()
+    if args.gpu_normal and WINDOWS:
+        raise ValueError("The actual Vulkan launcher lane currently runs on Linux")
+
     scratch = args.scratch.resolve()
     if scratch == ROOT or scratch.is_relative_to(ROOT) or scratch.exists():
         raise ValueError("Use a fresh scratch directory outside the project")
@@ -172,6 +178,12 @@ def main() -> None:
                     "--editor", "--import", "--quit"], env=env, capture=True, timeout=180)
     if any(marker in imported for marker in ("SCRIPT ERROR:", "Parse Error:", "native registration was stopped")):
         raise RuntimeError("Native project import failed:\n" + imported)
+    contract = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                    "--script", "res://tests/ethornell/affine_draw_plan_contract.gd"],
+                   env=env, capture=True, timeout=30)
+    print(contract, end="")
+    if "AFFINE_PLAN_CONTRACT=PASS RETIREMENT_ACK=PASS" not in contract or "SCRIPT ERROR" in contract:
+        raise RuntimeError("Affine packet/retirement contract failed")
     for mode in ("disabled", "selected"):
         receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                        "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
@@ -179,7 +191,26 @@ def main() -> None:
         print(receipt, end="")
         if PASS not in receipt or "SAME_ROOT_RETAINED=PASS" not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
+    if args.gpu_normal:
+        # Reuse the already-built real core, actual launcher and same
+        # authored native ARC20/BP fixture, not a separate projected path.
+        xdg = scratch / "gpu-xdg"
+        xdg.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR"] = str(xdg)
+        for mode in ("disabled", "selected"):
+            receipt = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                           godot, "--rendering-method", "mobile", "--rendering-driver", "vulkan",
+                           "--audio-driver", "Dummy", "--path", ROOT,
+                           "--script", "res://tests/ethornell/normal_native_gpu_launch.gd", "--",
+                           game, scratch / ("gpu-" + mode), mode], env=env, capture=True, timeout=120)
+            print(receipt, end="")
+            if any(marker not in receipt for marker in (GPU_PASS, "GPU_EXACT", "CPU_SUBMISSIONS=0",
+                                                        "SAME_ROOT_RETAINED=PASS")):
+                raise RuntimeError(f"Native BGI {mode} hardware launcher acceptance failed")
+            if "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
+                raise RuntimeError("Native BGI hardware launcher leaked or failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
+
 
 
 if __name__ == "__main__":

@@ -109,8 +109,21 @@ class RenderOwner:
 			_capture_generation = generation
 			queued = _renderer.capture_resident_async(_staged, generation, _captured)
 			if not queued: _capture_generation = 0
-		_send("render", {"ok": true, "generation": generation, "size": size,
-			"rid": _staged, "capture_queued": queued})
+		var rendered := {"ok": true, "generation": generation, "size": size,
+			"rid": _staged, "capture_queued": queued}
+		# Optional actual renderer counters, never inferred from a receipt.
+		# Copy only a bounded scalar snapshot, not worker/device objects.
+		var observed: Variant = result.get("batch_stats")
+		if observed is Dictionary and observed.size() <= 32:
+			var stats := {}
+			for key in observed:
+				var count: Variant = observed[key]
+				if key is String and ((count is int and count >= 0) or count is bool):
+					stats[key] = count
+			if stats.size() == observed.size():
+				stats.make_read_only()
+				rendered.submission_stats = stats
+		_send("render", rendered)
 
 	# Texture2DRD's valid-RID setter queues its own render-thread work. This
 	# FIFO marker, immediately queued by the scene *after* the setter, proves
@@ -296,6 +309,7 @@ func _present(rendered: Dictionary) -> Dictionary:
 		else: _capture_generation = 0
 	var receipt := {"ok": true, "generation": _pending.generation, "size": size, "rid": rid,
 		"capture_status": status, "execution_backend": "rd_vulkan_resident"}
+	if rendered.has("submission_stats"): receipt.submission_stats = rendered.submission_stats
 	_pending = {}
 	_binding = {}
 	return receipt

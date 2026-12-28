@@ -1,0 +1,149 @@
+class_name UrgalAffineDrawPlan
+extends RefCounted
+
+## Neutral, ordered affine bitmap plan. The native engine supplies the
+## recovered blend/geometry; this compiler validates it, never reconstructs
+## a scene from strings or assumes unknown selectors are alpha blending.
+const _Packet := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const _Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const SCHEMA := "urgal.render.affine.v1"
+const BLENDS := ["replace", "source_over", "additive", "subtractive", "constant_interpolation"]
+
+
+static func _fail(message: String) -> Dictionary:
+	return {"ok": false, "error": message}
+
+
+static func _number(value: Variant, minimum := -1.0e8, maximum := 1.0e8) -> bool:
+	return (value is float or value is int) and is_finite(float(value)) \
+		and float(value) >= minimum and float(value) <= maximum
+
+
+static func _int(value: Variant, minimum: int, maximum: int) -> bool:
+	return _number(value, float(minimum), float(maximum)) and float(value) == floorf(float(value))
+
+
+static func _vec(value: Variant, count: int, minimum := -1.0e8, maximum := 1.0e8) -> bool:
+	if not value is Array or value.size() != count: return false
+	for component in value:
+		if not _number(component, minimum, maximum): return false
+	return true
+
+
+static func _decimal(value: Variant) -> bool:
+	if not value is String or value.is_empty() or value.length() > 20 or value == "0": return false
+	for character: String in value:
+		if character < "0" or character > "9": return false
+	return value[0] != "0"
+
+
+static func _content_key(value: Variant) -> bool:
+	if not value is String or value.length() != 20 or not value.begins_with("img_"): return false
+	for character: String in value.substr(4):
+		if not character in "0123456789abcdef": return false
+	return true
+
+
+## Integer dimensions needed by the shared scene/render-owner handoff.
+## JSON's numeric representation is not itself proof of an integer.
+static func prepare_handoff(raw: Variant, expected_generation: int) -> Dictionary:
+	if not raw is Dictionary or raw.get("schema") != SCHEMA \
+			or expected_generation <= 0 or not _int(raw.get("frame_index"), 1, 9007199254740991) \
+			or int(raw.frame_index) != expected_generation \
+			or not _int(raw.get("logical_width"),1,8192) \
+			or not _int(raw.get("logical_height"),1,8192) \
+			or not _decimal(raw.get("sequence")) or not _decimal(raw.get("stream")) \
+			or not raw.get("commands") is Array or raw.commands.is_empty() \
+			or raw.commands.size() > _Batch.MAX_COMMANDS + 1:
+		return _fail("Unowned or unsupported affine native frame")
+	var width := int(raw.logical_width)
+	var height := int(raw.logical_height)
+	if width * height * 4 > _Batch.MAX_RETIRED_BYTES:
+		return _fail("Affine native logical canvas exceeds target budget")
+	return {"ok": true, "size": Vector2i(width,height)}
+
+
+static func compile(raw: Dictionary, packet: _Packet, generation: int) -> Dictionary:
+	var header := prepare_handoff(raw,generation)
+	if not header.ok: return header
+	if packet == null or packet.native_frame_index() != generation:
+		return _fail("Affine plan and native texture packet are not the same frame")
+	var size: Vector2i = header.size
+	var clear: Array = []
+	var draws: Array[Dictionary] = []
+	var index := 0
+	for value in raw.commands:
+		if not value is Dictionary: return _fail("Malformed affine draw")
+		var command: Dictionary = value
+		if command.get("op") == "clear":
+			if index != 0 or not _vec(command.get("color"),4,0.0,1.0):
+				return _fail("Affine plan must start with one real clear")
+			clear = command.color
+		else:
+			if index == 0 or command.get("op") != "texture":
+				return _fail("Unrecovered affine draw operation")
+			var result := _compile_texture(command,packet,size)
+			if not result.ok: return result
+			# A real native clip outside the canvas is invisible; no fabricated
+			# geometry or resource is accepted to make the frame pass.
+			if not result.get("invisible",false): draws.append(result.draw)
+		index += 1
+	if clear.is_empty() or draws.size() > _Batch.MAX_COMMANDS:
+		return _fail("Affine draw list exceeds shared batch budget")
+	return {"ok":true,"size":size,"clear":Color(clear[0],clear[1],clear[2],clear[3]),"draws":draws}
+
+
+static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2i) -> Dictionary:
+	var key: Variant = command.get("texture")
+	var mode: Variant = command.get("blend")
+	var sampling: Variant = command.get("sampling")
+	if not _content_key(key) or not _int(command.get("texture_id"),1,4294967295) \
+			or not _decimal(command.get("revision")) or not mode in BLENDS \
+			or sampling not in ["nearest","linear"] or not _vec(command.get("rect"),4) \
+			or not _vec(command.get("src"),4) or not _number(command.get("opacity"),0.0,1.0) \
+			or not _number(command.get("rotation_degrees")) or not command.get("ignore_source_alpha") is bool:
+		return _fail("Invalid affine draw semantics")
+	var descriptor := packet.entry(key)
+	if descriptor.is_empty() or descriptor.native_key != key:
+		return _fail("Declared affine texture is absent from exact native packet")
+	var quad: Variant = command.get("quad")
+	var points: Array[Vector2] = []
+	if quad != null:
+		if not quad is Array or quad.size() != 4: return _fail("Invalid affine quadrilateral")
+		for point in quad:
+			if not _vec(point,2): return _fail("Nonfinite affine quadrilateral")
+			points.append(Vector2(point[0],point[1]))
+	else:
+		var rect: Array = command.rect
+		var origin := Vector2(rect[0],rect[1])
+		var extent := Vector2(rect[2],rect[3])
+		var center := origin + extent * 0.5
+		var angle := deg_to_rad(float(command.rotation_degrees))
+		for point in [origin,origin+Vector2(0,extent.y),origin+extent,origin+Vector2(extent.x,0)]:
+			points.append(center + (point-center).rotated(angle))
+	var scissor := Rect2i(Vector2i.ZERO,size)
+	var clip: Variant = command.get("clip")
+	if clip != null:
+		if not _vec(clip,4): return _fail("Invalid affine clip")
+		var left := maxf(0.0,float(clip[0]))
+		var top := maxf(0.0,float(clip[1]))
+		var right := minf(float(size.x),float(clip[0])+float(clip[2]))
+		var bottom := minf(float(size.y),float(clip[1])+float(clip[3]))
+		if right <= left or bottom <= top:
+			return {"ok":true,"invisible":true}
+		scissor = Rect2i(floori(left),floori(top),ceili(right)-floori(left),ceili(bottom)-floori(top))
+	var src: Array = command.src
+	# Match the recovered normalized UV endpoints, not unclamped widths.
+	var uv := [clampf(src[0],0.0,1.0),clampf(src[1],0.0,1.0),
+		clampf(float(src[0])+float(src[2]),0.0,1.0),clampf(float(src[1])+float(src[3]),0.0,1.0)]
+	var opacity := float(command.opacity)
+	var shader_opacity := 1.0 if mode == "constant_interpolation" else opacity
+	var constants := PackedFloat32Array([
+		size.x,size.y,0.0,0.0,
+		points[0].x,points[0].y,points[1].x,points[1].y,
+		points[2].x,points[2].y,points[3].x,points[3].y,
+		uv[0],uv[1],uv[2],uv[3],
+		shader_opacity,1.0 if command.ignore_source_alpha else 0.0,0.0,0.0,
+	])
+	return {"ok":true,"draw":{"key":key,"linear":sampling=="linear","blend":mode,
+		"opacity":opacity,"scissor":scissor,"constants":constants.to_byte_array()}}
