@@ -245,7 +245,8 @@
                 const observed={};
                 const staticFlow=p.resolve(map,{},targetInText,null,observed);
                 return {p,map,targetInText,markerAllowed,staticFlow,
-                    branchWitness:p.branchWitness(map,staticFlow,observed)};
+                    branchWitness:p.branchWitness(map,staticFlow,observed),
+                    directCandidates:staticFlow.handler?[]:p.directTypeCandidates(map,targetInText)};
             };
             // The exact held PE source is independent of native callback
             // scheduling and executable page admission. Keep the existing
@@ -306,11 +307,59 @@
     }
     function forgetProcOneBranch(){
         // A real nested push/copy/pop can restore the same raw type, flags
-        // and vector end. It must not restore the observed branch lease.
+        // and vector end. It must not restore a source witness.
+        if(sched){
+            sched.procOneDirectPending=null;
+            sched.procOneDirect=null;
+            sched.procOneDirectConflict=false;
+        }
         if(sched&&sched.procOneBranch){
             sched.procOneBranch=null;
             if(sched.procOne&&sched.procOne.conditioned)sched.procOne=null;
         }
+    }
+    function installProcOneDirect(plan){
+        let installed=0;
+        for(const candidate of plan.directCandidates||[]){
+            const attached=[];
+            try{
+                attached.push(Interceptor.attach(ptr(candidate.load.start),function(){
+                    try{
+                        if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
+                        sched.procOneDirectPending=null;
+                        const c=core(),expected=c&&c[candidate.role];
+                        if(!currentScheduler(this,c)||c.type!==1||
+                                reg(this,candidate.reg)!==expected)return;
+                        // No guest register or field value is retained:
+                        // only equality with the existing owned pointer.
+                        sched.procOneDirectPending={candidate,core:c};
+                    }catch(_){forgetProcOneBranch();}
+                }));
+                attached.push(Interceptor.attach(ptr(candidate.marker.start),function(){
+                    try{
+                        if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
+                        const pending=sched.procOneDirectPending;
+                        if(!pending||pending.candidate!==candidate)return;
+                        sched.procOneDirectPending=null;
+                        const c=core();
+                        if(!currentScheduler(this,c)||!same(pending.core,c)||pending.core.end!==c.end)return;
+                        // Two different actual type paths in the same
+                        // unretired visit cannot borrow one source proof.
+                        if(sched.procOneDirect&&
+                                sched.procOneDirect.candidate!==candidate){
+                            sched.procOneDirectConflict=true;
+                            sched.procOneDirect=null;
+                        }else if(!sched.procOneDirectConflict)
+                            sched.procOneDirect={candidate,core:c};
+                    }catch(_){forgetProcOneBranch();}
+                }));
+                listeners.push(...attached);
+                installed++;
+            }catch(_){
+                for(const listener of attached)try{listener.detach();}catch(_){}
+            }
+        }
+        return installed>0;
     }
     function installProcOneBranch(plan){
         const w=plan.branchWitness;
@@ -393,6 +442,10 @@
             // scheduler entry and one actual code marker, not a loop hook.
             markProcOne(plan,staticFlow);return;
         }
+        // Prefer an actual independent type load and its direct callee
+        // marker. This does not require resolving an unrelated earlier
+        // condition or assuming that the loop entrance was reached.
+        if(installProcOneDirect(plan))return;
         const runtime=installProcOneBranch(plan);
         try {
             listeners.push(Interceptor.attach(ptr(p.LOOP),function () {
@@ -460,9 +513,12 @@
                     const observed = a && s.observed === a ? a : null;
                     last = {time:Date.now(), core:c, scope:observed, thread:s.thread, enterRoute:s.enterRoute,
                         procCreation:creations.get(c.depth),procGeneration:a?a.generation:0,
-                        procOne:s.procOne&&same(s.procOne.core,c)&&s.procOne.core.end===c.end?
-                            {...s.procOne.flow,hit:s.procOne.hit}:
-                            (c.type===1&&procOneStatic?{...procOneStatic,hit:false}:null),
+                        procOne:!s.procOneDirectConflict&&s.procOneDirect&&
+                            same(s.procOneDirect.core,c)&&s.procOneDirect.core.end===c.end?
+                            {...s.procOneDirect.candidate.flow,hit:true}:
+                            s.procOne&&same(s.procOne.core,c)&&s.procOne.core.end===c.end?
+                                {...s.procOne.flow,hit:s.procOne.hit}:
+                                (c.type===1&&procOneStatic?{...procOneStatic,hit:false}:null),
                         visit:++visitSerial};
                     if (s.completed) receipt = {time:last.time, value:s.completed};
                 }

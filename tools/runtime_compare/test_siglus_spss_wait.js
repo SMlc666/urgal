@@ -278,6 +278,25 @@ function fixture(options={}) {
             }
             if(options.branchNoType)add(fall,5,'nop'),add(fall+5,2,'nop');
         }
+
+        if(options.directPrelude){
+            map.clear();
+            const at=0x63a4b9, first=at+10, second=0x63a495;
+            add(at,5,'nop');add(at+5,2,'test',reg('ecx'),reg('ecx'));
+            add(at+7,2,'je',imm(at+0x40));add(at+0x40,1,'ret');
+            add(at+9,1,'stosb'); // unrelated unmodelled instruction
+            add(0x63a470,6,'nop');add(0x63a476,5,'jmp',imm(second));
+            for(const [load,role,target] of [[first,'esi',0x650010],[second,'ecx',0x650020]]){
+                const src={...mem(role==='esi'?0:0x67470,role),access:'r'},
+                    dst={...reg('eax'),access:'w'};
+                add(load,role==='esi'?2:6,'mov',dst,src);
+                Object.assign(map.get(load),{regsAccessed:{read:[role],written:['eax']},groups:[]});
+                const cmp=load+(role==='esi'?2:6);
+                add(cmp,3,'cmp',reg('eax'),imm(1));add(cmp+3,2,'jne',imm(cmp+11));
+                add(cmp+5,5,'call',imm(target));add(cmp+10,1,'ret');add(cmp+11,1,'ret');
+            }
+            if(options.directMutate)options.directMutate(map,first,second);
+        }
         const scratchBase=0x31000000, originalBase=0x63a470, originalEnd=0x63b657;
         if(options.diskSource){
             const code=new Array(originalEnd-originalBase).fill(0x90);
@@ -298,7 +317,10 @@ function fixture(options={}) {
                 Buffer.from('0f280500005000 a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
                     .forEach((b,j)=>code[at-originalBase+j]=b);
             }
-            const relatives=options.branchPrelude?[[at+7,0x74,at+0x30,2],
+            const relatives=options.directPrelude?[[at+7,0x74,at+0x40,2],[0x63a476,0xe9,0x63a495,5],
+                [at+15,0x75,at+23,2],[at+17,0xe8,0x650010,5],
+                [0x63a49e,0x75,0x63a4a6,2],[0x63a4a0,0xe8,0x650020,5]]:
+                options.branchPrelude?[[at+7,0x74,at+0x30,2],
                 ...[at+9,at+0x30].flatMap((base,i)=>[[base+10,0x75,base+18,2],
                     [base+12,0xe8,0x650010+i*0x10,5]])]:
                 options.movapsPrelude?[[at+17,0x75,at+25,2],[at+19,0xe8,0x650010,5]]:
@@ -1389,4 +1411,70 @@ test('branch witness accepts only exact disjoint whole instruction relocation sp
         (_map,add)=>add(fall,2,'jmp',imm(fall+5)),
         (_map,add)=>add(fall,2,'nop'), // insufficient whole instruction span
     ])assert.equal(witness(make(mutate)),null);
+});
+
+test('independent actual type load and callee bypass unrelated source preamble, not native execution',()=>{
+    const at=0x63a4b9,first=at+10,second=0x63a495,mark1=first+7,mark2=second+11,
+        condition={load:0,branch:0,handler:0,site:at+7,target:0,reason:'condition',hit:false},
+        expected=(base,cmp,mark,target)=>({load:base,branch:cmp+3,handler:mark,site:mark,
+            target,reason:'call',hit:true});
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,directPrelude:true,diskSource,noSourceDecode:diskSource});
+        assert(f.install());f.proc(1);f.scheduler()();
+        assert.deepEqual(f.live().native_proc1,condition);
+        assert(f.hooks.has(first));assert(f.hooks.has(mark1));
+        assert(f.hooks.has(second));assert(f.hooks.has(mark2));
+        assert(!f.hooks.has(at)); // no dependency on unrelated LOOP/condition
+        let done=f.scheduler();f.call(mark1,0)();done();
+        assert.deepEqual(f.live().native_proc1,condition);
+        for(const [base,mark,register,value,cmp,target] of [
+            [first,mark1,'esi',PROC,first+2,0x650010],
+            [second,mark2,'ecx',BASE,second+6,0x650020],
+        ]){
+            done=f.scheduler();f.call(base,0,{[register]:value+4})();f.call(mark,0)();done();
+            assert.deepEqual(f.live().native_proc1,condition);
+            done=f.scheduler();f.call(base,0,{[register]:value},12)();f.call(mark,0)();done();
+            assert.deepEqual(f.live().native_proc1,condition);
+            done=f.scheduler();f.call(base,0,{[register]:value})();f.call(mark,0,{},12)();done();
+            assert.deepEqual(f.live().native_proc1,condition);
+            done=f.scheduler();f.call(base,0,{[register]:value})();f.call(mark,0)();done();
+            assert.deepEqual(f.live().native_proc1,expected(base,cmp,mark,target));
+            assert.deepEqual(f.live().view,unknown);
+            done=f.scheduler();f.call(mark,0)();done(); // no retired visit borrow
+            assert.deepEqual(f.live().native_proc1,condition);
+        }
+        done=f.scheduler();f.call(first,0,{esi:PROC})();f.nativePush(1,0x554168);
+        f.nativePop(0,{inline:true});f.call(mark1,0)();done();
+        assert.deepEqual(f.live().native_proc1,condition);
+        done=f.scheduler();f.call(first,0,{esi:PROC})();f.call(mark1,0)();
+        f.call(second,0,{ecx:BASE})();f.call(mark2,0)();done();
+        assert.deepEqual(f.live().native_proc1,condition); // two actual distinct candidates
+        const partial=fixture({procOne:true,directPrelude:true,failAttach:mark1,diskSource,
+            noSourceDecode:diskSource});
+        assert(partial.install());assert(!partial.hooks.has(first));assert(partial.hooks.has(second));
+        partial.proc(1);done=partial.scheduler();partial.call(second,0,{ecx:BASE})();partial.call(mark2,0)();done();
+        assert.deepEqual(partial.live().native_proc1,expected(second,second+6,mark2,0x650020));
+        assert.deepEqual(partial.live().view,unknown);
+    }
+});
+test('independent type markers require exact read metadata and disjoint relocation spans',()=>{
+    const first=0x63a4b9+10;
+    for(const mutate of [
+        (m,a)=>{m.get(a).operands[1].access='rw';},
+        (m,a)=>{m.get(a).operands[1].value.index='eax';},
+        (m,a)=>{m.get(a).operands[1].value.disp=4;},
+        (m,a)=>{m.get(a).operands[1].value.segment='fs';},
+        (m,a)=>{m.get(a).operands[0].size=2;},
+        (m,a)=>{m.get(a).regsAccessed.written.push('eflags');},
+        (m,a)=>{m.get(a).groups=['jump'];},
+        (m,a)=>{delete m.get(a).regsAccessed;},
+        (m,a)=>{m.get(a+2).operands[1].value={toNumber:()=>2};},
+        (m,a)=>{m.get(a+5).operands[0].value={toNumber:()=>a+3};}, // alternate-entry/interior
+    ]){
+        const f=fixture({procOne:true,directPrelude:true,directMutate:mutate});
+        assert(f.install());assert(!f.hooks.has(first));
+        assert(f.hooks.has(0x63a495)); // independent valid source still available
+        f.proc(1);f.scheduler()();
+        assert.equal(f.live().native_proc1.hit,false);assert.deepEqual(f.live().view,unknown);
+    }
 });
