@@ -165,7 +165,7 @@ const SiglusProcOneSource=(()=>{
         return map;
     }
     const numbers=f=>Array.from({length:53},(_,i)=>f(i)>>>0), all=()=>numbers(i=>i);
-    function resolve(map,seeds,targetInText) {
+    function resolve(map,seeds,targetInText,observed=null,witness=null) {
         // All branches share the previous finite 96-instruction budget.
         // Unknown conditions are overapproximated, not guessed. A handler
         // survives only if every possible continuation proves the same
@@ -321,7 +321,7 @@ const SiglusProcOneSource=(()=>{
             s.flags=null;
             return null;
         }
-        function walk(s) {
+        function walk(s,allowObserved=true) {
             let site=s.at;
             while(budget>0){
                 --budget;site=s.at;
@@ -377,15 +377,29 @@ const SiglusProcOneSource=(()=>{
                         const next=advance(routes[0]);if(!inCode(next.at))return result(s,site,'bounds');
                         s=next;continue;
                     }
+                    // One independently witnessed, same-visit ordinary
+                    // pre-type branch can choose its actual continuation.
+                    // It does NOT exclude a single possible proc value:
+                    // only later type-derived conditions may isolate type 1.
+                    if(allowObserved&&observed&&!observed.used&&!s.load&&!s.branch&&!s.handler&&
+                            observed.site===site&&[i.next,direct(i)].includes(observed.successor)&&
+                            inCode(observed.successor)){
+                        observed.used=true;
+                        s=clone(s,observed.successor,s.remaining.slice());
+                        continue;
+                    }
                     // The type itself does not determine this condition.
                     // Require both possible paths to independently establish
                     // exactly the same handler. One unknown/conflicting path
                     // must not borrow the proof of the other.
                     const outcomes=routes.map(take=>{
                         const next=advance(take);
-                        return inCode(next.at)?walk(next):result(next,site,'bounds');
+                        return inCode(next.at)?walk(next,false):result(next,site,'bounds');
                     });
                     if(outcomes[0].handler&&sameResult(outcomes[0],outcomes[1]))return outcomes[0];
+                    if(allowObserved&&witness&&!s.load&&!s.branch&&!s.handler)
+                        witness.branch={site,fallthrough:i.next,taken:direct(i),
+                            prefix:[...s.seen].map(k=>Number(k.split(':',1)[0]))};
                     return result(s,site,'condition');
                 }
                 if(n==='jmp'){
@@ -446,5 +460,61 @@ const SiglusProcOneSource=(()=>{
         }
         return walk(initial);
     }
-    return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve,effects};
+    // Frida's pinned IA-32 backend relocates whole decoded instructions
+    // through its five-byte near redirect. Reject interior entries and
+    // overlapping optional patches rather than guessing a safe location.
+    const overlaps=(a,b)=>a.start<b.end&&b.start<a.end;
+    function patchSpan(map,start) {
+        if(!inCode(start)||!map.has(start))return null;
+        const inside=new Set();let end=start;
+        while(end-start<5){
+            const i=map.get(end);
+            if(!i||i.address!==end||!inCode(end)||i.next<=end||i.next>end+15||i.next>END||
+                    /^(endbr|ret|iret|int|sys|ud2|hlt|loop)/.test(i.mnemonic))return null;
+            inside.add(end);end=i.next;
+            if(i.mnemonic==='jmp'&&end-start<5)return null;
+        }
+        for(const [a,i] of map){
+            if(a<start&&i.next>start||a>=start&&a<end&&!inside.has(a))return null;
+            if(conditional(i.mnemonic)||i.mnemonic==='jmp'||i.mnemonic==='call'){
+                const to=direct(i);if(to>start&&to<end)return null;
+            }
+        }
+        return {start,end};
+    }
+    function branchWitness(map,flow,observed) {
+        const q=observed&&observed.branch;
+        if(!q||flow.reason!=='condition'||flow.site!==q.site||flow.load||flow.branch||
+                flow.handler||flow.target||!Array.isArray(q.prefix)||q.prefix.at(-1)!==q.site||
+                q.prefix[0]!==LOOP||new Set(q.prefix).size!==q.prefix.length)return null;
+        const i=map.get(q.site);
+        if(!i||!conditional(i.mnemonic)||i.next!==q.fallthrough||direct(i)!==q.taken||
+                q.fallthrough===q.taken)return null;
+        const prefix=[];
+        for(const at of q.prefix){
+            const row=map.get(at);
+            if(!row||row.address!==at||row.next<=at||row.next>END)return null;
+            prefix.push({start:at,end:row.next});
+        }
+        const loop=patchSpan(map,LOOP), fall=patchSpan(map,q.fallthrough),
+            taken=patchSpan(map,q.taken);
+        if(!loop||!fall||!taken||overlaps(fall,taken))return null;
+        // The ordinary scheduler entry has its independently pinned
+        // prologue. Both successors must also be new relative to the
+        // actual deterministic loop prefix, not an earlier visit site.
+        const occupied=[{start:START,end:START+16},loop];
+        if([fall,taken].some(s=>[...prefix,...occupied].some(p=>overlaps(s,p))))return null;
+        return {site:q.site,fallthrough:q.fallthrough,taken:q.taken,prefix:q.prefix.slice(),
+            spans:[...occupied,fall,taken]};
+    }
+    function sameWitness(a,b){
+        return !!(a&&b&&a.site===b.site&&a.fallthrough===b.fallthrough&&a.taken===b.taken&&
+            a.prefix.length===b.prefix.length&&a.prefix.every((v,i)=>v===b.prefix[i]));
+    }
+    function checkedMarkerSpan(map,at,occupied){
+        const span=patchSpan(map,at);
+        return span&&!occupied.some(s=>overlaps(span,s))?span:null;
+    }
+    return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve,effects,
+        branchWitness,sameWitness,checkedMarkerSpan};
 })();

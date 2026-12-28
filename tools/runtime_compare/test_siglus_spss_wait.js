@@ -262,6 +262,22 @@ function fixture(options={}) {
             add(at+19,5,'call',imm(0x650010));
             add(at+24,1,'ret');add(at+25,1,'ret');
         }
+
+        if(options.branchPrelude){
+            map.clear();
+            const at=0x63a4b9,fall=at+9,taken=options.overlapBranch?fall+2:at+0x30;
+            add(at,5,'nop');add(at+5,2,'test',reg('ecx'),reg('ecx'));
+            add(at+7,2,'je',imm(taken));
+            for(const [base,target] of [[fall,0x650010],[taken,0x650020]]){
+                add(base,5,'mov',reg('eax'),mem(0xaeca94));
+                add(base+5,2,'mov',reg('eax'),mem(0,'eax'));
+                add(base+7,3,'cmp',reg('eax'),imm(1));
+                add(base+10,2,'jne',imm(base+18));
+                add(base+12,5,'call',imm(target));
+                add(base+17,1,'ret');add(base+18,1,'ret');
+            }
+            if(options.branchNoType)add(fall,5,'nop'),add(fall+5,2,'nop');
+        }
         const scratchBase=0x31000000, originalBase=0x63a470, originalEnd=0x63b657;
         if(options.diskSource){
             const code=new Array(originalEnd-originalBase).fill(0x90);
@@ -282,7 +298,10 @@ function fixture(options={}) {
                 Buffer.from('0f280500005000 a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
                     .forEach((b,j)=>code[at-originalBase+j]=b);
             }
-            const relatives=options.movapsPrelude?[[at+17,0x75,at+25,2],[at+19,0xe8,0x650010,5]]:
+            const relatives=options.branchPrelude?[[at+7,0x74,at+0x30,2],
+                ...[at+9,at+0x30].flatMap((base,i)=>[[base+10,0x75,base+18,2],
+                    [base+12,0xe8,0x650010+i*0x10,5]])]:
+                options.movapsPrelude?[[at+17,0x75,at+25,2],[at+19,0xe8,0x650010,5]]:
                 options.effectPrelude?[[at+12,0x75,at+20,2],[at+14,0xe8,0x650010,5]]:
                 [[0x63a4c2,0x74,0x63a4f0,2],[0x63a4c7,0x75,0x63a4e0,2],
                  [0x63a4ca,0xe8,options.nonTextTarget?0x401:0x650010,5]];
@@ -1271,4 +1290,103 @@ test('ordinary vector load preserves independent integer register and flag prove
     assert.deepEqual(run(),{load:at+2,branch:at+5,handler:at+6,site:at+6,target:0x650010,reason:'call'});
     map.get(at+4).effects.written.push('eflags');
     assert.deepEqual(run(),{load:at+2,branch:0,handler:0,site:at+4,target:0,reason:'opcode'});
+});
+
+test('actual pre-type branch successor requires fresh loop owner, thread and independent type load',()=>{
+    const at=0x63a4b9,fall=at+9,taken=at+0x30,condition={load:0,branch:0,handler:0,site:at+7,
+        target:0,reason:'condition',hit:false};
+    const expected=(base,hit)=>({load:base+5,branch:base+10,handler:base+12,site:base+12,
+        target:base===fall?0x650010:0x650020,reason:'call',hit});
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,branchPrelude:true,diskSource,noSourceDecode:diskSource});
+        assert(f.install());f.proc(1);f.scheduler()();
+        assert.deepEqual(f.live().native_proc1,condition);
+        assert(f.hooks.has(fall));assert(f.hooks.has(taken));
+        let done=f.scheduler();f.call(fall,0)();done(); // no authentic LOOP
+        assert.deepEqual(f.live().native_proc1,condition);
+        done=f.scheduler();f.call(at,0)();f.call(fall,0,{},12)();done(); // foreign successor
+        assert.deepEqual(f.live().native_proc1,condition);
+        for(const base of [fall,taken,fall]){
+            done=f.scheduler();f.call(at,0)();f.call(base,0)();done();
+            assert.deepEqual(f.live().native_proc1,expected(base,false));
+            done=f.scheduler();f.call(at,0)();f.call(base,0)();f.call(base+12,0,{},12)();done();
+            assert.deepEqual(f.live().native_proc1,expected(base,false));
+            done=f.scheduler();f.call(at,0)();f.call(base,0)();f.call(base+12,0)();done();
+            assert.deepEqual(f.live().native_proc1,expected(base,true));
+            assert.deepEqual(f.live().view,unknown);
+        }
+        // A second real LOOP invalidates even a previously hit marker.
+        done=f.scheduler();f.call(at,0)();f.call(fall,0)();f.call(fall+12,0)();
+        f.call(at,0)();f.call(fall+12,0)();done();
+        assert.deepEqual(f.live().native_proc1,condition);
+        // A native push / copy restoring the same visible type must not
+        // retain the actual successor observation across its generation.
+        done=f.scheduler();f.call(at,0)();f.call(fall,0)();
+        f.nativePush(1,0x554168);f.nativePop(0,{inline:true});f.call(fall+12,0)();done();
+        assert.deepEqual(f.live().native_proc1,condition);
+        const noType=fixture({procOne:true,branchPrelude:true,branchNoType:true,diskSource,
+            noSourceDecode:diskSource});
+        assert(noType.install());noType.proc(1);done=noType.scheduler();noType.call(at,0)();noType.call(fall,0)();done();
+        const q=noType.live().native_proc1;
+        assert.equal(q.load,0);assert.equal(q.branch,0);assert.equal(q.handler,0);assert.equal(q.hit,false);
+        assert.deepEqual(noType.live().view,unknown);
+        const failed=fixture({procOne:true,branchPrelude:true,failAttach:taken,diskSource,
+            noSourceDecode:diskSource});
+        assert(failed.install());assert(!failed.hooks.has(fall));assert(!failed.hooks.has(taken));
+        failed.proc(1);failed.scheduler()();assert.deepEqual(failed.live().native_proc1,condition);
+        assert.deepEqual(failed.live().view,unknown);
+    }
+});
+test('branch witness accepts only exact disjoint whole instruction relocation spans',()=>{
+    const p=vm.runInNewContext(PROC_SOURCE+'\nSiglusProcOneSource;',{}), at=p.LOOP,
+        fall=at+9,taken=at+0x30;
+    const r=value=>({type:'reg',size:4,value}),imm=value=>({type:'imm',size:4,value}),
+        m=(disp,base)=>({type:'mem',size:4,value:{disp,base}}),
+        make=(mutate=()=>{})=>{
+            const map=new Map(),add=(a,len,mnemonic,...operands)=>
+                map.set(a,{address:a,next:a+len,mnemonic,operands});
+            add(at,5,'nop');add(at+5,2,'test',r('ecx'),r('ecx'));
+            add(at+7,2,'je',imm(taken));
+            for(const [base,target] of [[fall,0x650010],[taken,0x650020]]){
+                add(base,5,'mov',r('eax'),m(0xaeca94));
+                add(base+5,2,'mov',r('eax'),m(0,'eax'));
+                add(base+7,3,'cmp',r('eax'),imm(1));
+                add(base+10,2,'jne',imm(base+18));
+                add(base+12,5,'call',imm(target));
+                add(base+17,1,'ret');add(base+18,1,'ret');
+            }
+            mutate(map,add);return map;
+        };
+    const target=a=>a>=0x400000&&a<0x701000;
+    function witness(map){
+        const proof={},flow=p.resolve(map,{},target,null,proof);
+        return p.branchWitness(map,flow,proof);
+    }
+    const map=make(),q=witness(map);assert(q);assert.equal(q.site,at+7);
+    assert.equal(q.fallthrough,fall);assert.equal(q.taken,taken);
+    assert(p.sameWitness(q,witness(map)));
+    assert(!p.checkedMarkerSpan(map,fall,q.spans));
+    assert(p.checkedMarkerSpan(map,fall+12,q.spans));
+    for(const successor of [fall,taken]){
+        const o={site:at+7,successor,used:false};
+        const f=p.resolve(map,{},target,o);
+        assert(o.used);assert.equal(f.load,successor+5);assert.equal(f.branch,successor+10);
+        assert.equal(f.handler,successor+12);
+    }
+    const bad={site:at+7,successor:fall+1,used:false};
+    assert.equal(p.resolve(map,{},target,bad).handler,0);assert.equal(bad.used,false);
+    const wrong={site:at+8,successor:fall,used:false};
+    assert.equal(p.resolve(map,{},target,wrong).handler,0);assert.equal(wrong.used,false);
+    const speculative={site:fall+10,successor:fall+12,used:false};
+    assert.equal(p.resolve(map,{},target,speculative).handler,0);assert.equal(speculative.used,false);
+    for(const mutate of [
+        (_map,add)=>add(at+7,2,'je',imm(fall+2)), // overlapping successor
+        (_map,add)=>add(at+7,2,'je',imm(at)), // prior prefix
+        (_map,add)=>add(at+0x80,5,'jmp',imm(fall+2)), // external alternate entry
+        (_map,add)=>add(fall+1,2,'nop'), // incompatible decode boundary
+        (_map,add)=>add(fall,4,'endbr32'),
+        (_map,add)=>add(fall,1,'ret'),
+        (_map,add)=>add(fall,2,'jmp',imm(fall+5)),
+        (_map,add)=>add(fall,2,'nop'), // insufficient whole instruction span
+    ])assert.equal(witness(make(mutate)),null);
 });

@@ -241,6 +241,12 @@
             if(typeof SiglusProcOneSource==='undefined'||typeof Instruction==='undefined')
                 return unavailable('source_api');
             const p=SiglusProcOneSource;
+            const makePlan=(map,targetInText,markerAllowed)=>{
+                const observed={};
+                const staticFlow=p.resolve(map,{},targetInText,null,observed);
+                return {p,map,targetInText,markerAllowed,staticFlow,
+                    branchWitness:p.branchWitness(map,staticFlow,observed)};
+            };
             // The exact held PE source is independent of native callback
             // scheduling and executable page admission. Keep the existing
             // live text decoder as a fallback, not as a scope gate.
@@ -249,8 +255,7 @@
             let diskReason=disk&&disk.reason;
             if(disk&&disk.decode){
                 const map=p.capture(disk.decode);
-                if(map.has(p.LOOP))return {p,map,targetInText:disk.targetInText,
-                    markerAllowed:disk.markerAllowed,staticFlow:p.resolve(map,{},disk.targetInText)};
+                if(map.has(p.LOOP))return makePlan(map,disk.targetInText,disk.markerAllowed);
                 diskReason='source_decode';
             }
             const text=p.textSection(m);
@@ -266,30 +271,114 @@
             const map=p.capture(decode);
             if(!map.has(p.LOOP))return unavailable(diskReason||'source_decode');
             const targetInText=a=>a>=text.start&&a<text.end;
-            return {p,map,targetInText,markerAllowed:true,staticFlow:p.resolve(map,{},targetInText)};
+            return makePlan(map,targetInText,true);
         }catch(_){return unavailable('source_decode');}
     }
     function markProcOne(plan,flow,flush=false) {
         const marker=flow.target?flow.site:flow.handler;
         if(!marker||marker===plan.p.LOOP||!plan.map.has(marker))return;
-        let listener=null;
+        const br=plan.branchRuntime, old=br&&br.markers.get(marker);
+        if(old){old.flows.add(flow);return;}
+        // A branch-conditioned route may add one downstream marker, but
+        // never overlap the already owned successor/loop patches.
+        const span=br&&plan.p.checkedMarkerSpan(plan.map,marker,br.occupied);
+        if(br&&!span)return;
+        const flows=new Set([flow]);let listener=null;
         try {
             listener=Interceptor.attach(ptr(marker),function () {
                 try {
                     if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
                     const now=core(),s=sched.procOne;
-                    if(s&&currentScheduler(this,now)&&s.flow===flow&&
+                    if(s&&currentScheduler(this,now)&&flows.has(s.flow)&&
                             same(s.core,now)&&s.core.end===now.end)s.hit=true;
                 }catch(_){}
             });
             listeners.push(listener);
             if(flush)Interceptor.flush();
+            if(br){br.occupied.push(span);br.markers.set(marker,{flows});}
         }catch(_){
             if(listener){
                 const at=listeners.indexOf(listener);
                 if(at>=0)listeners.splice(at,1);
                 try{listener.detach();}catch(_){}
             }
+        }
+    }
+    function forgetProcOneBranch(){
+        // A real nested push/copy/pop can restore the same raw type, flags
+        // and vector end. It must not restore the observed branch lease.
+        if(sched&&sched.procOneBranch){
+            sched.procOneBranch=null;
+            if(sched.procOne&&sched.procOne.conditioned)sched.procOne=null;
+        }
+    }
+    function installProcOneBranch(plan){
+        const w=plan.branchWitness;
+        if(!w)return null;
+        const runtime={w,occupied:w.spans.slice(),markers:new Map(),
+            seeds:new Map(),results:new Map(),listeners:[]};
+        plan.branchRuntime=runtime;
+        try{
+            for(const successor of [w.fallthrough,w.taken]){
+                const listener=Interceptor.attach(ptr(successor),function(){
+                    try{
+                        const q=sched&&sched.procOneBranch;
+                        if(!q||q.runtime!==runtime||q.done||sched.bad||
+                                this.threadId!==sched.thread||push||pendingPop)return;
+                        const c=core();
+                        if(!currentScheduler(this,c)||!same(q.core,c)||q.core.end!==c.end||c.type!==1){
+                            forgetProcOneBranch();return;
+                        }
+                        // The exact deterministic prefix ran from a fresh
+                        // owned LOOP. Its first actual branch successor is
+                        // the only choice for this loop visit.
+                        q.done=true;
+                        const key=q.key+':'+successor;
+                        let flow=runtime.results.get(key);
+                        if(!flow){
+                            if(runtime.results.size>=6)return;
+                            const observed={site:w.site,successor,used:false};
+                            flow=plan.p.resolve(plan.map,q.seeds,plan.targetInText,observed);
+                            if(!observed.used)return;
+                            runtime.results.set(key,flow);
+                            if(flow.handler)markProcOne(plan,flow,true);
+                        }
+                        sched.procOne={core:c,flow,hit:false,refined:true,conditioned:true};
+                    }catch(_){forgetProcOneBranch();}
+                });
+                runtime.listeners.push(listener);listeners.push(listener);
+            }
+            return runtime;
+        }catch(_){
+            for(const listener of runtime.listeners){
+                const at=listeners.indexOf(listener);
+                if(at>=0)listeners.splice(at,1);
+                try{listener.detach();}catch(_){}
+            }
+            plan.branchRuntime=null;
+            return null;
+        }
+    }
+    function procOneBranchLoop(plan,runtime,c,seeds,key){
+        // Every actual loop entrance retires earlier successor/marker
+        // evidence, even within one enclosing scheduler invocation.
+        forgetProcOneBranch();
+        let state=runtime.seeds.get(key);
+        if(!state){
+            if(runtime.seeds.size>=3){
+                sched.procOne={core:c,flow:plan.staticFlow,hit:false,refined:false};
+                return;
+            }
+            const proof={};
+            const flow=plan.p.resolve(plan.map,seeds,plan.targetInText,null,proof);
+            const branch=plan.p.branchWitness(plan.map,flow,proof);
+            state={flow,eligible:plan.p.sameWitness(runtime.w,branch)};
+            runtime.seeds.set(key,state);
+            if(flow.handler)markProcOne(plan,flow,true);
+        }
+        sched.procOne={core:c,flow:state.flow,hit:false,refined:true};
+        if(state.eligible){
+            sched.procOneBranch={runtime,core:c,seeds,key,done:false};
         }
     }
     function installProcOne(plan) {
@@ -304,12 +393,15 @@
             // scheduler entry and one actual code marker, not a loop hook.
             markProcOne(plan,staticFlow);return;
         }
+        const runtime=installProcOneBranch(plan);
         try {
             listeners.push(Interceptor.attach(ptr(p.LOOP),function () {
                 try {
                     if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
+                    if(runtime){forgetProcOneBranch();sched.procOne=null;}
                     const c=core();
-                    if(!currentScheduler(this,c)||c.type!==1||sched.procOne&&sched.procOne.refined)return;
+                    if(!currentScheduler(this,c)||c.type!==1)return;
+                    if(!runtime&&sched.procOne&&sched.procOne.refined)return;
                     // Only equality with the already verified native
                     // owner/proc pointers may seed abstract registers.
                     // No raw register value is retained or exported.
@@ -320,6 +412,7 @@
                         else if(x===c.owner)seeds[r]='owner';
                     }
                     const key=JSON.stringify(seeds);
+                    if(runtime){procOneBranchLoop(plan,runtime,c,seeds,key);return;}
                     if(procOneFlow&&key!==procOneSeedKey&&procOneFlow.handler) {
                         // A changed register provenance may not borrow an
                         // old inferred path. Confirm the same source again.
@@ -333,9 +426,18 @@
                     sched.procOne={core:c,flow:procOneFlow,hit:false,refined:true};
                     // A later genuine visit may supply a missing live seed.
                     if(!procOneFlow.handler&&procOneSeedCount<3)procOneFlow=null;
-                }catch(_){}
+                }catch(_){forgetProcOneBranch();}
             }));
-        }catch(_){}
+        }catch(_){
+            if(runtime){
+                for(const listener of runtime.listeners){
+                    const at=listeners.indexOf(listener);
+                    if(at>=0)listeners.splice(at,1);
+                    try{listener.detach();}catch(_){}
+                }
+                plan.branchRuntime=null;
+            }
+        }
     }
     function installHooks() {
         // Same-address owner reinitialization cannot revive a lease.
@@ -371,6 +473,7 @@
             }
         });
         hook(PUSH, function () {
+            forgetProcOneBranch();
             // A nested proc/modal must not park a physical proof for
             // later reuse when the old wait is exposed again.
             enterEdge=null;hostAttempt=null;
@@ -404,6 +507,7 @@
                 scene:c.type===19?'hard_decide':'message_key_wait'});
         });
         hook(COPY, function () {
+            forgetProcOneBranch();
             const c = core(), arg = u32(reg(this, 'esp') + 4);
             if (push && ret(this) === 0x689f34 && this.threadId === push.thread &&
                     arg === push.arg && c.owner === push.before.owner &&
@@ -495,6 +599,7 @@
             if (s.source==='enter') enterEdge=null;
         });
         hook(POP, function () {
+            forgetProcOneBranch();
             const c = reconcile(), a = active(c), v = sched && sched.candidate;
             if (!currentScheduler(this,c) || !a || !v || v.scope !== a) return;
             if (ret(this) !== (a.core.type === 19 ? 0x63af8f : 0x685fa5)) return;
