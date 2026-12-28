@@ -128,8 +128,34 @@ first held Move had already closed; the missing evidence is an auxiliary
 Move callback in the terminal phase. A generated exact Up with a later
 idle-hover or held-bridge entry reproduces the same old aggregate,
 whether it occurs inside the root Up or after its return. This does not
-identify the stock caller by itself. No acceptance gate is relaxed:
-classify the actual finite failing condition on the next run.
+identify the stock caller by itself. The following real expanded run
+#753 (exact `44eda14f563f4faad30f218e81b10d16f7ce713e`) did: each of
+the nine actual failures was `move_entry_hover_after_leaf_up` with no
+other-Sender suffix. The selected idle bridge ran after the selected
+leaf Up had returned while the same independently observed ordinary
+root Up was still entered.
+
+That exact supplemental callback is not another drag. The optional
+three-byte idle virtual call at `4D83F5` must be a direct
+`call [reg+44h]` returning at `4D83F8`; its actual pinned Panel slot
+is the existing `4D4BC0` hook. The shape check does not guess a
+particular base register and does not veto the older drag paths.
+After a returned Up leaf, qualify exactly one same-Sender, same owned
+root/thread/point and generation, idle-shift callback at the selected
+endpoint. The typed live binding, fully cleared capture and pressed
+byte, and independently stored value must remain the exact closed
+Move/Up value at both callback entry and ordinary return. It may not
+replace the existing Up proof, advance the gesture, or consume audio
+a second time. The enclosing original root Up must then independently
+return consumed, with that same returned leaf and completed supplemental
+callback, even if no FIFO records remain. The subsequent successor
+still needs its own fresh closed idle view. A callback before the
+leaf returns, after the root returns, from a sibling, foreign owner,
+different caller or held shift, unreturned/duplicated root or callback,
+or a transient binding/capture/value change stays refused. All nine
+generated root/leaf+idle traces reproduced the stock failure category
+before the fix and close with actual independent readback afterwards;
+a fresh stock rerun remains required.
 
 All nine generated exact nested root/leaf releases reproduce the old pending-queue failure class; that class alone
 does not establish the cause of any individual stock failure. No

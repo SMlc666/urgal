@@ -12,7 +12,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     let pointerAvailable=false;
     const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
     const dragWait={pressed:hySrClosedWait(false),moved:hySrClosedWait(false)};
-    let sliderReadable=false, dragAvailable=false, audioAvailable=false;
+    let sliderReadable=false, dragAvailable=false, dragHoverAvailable=false, audioAvailable=false;
     let rhythm = null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     let motion=null, motionRequest=null, motionPump=null, motionResult=null, motionCanvasReady=false;
@@ -670,6 +670,44 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         if (w.trace.up==='consumed' && proof.returned && p.dragRootUpClosed) return 'after_root_up';
         return 'up_unqualified';
     }
+    function terminalHoverScope(p,w,thread) {
+        const v=w.view,root=p.dragRootUp;
+        return p===pump && p.watch===w && w===watched && !p.bad && w.armed && w.pointDelivered
+            && w.hit && w.drag.stage==='moved' && !p.move && !p.dragRootUpClosed
+            && thread===v.thread && p.ctx.owner===v.owner && p.ctx.hyp===v.hyp && p.ctx.thread===thread
+            && root?.p===p && root.w===w && root.kind==='up' && terminalMovePhase(p,w)==='after_leaf_up'
+            && Date.now()<=w.deadline && scope(v.owner,v.hyp,thread);
+    }
+    function enterTerminalHover(p,w,invocation,sender,esp) {
+        if (p.dragHoverProof || !terminalHoverScope(p,w,invocation.threadId)) {
+            badDrag(p,w,'terminal_hover_entry_scope');return;
+        }
+        const shift=invocation.context.edx.toUInt32()&0xff;
+        const x=invocation.context.ecx.toUInt32()|0;
+        // The proven idle bridge is a separate ordinary callback inside
+        // the already returned Up, not a new captured Move or Click.
+        if (!data(esp,8) || (shift&8)!==0 || !sameFields([x,u32(esp+4)|0],dragPoint(w,'move'))) {
+            badDrag(p,w,'terminal_hover_entry_input');return;
+        }
+        if (!dragCapture(w,false)) {badDrag(p,w,'terminal_hover_entry_capture');return;}
+        const up=p.dragProof, value=up.value;
+        if (value!==w.drag.move || dragValue(w)!==value) {badDrag(p,w,'terminal_hover_entry_value');return;}
+        invocation.dragHover=p.dragHoverProof={p,w,up,root:p.dragRootUp,sender,value,returned:false};
+    }
+    function leaveTerminalHover(joined,thread) {
+        const {p,w,up,root,sender,value}=joined;
+        try {
+            if (p.dragHoverProof!==joined || joined.returned || p.dragProof!==up || p.dragRootUp!==root
+                || sender!==w.target.identity[0] || !terminalHoverScope(p,w,thread)) {
+                badDrag(p,w,'terminal_hover_return_scope');return;
+            }
+            if (!dragCapture(w,false)) {badDrag(p,w,'terminal_hover_return_capture');return;}
+            if (value!==up.value || value!==w.drag.move || dragValue(w)!==value) {
+                badDrag(p,w,'terminal_hover_return_value');return;
+            }
+            joined.returned=true;
+        } catch (_) {badDrag(p,w,'terminal_hover_return_read');}
+    }
     function dragHook(site, caller, phase) {
         return Interceptor.attach(ptr(site), {
             onEnter() {
@@ -682,6 +720,15 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 if (phase==='move' && actualCaller===0x4d83f8 && w.drag.stage==='idle') return;
                 try {
                     const sender=this.context.eax.toUInt32(), esp=this.context.esp.toUInt32();
+                    // Real #753: all nine tracks reach this exact selected
+                    // idle Move after the leaf Up returned, while that same
+                    // original root Up remains entered. Qualify only this
+                    // supplemental callback and never consume a new action.
+                    if (phase==='move' && dragHoverAvailable && actualCaller===0x4d83f8
+                        && this.threadId===w.view.thread && sender===w.target.identity[0]
+                        && terminalMovePhase(p,w)==='after_leaf_up') {
+                        enterTerminalHover(p,w,this,sender,esp);return;
+                    }
                     // Preserve the exact old rejection order. The existing
                     // terminal failure receipt can distinguish the pinned idle
                     // hover caller and an earlier code-owned proof from the
@@ -729,6 +776,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 } catch (_) { badDrag(p,w,phase+'_entry_read'); }
             },
             onLeave() {
+                if (this.dragHover) {
+                    const joined=this.dragHover;
+                    this.dragHover=null;
+                    leaveTerminalHover(joined,this.threadId);return;
+                }
                 const joined=this.dragProof;
                 if (!joined) return;
                 const {p,w,proof}=joined,phase=proof.phase;
@@ -761,6 +813,14 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         const phase=proof.phase;
         if (!proof.returned) {refuseDrag(w,'pump_unclosed',phase+'_unclosed');return;}
         if (phase==='move' && !p.dragMoveClosed) {refuseDrag(w,'pump_unclosed','root_move_unclosed');return;}
+        // An allowed supplemental idle callback still requires its own
+        // genuine return AND the exact containing root Up's later return,
+        // even when the FIFO happens to be empty. Never infer either.
+        const hover=p.dragHoverProof;
+        if (hover && (!hover.returned || phase!=='up' || hover.up!==proof || hover.root!==p.dragRootUp
+            || !p.dragRootUpClosed || w.trace.up!=='consumed')) {
+            refuseDrag(w,'pump_unclosed','terminal_hover_unclosed');return;
+        }
         if (!dragCapture(w,phase!=='up')) {refuseDrag(w,'pump_unclosed',phase+'_close_capture');return;}
         if (dragValue(w)!==proof.value) {refuseDrag(w,'pump_unclosed',phase+'_close_value');return;}
         // A pending record does not change an independently returned
@@ -877,6 +937,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                            [0x4d8899,0x4c,0x4d4c28]].every(([site,slot,bridge])=>
                          matches(site,[0xff,0x53,slot]) && u32(PANEL+slot)===bridge))
                         throw new Error('optional drag anchor unavailable');
+                    // The independently documented idle return is three
+                    // bytes after its virtual call [reg+44h]. Check that
+                    // exact encoding shape in the pinned native image,
+                    // without guessing which base register or changing
+                    // admission of the original ordinary drag routes.
+                    try {
+                        const op=u8(0x4d83f6);
+                        dragHoverAvailable=u8(0x4d83f5)===0xff && (op&0xf8)===0x50
+                            && (op&7)!==4 && u8(0x4d83f7)===0x44;
+                    } catch (_) {dragHoverAvailable=false;}
                     for (const [site,caller,phase] of [[0x4d4bf0,0x4d87e3,'down'],
                          [0x4d4bc0,0x4d8333,'move'],[0x4d4c28,0x4d889c,'up']]) {
                         const listener=dragHook(site,caller,phase);
@@ -991,7 +1061,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view,rhythmVisit, request:wanted, watch:watched, armView, move:null,moveSeen:false,
                     advancing,storyEntry,hit:false, returned:false, dragProof:null,dragMoveClosed:false,
-                    dragRootUp:null,dragRootUpClosed:false,bad:false};
+                    dragRootUp:null,dragRootUpClosed:false,dragHoverProof:null,bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
