@@ -1191,6 +1191,7 @@ enum OracleSuite {
     StencilAlphaControls,
     GlobalWipeControls(u32, u32),
     GlobalWipeLifecycle(u32, u32),
+    BasicWipeCpuControls(u32, u32),
 }
 
 impl OracleSuite {
@@ -1198,7 +1199,8 @@ impl OracleSuite {
         match self {
             Self::ClipControls(width, height)
             | Self::GlobalWipeControls(width, height)
-            | Self::GlobalWipeLifecycle(width, height) => (width, height),
+            | Self::GlobalWipeLifecycle(width, height)
+            | Self::BasicWipeCpuControls(width, height) => (width, height),
             Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
         }
     }
@@ -1279,6 +1281,14 @@ impl OracleApp {
                 )?;
                 (images, Vec::new(), frames, None)
             }
+            OracleSuite::BasicWipeCpuControls(..) => {
+                let (images, frames) = urgal_siglus_core::fixture::basic_wipe_control_frames(
+                    &self.out_dir.join("generated_game"),
+                    width,
+                    height,
+                )?;
+                (images, Vec::new(), frames, None)
+            }
             OracleSuite::Standard => {
                 let (images, handles, frames) = build_test_suite();
                 (images, handles, frames, None)
@@ -1288,7 +1298,8 @@ impl OracleApp {
         let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
         let mut render_cache = RenderFrameCache::default();
         let mut frame_indices = Vec::with_capacity(frames.len());
-        let native_frames = matches!(self.suite, OracleSuite::GlobalWipeLifecycle(..));
+        let basic_cpu = matches!(self.suite, OracleSuite::BasicWipeCpuControls(..));
+        let native_frames = basic_cpu || matches!(self.suite, OracleSuite::GlobalWipeLifecycle(..));
         let mut texture_frames = Vec::new();
         for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
@@ -1329,6 +1340,25 @@ impl OracleApp {
                     expected_len
                 );
             }
+            if basic_cpu {
+                if translated.cpu_frame_omits_emote
+                    || translated.framebuffer_rgba.len() != expected_len
+                {
+                    bail!("CPU basic WIPE frame {idx} lacks a complete ordinary output");
+                }
+                if let Some(byte) = translated
+                    .framebuffer_rgba
+                    .iter()
+                    .zip(&captured.rgba)
+                    .position(|(a, b)| a != b)
+                {
+                    bail!(
+                        "CPU basic WIPE frame {idx} differs from independently drawn WGPU at byte {byte}: CPU {} WGPU {}",
+                        translated.framebuffer_rgba[byte],
+                        captured.rgba[byte]
+                    );
+                }
+            }
             if let Some(ref mut verifier) = verifier {
                 verifier.verify(idx, &captured.rgba)?;
             }
@@ -1339,6 +1369,12 @@ impl OracleApp {
             frame_indices.push(frame_index);
         }
 
+        if basic_cpu {
+            println!(
+                "[OK] actual authored basic WIPE sorters: native CPU vs independent WGPU all {} frames byte-exact ({width}x{height})",
+                frames.len()
+            );
+        }
         tex_exporter.write_manifest()?;
 
         let indices_str = frame_indices
@@ -1416,6 +1452,17 @@ fn parse_args() -> Result<(PathBuf, OracleSuite)> {
                     Some("64x48") => OracleSuite::GlobalWipeLifecycle(64, 48),
                     Some("65x49") => OracleSuite::GlobalWipeLifecycle(65, 49),
                     _ => bail!("--global-wipe-lifecycle requires 64x48 or 65x49"),
+                });
+            }
+            "--basic-wipe-cpu-controls" => {
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
+                }
+                i += 1;
+                suite = Some(match args.get(i).map(String::as_str) {
+                    Some("64x48") => OracleSuite::BasicWipeCpuControls(64, 48),
+                    Some("65x49") => OracleSuite::BasicWipeCpuControls(65, 49),
+                    _ => bail!("--basic-wipe-cpu-controls requires 64x48 or 65x49"),
                 });
             }
             "--stencil-alpha-controls" => {
