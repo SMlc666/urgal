@@ -206,9 +206,48 @@ const SiglusProcOneSource=(()=>{
             if(n==='jo')return f.o;if(n==='jno')return !f.o;
             return null;
         };
+        // One bounded semantic classification for the actual first blocked
+        // instruction only. No instruction bytes, opStr, immediates,
+        // absolute addresses, guest register values or resource data leave
+        // the runner. The canonical decoder mnemonic and operand shapes
+        // identify the next real source operation, not an action offer.
+        function firstOpcode(i) {
+            if(!i)return 'opcode';
+            const raw=typeof i.mnemonic==='string'?i.mnemonic.replace(/ /g,'_'):'',
+                mnemonic=/^[a-z][a-z0-9_]{0,24}$/.test(raw)&&!/[\r\n]/.test(raw)?raw:'other';
+            const e=i.effects&&Array.isArray(i.effects.groups)&&Array.isArray(i.effects.written)?i.effects:null,
+                groups=e&&e.groups;
+            const group=!e?0:harmlessGroups(groups)?1:
+                groups.some(x=>['jump','call','ret','int','iret','privilege','branch_relative'].includes(x))?2:3;
+            let writes=0;
+            if(e)for(const r of e.written){
+                const a=REGS.indexOf(alias(r));
+                writes|=a>=0?1<<a:r==='eflags'||r==='flags'?0x100:0x200;
+            }
+            const role=r=>{const n=REGS.indexOf(alias(r));return n>=0?'abcdefgh'[n]:r?'x':'n';};
+            const width=new Map([[1,'1'],[2,'2'],[4,'4'],[8,'8'],[10,'a'],[16,'b'],[32,'c'],[64,'d']]);
+            const shape=o=>{
+                const k=o&&o.type==='reg'?'r':o&&o.type==='mem'?'m':o&&o.type==='imm'?'i':'x';
+                const access=o&&o.access==='r'?'r':o&&o.access==='w'?'w':
+                    o&&o.access==='rw'?'b':o&&o.access===''?'0':'x';
+                const v=k==='m'&&o.value, b=k==='r'?role(o.value):v?role(v.base):k==='i'?'n':'x';
+                const mode=v?(v.index?(v.segment?'b':'1'):(v.segment?'s':'0')):k==='x'||k==='m'?'x':'0';
+                // Only a displacement category; never the actual numeric
+                // displacement, immediate, or absolute memory address.
+                const off=v?num(v.disp):NaN;
+                const disp=v?(!v.base?'a':!Number.isSafeInteger(off)?'x':off===0?'z':
+                    off<0&&off>=-64?'s':off>0&&off<=64?'p':'l'):k==='x'||k==='m'?'x':'z';
+                return k+(width.get(o&&o.size)||'x')+access+b+mode+disp;
+            };
+            const ops=i.operands.slice(0,3).map(shape);
+            if(i.operands.length>3)ops.push('x');
+            return 'opcode_'+mnemonic+'_m'+group+writes.toString(16).padStart(3,'0')+
+                '_o'+(ops.length?ops.join('_'):'0');
+        }
         const clone=(s,at,remaining)=>({...s,at,remaining,regs:new Map(s.regs),seen:new Set(s.seen)});
         const result=(s,site,reason,target=0)=>({load:s.load,branch:s.branch,handler:s.handler,
-            site:inCode(site)?site:0,target,reason});
+            site:inCode(site)?site:0,target,reason:reason==='opcode'&&site===LOOP&&
+                !s.load&&!s.branch&&!s.handler&&!target?firstOpcode(map.get(site)):reason});
         const sameResult=(a,b)=>a.load===b.load&&a.branch===b.branch&&a.handler===b.handler&&
             a.site===b.site&&a.target===b.target&&a.reason===b.reason;
         // A local variable store is not a write to the witnessed proc or

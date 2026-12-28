@@ -237,6 +237,31 @@ class PairControls(unittest.TestCase):
         for bad_flow in (flow_value.replace('63a4be', '63a46f'), flow_value.replace('650010', '1'),
                          flow_value.replace('_1_call', '_1_title'), flow_value.replace('proc_type=1 ', 'proc_type=14 ')):
             self.assertFalse(valid_pair_result(bad_flow))
+        # The first actual unsupported x86 instruction has a bounded
+        # category instead of a raw disassembly; it never authorizes input.
+        detail = 'opcode_mov_m0000_om1wb0s_i40n0z'
+        first = dict(load=0, branch=0, handler=0, site=0x63a4b9, target=0, hit=False, reason=detail)
+        report1 = {**report, 'scope': 'unobserved', 'scope_settled': False,
+                   'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': raw, 'native_proc1': first}
+        scalar = _native_report(report1)
+        self.assertTrue(scalar.endswith('proc1_flow=0_0_0_63a4b9_0_0_'+detail))
+        first_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
+        self.assertTrue(valid_pair_result(first_value))
+        self.assertFalse(pair_observed(first_value))
+        for changes in ({'site': 0x63a4ba}, {'load': 0x63a4b9}, {'target': 0x650010},
+                        {'handler': 0x63a4c9, 'branch': 0x63a4be, 'load': 0x63a4b9}, {'hit': True},
+                        {'reason': 'opcode_mov_m0001_om1wb0s_i40n0z'}, # missing metadata cannot carry writes
+                        {'reason': 'opcode_mov_m0000_om1wb0s_i40n0z_0x12345678'},
+                        {'reason': 'opcode_mov_m0000_om3wb0s_i40n0z'}, # invalid width
+                        {'reason': 'opcode_mov_m4000_om1wb0s_i40n0z'}, # invalid group
+                        {'reason': 'opcode_mov 0x1234_m0000_om1wb0s_i40n0z'}):
+            with self.assertRaises(Refused):
+                _native_report({**report1, 'native_proc1': {**first, **changes}})
+        for bad_detail in (first_value.replace(detail, 'opcode_mov_m0001_om1wb0s_i40n0z'),
+                           first_value.replace('63a4b9_0_0_', '63a4ba_0_0_'),
+                           first_value.replace('proc_type=1 ', 'proc_type=14 '),
+                           first_value.replace('_0_'+detail, '_1_'+detail)):
+            self.assertFalse(valid_pair_result(bad_detail))
         for reason in ('source_api', 'source_header', 'source_image', 'source_section',
                        'source_raw', 'source_pin', 'source_decode'):
             absent = dict(load=0, branch=0, handler=0, site=0, target=0, hit=False, reason=reason)
