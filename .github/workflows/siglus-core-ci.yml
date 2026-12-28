@@ -530,6 +530,15 @@ jobs:
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
             "$TMP_DIR/godot_out" --require-generated-mesh
+          # Same verified ordinary plans/pixels, genuine main graph,
+          # asynchronous snapshots and visible Texture2DRD canvas. Keep
+          # this explicit until product input/VM pacing is independently wired.
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+            -- --backend rd_vulkan --resident-static-check "$TMP_DIR/wgpu_oracle" \
+            "$TMP_DIR/godot_out" "$TMP_DIR/resident_rich"
+          cat "$TMP_DIR/resident_rich/manifest.json"
           # The exact same rich generated plans, same actual device and shaders,
           # with each compute/copy submit+sync restored for the independent A/B.
           # All existing WGPU comparisons remain unchanged; this stricter gate
@@ -610,6 +619,14 @@ jobs:
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
               -- --backend rd_vulkan "$LIFE_REF" "$LIFE_OUT"
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --lifecycle "$LIFE_REF" "$LIFE_OUT"
+            # Ordinary frames discovered from the actual authored VM's
+            # interruption/restart lifecycle, including odd dimensions.
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$GODOT_BIN" --rendering-driver vulkan --render-thread safe --audio-driver Dummy --path . \
+              --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+              -- --backend rd_vulkan --resident-static-check "$LIFE_REF" \
+              "$LIFE_OUT" "$TMP_DIR/resident_lifecycle_$SIZE"
+            cat "$TMP_DIR/resident_lifecycle_$SIZE/manifest.json"
             if [[ "$SIZE" == "64x48" ]]; then
               LIFE_BALANCED="$TMP_DIR/global_wipe_lifecycle_balanced_$SIZE"
               timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
@@ -864,7 +881,7 @@ jobs:
               --script res://tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd -- \
               --generated-siglus-mwnd-next "--game-dir=$TMP_DIR/fixture" \
               > "$TMP_DIR/next-$i.out" 2> "$TMP_DIR/next-$i.err"; then
-              tail -30 "$TMP_DIR/next-$i.out" "$TMP_DIR/next-$i.err"
+              tail -n 30 "$TMP_DIR/next-$i.out" "$TMP_DIR/next-$i.err"
               exit 1
             fi
           done

@@ -1,6 +1,8 @@
 class_name UrgalSurface
 extends RefCounted
 
+const _MediaDecoder := preload("res://addons/urgal_core/media/urgal_media_decoder.gd")
+
 ## Pixel-exact 2D Offscreen Bitmap Surface HAL (DirectDraw / Win32 DIB / TSurface equivalent).
 ## All emulated game graphics (backgrounds, sprites, original UI bitmaps, fonts, effects)
 ## composite strictly through pixel surfaces rather than Godot Control widgets.
@@ -32,7 +34,7 @@ func is_valid() -> bool:
 
 
 static func from_image(src_img: Image) -> UrgalSurface:
-	var s := UrgalSurface.new()
+	var s: UrgalSurface = new()
 	if src_img != null and not src_img.is_empty():
 		s.image = src_img.duplicate()
 		if s.image.get_format() != Image.FORMAT_RGBA8:
@@ -41,7 +43,7 @@ static func from_image(src_img: Image) -> UrgalSurface:
 
 
 static func from_bytes(raw: PackedByteArray) -> UrgalSurface:
-	var img := UrgalMediaDecoder.decode_image(raw)
+	var img := _MediaDecoder.decode_image(raw)
 	if img == null:
 		return null
 	return from_image(img)

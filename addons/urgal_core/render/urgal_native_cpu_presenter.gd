@@ -11,11 +11,6 @@ static func present(core_host: Object, framebuffer: UrgalFramebuffer) -> Diction
 	var height := int(core_host.call("get_framebuffer_height"))
 	if width < 1 or height < 1 or width > 16384 or height > 16384 or rgba.size() != width * height * 4:
 		return {"ok": false, "error": "Native core produced an invalid RGBA framebuffer"}
-	if framebuffer != null:
-		if framebuffer.logical_size != Vector2i(width, height) or framebuffer.surface == null:
-			framebuffer.configure(width, height, false)
-		if framebuffer.surface == null or framebuffer.surface.image == null:
-			return {"ok": false, "error": "Unable to bind the native frame to its presentation surface"}
-		framebuffer.surface.image.set_data(width, height, false, Image.FORMAT_RGBA8, rgba)
-		framebuffer.present()
+	if framebuffer != null and not framebuffer.present_rgba8(Vector2i(width, height), rgba):
+		return {"ok": false, "error": "Unable to bind the native frame to its presentation surface"}
 	return {"ok": true, "size": Vector2i(width, height)}
