@@ -20,6 +20,54 @@ from test_hy_title_explore import GeneratedControlRPC
 
 
 class HyMotionWireTests(unittest.TestCase):
+    def test_right_natural_refusal_reason_never_becomes_payload_evidence(self):
+        from hy_motion_wire import NATURAL_EVENT, natural_rows
+        def window(sample):
+            port = object.__new__(hy_port.HyControlIdentityPort)
+            port.control_drag = port.audio_starts = False
+            port.logical_motion = True
+            port._prior_scene = "song_select"
+            port.natural_outcomes = {}
+            state = {"event":"scene.ready","t_us":0,"fields":{"scene":"rhythm_ready","selection":"SR01"}}
+            output = port._window(state,{"post_action":{"motion":sample}},"tsongselectmenu.btnplay",None)
+            return output,port.natural_outcomes
+        for reason in hy_port.HY_PORT_NATURAL_OUTCOMES - {"observed", "unclassified"}:
+            with self.subTest(reason=reason):
+                result,counts = window({"status":"unverified","reason":reason})
+                self.assertEqual(result[0],natural_rows(None)[0])
+                self.assertEqual(result[0]["event"],NATURAL_EVENT)
+                self.assertEqual(counts,{reason:1})
+        self.assertEqual(window({"status":"unverified"})[1],{"unclassified":1})
+        for rejected in ({"status":"unverified","reason":"observed"},
+                         {"status":"unverified","reason":"arbitrary\ntext"},
+                         {"status":"unverified","reason":"clock_stalled","natural":{}},
+                         {"status":"observed","reason":"clock_stalled"}):
+            with self.subTest(rejected=rejected),self.assertRaises(Refused):window(rejected)
+
+    def test_right_natural_aggregate_requires_the_existing_owned_normal_close(self):
+        from types import SimpleNamespace
+        port = SimpleNamespace(_closed=True,natural_outcomes={"clock_stalled":2,"observed":1})
+        @contextmanager
+        def factory(*, progress):
+            yield port
+        diag = {"port_natural_outcomes":{"clock_stalled":65534}}
+        with adapter._guarded_port(factory,diag,lambda _: None):
+            self.assertEqual(diag["port_natural_outcomes"],{"clock_stalled":65534})
+        self.assertEqual(diag["port_natural_outcomes"],{"clock_stalled":65535,"observed":1})
+        @contextmanager
+        def broken(*, progress):
+            yield port
+            raise Refused("explore_action_receipt")
+        failed = {}
+        with self.assertRaises(Refused):
+            with adapter._guarded_port(broken,failed,lambda _: None):pass
+        self.assertNotIn("port_natural_outcomes",failed)
+        # OwnedPort may reap a broken unsealed child without raising in close.
+        port._closed = False
+        unsealed = {}
+        with adapter._guarded_port(factory,unsealed,lambda _: None):pass
+        self.assertNotIn("port_natural_outcomes",unsealed)
+
     def test_wrong_qualified_update_and_unknown_facets(self):
         valid = {
             "clock":{"ticks":4,"before":[28,0],"after":[2,1]},
@@ -386,7 +434,7 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
     def setUp(self):
         self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
 
-    def run_pair(self,case,*,audio=False):
+    def run_pair(self,case,*,audio=False,system="identity_full",automatic=False,diagnostics=None):
         from test_hy_sr_ui_pump import HyControlCatalogTests
         from test_compare import _stage_hy_fixture
         from hy_motion_wire import NATURAL_EVENT
@@ -416,14 +464,39 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
         options={"aligned_payload_keys":MOTION_KEYS,"unverified_payload_fields":MOTION_UNKNOWN}
         if audio:
             options.update(hy_port._HY_AUDIO_COVERAGE_COMPARE)
-        with _stage_hy_fixture(self,system="identity_full") as (project,game):
+        with _stage_hy_fixture(self,system=system) as (project,game):
+            if automatic:
+                (game/"SR.ini").write_text("[SR]\nMusicAutoMode=Auto\n",encoding="ascii")
             source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
             right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
                           port_tree="1"*40,dfm_source_sha=source,project=project,logical_motion=True,audio_starts=audio)
+            if diagnostics is not None:
+                right=partial(adapter._guarded_port,right,diagnostics,lambda _: None)
             report=explore(self.profile,left,right,max_edges=2,max_depth=2,prepare_right_first=True,
                            continuous=True,report_extra_actions=True,prune_unpaired_actions=True,**options)
         self.assertTrue(any(rpc.clicks==[free,play] for rpc in seen),report)
         return next(r for r in report["results"] if r["path"]==(free,play))
+
+    def test_actual_play_distinguishes_passive_refusals_without_mapping_unknown_to_difference(self):
+        from hy_motion_wire import NATURAL_EVENT
+        observed = {}
+        healthy = self.run_pair("idle_no_dirty",diagnostics=observed)
+        self.assertEqual(healthy.get("action_window_status"),"pass",healthy)
+        self.assertEqual(observed.get("port_natural_outcomes"),{"observed":1},observed)
+        for system, automatic, reason in (("identity_full_natural_batch",False,"multiple_before_submit"),
+                                          ("identity_full_natural_far",False,"no_natural_miss"),
+                                          ("identity_full",True,"automatic_performance")):
+            with self.subTest(reason=reason):
+                diagnostics = {}
+                row = self.run_pair("idle_no_dirty",system=system,automatic=automatic,diagnostics=diagnostics)
+                self.assertEqual((row["status"],row["first"]["kind"]),
+                                 ("not_run","explore_media_coverage"),row)
+                entries = row["payload_coverage"]["entries"]
+                self.assertEqual(len(entries),1,row)
+                self.assertEqual(entries[0]["event"],NATURAL_EVENT)
+                self.assertEqual(entries[0]["left"],[])
+                self.assertEqual(set(entries[0]["right"]),{"clef","gauge","score","streak","trigger"})
+                self.assertEqual(diagnostics.get("port_natural_outcomes"),{reason:1},diagnostics)
 
     def test_actual_generic_play_natural_timeout_and_independent_counter_difference(self):
         from hy_motion_wire import NATURAL_EVENT

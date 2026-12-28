@@ -22,6 +22,13 @@ HY_STATES = ("story_wait", "song_select")
 HY_AUTHORED_ADAPTER = "hy_port_title"
 HY_POINTER_ADAPTER = "hy_port_pointer"
 HY_CONTROL_IDENTITY_ADAPTER = "hy_port_control_identity"
+# This set is only a bounded diagnostic for unverified right observations.
+# It never grants a natural row or changes the comparator's event schema.
+HY_PORT_NATURAL_OUTCOMES = frozenset({
+    "owner_unverified", "automatic_performance", "renderer_unavailable", "owner_changed",
+    "multiple_before_submit", "signal_unverified", "paint_unverified", "no_natural_miss",
+    "clock_stalled", "paint_unclosed", "deadline", "unclassified", "observed",
+})
 HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
 HY_LOCAL_CHOICE_EVENTS = {
     "hy.local_ready": {"fields": {"scene": "str", "selection": "str", "site": "str"}},
@@ -536,6 +543,7 @@ class HyControlIdentityPort(OwnedPort):
         self.control_drag, self.audio_starts, self.logical_motion = control_drag, audio_starts, logical_motion
         self.MAX_RECORD_BYTES = 32 * 1024 if audio_starts else 16 * 1024 if logical_motion else type(self).MAX_RECORD_BYTES
         self._prior_scene = None
+        self.natural_outcomes = {}
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
@@ -560,10 +568,21 @@ class HyControlIdentityPort(OwnedPort):
         if self.logical_motion:
             sample = packet["motion"]
             if scene == "rhythm_ready":
-                _check(type(sample) is dict and (sample == {"status": "unverified"}
-                       or sample.keys() == {"status", "natural"} and sample["status"] == "observed"
-                       and type(sample["natural"]) is dict))
+                _check(type(sample) is dict)
+                if sample == {"status": "unverified"}:
+                    outcome = "unclassified"  # Historical producer; still unknown.
+                elif sample.get("status") == "unverified":
+                    outcome = sample.get("reason")
+                    _check(sample.keys() == {"status", "reason"} and type(outcome) is str
+                           and outcome in HY_PORT_NATURAL_OUTCOMES - {"observed", "unclassified"})
+                else:
+                    _check(sample.keys() == {"status", "natural"} and sample["status"] == "observed"
+                           and type(sample["natural"]) is dict)
+                    outcome = "observed"
                 motion = natural_rows(sample.get("natural"))
+                # These are actual validated child windows (including fresh
+                # replays), never distinct actions or comparison verdicts.
+                self.natural_outcomes[outcome] = min(65535, self.natural_outcomes.get(outcome, 0) + 1)
             elif scene != "story_wait":
                 _check(sample == {"status": "not_applicable"})
             else:

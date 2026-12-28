@@ -32,7 +32,7 @@ from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import PointerAttempt, foreground_owned_client, observe_owned_window, tap_owned_client
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
 from frontier_hints import encode_hints, parse_hints
-from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, HY_STATES,
+from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, HY_STATES, HY_PORT_NATURAL_OUTCOMES,
                               _HY_PORT_OPTICS_UNMATCHED, _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, _ranking_selection,
                               _HY_CONTROL_DRAG_EVENTS, _HY_CONFIG_TRACK_FIELDS, _control_drag_row, _config_value_vector, _config_value_rows,
                               _HY_AUDIO_START_EVENTS, _HY_CONTROL_DRAG_AUDIO_EVENTS, hy_audio_window_rows,
@@ -1303,6 +1303,15 @@ def _guarded_port(factory, diagnostics, progress):
                     else:
                         diagnostics["port_abort_close_failure"] = _failure(phase, reason="explore_action_receipt")
                 raise
+        # Only after the ordinary owned right context retired normally.
+        # The counts are finite observation outcomes (including replays),
+        # never a comparison gate, distinct actions or parity verdict.
+        outcomes = getattr(port, "natural_outcomes", None)
+        if getattr(port, "_closed", False) is True and type(outcomes) is dict and outcomes and all(
+                k in HY_PORT_NATURAL_OUTCOMES and type(v) is int and 0 < v <= 65535 for k, v in outcomes.items()):
+            totals = diagnostics.setdefault("port_natural_outcomes", {})
+            for key, count in outcomes.items():
+                totals[key] = min(65535, totals.get(key, 0) + count)
     except Exception as exc:
         if body_error is not None:
             if exc is not body_error:
