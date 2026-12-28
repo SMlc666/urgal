@@ -446,10 +446,11 @@ rpc.exports = {
 
     controlDragPhase(generation,phase,waitMs=null) { return controlCatalog?.dragPhase(generation,phase,waitMs) ?? false; },
     controlAudioResult(generation, successor) { return controlCatalog?.audioResult(generation, successor) ?? null; },
-    installControls(expectedPath, dragMode = false, audioStarts = false) {
+    installControls(expectedPath, dragMode = false, audioStarts = false, audioRoles = false) {
         if (listener !== null || controlCatalog !== null || typeof hySrControlCatalog !== 'function'
-            || ![null,false,true].includes(dragMode) || ![null,false,true].includes(audioStarts)) return false;
-        controlCatalog = hySrControlCatalog(dragMode===true,audioStarts===true);
+            || ![null,false,true].includes(dragMode) || ![null,false,true].includes(audioStarts)
+            || ![null,false,true].includes(audioRoles) || audioRoles===true && audioStarts!==true) return false;
+        controlCatalog = hySrControlCatalog(dragMode===true,audioStarts===true,audioRoles===true);
         return rpc.exports.install(expectedPath, null, false, false, false, false);
     },
     installOpeningSkip() {

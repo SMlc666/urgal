@@ -180,13 +180,35 @@ case 'independent':
         h.d(stage+0x884,1);assert.deepEqual(h.cycle().actors[0].eye,unknown);
     }
     break;
+case 'independent_stage_owner':
+    // SubWin and Stage are independently scheduled by the same genuine
+    // normal AVG callback. An untyped/absent stage is not evidence that
+    // its effects are absent, nor a reason to discard a live clock.
+    for(const mutate of [h=>h.d(avg+0x6c,0),h=>h.d(avg+0x6c,sub),
+          h=>h.d(avg+0x6c,0x7f0000),h=>h.d(avg+0x6c,stage+1),h=>h.d(stage,0x5875ec)]){
+        const h=fixture();mutate(h);
+        const a=h.cycle(2,t=>{h.d(sub+0x5ec,16);h.b(sep+0x25,0);});
+        assert.deepEqual(a.clock,observed([14,1],[16,0]));
+        assert.deepEqual(a.rain,unknown);
+        assert(a.actors.every(x=>x.eye.status==='unverified'&&x.feather.status==='unverified'));
+    }
+    for(const at of ['before_update','during_update','before_close']){
+        const h=fixture();assert(h.cb.pump.onEnter());
+        if(at==='before_update')h.d(avg+0x6c,sub);
+        assert.equal(h.cb.avg.onEnter(),at!=='before_update');
+        h.normalEffects();if(at==='during_update')h.d(avg+0x6c,sub);
+        assert.equal(h.cb.avg.onLeave(),at==='before_close');
+        if(at==='before_close')h.d(avg+0x6c,sub);
+        assert.equal(h.cb.pump.onLeave(),null); // same field was replaced
+    }
+    break;
 case 'callback':
     for(const change of [{receiver:sub},{caller:0x435a67},{thread:8},{elapsedTicks:0},{elapsedTicks:-1},{elapsedTicks:1.1}]){
         const h=fixture();assert.ok(h.cb.pump.onEnter());assert.equal(h.cb.avg.onEnter(native(2,change)),false);
         h.normalEffects();assert.equal(h.cb.avg.onLeave(),false);assert.equal(h.cb.pump.onLeave(),null);
     }
     for(const mutate of [h=>h.b(avg+0x55,2),h=>h.b(avg+0x83,1),h=>h.d(hyp+0x388,1),
-        h=>h.b(owner+0x34,1),h=>h.d(owner+8,8),h=>h.d(0x587ab8,stage),h=>h.d(avg+0x6c,sub)]){
+        h=>h.b(owner+0x34,1),h=>h.d(owner+8,8),h=>h.d(0x587ab8,stage)]){
         const h=fixture();mutate(h);assert.equal(h.cb.pump.onEnter(),null);
     }
     {
@@ -280,6 +302,9 @@ class HyMotionProfileTests(unittest.TestCase):
 
     def test_independent_visibility_draw_binding_and_retained_bank_refusals(self):
         self.check('independent')
+
+    def test_independent_stage_type_never_masks_a_closed_clock_delivery(self):
+        self.check('independent_stage_owner')
 
     def test_exact_pump_callback_lifetime_and_scope(self):
         self.check('callback')

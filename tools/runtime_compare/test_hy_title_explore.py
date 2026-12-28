@@ -1235,6 +1235,51 @@ while True:
             launch.assert_not_called()
 
 
+class HyMotionAdmissionReceiptTests(unittest.TestCase):
+    def test_optional_install_outcome_is_actual_bounded_and_does_not_change_admission(self):
+        import capture_hy_inline as capture
+        cwd = Path("/fixture")
+        exe = cwd / "SR.exe"
+        device = Mock()
+        child = Mock()
+        device.attach.return_value = child
+        child.is_detached = False
+        script = child.create_script.return_value
+        script.exports_sync.install_controls.return_value = True
+        diagnostic, exposed = {}, []
+        with patch.object(adapter, "verified_runtime", return_value=(device, cwd, exe, RuntimeError)), \
+                patch.object(capture, "verified_game", return_value=(cwd, exe)), \
+                patch.object(adapter, "OriginalControlCatalog") as catalog:
+            for available in (True, False, False):
+                script.exports_sync.enable_control_motion.return_value = available
+                profile = adapter.title_profile("1"*40, control_identity=True, logical_motion=True)
+                with adapter.start_hy_original_control(cwd, profile, lambda _:None, diagnostic,
+                        control_identity=True, logical_motion=True) as session:
+                    self.assertIs(session, catalog.return_value)
+                    exposed.append(getattr(catalog.call_args.args[0], "logical_motion_available", None))
+            self.assertEqual(exposed, [True, False, False])
+            self.assertEqual(diagnostic["motion_observer_install_outcomes"],
+                             {"available":1, "unavailable":2})
+            self.assertEqual(script.exports_sync.enable_control_motion.call_count, 3)
+            # An old profile cannot manufacture a new observation count.
+            profile = adapter.title_profile("1"*40, control_identity=True)
+            with adapter.start_hy_original_control(cwd, profile, lambda _:None, diagnostic,
+                    control_identity=True):
+                pass
+            self.assertEqual(script.exports_sync.enable_control_motion.call_count, 3)
+            self.assertEqual(diagnostic["motion_observer_install_outcomes"],
+                             {"available":1, "unavailable":2})
+            diagnostic["motion_observer_install_outcomes"]["available"] = 65535
+            script.exports_sync.enable_control_motion.return_value = True
+            profile = adapter.title_profile("1"*40, control_identity=True, logical_motion=True)
+            with adapter.start_hy_original_control(cwd, profile, lambda _:None, diagnostic,
+                    control_identity=True, logical_motion=True):
+                pass
+            self.assertEqual(diagnostic["motion_observer_install_outcomes"]["available"], 65535)
+            # Each exact admitted child still resumes and closes normally.
+            self.assertEqual((device.resume.call_count,device.kill.call_count,child.detach.call_count),(5,5,5))
+
+
 class HyExplorerFailureTests(unittest.TestCase):
     def setUp(self):
         self.profile = adapter.title_profile("1" * 40)
@@ -1839,6 +1884,46 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                         self.assertEqual(diag["audio_windows_incomplete"],1)
                         self.assertTrue(left.spent)
 
+    def test_role_profile_requires_explicit_symbolic_scope_and_fresh_typed_receipts(self):
+        for flags in ({"control_identity":True,"audio_roles":True},
+                      {"control_catalog":True,"audio_starts":True,"audio_roles":True},
+                      {"control_identity":True,"audio_starts":True,"audio_roles":1}):
+            with self.subTest(flags=flags), self.assertRaises(Refused):
+                adapter.title_profile("1"*40,**flags)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True,audio_roles=True)
+        old=adapter.title_profile("1"*40,control_identity=True,audio_starts=True)
+        for profile,roles in ((self.profile,False),(old,True)):
+            with patch.object(adapter,"verified_runtime") as native, self.assertRaises(Refused):
+                with adapter.start_hy_original_control("generated",profile,lambda _:None,
+                        control_identity=True,audio_starts=True,audio_roles=roles): self.fail("wrong role admission")
+            native.assert_not_called()
+            with patch.object(hy_port,"_prepared_authored_port") as port, self.assertRaises(Refused):
+                hy_port.start_hy_authored_control_identity_port(None,profile,None,port_tree="1"*40,
+                    dfm_source_sha="a"*64,audio_starts=True,audio_roles=roles)
+            port.assert_not_called()
+        starts=[{"channel":"voice","phase":"after"}]
+        packet={"generation":1,"successor_generation":2,"status":"unverified",
+                "roles":{"status":"observed","starts":starts}}
+        variants=[packet,{**packet,"roles":{"status":"unverified"}},
+                  {**packet,"successor_generation":3},{**packet,"roles":{"status":"observed","starts":[
+                      {"channel":"voice","phase":"after","source":"unverified"}]}},
+                  {key:value for key,value in packet.items() if key!="roles"}]
+        for i,variant in enumerate(variants):
+            with self.subTest(variant=i):
+                rpc=GeneratedControlRPC(self.offers);rpc.audio_packet=variant;diag={}
+                with self.session(rpc,diag) as left:
+                    if i<2:
+                        with left.actions["ttitlemenu.btnalbum"]() as stream:
+                            rows=read_trace(self.profile,"left",stream)
+                        self.assertEqual(rows[-2]["event"],"hy.audio.role_identity_coverage")
+                        self.assertEqual(rows[-2]["fields"],{"status":"unverified"})
+                        self.assertEqual(diag["role_windows_observed" if i==0 else "role_windows_unverified"],1)
+                        self.assertFalse(left.spent)
+                    else:
+                        with self.assertRaisesRegex(Refused,"^explore_media_coverage$"), left.actions["ttitlemenu.btnalbum"]():
+                            self.fail("Wrong role closure became observed silence")
+                        self.assertTrue(left.spent)
+
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues(self):
         from hashlib import sha256
@@ -1927,6 +2012,80 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 self.assertEqual(len(live),1,report)
                 self.assertEqual(live[0].history,[entry,"advance"])
                 live[0].verify_retained_close()
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_wait_actual_role_start_differences_despite_unknown_identity(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        from test_hy_sr_ui_pump import HyStoryCatalogTests, _ctl_rpc, _ctl_pump
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True,audio_roles=True)
+        entry="ttitlemenu.btnstart";state=("story_wait","none")
+        offers={("title","none"):{entry:state},state:{"tsubwinunit.meswinmousedown":state}}
+        # The left role rows come from actual production native Play wrappers
+        # inside a generated ordinary native story release + VM successor.
+        fixture=HyStoryCatalogTests()
+        trace=fixture.run_catalog(*fixture.title_to_story(),_ctl_rpc("controlAudioResult",1,2),
+            *fixture.watch_story(),dict(fixture.release_dispatch(),audioAfter=[
+                {"channel":"voice"},{"channel":"se"}]),_ctl_pump(),_ctl_rpc("controlClickResult"),
+            _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+            _ctl_rpc("controlAudioResult",2,3),audio_starts=True,audio_roles=True)
+        native_roles=trace["returns"][-1]["roles"]
+        self.assertEqual(native_roles,{"status":"observed","starts":[
+            {"channel":"voice","phase":"after"},{"channel":"se","phase":"after"}]},trace)
+        starts=[{"channel":"ui_se","source":"sysserain02","phase":"before"},
+                {"channel":"ui_se","source":"sysserain03","phase":"after"}]
+        class NativeFixture(GeneratedControlRPC):
+            def control_audio_result(self,generation,successor):
+                return {"generation":generation,"successor_generation":successor,"status":"observed",
+                        "starts":starts if generation==1 else [],
+                        "roles":{"status":"observed","starts":[]} if generation==1 else native_roles}
+        for missing in (None,"Voice/srev001.PAK","EvSE.pak"):
+            with self.subTest(missing=missing), _stage_hy_fixture(self,system="identity_story_roles") as (project,game):
+                HyGeneratedPortChannelTests._generated_action_cues(game)
+                if missing:
+                    (game/missing).unlink() # Only the just-generated test signal.
+                sha=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest();live=[]
+                @contextmanager
+                def left():
+                    with self.session(NativeFixture(offers)) as session: yield session
+                @contextmanager
+                def right():
+                    with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                        port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=sha,project=project,
+                        audio_starts=True,audio_roles=True) as port:
+                        live.append(port);yield port
+                report=explore(self.profile,left,right,max_depth=2,max_edges=2,continuous=True,
+                               report_extra_actions=True,prepare_right_first=True,report_event_counts=True,
+                               prune_unpaired_actions=True, **hy_port._HY_AUDIO_ROLE_COMPARE)
+                edge=next(r for r in report["results"] if r["path"]==(entry,"advance"))
+                if missing:
+                    # Removing the first role shifts the remaining ordered
+                    # row; removing the last role instead gives missing_event.
+                    self.assertEqual(edge["first"]["kind"],
+                                     "wrong_payload" if missing.startswith("Voice/") else "missing_event",report)
+                    self.assertEqual(edge["first"]["event"],"hy.audio.role_started",report)
+                    self.assertEqual(edge.get("action_window_status"),"diff",report)
+                    self.assertIn({"event":"hy.audio.role_started","left":2,"right":1},edge["event_count_diffs"]["entries"],report)
+                else:
+                    self.assertEqual(edge["domain_coverage"],{"status":"partial","entries":[{
+                        "event":"hy.audio.role_identity_coverage","left":"unverified","right":"unverified"}]},report)
+                    self.assertNotEqual(edge.get("action_window_status"),"pass",report)
+                self.assertEqual(len(live),1,report)
+                self.assertEqual(live[0].history,[entry,"advance"],report)
+                live[0].verify_retained_close()
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_role_owner_scope_actual_godot(self):
+        from test_compare import ROOT, _HY_CHANNEL
+        project=ROOT.parent.parent
+        godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        result=subprocess.run([str(godot),"--headless","--audio-driver","Dummy","--path",str(project),
+                               "--script","res://"+_HY_CHANNEL.script,"--","--test-owned-role-coverage"],
+                              cwd=project,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT,timeout=40)
+        self.assertEqual(result.returncode,0,result.stdout[-4000:])
+        self.assertIn(b"HY_OWNED_ROLE_SCOPE=PASS cases=8",result.stdout)
 
     def test_raw_native_current_identity_policy_and_story_remain_partial(self):
         self.profile = adapter.title_profile("1" * 40, control_identity=True)

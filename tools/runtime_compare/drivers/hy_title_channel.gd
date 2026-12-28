@@ -39,10 +39,11 @@ func _run() -> void:
 	var identity_drag := false
 	var audio_starts := false
 	var logical_motion := false
-	if catalog and options.size() in [2, 3, 4, 5] and options[0] == "--owned-control-identities" and _valid_sha256(options[1]):
+	var audio_roles := false
+	if catalog and options.size() in [2, 3, 4, 5, 6] and options[0] == "--owned-control-identities" and _valid_sha256(options[1]):
 		var suffix := options.slice(2)
 		var canonical := PackedStringArray()
-		for flag: String in ["--owned-control-drag", "--owned-audio-starts", "--owned-logical-motion"]:
+		for flag: String in ["--owned-control-drag", "--owned-audio-starts", "--owned-logical-motion", "--owned-audio-roles"]:
 			if flag in suffix:
 				canonical.append(flag)
 		if suffix == canonical:
@@ -50,6 +51,7 @@ func _run() -> void:
 			identity_drag = "--owned-control-drag" in suffix
 			audio_starts = "--owned-audio-starts" in suffix
 			logical_motion = "--owned-logical-motion" in suffix
+			audio_roles = "--owned-audio-roles" in suffix
 			options.clear()
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
@@ -62,7 +64,7 @@ func _run() -> void:
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice or album else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice, rhythm_window, album, natural_window, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion)
+		rhythm, local_choice, rhythm_window, album, natural_window, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion, audio_roles)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -85,13 +87,13 @@ static func _valid_sha256(value: String) -> bool:
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
 		rhythm := false, local_choice := false, rhythm_window := false, album := false,
-		natural_window := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false) -> Dictionary:
+		natural_window := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false, audio_roles := false) -> Dictionary:
 	if (identity_drag or audio_starts or logical_motion) and identity_source_sha.is_empty():
 		return {}
 	if not identity_source_sha.is_empty() and (not _valid_sha256(identity_source_sha) or not album or not rhythm
 			or natural_window or rhythm_window or action_events or timing or dialogue_timing or local_choice):
 		return {}
-	if audio_starts and (identity_source_sha.is_empty() or action_events):
+	if (audio_roles and not audio_starts) or (audio_starts and (identity_source_sha.is_empty() or action_events)):
 		return {}
 	if action_events and (not album or not rhythm or natural_window or rhythm_window):
 		return {}
@@ -154,7 +156,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var natural: NaturalWindow = NaturalWindow.new(game) if natural_window else null
 					var capture_rhythm := window.capture if window != null else (natural.capture if natural != null else Callable())
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
-						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion)
+						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion, audio_roles)
 					var codes := {}
 					# Legacy profiles retain their fixed wire; raw identity mode
 					# uses only the current independently discovered offer.

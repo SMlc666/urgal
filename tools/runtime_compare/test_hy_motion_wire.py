@@ -68,6 +68,86 @@ class HyMotionWireTests(unittest.TestCase):
         with adapter._guarded_port(factory,unsealed,lambda _: None):pass
         self.assertNotIn("port_natural_outcomes",unsealed)
 
+    def test_story_window_classification_preserves_unknown_and_owned_close(self):
+        from types import SimpleNamespace
+        port = object.__new__(hy_port.HyControlIdentityPort)
+        port.control_drag = port.audio_starts = False
+        port.logical_motion = True
+        port._prior_scene = "story_wait"
+        port.motion_outcomes = {}
+        state = {"event":"scene.ready","t_us":0,"fields":{"scene":"story_wait","selection":"none"}}
+        sample = {"status":"observed","samples":{},"paint":"unverified"}
+        def window(packet):
+            return port._window(state,{"post_action":{"motion":packet}},"advance",None)
+        unknown = (*rows({}), {"event": PAINT_EVENT,"t_us":0,"fields":{"facet":"clock","change":"unverified"}},state)
+        self.assertEqual(window(sample),unknown)
+        for reason in ("admission_refused","observer_unavailable","window_unobserved","closed_unqualified"):
+            self.assertEqual(window({**sample,"delivery":reason}),unknown)
+        actual = {"clock":{"ticks":1,"before":[2,1],"after":[3,1]}}
+        self.assertEqual(window({**sample,"delivery":"closed_observed","samples":actual})[0]["fields"],
+                         {"facet":"clock","update":"applied"})
+        self.assertEqual(port.motion_outcomes,{k:1 for k in hy_port.HY_PORT_MOTION_OUTCOMES})
+        # A separately known right paint must never be masked by an
+        # otherwise unknown logical facet vector or the diagnostic label.
+        painted=window({**sample,"delivery":"closed_observed","paint":"changed"})
+        self.assertEqual(painted[-2]["fields"],{"facet":"clock","change":"changed"})
+        self.assertEqual(painted[:-2],rows({}))
+        for bad in ({**sample,"delivery":"closed_observed"},
+                    {**sample,"delivery":"closed_unqualified","samples":actual},
+                    {**sample,"delivery":"not_a_defined_outcome"},
+                    {**sample,"delivery":"window_unobserved","paint":"changed"},
+                    {**sample,"delivery":"unclassified"}):
+            with self.assertRaises(Refused):window(bad)
+        owned = SimpleNamespace(_closed=True,motion_outcomes=port.motion_outcomes)
+        @contextmanager
+        def factory(*, progress):yield owned
+        diag={}
+        with adapter._guarded_port(factory,diag,lambda _: None):
+            self.assertNotIn("port_motion_window_outcomes",diag)
+        self.assertEqual(diag["port_motion_window_outcomes"],port.motion_outcomes)
+        owned._closed=False
+        diag={}
+        with adapter._guarded_port(factory,diag,lambda _: None):pass
+        self.assertNotIn("port_motion_window_outcomes",diag)
+
+    @unittest.skipUnless(shutil.which("node"), "generated native hook controls need Node")
+    def test_original_window_classification_uses_only_existing_rpc_boundary(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import itertools
+        session = object.__new__(adapter.OriginalControlCatalog)
+        session.live=SimpleNamespace(logical_motion_available=False)
+        session.api=Mock()
+        session.waiter=Mock(thread=None)
+        session._alive=lambda: True
+        session.diagnostic={}
+        session.waiter.request_call.return_value=False
+        unknown=native_rows(None,2)
+        self.assertEqual(session._motion_rows(2),unknown)
+        session.live.logical_motion_available=True
+        self.assertEqual(session._motion_rows(2),unknown)
+        def run(packet):
+            def request(method,*args,**kwargs):
+                if method==session.api.request_control_motion:return True
+                if method==session.api.cancel_control_motion:return True
+                return packet
+            session.waiter.request_call.side_effect=request
+            with patch.object(adapter,"monotonic",side_effect=itertools.count(0,.1)),patch.object(adapter,"sleep"):
+                return session._motion_rows(2)
+        self.assertEqual(run(None),unknown)
+        sample=json.loads(subprocess.check_output(["node","-e",_NODE,str(_NATIVE),"wire_sample"],text=True))
+        empty=deepcopy(sample)
+        empty["clock"]=empty["rain"]={"status":"unverified"}
+        for actor in empty["actors"]:actor["eye"]=actor["feather"]={"status":"unverified"}
+        empty["paint"]="unverified"
+        self.assertEqual(run({"generation":2,"sample":empty}),unknown)
+        self.assertEqual(run({"generation":2,"sample":sample}),native_rows({"generation":2,"sample":sample},2))
+        self.assertEqual(session.diagnostic["motion_window_outcomes"],{k:1 for k in
+                         ("observer_unavailable","admission_refused","window_unobserved","closed_unqualified","closed_observed")})
+        before=deepcopy(session.diagnostic)
+        with self.assertRaises(Refused):run({"generation":3,"sample":sample})
+        self.assertEqual(session.diagnostic,before)
+
     def test_wrong_qualified_update_and_unknown_facets(self):
         valid = {
             "clock":{"ticks":4,"before":[28,0],"after":[2,1]},
@@ -243,6 +323,7 @@ class HyMotionGeneratedPairTests(unittest.TestCase):
                 self.assertEqual([row["fields"] for row in rows if row["event"]==PAINT_EVENT],
                                  [{"facet":"clock","change":"changed"}],rows)
                 self.assertIn({"event":MOTION_EVENT,"t_us":0,"fields":{"facet":"clock","update":"applied"}},rows)
+                self.assertGreaterEqual(port.motion_outcomes.get("closed_observed",0),1)
             port.verify_retained_close()
 
     def test_actual_native_canvas_and_port_handoff_share_explorer(self):
@@ -434,11 +515,16 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
     def setUp(self):
         self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
 
-    def run_pair(self,case,*,audio=False,system="identity_full",automatic=False,diagnostics=None):
+    def run_pair(self,case,*,audio=False,system="identity_full",automatic=False,assisted=False,diagnostics=None,
+                 full_profile=False):
         from test_hy_sr_ui_pump import HyControlCatalogTests
         from test_compare import _stage_hy_fixture
         from hy_motion_wire import NATURAL_EVENT
-        self.profile=adapter.title_profile("1"*40,control_identity=True,logical_motion=True,audio_starts=audio)
+        self.assertTrue(not full_profile or audio)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,logical_motion=True,audio_starts=audio,
+                                           control_drag=full_profile,audio_roles=full_profile)
+        if full_profile:
+            self.assertEqual(self.profile["id"],"hy_live_control_drag_audio_motion_roles")
         title,selector,playing=("title","none"),("song_select","SR01"),("rhythm_ready","SR01")
         free,play="ttitlemenu.btnfreeplay","tsongselectmenu.btnplay"
         offers={title:{free:selector},selector:{play:playing},playing:{}}
@@ -453,7 +539,8 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
             def cancel_control_motion(self,generation):
                 raise AssertionError("closed generated receipt must be delivered")
             def control_audio_result(self,generation,successor):
-                return {"generation":generation,"successor_generation":successor,"status":"unverified"}
+                return {"generation":generation,"successor_generation":successor,"status":"unverified",
+                        **({"roles":{"status":"unverified"}} if full_profile else {})}
         @contextmanager
         def left():
             rpc=Native(offers);seen.append(rpc);waiter=adapter.ClosedOfferWaiter()
@@ -464,12 +551,23 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
         options={"aligned_payload_keys":MOTION_KEYS,"unverified_payload_fields":MOTION_UNKNOWN}
         if audio:
             options.update(hy_port._HY_AUDIO_COVERAGE_COMPARE)
+        if full_profile:
+            # Exactly the ordinary owner-expanded comparison options; the
+            # generated left role/audio starts remain independently unknown.
+            options={**hy_port._HY_CONTROL_VALUE_COMPARE,**hy_port._HY_AUDIO_ROLE_COMPARE}
+            options["aligned_payload_keys"]={**options.get("aligned_payload_keys",{}),
+                                              "hy.audio.started":("phase","channel"),**MOTION_KEYS}
+            options["unverified_payload_fields"]={**options.get("unverified_payload_fields",{}),**MOTION_UNKNOWN}
         with _stage_hy_fixture(self,system=system) as (project,game):
+            self.assertFalse(automatic and assisted)
             if automatic:
                 (game/"SR.ini").write_text("[SR]\nMusicAutoMode=Auto\n",encoding="ascii")
+            elif assisted:
+                (game/"SR.ini").write_text("[SR]\nMusicRankMode=Easy\n",encoding="ascii")
             source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
             right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
-                          port_tree="1"*40,dfm_source_sha=source,project=project,logical_motion=True,audio_starts=audio)
+                          port_tree="1"*40,dfm_source_sha=source,project=project,logical_motion=True,audio_starts=audio,
+                          **({"audio_roles":True} if full_profile else {}))
             if diagnostics is not None:
                 right=partial(adapter._guarded_port,right,diagnostics,lambda _: None)
             report=explore(self.profile,left,right,max_edges=2,max_depth=2,prepare_right_first=True,
@@ -477,18 +575,52 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
         self.assertTrue(any(rpc.clicks==[free,play] for rpc in seen),report)
         return next(r for r in report["results"] if r["path"]==(free,play))
 
+    def test_actual_play_late_intro_uses_existing_settlement_to_reach_natural_eligibility(self):
+        # Same ordinary generated Play, no input/seek/selected row. A
+        # legitimate long intro cannot be rejected just because the first
+        # CPU submission began before a natural event could become eligible.
+        diagnostics = {}
+        row = self.run_pair("idle_no_dirty", system="identity_full_natural_far", diagnostics=diagnostics)
+        self.assertEqual(row.get("action_window_status"), "pass", (row, diagnostics))
+        self.assertEqual(diagnostics.get("port_natural_outcomes"), {"observed": 1}, diagnostics)
+
+    def test_actual_owner_expanded_play_keeps_natural_and_role_domains_independent(self):
+        from hy_motion_wire import NATURAL_EVENT
+        for case,system in (("idle_no_dirty","identity_full_natural_far"),("wrong_gauge","identity_full")):
+            with self.subTest(case=case):
+                diagnostics={}
+                row=self.run_pair(case,audio=True,system=system,full_profile=True,diagnostics=diagnostics)
+                self.assertEqual(diagnostics.get("port_natural_outcomes"),{"observed":1},diagnostics)
+                self.assertEqual(row["domain_coverage"]["status"],"partial",row)
+                unknown=[entry for entry in row.get("payload_coverage",{}).get("entries",[])
+                         if entry["event"]==NATURAL_EVENT]
+                self.assertTrue(all(not entry["right"] for entry in unknown),row)
+                if case=="idle_no_dirty":
+                    # The real late-intro natural receipt closes, but missing
+                    # independently scoped audio/role evidence is not parity.
+                    self.assertFalse(unknown,row)
+                    self.assertEqual((row["status"],row["first"]["kind"]),
+                                     ("not_run","explore_media_coverage"),row)
+                else:
+                    # Unknown left clef/roles cannot hide known gauge mismatch.
+                    self.assertEqual((row["status"],row["first"]["kind"],row["first"]["event"]),
+                                     ("diff","wrong_payload",NATURAL_EVENT),row)
+                    self.assertIn("gauge",row["first"]["fields"],row)
+
     def test_actual_play_distinguishes_passive_refusals_without_mapping_unknown_to_difference(self):
         from hy_motion_wire import NATURAL_EVENT
         observed = {}
         healthy = self.run_pair("idle_no_dirty",diagnostics=observed)
         self.assertEqual(healthy.get("action_window_status"),"pass",healthy)
         self.assertEqual(observed.get("port_natural_outcomes"),{"observed":1},observed)
-        for system, automatic, reason in (("identity_full_natural_batch",False,"multiple_before_submit"),
-                                          ("identity_full_natural_far",False,"manual_timeout_beyond_window"),
-                                          ("identity_full",True,"automatic_performance")):
+        for system, automatic, assisted, reason in (
+            ("identity_full_natural_batch",False,False,"multiple_before_submit"),
+            ("identity_full_natural_none",False,True,"no_pending_manual_timeout"),
+            ("identity_full",True,False,"automatic_performance"),
+        ):
             with self.subTest(reason=reason):
                 diagnostics = {}
-                row = self.run_pair("idle_no_dirty",system=system,automatic=automatic,diagnostics=diagnostics)
+                row = self.run_pair("idle_no_dirty",system=system,automatic=automatic,assisted=assisted,diagnostics=diagnostics)
                 self.assertEqual((row["status"],row["first"]["kind"]),
                                  ("not_run","explore_media_coverage"),row)
                 entries = row["payload_coverage"]["entries"]
@@ -497,6 +629,18 @@ class HyNaturalGeneratedPairTests(unittest.TestCase):
                 self.assertEqual(entries[0]["left"],[])
                 self.assertEqual(set(entries[0]["right"]),{"clef","gauge","score","streak","trigger"})
                 self.assertEqual(diagnostics.get("port_natural_outcomes"),{reason:1},diagnostics)
+
+    def test_actual_play_refuses_beyond_existing_settlement_bound(self):
+        from hy_motion_wire import NATURAL_EVENT
+        diagnostics = {}
+        row = self.run_pair("idle_no_dirty", system="identity_full_natural_late", diagnostics=diagnostics)
+        self.assertEqual((row["status"], row["first"]["kind"]), ("not_run", "explore_media_coverage"), (row, diagnostics))
+        entries = row["payload_coverage"]["entries"]
+        self.assertEqual(len(entries), 1, row)
+        self.assertEqual(entries[0]["event"], NATURAL_EVENT)
+        self.assertEqual(entries[0]["left"], [])
+        self.assertEqual(set(entries[0]["right"]), {"clef", "gauge", "score", "streak", "trigger"})
+        self.assertEqual(diagnostics.get("port_natural_outcomes"), {"manual_timeout_beyond_window": 1}, diagnostics)
 
     def test_actual_generic_play_natural_timeout_and_independent_counter_difference(self):
         from hy_motion_wire import NATURAL_EVENT

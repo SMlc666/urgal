@@ -9,10 +9,14 @@ var _missed_ticks := {}
 var _opened := false
 var samples := {}
 var observed := false
+var delivery_closed := false
 var logical_done := false
 var done := false
 var paint := "unverified"
 var _paint_expected := false
+var _calendar := {}
+var _calendar_pending := {}
+var _deferred_clock := false
 var _clock_update := {}
 var _clock_layer := {}
 var _clock_frame := {}
@@ -23,6 +27,97 @@ func _init(player: KogadoHyMainPlayer, eligible: Callable) -> void:
 	_owner = player
 	_eligible = eligible
 	_paint_expected = not _clock_shape().is_empty()
+	if not _paint_expected:
+		var envelope := _clock_envelope()
+		if not envelope.is_empty() and not envelope.settled:
+			_calendar = envelope
+
+
+# The existing actual visible TimeWin show may not yet have reached its
+# settled geometry when the observer is attached to this same WAIT. Only
+# the already-bound current positive show is retained: never a hidden,
+# disabled, reversed or replaced calendar, or an inferred painted frame.
+func _clock_envelope(submitted_state: Variant = null) -> Dictionary:
+	if not is_instance_valid(_owner) or not _eligible.call():
+		return {}
+	var renderer := _owner.surface_renderer
+	var fb := _owner.framebuffer
+	if renderer == null or fb == null or renderer.is_transition_active():
+		return {}
+	var sub = renderer._subwin
+	var presented: Dictionary = _owner._presented_avg if submitted_state == null else submitted_state
+	if sub == null or not sub._calendar_allowed(presented) or not presented.get("time_enabled", false) \
+			or int(presented.get("time_hour", -1)) < 0 or int(presented.get("time_minute", -1)) < 0:
+		return {}
+	var tree = sub.tree
+	var win: Dictionary = tree.node("TimeWin")
+	var sep: Dictionary = tree.node("TimeSep")
+	if win.get("class") != "THyRGBPanel" or sep.get("class") != "THyRGBPanel" \
+			or sep.get("parent") != "TimeWin" or sep.get("state", {}).get("blocks") != 1 \
+			or not tree.visible("TimeWin"):
+		return {}
+	var bounds: Rect2i = tree.rect("TimeWin")
+	var child: Rect2i = sep.local
+	if not bounds.has_area() or not child.has_area() or bounds.size.x > fb.logical_size.x \
+			or bounds.size.y > fb.logical_size.y or not Rect2i(Vector2i.ZERO, bounds.size).encloses(child):
+		return {}
+	var settled: bool = not sub._calendar_slides.has("TimeWin")
+	var target := Vector2i(fb.logical_size.x - bounds.size.x, 0)
+	if settled:
+		if bounds.position != target:
+			return {}
+	else:
+		var slide: Dictionary = sub._calendar_slides.TimeWin
+		if slide.get("step") != 1 or bounds.position.x <= target.x or bounds.position.x > fb.logical_size.x \
+				or bounds.position.y >= 0 or bounds.position.y < -bounds.size.y:
+			return {}
+	return {"id":[renderer,sub,tree,tree.input_layout_revision,fb,win.parent,bounds.size,child,sep.state.get("asset")],
+		"position":bounds.position,"settled":settled}
+
+
+func _retire_calendar() -> bool:
+	_calendar.clear()
+	_calendar_pending.clear()
+	if _deferred_clock:
+		done = true
+		logical_done = true
+		return false
+	return true
+
+
+func _retain_calendar(current: Dictionary, submitted := false) -> bool:
+	if _calendar.is_empty():
+		return true
+	if current.is_empty() or current.id != _calendar.id:
+		return _retire_calendar()
+	if submitted:
+		if current.position.x > _calendar.position.x or current.position.y < _calendar.position.y \
+				or _calendar.settled and not current.settled:
+			return _retire_calendar()
+	elif current.position != _calendar.position or current.settled != _calendar.settled:
+		return _retire_calendar()
+	_calendar = current
+	return true
+
+
+# The real port ticks its calendar AFTER this existing logical observer's
+# after callback. Only the actual ordinary CPU submission following that
+# closed positive delivery may move the retained pose. An unsubmitted
+# drift between observer entries does not qualify.
+func _calendar_submitted(projection: int, state: Dictionary) -> void:
+	if _calendar_pending.is_empty():
+		return
+	var pending := _calendar_pending
+	_calendar_pending = {}
+	if done or not is_instance_valid(_owner) or not _eligible.call():
+		_retire_calendar()
+		return
+	var fb := _owner.framebuffer
+	if fb == null or projection <= pending.projection \
+			or projection != fb.submitted_input_projection or fb.perf_submit_sequence != pending.sequence + 1:
+		_retire_calendar()
+		return
+	_retain_calendar(_clock_envelope(state), true)
 
 
 # Current actual authored/fallback panel, already-cached drawable backing
@@ -114,6 +209,7 @@ func submitted_canvas(sequence: int, _t_us: int, image: Image) -> void:
 
 
 func submitted_avg(projection: int, state: Dictionary) -> void:
+	_calendar_submitted(projection, state)
 	if _clock_frame.is_empty():
 		return
 	var frame := _clock_frame
@@ -215,6 +311,20 @@ func _missing_delivery(facet: String, before: Dictionary, after: Dictionary, del
 # retired unresolved, never replaced by a newly appearing layer.
 func _close_logical(after: Dictionary, delivery: Dictionary) -> bool:
 	var delta := _ordinary_delta(delivery)
+	# A completely unqualified first closed update may precede the
+	# already-bound calendar settling. Do not overwrite any positive first
+	# observation or admit other newly appearing late facets.
+	if not observed and _before.is_empty() and not _calendar.is_empty():
+		_deferred_clock = true
+	if _deferred_clock:
+		if _calendar.is_empty() or not _calendar.settled or not _before.has("clock") or not after.has("clock"):
+			return false
+		_before = {"clock":_before.clock}
+		after = {"clock":after.clock}
+		_deferred_clock = false
+		_paint_expected = not _clock_shape().is_empty()
+	_calendar.clear()
+	_calendar_pending.clear()
 	if not observed:
 		for facet: String in _before:
 			_pending[facet] = _before[facet].id
@@ -252,21 +362,33 @@ func observe(phase: String, player: KogadoHyMainPlayer, delivery: Dictionary) ->
 		paint = "unverified"
 		_pending.clear()
 		_missed_ticks.clear()
+		_calendar.clear()
+		_calendar_pending.clear()
+		_deferred_clock = false
 		samples.clear()
 		observed = false
+		delivery_closed = false
 		done = true
 		_opened = false
 		return
 	if phase == "before":
+		# No actual CPU submission may have followed the last closed
+		# delivery. In that case its previous pose must remain unchanged.
+		_calendar_pending.clear()
 		if _opened:
+			if not _retire_calendar():
+				return
 			# The previous visit never closed; do not reuse its budget.
 			_missed_ticks.clear()
 			_clock_update.clear()
 			_prior_clock.clear()
+		if not _calendar.is_empty() and not _retain_calendar(_clock_envelope()):
+			return
 		_before = _state(player)
 		_opened = true
 		return
 	if phase != "after" or not _opened:
+		_retire_calendar()
 		_before.clear()
 		_missed_ticks.clear()
 		_clock_update.clear()
@@ -274,10 +396,13 @@ func observe(phase: String, player: KogadoHyMainPlayer, delivery: Dictionary) ->
 		_opened = false
 		return
 	_opened = false
+	if not _calendar.is_empty() and not _retain_calendar(_clock_envelope()):
+		return
 	if not (_ordinary_delta(delivery) > 0.0 or delivery.clock > 0 or delivery.actor > 0 or delivery.rain > 0):
 		_before.clear()
 		_missed_ticks.clear()
 		return
+	delivery_closed = true
 	var after := _state(player)
 	if delivery.clock > 0:
 		_clock_update.clear()
@@ -286,5 +411,8 @@ func observe(phase: String, player: KogadoHyMainPlayer, delivery: Dictionary) ->
 			if after.clock.values == [next, int(next < 15)]:
 				_clock_update = after.clock
 	logical_done = _close_logical(after, delivery)
+	if _deferred_clock and not _calendar.is_empty() and _ordinary_delta(delivery) > 0.0:
+		var fb := _owner.framebuffer
+		_calendar_pending = {"sequence":fb.perf_submit_sequence,"projection":fb.submitted_input_projection}
 	_before.clear()
 	done = logical_done and (not _paint_expected or paint != "unverified")
