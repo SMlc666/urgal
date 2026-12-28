@@ -1866,25 +1866,32 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         config = {"profile": "entis-yosuga-original-led", "entis_config_source": "private-release",
                   "hy_rhythm_source": "third"}
         self.assertTrue(self.gate("capture", settings=config, relay="skipped", entis_cache="skipped"))
+        expanded = {**config, "owned_extended_continuation": True}
+        self.assertTrue(self.gate("capture", settings=expanded, relay="skipped", entis_cache="skipped"))
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
-        conflicts = [{flag: True} for flag in bool_flags]
+        conflicts = [{flag: True} for flag in bool_flags if flag != "owned_extended_continuation"]
         conflicts += [{"entis_config_source": source} for source in ("drive", "cache", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": source} for source in ("primary", "alternate", "cache", "private-release")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
-        for bad in conflicts:
-            self.assertFalse(self.gate("capture", settings={**config, **bad}), bad)
+        for scope in (config, expanded):
+            for bad in conflicts:
+                self.assertFalse(self.gate("capture", settings={**scope, **bad}), (scope, bad))
         for auth in ({"event_name": "pull_request"}, {"event_name": "pull_request_target"},
                      {"actor": "other"}, {"triggering_actor": "other"}, {"repository": "fork/urgal"},
                      {"ref": "refs/heads/other"}):
-            self.assertFalse(self.gate("capture", settings=config, auth=auth), auth)
+            for scope in (config, expanded):
+                self.assertFalse(self.gate("capture", settings=scope, auth=auth), (scope, auth))
         for job in ("hy_cache_relay", "entis_cache_seed", "read_sealed_hy_logs"):
-            self.assertFalse(self.gate(job, settings=config), job)
+            for scope in (config, expanded):
+                self.assertFalse(self.gate(job, settings=scope), (scope, job))
         launch = WORKFLOW.split("- name: Run the selected owned game profile", 1)[1]
         branch = launch.split("            if ($entisOriginalLed) {", 1)[1].split(
             "            if ($entisPortContinuous) {", 1)[0]
         command = 'compare_entis_owned.py "$zip" "$godot" "$run" --route original_led --windows-codec "$codec"'
         self.assertIn(command, branch)
+        self.assertIn("if ($entisLiveExpanded) { $entisExploreOptions += '--owned-extended-continuation' }", branch)
+        self.assertIn('@entisExploreOptions 2>$null', branch)
         self.assertLess(branch.index("Install-NativeInlineProvider"), branch.index(command))
         self.assertIn("$env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED = 'entis'", branch)
         self.assertIn("exit $LASTEXITCODE", branch)

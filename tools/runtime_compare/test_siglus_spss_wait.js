@@ -1067,7 +1067,7 @@ test('decoded register effects preserve only a real subsequent type proof in bot
             noSourceDecode:diskSource});
         assert(bad.install());bad.proc(1);bad.scheduler()();
         assert.deepEqual(bad.live().native_proc1,{load:0,branch:0,handler:0,site:at,
-            target:0,reason:'opcode',hit:false});
+            target:0,reason:'opcode_bswap_m1000_or4bd0z',hit:false});
         assert(!bad.hooks.has(at+14));
     }
 });
@@ -1103,19 +1103,33 @@ test('unknown conditions require identical isolated type source on every possibl
     add(at,join,'mov',[m(0,'esi',1,'w'),imm(0)],[]);
     assert.equal(run({esi:'proc'}).reason,'write');
     add(at,join,'stosb',[],['edi']); // implicit memory destination, not a pure data op
-    assert.equal(run().reason,'opcode');
+    assert.equal(run().reason,'opcode_stosb_m1020_o0');
     add(at,join,'bswap',[r('edx',4,'rw')],['edx'],['jump']);
-    assert.equal(run().reason,'opcode');
+    assert.equal(run().reason,'opcode_bswap_m2008_or4bd0z');
     add(at,join,'setssbsy',[],[],[]); // not a conditional SETcc
-    assert.equal(run().reason,'opcode');
+    assert.equal(run().reason,'opcode_setssbsy_m1000_o0');
     add(at,join,'cdq',[],[]); // implicit EDX destination must be present
-    assert.equal(run({edx:'proc'}).reason,'opcode');
+    assert.equal(run({edx:'proc'}).reason,'opcode_cdq_m1000_o0');
     add(at,join,'cdq',[],['edx']);
     assert.equal(run({edx:'proc'}).reason,'call'); // fresh independent type load later
     add(at,join,'bswap',[r('edx',4,'rw')],['edx']);
-    map.get(at).effects=null;assert.equal(run().reason,'opcode');
+    map.get(at).effects=null;assert.equal(run().reason,'opcode_bswap_m0000_or4bd0z');
     add(at,join,'mov',[r('eax',4,'w'),r('cr0')],['eax'],['privilege']);
-    assert.equal(run().reason,'opcode');
+    assert.equal(run().reason,'opcode_mov_m2001_or4wa0z_r4rx0z');
+    // Only the first unmodelled instruction is classified. The mnemonic,
+    // operand shapes and complete-write register class contain no values.
+    for(const [disp,constant] of [[-4,0x12345678],[-7,0xabcdef01]]){
+        add(at,join,'mov',[m(disp,'ebx',1,'w'),imm(constant)]);
+        map.get(at).effects=null;
+        const unresolved=run();
+        assert.deepEqual(unresolved,{load:0,branch:0,handler:0,site:at,target:0,
+            reason:'opcode_mov_m0000_om1wb0s_i40n0z'});
+    }
+    add(at,join,'rep movsd',[{...m(0,'edi',4,'w'),value:{base:'edi',disp:0,segment:'es'}},
+        m(-4,'esi',4,'r')],['edi','esi','ecx','eflags']);
+    assert.equal(run().reason,'opcode_rep_movsd_m1134_om4wfsz_m4re0s');
+    add(at,at+1,'nop');add(at+1,join,'stosb',[],['edi']);
+    assert.deepEqual(run(),{load:0,branch:0,handler:0,site:at+1,target:0,reason:'opcode'});
     // A partial register's decoded write must kill its full pointer alias.
     for(const [name,size] of [['al',1],['ah',1],['ax',2]]){
         add(at,at+1,'mov',[r(name,size,'w'),imm(0)],[name]);

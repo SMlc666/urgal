@@ -76,8 +76,10 @@ func _run() -> void:
 	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
-	var glyph_domain := options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence"])
-	var dynamic_named := glyph_domain or options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal"])
+	var path_glyph := options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence", "--full-button-identity"])
+	var glyph_domain := path_glyph or options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence"])
+	var path_named := path_glyph or options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal", "--full-button-identity"])
+	var dynamic_named := glyph_domain or path_named or options == PackedStringArray(["--owned-named-modal", "--owned-dynamic-modal"])
 	var named := dynamic_named or options == PackedStringArray(["--owned-named-modal"])
 	var story_bgm := options == PackedStringArray(["--owned-story-bgm"])
 	var story_config := story_bgm or options == PackedStringArray(["--owned-story-config"])
@@ -114,6 +116,7 @@ func _run() -> void:
 		session._glyph_domain = glyph_domain
 		if dynamic_named:
 			(session as NAMED_INPUT).dynamic_modal_buttons = true
+			(session as NAMED_INPUT).full_button_identity = path_named
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		if story_config:
 			codes = codes.merged({"M": "story_config"})

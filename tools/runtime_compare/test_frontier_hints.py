@@ -230,6 +230,45 @@ class FrontierHintsTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 parse_hints(bad)
 
+    def test_precise_motion_media_history_and_natural_judgment_scope(self):
+        # These are the independent Hy producer's exact profile/scope pairs.
+        # A natural-judgment label changes scheduling-source compatibility,
+        # never the fresh evidence, accepted catalog or identity proof.
+        natural = "clock_roi_and_natural_judgment_only"
+        audio_natural = "audio_starts_clock_roi_and_natural_judgment_only"
+        cases = (
+            ("hy_live_control_identity_exploration", "semantic_state_only", "not_run", ()),
+            ("hy_live_control_identity_audio_start_exploration", "semantic_and_audio_starts", "audio_starts_only", ()),
+            ("hy_live_control_drag_exploration", "semantic_state_and_nine_config_track_values_only", "not_run", ()),
+            ("hy_live_control_drag_and_audio_starts", "semantic_state_nine_config_tracks_and_audio_starts", "audio_starts_only", ()),
+            ("hy_live_control_identity_motion", "semantic_state_and_logical_motion", "clock_roi_change_only", (natural,)),
+            ("hy_live_control_drag_audio_motion", "semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
+             "audio_starts_and_clock_roi_change_only", (audio_natural,)),
+            ("hy_live_control_audio_motion", "semantic_state_audio_starts_and_logical_motion",
+             "audio_starts_and_clock_roi_change_only", (audio_natural,)),
+            ("hy_live_control_drag_motion", "semantic_state_and_nine_config_tracks_and_logical_motion",
+             "clock_roi_change_only", (natural,)),
+        )
+        expected = select_hints(self.report())
+        all_media = {"not_run", "audio_starts_only", "clock_roi_change_only", "audio_starts_and_clock_roi_change_only",
+                     natural, audio_natural, "clock_roi_natural_judgment_and_backdrop_copy_only",
+                     "audio_starts_clock_roi_natural_judgment_and_backdrop_copy_only"}
+        for profile, scope, historical, extra in cases:
+            valid_media = {historical, *extra}
+            for media in all_media:
+                with self.subTest(profile=profile,media=media):
+                    report = self.report()
+                    report["comparison"]["profile"] = profile
+                    report["native"].update(scope=scope, media_comparison=media)
+                    if media in valid_media:
+                        self.assertEqual(from_log(report_log(report)), expected)
+                    else:
+                        with self.assertRaises(Refused):
+                            from_log(report_log(report))
+            report["native"].update(scope="unrelated_scope",media_comparison=historical)
+            with self.assertRaises(Refused):
+                from_log(report_log(report))
+
     def test_generated_restart_replays_freshly_instead_of_importing_prior_results(self):
         # Actual shared explorer first produces a bounded frontier. A new
         # independent pair is then given *only* parser-selected path hints.

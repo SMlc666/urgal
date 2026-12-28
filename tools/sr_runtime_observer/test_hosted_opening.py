@@ -187,6 +187,8 @@ sudo() {
         return $?
       fi
       if [[ "$scenario" == retry-killed && "$attempts" == 1 ]]; then return 137; fi
+      if [[ "$scenario" == deadline-exit ]]; then return 124; fi
+      if [[ "$scenario" == killed-exit ]]; then return 137; fi
       if [[ "$scenario" == apt-fails || "$scenario" == deadline-then-apt-fails || ( "$scenario" == direct-index-fails && "$attempts" == 1 )
             || ( "$scenario" == profile-refused && "$attempts" == 1 )
             || ( "$scenario" == retry-apt && "$attempts" == 1 ) ]]; then return 100; fi
@@ -295,14 +297,23 @@ echo continued
         self.assertEqual(calls, [])
 
     def test_acquisition_failures_never_install_or_continue(self):
-        rows = (("index-fails", 100, 0, False), ("hung", 124, 2, False),
+        rows = (("index-fails", 100, 0, False), ("hung", (124, 137), 2, False),
+                ("deadline-exit", 124, 2, False), ("killed-exit", 137, 2, False),
                 ("deadline-then-apt-fails", 100, 2, False),
                 ("apt-fails", 100, 2, True), ("bad-status", 126, 1, False),
                 ("direct-index-fails", 100, 1, True), ("profile-refused", 2, 1, False))
         for scenario, exit_code, attempts, cleanup in rows:
             with self.subTest(scenario=scenario):
                 run, calls = self.run_helper(scenario)
-                self.assertEqual(run.returncode, exit_code, run.stderr)
+                # Real GNU timeout can return 137 when its scaled-down
+                # kill grace expires before the child is reaped. Both
+                # are actual acquisition failures, not an apt failure
+                # or a success. The deterministic rows separately require
+                # propagation of each exact final status.
+                if scenario == "hung":
+                    self.assertIn(run.returncode, exit_code, run.stderr)
+                else:
+                    self.assertEqual(run.returncode, exit_code, run.stderr)
                 self.assertNotIn("continued", run.stdout)
                 self.assertEqual(sum(" --download-only " in call for call in calls), attempts)
                 self.assertFalse(any(" --no-download " in call for call in calls))

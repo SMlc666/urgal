@@ -4,10 +4,13 @@ from compare import Refused
 
 MOTION_EVENT = "hy.motion.effect"
 PAINT_EVENT = "hy.motion.paint"
+NATURAL_EVENT = "hy.rhythm.natural"
 MOTION_EVENTS = {MOTION_EVENT: {"fields": {"facet": "str", "update": "str"}},
-                 PAINT_EVENT: {"fields": {"facet": "str", "change": "str"}}}
-MOTION_KEYS = {MOTION_EVENT: ("facet",), PAINT_EVENT: ("facet",)}
-MOTION_UNKNOWN = {MOTION_EVENT: ("update",), PAINT_EVENT: ("change",)}
+                 PAINT_EVENT: {"fields": {"facet": "str", "change": "str"}},
+                 NATURAL_EVENT: {"fields": {"facet": "str", "trigger": "str", "score": "str", "gauge": "str", "streak": "str", "clef": "str"}}}
+MOTION_KEYS = {MOTION_EVENT: ("facet",), PAINT_EVENT: ("facet",), NATURAL_EVENT: ("facet",)}
+MOTION_UNKNOWN = {MOTION_EVENT: ("update",), PAINT_EVENT: ("change",),
+                  NATURAL_EVENT: ("trigger", "score", "gauge", "streak", "clef")}
 FACETS = ("clock", "rain5", "eye0", "feather0", "eye1", "feather1", "eye2", "feather2")
 
 
@@ -118,3 +121,29 @@ def native_rows(packet, generation):
         _check(any(row["event"] == MOTION_EVENT and row["fields"] == {"facet": "clock", "update": "applied"}
                    for row in output))
     return (*output, *paint_rows(sample["paint"]))
+
+
+
+def natural_rows(sample):
+    fields = {"facet": "natural_timeout", "trigger": "unverified", "score": "unverified", "gauge": "unverified", "streak": "unverified", "clef": "unverified"}
+    if sample is not None:
+        _check(type(sample) is dict and sample.keys() == {"ordinal", "tier", "before", "after", "clef"}
+               and type(sample["ordinal"]) is int and 0 < sample["ordinal"] < 2**32
+               and type(sample["tier"]) is int and sample["tier"] == 0
+               and (sample["clef"] is None or type(sample["clef"]) is int and 0 <= sample["clef"] <= 6))
+        before, after = sample["before"], sample["after"]
+        for values in (before, after):
+            _check(_integers(values, 3) and 0 <= values[0] <= 999_999_999
+                   and 0 <= values[1] <= 59 and 0 <= values[2] <= 10)
+        fields = {"facet": "natural_timeout", "trigger": "timeout", "score": str(after[0]-before[0]),
+                  "gauge": "applied" if after[1] == max(0, before[1]-1) else "violates_update",
+                  "streak": str(after[2]), "clef": str(sample["clef"]) if sample["clef"] is not None else "unverified"}
+    return ({"event": NATURAL_EVENT, "t_us": 0, "fields": fields},)
+
+
+def native_natural_rows(value, generation):
+    if value is None:
+        return natural_rows(None)
+    _check(type(value) is dict and value.keys() == {"generation", "sample"}
+           and type(value["generation"]) is int and value["generation"] == generation)
+    return natural_rows(value["sample"])

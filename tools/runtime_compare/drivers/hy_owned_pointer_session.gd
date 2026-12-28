@@ -593,8 +593,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			result.merge(returned, true)
 	if _logical_motion and result.get("kind") == "action":
 		result["logical_motion"] = {"status": "not_applicable"}
-		if result.state.get("scene") == "story_wait":
-			result["logical_motion"] = await _capture_logical_motion()
+		if result.state.get("scene") == "story_wait" or result.state.get("scene") == "rhythm_ready":
+			result["logical_motion"] = await _capture_logical_motion() if result.state.scene == "story_wait" else await _capture_natural_judgment()
 			if _settled_state() != result.state:
 				result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
@@ -615,6 +615,55 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		event_window.detach()
 	_busy = false
 	return result
+
+
+func _capture_natural_judgment() -> Dictionary:
+	# Same ordinary Play owner, no extra input or chart-row selection.
+	var unverified := {"status": "unverified"}
+	var owner := _rhythm_owner()
+	if owner.is_empty():
+		return unverified
+	var chart := _engine.musicu
+	var renderer := _player.musicu_renderer
+	var transport := _player._performance
+	if chart.full_auto or renderer == null:
+		return unverified
+	var same_owner := func() -> bool:
+		return _rhythm_owner() == owner and _engine.musicu == chart and not chart.full_auto \
+			and _player.musicu_renderer == renderer and _player._performance == transport
+	var receipt := {"sample": {}, "prior_seq": -1, "closed": false, "invalid": false}
+	var receive := func(tier: int, before: Array, after: Array) -> void:
+		if receipt.closed or receipt.invalid:
+			return
+		if not same_owner.call() or not receipt.sample.is_empty() or tier != HyMusicuController.Judgment.MISS \
+				or before.size() != 3 or after != [chart.score, chart.gauge, chart.streak]:
+			receipt.invalid = true
+			return
+		# The actual ordinary natural branch has already called its clef
+		# reaction. This is the logical phase, not the renderer's image.
+		var clef: Variant = chart.clef_phase if 0 <= chart.clef_phase and chart.clef_phase <= 6 else null
+		receipt.sample = {"ordinal": 1, "tier": tier, "before": before.duplicate(), "after": after.duplicate(), "clef": clef}
+		receipt.prior_seq = _fb.perf_submit_sequence
+	var painted := func(framebuffer: UrgalFramebuffer, source: HyMusicuController, seq: int) -> void:
+		if receipt.closed or receipt.invalid or receipt.sample.is_empty():
+			return
+		if not same_owner.call() or framebuffer != _fb or source != chart or seq <= receipt.prior_seq \
+				or seq != _fb.perf_submit_sequence or renderer.curtain != null:
+			receipt.invalid = true
+			return
+		receipt.closed = true
+	chart.natural_miss_committed.connect(receive)
+	renderer.musicu_cpu_submitted.connect(painted)
+	var deadline := Time.get_ticks_msec() + NATURAL_RETURN_MS
+	while same_owner.call() and not receipt.closed and not receipt.invalid and Time.get_ticks_msec() < deadline:
+		await _host.get_tree().process_frame
+	if chart.natural_miss_committed.is_connected(receive):
+		chart.natural_miss_committed.disconnect(receive)
+	if is_instance_valid(renderer) and renderer.musicu_cpu_submitted.is_connected(painted):
+		renderer.musicu_cpu_submitted.disconnect(painted)
+	if not same_owner.call() or receipt.invalid or not receipt.closed or Time.get_ticks_msec() >= deadline:
+		return unverified
+	return {"status": "observed", "natural": receipt.sample}
 
 
 func _capture_logical_motion() -> Dictionary:

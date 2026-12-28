@@ -222,6 +222,9 @@ class EmoteDispatchRecorder:
 	var buffers := {}
 	var stages := []
 	func initialize() -> Dictionary: return {"ok": true}
+	func begin_frame_batch(_aggregate: bool) -> bool: return true
+	func finish_frame_batch() -> void: pass
+	func get_batch_stats() -> Dictionary: return {}
 	func get_device_name() -> String: return "record-only"
 	func invalidate_texture(_key: int) -> void: pass
 	func create_rt_buffer(data: PackedByteArray) -> RID:

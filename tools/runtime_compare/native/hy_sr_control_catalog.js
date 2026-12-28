@@ -15,7 +15,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     let sliderReadable=false, dragAvailable=false, dragHoverAvailable=false, audioAvailable=false;
     let rhythm = null;
     const composeOwner=typeof hySrComposeOwner==='function'?hySrComposeOwner():null;
-    let story = null, advancing = null, nextStory = null, storyRevoked = false;
+    let story = null, advancing = null, nextStory = null, nextStoryUp = null, storyRevoked = false;
     let motion=null, motionRequest=null, motionPump=null, motionResult=null, motionCanvasReady=false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     // Bounded START-only projection of this ordinary action. Coverage
@@ -80,11 +80,52 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     }
     function abandonStory() {
         if (advancing || nextStory || watched?.target.story) { storyRevoked = true; result = null; }
-        advancing = nextStory = null;
+        advancing = nextStory = nextStoryUp = null;
         if (watched?.target.story) watched = null;
         if (snapshot?.story) snapshot = null;
         if (wanted?.prior?.story || wanted?.successor) wanted = null;
         if (pump?.watch?.target.story || pump?.advancing) pump.bad = true;
+    }
+    // Once the genuine Down and VM barrier have independently closed a
+    // new WAIT, the host may still be about to release its physical mouse.
+    // Only that single exact ordinary queued Up can pass the already
+    // closed occurrence through a private pump; never grant a new action
+    // or public view from a non-idle queue.
+    function sameCleanupWait(lease,ctx) {
+        try {
+            const next=nextStory;
+            if (!lease || lease!==nextStoryUp || lease.used || lease.view!==next || !story
+                || Date.now()>lease.deadline) return false;
+            const prior=lease.prior;
+            if (ctx.owner!==next.owner || ctx.hyp!==next.hyp || ctx.thread!==next.thread
+                || prior.owner!==next.owner || prior.hyp!==next.hyp || prior.thread!==next.thread
+                || prior.window!==next.window || prior.root!==next.root
+                || u32(ctx.hyp+0x14c)!==next.window || u32(ctx.hyp+0x4d8)!==next.root
+                || !sameFields(membership(next.root),next.vector)) return false;
+            const wait=story.readMoveWait(ctx);
+            return !!wait && sameFields(wait.witness,next.story.witness)
+                && sameFields(membership(next.root),next.vector);
+        } catch (_) {return false;}
+    }
+    function cleanupQueue(c,ctx,allowDrained=false) {
+        // Same known 24-byte front record used by the ordinary original
+        // release worker: type 2 and the actual preceding client point.
+        // The root worker may already have popped that record on entry
+        // or return. Never allow a different remaining queue.
+        try {
+            const count=u32(ctx.hyp+0x388);
+            if (count===0 && allowDrained) return u32(ctx.hyp+0x388)===0;
+            return count===1 && data(c.front,24) && u32(ctx.hyp+0x360)===c.front
+                && u8(c.front)===2 && sameFields([u32(c.front+4)|0,u32(c.front+8)|0],c.lease.point)
+                && u32(ctx.hyp+0x388)===count && u32(ctx.hyp+0x360)===c.front;
+        } catch (_) {return false;}
+    }
+    function pendingStoryCleanup(ctx) {
+        const lease=nextStoryUp;
+        if (!pointerAvailable || !sameCleanupWait(lease,ctx)) return null;
+        const c={lease,front:u32(ctx.hyp+0x360),entered:false,returned:false};
+        if (!cleanupQueue(c,ctx) || !sameCleanupWait(lease,ctx) || !cleanupQueue(c,ctx)) return null;
+        return c;
     }
     function clickFailure(w,reason) {
         if (!w?.pointDelivered || w.target.story) return null;
@@ -221,7 +262,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         });
     }
     function clearMotion() {
-        motion?.invalidate(); motionRequest=motionPump=motionResult=null;
+        motion?.invalidate(); motionRequest=motionPump=motionResult=null; rhythm?.cancelNatural();
     }
     function finishMotion(r) {
         motionRequest=null;
@@ -856,8 +897,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
     }
     return {
-        enableMotion: installMotion,
+        enableMotion() {
+            const storyReady=installMotion();
+            rhythm?.enableNatural();
+            return storyReady; // The optional rhythm evidence has its own admission.
+        },
         requestMotion(generation) {
+            if(snapshot?.rhythm&&snapshot.generation===generation) {
+                if ((pump&&!sameRetainedPassivePump())||wanted||watched||advancing||audio||storyRevoked)return false;
+                return rhythm?.requestNatural(generation,snapshot.rhythm,context(snapshot.owner,snapshot.hyp,snapshot.thread))===true;
+            }
             if(!motion || motionRequest || motionPump || motionResult || pump || wanted || watched || advancing
                 || !snapshot?.story || snapshot.generation!==generation)return false;
             motionRequest={generation,view:snapshot,deadline:Date.now()+(motionCanvasReady?1200:1500),
@@ -865,6 +914,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             return true;
         },
         motionResult(generation) {
+            if(snapshot?.rhythm&&snapshot.generation===generation) {
+                if ((pump&&(!sameRetainedPassivePump()||pump.rhythmVisit.bad))
+                    || wanted||watched||advancing||audio||storyRevoked)return null;
+                return rhythm?.naturalResult(generation,snapshot.rhythm,context(snapshot.owner,snapshot.hyp,snapshot.thread))??null;
+            }
             // A closed valid logical update need not disappear just because
             // no further paint-producing pump arrives before the deadline.
             const pending=motionRequest;
@@ -913,6 +967,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             finishMotion(r);
         },
         cancelMotion(generation) {
+            rhythm?.cancelNatural(generation);
             if(motionRequest?.generation===generation || motionResult?.generation===generation)clearMotion();
         },
         install(expectedPath) {
@@ -1012,9 +1067,13 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 const ctx=context(owner,hyp,thread);
                 if (advancing && (Date.now()>advancing.deadline || advancing.watch.view.owner!==owner
                     || advancing.watch.view.hyp!==hyp || advancing.watch.view.thread!==thread)) abandonStory();
+                let storyCleanup=null;
                 if (nextStory) {
                     const now=read(owner,hyp,thread);
-                    if (!now?.story || !sameFields(nextStory.witness,now.witness)) abandonStory();
+                    if (!now?.story || !sameFields(nextStory.witness,now.witness)) {
+                        storyCleanup=pendingStoryCleanup(ctx);
+                        if (!storyCleanup) abandonStory();
+                    }
                 }
                 if (snapshot) {
                     const {root, window, vector} = snapshot;
@@ -1023,15 +1082,15 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         || !sameFields(membership(root), vector) || yes(owner + 0x34)
                         || (snapshot.rhythm && !rhythm?.current(ctx,snapshot.rhythm))) snapshot = null;
                 }
-                if (!wanted && !watched && !advancing && !snapshot?.rhythm) return null;
+                if (!wanted && !watched && !advancing && !snapshot?.rhythm && !storyCleanup) return null;
                 if (watched && (Date.now() > watched.deadline || owner !== watched.view.owner
                     || hyp !== watched.view.hyp || thread !== watched.view.thread)) {
                     retireWatch(Date.now()>watched.deadline ? 'watch_expired' : 'scope_lost');
                 }
                 const rhythmVisit=rhythm?.begin(ctx);
-                const view = wanted ? read(owner, hyp, thread,true) : null;
+                const view = wanted && !storyCleanup ? read(owner, hyp, thread,true) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness) || !sameHud(view,wanted.prior))) wanted = null;
-                if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
+                if (wanted?.successor && !storyCleanup && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
                 // No pointer has been delivered yet. Observe the same
                 // semantic lease afresh at arm entry rather than reusing
                 // the preceding view's potentially obsolete center.
@@ -1061,7 +1120,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 }
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view,rhythmVisit, request:wanted, watch:watched, armView, move:null,moveSeen:false,
-                    advancing,storyEntry,hit:false, returned:false, dragProof:null,dragMoveClosed:false,
+                    advancing,storyEntry,storyCleanup,hit:false, returned:false, dragProof:null,dragMoveClosed:false,
                     dragRootUp:null,dragRootUpClosed:false,dragHoverProof:null,bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
@@ -1084,6 +1143,20 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         dragFailure(watched,'pump_invalid');retireWatch('pump_unclosed');
                     }
                     this.invalidate();
+                    return;
+                }
+                if (p.storyCleanup) {
+                    const c=p.storyCleanup, lease=c.lease, next=nextStory;
+                    // The native Up was a normal returned cleanup of the
+                    // preceding native Down. Its boolean consumption does
+                    // not manufacture another semantic action. Require an
+                    // independent closed idle WAIT after it. Any already
+                    // requested fresh successor is left for its own pump.
+                    const closed=c.entered && c.returned && thread===p.ctx.thread
+                        && sameCleanupWait(lease,p.ctx) ? read(p.ctx.owner,p.ctx.hyp,thread) : null;
+                    if (!closed?.story || !sameFields(closed.witness,next.witness)
+                        || !sameFields(closed.vector,next.vector)) {abandonStory();return;}
+                    lease.used=true;
                     return;
                 }
                 const rhythmStable=rhythm?.close(p.rhythmVisit,thread);
@@ -1111,7 +1184,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         snapshot = {...closed, generation: prior ? prior.generation : ++observation};
                         closeAudio(p, closed, snapshot.generation);
                         wanted = null;
-                        if (successor) nextStory=null;
+                        if (successor) nextStory=nextStoryUp=null;
                     } else if (successor) abandonStory();
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
@@ -1203,6 +1276,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     result={id:a.watch.id,generation:a.watch.view.generation,status:'native_advance_observed',
                         host_attributed:false,successor:'observed'};
                     nextStory=settled;
+                    // The exact preceding root/point stays private. Any
+                    // observed root Up during the Down/dispatch episode
+                    // already spent this optional cleanup opportunity.
+                    nextStoryUp={view:settled,prior:a.watch.view,point:a.watch.target.point.slice(),
+                        deadline:a.deadline,used:!pointerAvailable || a.watch.storyUpSeen===true};
                     advancing=null;
                 }
             } catch (_) {
@@ -1265,6 +1343,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         },
         moveEnter(event) {
             const p=pump,w=p?.watch;
+            if (p?.storyCleanup) {p.bad=true;return null;}
+            if (nextStoryUp?.view===nextStory && nextStoryUp) nextStoryUp.used=true;
             if (!w?.armed || !w.pointDelivered || w!==watched || p.bad) return null;
             w.idleHit=false;p.moveSeen=false;
             if (p.move) {p.bad=true;return null;}
@@ -1311,6 +1391,22 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         observePointers(available) { pointerAvailable=available===true; },
         pointerEnter(kind,event) {
             const p=pump,w=p?.watch;
+            if (p?.storyCleanup) {
+                const c=p.storyCleanup, lease=c.lease, next=lease.view;
+                if (p.bad || lease!==nextStoryUp || next!==nextStory || lease.used || c.entered
+                    || kind!=='up' || !event || event.thread!==next.thread || event.root!==next.root
+                    || event.button!==0 || !sameFields(event.point,lease.point)
+                    || !sameCleanupWait(lease,p.ctx) || !cleanupQueue(c,p.ctx,true)) {p.bad=true;return null;}
+                c.entered=true;
+                return {p,storyCleanup:c};
+            }
+            if (pointerAvailable) {
+                // Passive prior evidence only: never use unrelated or
+                // duplicated input to permit a later cleanup exception.
+                const prior=advancing?.watch ?? w;
+                if (kind==='up' && prior?.target.story) prior.storyUpSeen=true;
+                else if (nextStoryUp?.view===nextStory && nextStoryUp) nextStoryUp.used=true;
+            }
             if (!pointerAvailable || !w?.armed || !w.pointDelivered || w.target.story || w!==watched || p.bad
                 || !['down','up'].includes(kind)) return null;
             if (w.trace[kind]!=='not_seen') {w.trace[kind]='multiple';return null;}
@@ -1325,6 +1421,17 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         },
         pointerLeave(proof,thread,consumed) {
             const {p,w,kind}=proof??{};
+            if (proof?.storyCleanup) {
+                const c=proof.storyCleanup;
+                if (!p || p!==pump || c!==p.storyCleanup || c.lease!==nextStoryUp || c.lease.view!==nextStory
+                    || p.bad || !c.entered || c.returned || thread!==p.ctx.thread
+                    || !sameCleanupWait(c.lease,p.ctx) || !cleanupQueue(c,p.ctx,true)) {
+                    if(p)p.bad=true;
+                    return;
+                }
+                c.returned=true;
+                return;
+            }
             if (!p || p!==pump || w!==watched || thread!==w.view.thread || w.trace[kind]!=='entered') return;
             w.trace[kind]=consumed?'consumed':'unconsumed';
             if (kind==='down') {
@@ -1363,7 +1470,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             audioReceipt=null; // Never reuse a prior completed media window.
             return packet;
         },
-        result: diagnose => result ?? (diagnose===true ?
+        result: diagnose => pump?.storyCleanup ? null : result ?? (diagnose===true ?
             clickRefusal ?? (watched && Date.now()>watched.deadline
                 ? clickFailure(watched,pump?'pump_unclosed':'watch_expired') : null) : null)
     };

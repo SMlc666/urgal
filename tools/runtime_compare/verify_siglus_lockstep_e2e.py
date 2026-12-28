@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import statistics
 from pathlib import Path
 import sys
 from typing import Any, Sequence
@@ -95,6 +96,101 @@ def _load_sequence(seq_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]],
         ir_frames.append(ir_obj)
         fb_frames.append(fb_bytes)
     return manifest, ir_frames, fb_frames
+
+
+def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str, Any]:
+    """Exact same-device fence-only A/B, in addition to the independent WGPU gates."""
+    baseline, _, baseline_pixels = _load_sequence(sync_dir)
+    candidate, _, candidate_pixels = _load_sequence(batch_dir)
+    keys = ("width", "height", "frame_count", "frame_indices", "rd_device_name")
+    for key in keys:
+        if baseline.get(key) != candidate.get(key):
+            raise ValueError(f"dispatch A/B manifest differs at {key}")
+    if not isinstance(baseline.get("rd_device_name"), str) or not baseline["rd_device_name"]:
+        raise ValueError("dispatch A/B must identify its actual device")
+    for manifest, mode in ((baseline, "synchronous"), (candidate, "batch")):
+        if (manifest.get("capture_origin") != "reference_plan_replay"
+                or manifest.get("execution_backend") != "rd_vulkan"
+                or manifest.get("rd_dispatch_mode") != mode):
+            raise ValueError(f"expected an actual isolated RD Vulkan {mode} replay")
+        rows = manifest.get("rd_batch_frames")
+        if type(rows) is not list or len(rows) != manifest["frame_count"]:
+            raise ValueError(f"missing complete {mode} fence measurements")
+    counters = ("dispatches", "copies", "submits", "syncs", "readbacks", "peak_upload_bytes",
+                "peak_retired_bytes", "elapsed_us", "pending", "deferred")
+    total = {"synchronous": 0, "batch": 0}
+    times = {"synchronous": [], "batch": []}
+    reduced_frames = 0
+    for index in range(baseline["frame_count"]):
+        if baseline_pixels[index] != candidate_pixels[index]:
+            raise ValueError(f"dispatch A/B changes rendered RGBA8 at frame {index}")
+        if ((sync_dir / f"frame_{index}_ir.json").read_bytes()
+                != (batch_dir / f"frame_{index}_ir.json").read_bytes()):
+            raise ValueError(f"dispatch A/B changes its exact plan at frame {index}")
+        ref, cand = (manifest["rd_batch_frames"][index] for manifest in (baseline, candidate))
+        for row, mode in ((ref, "synchronous"), (cand, "batch")):
+            if (type(row) is not dict or row.keys() != {*counters, "active"}
+                    or any(not _is_valid_int(row[x]) or row[x] < 0 for x in counters)
+                    or row["active"] is not False or row["pending"] != 0 or row["deferred"] != 0
+                    or row["syncs"] != row["submits"]):
+                raise ValueError(f"invalid {mode} fence evidence at frame {index}")
+            total[mode] += row["syncs"]
+            times[mode].append(row["elapsed_us"])
+        if any(ref[key] != cand[key] for key in ("dispatches", "copies", "readbacks")):
+            raise ValueError(f"dispatch A/B omits or adds GPU work at frame {index}")
+        if ref["syncs"] != ref["dispatches"] + ref["copies"] or cand["syncs"] > ref["syncs"]:
+            raise ValueError(f"dispatch A/B loses its synchronous reference or regresses at frame {index}")
+        if (cand["dispatches"] + cand["copies"] > 0) != (cand["syncs"] > 0):
+            raise ValueError(f"dispatch A/B did not submit its recorded work at frame {index}")
+        reduced_frames += cand["syncs"] < ref["syncs"]
+    if not reduced_frames:
+        raise ValueError("no actual frame reduced its submit/sync count")
+    return {"ok": True, "exact_frames": baseline["frame_count"], "reduced_frames": reduced_frames,
+            "explicit_syncs": total,
+            "total_renderer_us": {mode: sum(values) for mode, values in times.items()},
+            "p95_renderer_us": {mode: sorted(values)[(95 * len(values) + 99) // 100 - 1]
+                                for mode, values in times.items()}}
+
+
+def verify_balanced_dispatch_sequences(cold_batch_dir: Path, series_dir: Path) -> dict[str, Any]:
+    """One actual RD device, two complete warmups, both measured execution orders."""
+    names = ("warm-sync", "warm-batch", "sync-a", "batch-a", "batch-b", "sync-b")
+    dirs = {name: series_dir / name for name in names}
+    manifests = {name: _load_manifest(path) for name, path in dirs.items()}
+    identities = [manifests[name].get("rd_dispatch_session") for name in names]
+    if (any(not isinstance(value, str) or not value for value in identities)
+            or len(set(identities)) != 1
+            or any(not _is_valid_int(manifests[name].get("rd_dispatch_replay_index"))
+                   or manifests[name]["rd_dispatch_replay_index"] != index
+                   for index, name in enumerate(names))):
+        raise ValueError("expected a single real device and the complete warm/ABBA replay order")
+    warm = verify_dispatch_batch_sequences(dirs["warm-sync"], dirs["warm-batch"])
+    pair_a = verify_dispatch_batch_sequences(dirs["sync-a"], dirs["batch-a"])
+    pair_b = verify_dispatch_batch_sequences(dirs["sync-b"], dirs["batch-b"])
+    # The cold default and every warm repeat must agree too. Comparing just
+    # within each pair could hide leaked history affecting both its members.
+    cold = verify_dispatch_batch_sequences(dirs["warm-sync"], cold_batch_dir)
+    _, _, first_pixels = _load_sequence(dirs["warm-sync"])
+    for name in names[1:]:
+        _, _, current = _load_sequence(dirs[name])
+        if current != first_pixels:
+            raise ValueError(f"balanced replay differs from its independently reset warm baseline: {name}")
+        for index in range(len(first_pixels)):
+            file = f"frame_{index}_ir.json"
+            if (dirs[name] / file).read_bytes() != (dirs["warm-sync"] / file).read_bytes():
+                raise ValueError(f"balanced replay has different input {name}:{index}")
+    modes = {"synchronous": ("sync-a", "sync-b"), "batch": ("batch-a", "batch-b")}
+    times = {mode: [[row["elapsed_us"] for row in manifests[name]["rd_batch_frames"]]
+                    for name in repetitions] for mode, repetitions in modes.items()}
+    pooled = {mode: sorted(t for repetition in rows for t in repetition) for mode, rows in times.items()}
+    return {"ok": True, "ordered_replays": list(names), "exact_frames_per_replay": len(first_pixels),
+            "warmups_excluded": warm, "cold_batch_pair": cold, "sync_then_batch": pair_a,
+            "batch_then_sync": pair_b,
+            "per_repeat_total_renderer_us": {mode: [sum(repetition) for repetition in rows]
+                                             for mode, rows in times.items()},
+            "median_total_renderer_us": {mode: statistics.median(map(sum, rows)) for mode, rows in times.items()},
+            "pooled_p95_renderer_us": {mode: rows[(95 * len(rows) + 99) // 100 - 1]
+                                      for mode, rows in pooled.items()}}
 
 
 def _mutate_ir_for_negative_check(ir_obj: dict[str, Any]) -> dict[str, Any]:
@@ -444,22 +540,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--expect-launcher", action="store_true")
     parser.add_argument("--require-draw-omission", action="store_true")
     parser.add_argument("--require-generated-mesh", action="store_true")
+    dispatch_group = parser.add_mutually_exclusive_group()
+    dispatch_group.add_argument("--exact-dispatch-batch-pair", action="store_true", help="require exact same-plan synchronous vs batched RD frames")
+    dispatch_group.add_argument("--balanced-dispatch-series", action="store_true", help="verify the cold batch and a warm same-device ABBA series")
     args = parser.parse_args(argv)
 
     try:
-        report = verify_lockstep_sequences(
-            args.ref_dir,
-            args.cand_dir,
-            float_eps=args.eps,
-            max_lsb=args.max_lsb,
-            max_drift_delta=args.max_drift_delta,
-            max_upward_slope=args.max_upward_slope,
-            max_max_delta=args.max_max_delta,
-            run_negative_checks=not args.skip_negative_checks,
-            expect_launcher=args.expect_launcher,
-            require_draw_omission=args.require_draw_omission,
-            require_generated_mesh=args.require_generated_mesh,
-        )
+        if args.balanced_dispatch_series:
+            report = verify_balanced_dispatch_sequences(args.ref_dir, args.cand_dir)
+        elif args.exact_dispatch_batch_pair:
+            report = verify_dispatch_batch_sequences(args.ref_dir, args.cand_dir)
+        else:
+            report = verify_lockstep_sequences(
+                args.ref_dir,
+                args.cand_dir,
+                float_eps=args.eps,
+                max_lsb=args.max_lsb,
+                max_drift_delta=args.max_drift_delta,
+                max_upward_slope=args.max_upward_slope,
+                max_max_delta=args.max_max_delta,
+                run_negative_checks=not args.skip_negative_checks,
+                expect_launcher=args.expect_launcher,
+                require_draw_omission=args.require_draw_omission,
+                require_generated_mesh=args.require_generated_mesh,
+            )
     except (ValueError, KeyError, json.JSONDecodeError, OSError) as exc:
         print(
             json.dumps(

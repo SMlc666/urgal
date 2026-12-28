@@ -1071,7 +1071,11 @@ void main() {
 }
 """
 
+const _CommandBatch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+
 var _rd: RenderingDevice = null
+var _batch: _CommandBatch
+var _rt_bytes: Dictionary = {}
 var _device_name: String = ""
 var _init_error: String = ""
 
@@ -1112,6 +1116,7 @@ func initialize() -> Dictionary:
 		_init_error = "RenderingServer.create_local_rendering_device() returned null (Vulkan driver not active)"
 		return {"ok": false, "error": _init_error}
 
+	_batch = _CommandBatch.new(_rd)
 	_device_name = _rd.get_device_name()
 	var s1 := _compile_compute(_GLSL_SPRITE_2D, "sprite_2d")
 	if not bool(s1.get("ok", false)):
@@ -1170,6 +1175,7 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 
 func clear_textures() -> void:
+	if _batch != null: _batch.flush()
 	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
 		if _rd != null:
 			for rid: RID in cache.values():
@@ -1267,56 +1273,84 @@ static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
 	return u
 
 
+func begin_frame_batch(aggregate: bool) -> bool:
+	return is_ready() and _batch.begin(aggregate)
+
+
+func finish_frame_batch() -> void:
+	if _batch != null: _batch.finish()
+
+
+func get_batch_stats() -> Dictionary:
+	return _batch.snapshot() if _batch != null else {}
+
+
+func _track_rt(rid: RID, bytes: int) -> RID:
+	if rid.is_valid(): _rt_bytes[rid] = bytes
+	return rid
+
+
 func create_rt_buffer(rgba8: PackedByteArray) -> RID:
-	return _rd.storage_buffer_create(rgba8.size(), rgba8)
+	return _track_rt(_rd.storage_buffer_create(rgba8.size(), rgba8), rgba8.size())
 
 
 ## Copy a writable target on the GPU before an Overlay group. The caller
 ## owns the returned buffer and may reuse it at the next group on this pass.
 func snapshot_overlay_backdrop(source_rid: RID, width: int, height: int, reuse: RID = RID()) -> Dictionary:
-	if not is_ready() or not source_rid.is_valid() or source_rid == reuse or width <= 0 or height <= 0 or width > 16384 or height > 16384:
+	if not is_ready() or not source_rid.is_valid() or source_rid == reuse or _batch.is_retired(source_rid) or _batch.is_retired(reuse) or width <= 0 or height <= 0 or width > 16384 or height > 16384:
 		return {"ok": false, "error": "Invalid Overlay backdrop copy"}
 	var byte_count := width * height * 4
-	var snapshot := reuse if reuse.is_valid() else _rd.storage_buffer_create(byte_count)
+	var snapshot := reuse if reuse.is_valid() else _track_rt(_rd.storage_buffer_create(byte_count), byte_count)
 	if not snapshot.is_valid():
 		return {"ok": false, "error": "Overlay backdrop allocation failed"}
 	if _rd.buffer_copy(source_rid, snapshot, 0, 0, byte_count) != OK:
 		if not reuse.is_valid(): free_rt_buffer(snapshot)
 		return {"ok": false, "error": "Overlay backdrop copy failed"}
-	# Complete the copy before borrowing the buffer or freeing it on a later
-	# dispatch setup failure. No CPU framebuffer transfer is involved.
-	_rd.submit()
-	_rd.sync()
+	# The RenderingDevice graph relates this copy to previous and following
+	# compute lists through the exact source/destination storage RIDs.
+	_batch.recorded_copy()
 	return {"ok": true, "rid": snapshot}
 
 
 func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
+	if not rt_rid.is_valid() or _batch.is_retired(rt_rid):
+		return PackedByteArray()
+	# This is a real CPU observation (including E-mote target materialization).
+	_batch.readback_boundary()
 	return _rd.buffer_get_data(rt_rid)
 
 
 func free_rt_buffer(rt_rid: RID) -> void:
 	if _rd != null and rt_rid.is_valid():
-		_rd.free_rid(rt_rid)
+		var size := int(_rt_bytes.get(rt_rid, -1))
+		_rt_bytes.erase(rt_rid)
+		_batch.retire(rt_rid, size)
 
 
 ## Storage bindings stay in shader order. A RID is borrowed; a byte array is
-## one dispatch-owned upload. Submit and synchronize before releasing uploads
-## and their uniform set, including when setup fails partway through.
+## one dispatch-owned upload. The shared command batch retains all successful
+## dispatch resources through the next fence; an unrecorded setup failure frees
+## only its own temporary uploads.
 func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array) -> Dictionary:
 	if fb_w <= 0 or fb_h <= 0 or not shader.is_valid() or not pipeline.is_valid():
 		return {"ok": false, "error": "Invalid compute grid or pipeline"}
+	var upload_bytes := 0
 	for i in bindings.size():
 		var binding: Variant = bindings[i]
 		if binding is RID:
-			if not binding.is_valid():
+			if not binding.is_valid() or _batch.is_retired(binding):
 				return {"ok": false, "error": "Missing compute storage buffer"}
 		elif binding is RDUniform:
 			var ids: Array[RID] = binding.get_ids()
 			if binding.binding != i or binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
-					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid():
+					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid() \
+					or _batch.is_retired(ids[0]) or _batch.is_retired(ids[1]):
 				return {"ok": false, "error": "Invalid sampled texture binding"}
 		elif not binding is PackedByteArray or binding.is_empty():
 			return {"ok": false, "error": "Missing compute upload"}
+		else:
+			upload_bytes += binding.size()
+	_batch.reserve_upload(upload_bytes)
 
 	var uploads: Array[RID] = []
 	var uniforms: Array[RDUniform] = []
@@ -1346,9 +1380,8 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 			_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
 			_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 			_rd.compute_list_end()
-			_rd.submit()
-			_rd.sync()
-			_rd.free_rid(uniform_set)
+			_batch.recorded_dispatch(uniform_set, uploads, upload_bytes)
+			return result
 	for rid: RID in uploads:
 		_rd.free_rid(rid)
 	return result
@@ -1445,7 +1478,7 @@ func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
 	arr.resize(count)
 	arr.fill(initial_ref)
 	var bytes: PackedByteArray = arr.to_byte_array()
-	return _rd.storage_buffer_create(bytes.size(), bytes)
+	return create_rt_buffer(bytes)
 
 
 func dispatch_emote_sprite(
@@ -1478,7 +1511,10 @@ func dispatch_emote_sprite(
 func dispose() -> void:
 	if _rd == null:
 		return
+	finish_frame_batch()
 	clear_textures()
+	_rt_bytes.clear()
+	_batch = null
 	for rid in [_sampled_dummy, _sampled_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)

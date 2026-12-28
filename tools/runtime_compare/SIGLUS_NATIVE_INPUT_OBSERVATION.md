@@ -164,6 +164,11 @@ GPU composite were present. The actual decoder reached the scheduler
 loop, but had not loaded/isolated type 1 or witnessed a matching source
 marker. The port reported actual proc progress, not an offered action.
 No pair edge, visual, or audio comparison was measured.
+Actual #25 (52279960826), after the conservative dataflow correction,
+again returned the same first blocked opcode at 63a4b9. Both owned
+processes, original GPU composite and right ordinary runtime progress
+were witnessed; type 1 still had unwitnessed creation, no generation,
+no native scope and zero pair edges. This is not a named native wait.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -210,8 +215,18 @@ isolated handler, stopping instruction, direct callee, actual marker
 bit and finite stop reason. When both technical sources fail, the
 specific held source header/image/section/raw/pin/decoder refusal is
 retained with zero addresses and no marker (or an absent source API).
-An unresolved path/static source is not an input action, script/result
-interpretation or portable scene.
+Only an unresolved first instruction at 63a4b9, before any type load
+or handler is proved, may refine `opcode` to the local decoder's
+bounded technical category. It contains a canonical mnemonic, metadata
+group (unavailable/ordinary/control/other), written-register class
+bitset and up to three operand shapes (type, width, access, base
+register class, addressing mode and displacement class). No raw code,
+operand values, absolute address, register value, disassembly text,
+or resource content is retained. A later unsupported instruction
+keeps the existing finite `opcode` stop reason. This category must have
+zero type-load/handler/callee and hit=false. An unresolved path/static
+source is not an input action, script/result interpretation or portable
+scene.
 
 A generation is issued only for the actual observed creation/push and
 matching copy, on the original proc stack. Unknown pre-attached waits,

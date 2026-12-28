@@ -25,6 +25,8 @@ enum Judgment { MISS = 0, BAD = 1, GOOD = 2, GREAT = 3 }
 ## Optional diagnostics at the engine's input and score-commit boundaries.
 signal key_received(key: String, t_us: int)
 signal note_committed(pcm_pos: int, key: String, tier: int, score_delta: int, t_us: int)
+## Independent actual natural miss; never carries a chart row, key or timestamp.
+signal natural_miss_committed(tier: int, before: Array, after: Array)
 
 var song_title: String = ""
 var notes: Array[Dictionary] = []
@@ -252,7 +254,10 @@ func _sync_clock_state() -> Array[Dictionary]:
 				last_judgment = Judgment.MISS
 				_set_clef(Judgment.MISS)
 				var previous_score := score
+				var natural_before := [score, gauge, streak] if natural_miss_committed.has_connections() else []
 				var res := apply_judgment(Judgment.MISS)
+				if not natural_before.is_empty():
+					natural_miss_committed.emit(Judgment.MISS, natural_before, [score, gauge, streak])
 				_observe_note_commit(n, Judgment.MISS, previous_score)
 				missed.append(res)
 			else:

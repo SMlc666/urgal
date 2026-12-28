@@ -80,6 +80,8 @@ function hySrComposeOwner() {
 function hySrRhythmView(composeOwner=hySrComposeOwner()) {
     const UNIT = 0x589a78, PANEL = 0x5c9d20;
     const UPDATE = 0x43e6c4, COMPOSE = 0x4db194, SHEET = 0x43f17c;
+    const PERFORM=0x441200, SCORE=0x4410e8, MISS=0x4414c8, POST_MISS=0x4414eb;
+    let naturalReady=false, naturalRequest=null, naturalResult=null, naturalOrdinal=0;
     let visit = null, last = null, ready = false, progress = 0;
     // Strongest actually closed stage within the current view request. This
     // is only a bounded pending receipt, never a semantic success or offer.
@@ -149,7 +151,99 @@ function hySrRhythmView(composeOwner=hySrComposeOwner()) {
         } catch (_) { return null; }
     }
     const live = p => !!p && equal(p.sample?.witness,sample(p.ctx)?.witness);
-    const invalidate = () => { visit=null; last=null; };
+    const clearNatural=()=>{naturalRequest=null;naturalResult=null;};
+    const invalidate = () => { visit=null; last=null; clearNatural(); };
+    const manual=unit=>{try{return u8(unit+0x224)===0 && u8(unit+0x225)===0 && u32(unit+0x238)===0;}catch(_){return false;}};
+    const counters=unit=>[s32(unit+0x2018),s32(unit+0x2014),s32(unit+0x201c)];
+    const validCounters=v=>Number.isInteger(v[0])&&v[0]>=0&&v[0]<=999999999
+        && Number.isInteger(v[1])&&v[1]>=0&&v[1]<=59&&Number.isInteger(v[2])&&v[2]>=0&&v[2]<=10;
+    function finishNatural(req,sample=null) {
+        if (naturalRequest!==req) return;
+        naturalRequest=null;
+        naturalResult={generation:req.generation,witness:req.witness,sample};
+    }
+    function naturalGuard(fn) {return function(value) {
+        if (!naturalReady) return;
+        try { fn.call(this,value); } catch (_) {if (visit?.natural) visit.natural.bad=true;}
+    };}
+    function naturalPerformEnter() {
+        const p=visit,n=p?.natural;
+        if (!n) return;
+        const unit=p.sample.unit, esp=reg(this,'esp');
+        if (n.bad||n.frame||n.closed||!p.updating||ret(this)!==0x43e9c8||this.threadId!==p.ctx.thread
+            ||reg(this,'eax')!==unit||!data(esp-0xa4,0xa8)||!live(p)||!manual(unit)) {n.bad=true;return;}
+        const f={p,n,ebp:esp-4,ordinal:++naturalOrdinal,award:null,post:null};
+        this.naturalFrame=n.frame=f;
+    }
+    function naturalPerformLeave() {
+        const f=this.naturalFrame,p=f?.p,n=f?.n;
+        if (!f||p!==visit||n!==p.natural) return;
+        if (n.frame!==f||this.threadId!==p.ctx.thread||!live(p)||!manual(p.sample.unit)
+            || (f.award&&!f.post)) n.bad=true;
+        n.frame=null;
+        if (!n.bad&&f.post) n.closed=f.post;
+    }
+    function naturalScoreEnter() {
+        const p=visit,n=p?.natural,f=n?.frame;
+        if (!n) return;
+        if (!f) {n.bad=true;return;}
+        n.seen=true;
+        const u=p.sample.unit;
+        if (n.bad||f.award||ret(this)!==MISS||this.threadId!==p.ctx.thread||reg(this,'eax')!==u
+            ||reg(this,'edx')!==0||reg(this,'ebx')!==u||reg(this,'ebp')!==f.ebp||!live(p)||!manual(u)) {n.bad=true;return;}
+        const before=counters(u);
+        if (!validCounters(before)) {n.bad=true;return;}
+        this.naturalAward=f.award={f,before,returned:false,score:null};
+    }
+    function naturalScoreLeave() {
+        const a=this.naturalAward,f=a?.f,p=f?.p;
+        if (!a||p!==visit||f.n.frame!==f) return;
+        if (f.award!==a||f.n.bad||this.threadId!==p.ctx.thread||!live(p)) {f.n.bad=true;return;}
+        const after=counters(p.sample.unit);
+        if (!validCounters(after)) {f.n.bad=true;return;}
+        a.returned=true;a.score=after[0];
+    }
+    function naturalPostMiss() {
+        const p=visit,n=p?.natural,f=n?.frame,a=f?.award,u=p?.sample.unit;
+        if (!f) return;
+        if (n.bad||!a?.returned||f.post||this.threadId!==p.ctx.thread||reg(this,'ebx')!==u
+            ||reg(this,'ebp')!==f.ebp||!live(p)||!manual(u)) {n.bad=true;return;}
+        const after=counters(u);
+        // The real normal boundary is after its score/gauge calls, before
+        // the pinned state write. No chart pointer, row, key, clock, lyric
+        // or note content is sampled. Same frame, caller and unique award.
+        if (!validCounters(after)||after[0]!==a.score) {n.bad=true;return;}
+        // 4414DA gates only the CERR strip; the separate 43F108 clef
+        // reaction has already returned before this native POST boundary.
+        // +200 is the logical desired phase, NOT prepared/backing pixels.
+        // Keep this independent: an unreadable phase cannot erase counters.
+        let clef=null;
+        try {const phase=s32(u+0x200);if(Number.isInteger(phase)&&phase>=0&&phase<=6)clef=phase;}catch(_){}
+        f.post={ordinal:f.ordinal,tier:0,before:a.before,after,clef};
+    }
+    function optionalNaturalInstall() {
+        if (!ready||naturalReady) return false;
+        const hooks=[];
+        try {
+            const call=(ret,target)=>u8(ret-5)===0xe8&&s32(ret-4)===target-ret;
+            if (!exact(PERFORM,'558bec81c460ffffff535657')||!call(0x43e9c8,PERFORM)
+                ||!exact(SCORE,'53568bd833c083fa03')||!call(MISS,SCORE)
+                ||!exact(POST_MISS,'c7461801000000')) return false;
+            for (const [address,enter,leave] of [[PERFORM,naturalPerformEnter,naturalPerformLeave],
+                [SCORE,naturalScoreEnter,naturalScoreLeave],[POST_MISS,naturalPostMiss,null]]) {
+                const callbacks={onEnter:naturalGuard(enter)};
+                if (leave) callbacks.onLeave=naturalGuard(leave);
+                const hook=Interceptor.attach(ptr(address),callbacks);
+                if (!hook) throw Error();
+                hooks.push(hook);
+            }
+            Interceptor.flush();naturalReady=true;return true;
+        } catch (_) {
+            naturalReady=false;clearNatural();
+            for (const hook of hooks) {try{hook.detach();}catch(_){}}
+            return false;
+        }
+    }
     function guard(f) { return function(value) {
         if (!ready) return;
         try { f.call(this,value); } catch (_) { if (visit) visit.bad=true; }
@@ -238,6 +332,31 @@ function hySrRhythmView(composeOwner=hySrComposeOwner()) {
                 return false;
             }
         },
+        enableNatural:optionalNaturalInstall,
+        requestNatural(generation,witness,ctx) {
+            // The generic catalog already owns the exact closed snapshot.
+            // A later ordinary no-dirty pump need not leave a new paint
+            // proof in last; require current ownership and earn fresh proof
+            // in a subsequent pump, never reuse the previous pixels.
+            if (!naturalReady||naturalRequest||naturalResult
+                || (visit&&(visit.bad||!equal(visit.sample?.witness,witness)))) return false;
+            const s=sample(ctx);
+            if (!equal(s?.witness,witness)||!manual(s.unit))return false;
+            naturalRequest={generation,witness,deadline:Date.now()+7000,queuedFrom:visit};
+            return true;
+        },
+        naturalResult(generation,witness,ctx) {
+            const s=sample(ctx);
+            if (!equal(s?.witness,witness)||!manual(s.unit)) {clearNatural();return null;}
+            if (naturalRequest?.generation===generation&&equal(naturalRequest.witness,witness)
+                && !visit&&Date.now()>=naturalRequest.deadline)finishNatural(naturalRequest);
+            if (naturalResult?.generation!==generation||!equal(naturalResult.witness,witness))return null;
+            const r=naturalResult;naturalResult=null;
+            return {generation,sample:r.sample};
+        },
+        cancelNatural(generation=null) {
+            if (generation===null||naturalRequest?.generation===generation||naturalResult?.generation===generation)clearNatural();
+        },
         beginRequest() { progress=0; },
         progress() { return ready ? stages[progress] : 'rhythm_unavailable'; },
         begin(ctx) {
@@ -249,7 +368,12 @@ function hySrRhythmView(composeOwner=hySrComposeOwner()) {
             const s=sample(ctx);
             if (!s) return null;
             note(3);
-            return visit={ctx,sample:s,bad:false,update:false,updating:false,compose:null,draw:false};
+            const r=naturalRequest;
+            if (r&&(!equal(r.witness,s.witness)||!manual(s.unit)))clearNatural();
+            else if (r&&Date.now()>=r.deadline)finishNatural(r);
+            const natural=naturalRequest&&!naturalRequest.queuedFrom
+                ? {request:naturalRequest,bad:false,seen:false,frame:null,closed:null}:null;
+            return visit={ctx,sample:s,bad:false,update:false,updating:false,compose:null,draw:false,natural};
         },
         close(p,thread) {
             if (!ready || !p || p!==visit) { invalidate(); return false; }
@@ -258,6 +382,16 @@ function hySrRhythmView(composeOwner=hySrComposeOwner()) {
                 && !p.compose && equal(p.sample.witness,current?.witness);
             last=stable && p.update && p.draw ? current : null;
             if (last) note(7);
+            if (naturalRequest?.queuedFrom===p) {
+                if (stable&&equal(naturalRequest.witness,current?.witness))naturalRequest.queuedFrom=null;
+                else clearNatural();
+            }
+            const n=p.natural;
+            if (n&&n.request===naturalRequest) {
+                if (!stable||n.bad||n.frame)finishNatural(n.request);
+                else if (n.seen)finishNatural(n.request,last&&n.closed?n.closed:null);
+                else if (Date.now()>=n.request.deadline)finishNatural(n.request);
+            }
             return stable; // Missing dirty paint is pending; a failed actual receipt is not.
         },
         invalidate,

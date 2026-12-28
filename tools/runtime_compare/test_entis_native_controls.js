@@ -16,6 +16,7 @@ function fixture(opts={}) {
     let now=0;
     const action=opts.action??'config', button=action==='continue'?C:A,
           modalKind=opts.modalKind??(action==='continue'?'load':'config');
+    const PATH_PANEL=0x121000;
     const ALT_TITLE=0x14b000, ALT_CTX=0x14c000, ALT_W=0x1a0000,
           ALT_Q=0x1b0000, ALT_S=ALT_W+0x118, ALT_WRAP=0x1c0000,
           ALT_HWND=102, ALT_MUTEX=43;
@@ -517,7 +518,9 @@ function fixture(opts={}) {
     if (opts.badVtable) word(B+0x12ac08+0xf4,0);
     if (opts.badRetireVtable) word(B+0x12ae60+0xb4,0);
     if (opts.badRetireEntry) bytes(B+0x46c10,[0xcc]);
-    const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe',!!opts.semanticGlyph);
+    if(opts.pathButtons)bytes(B+0x5b580,Buffer.from('64a1000000006aff6856ed4f00','hex'));
+    if(opts.badPathProducer)bytes(B+0x5b580,[0xcc]);
+    const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe',!!opts.semanticGlyph,!!opts.pathButtons);
     if (opts.expectedRefusal) {
         assert.equal(installResult,'refused:'+opts.expectedRefusal);
         assert.equal(hooks.size,0);
@@ -597,12 +600,22 @@ function fixture(opts={}) {
     // ordinary Win32/Sprite callback/command queue owners.
     const modalTarget=distinct=>distinct?{q:ALT_Q,wrap:ALT_WRAP,mutex:ALT_MUTEX}:{q:Q,wrap:WRAP,mutex:MUTEX};
     const modalPoll=(idle,distinct,options={})=>poll(idle,{q:distinct?ALT_Q:Q,w:distinct?ALT_W:W,...options});
+    const parentID=node=>node===A?'PARENT_A':opts.sameParentPath?'PARENT_A':'PARENT_B';
+    const attachedID=(node,leaf)=>['MODAL',parentID(node),leaf,leaf].join('\\');
     function modalButtons(ids,distinct=false) {
         const root=distinct?ALT_S:S,q=distinct?ALT_Q:Q;
-        sprite(root,0x12ad50,q,[PANEL]);
-        sprite(PANEL,0x12ad50,root,[A,C],{x:110,y:120});
+        if(opts.pathButtons){
+            zero(PATH_PANEL,0x600);
+            sprite(root,0x12ad50,q,[PANEL,PATH_PANEL]);spriteID(root+0x12c,'MODAL',root+0x500);
+            sprite(PANEL,0x12ad50,root,[A],{x:110,y:120});spriteID(PANEL+0x12c,parentID(A),PANEL+0x500);
+            sprite(PATH_PANEL,0x12ad50,root,[C],{x:240,y:120});spriteID(PATH_PANEL+0x12c,parentID(C),PATH_PANEL+0x500);
+            if(opts.badParentType)word(PANEL+0x12c,B+0x129518);
+        }else{
+            sprite(root,0x12ad50,q,[PANEL]);
+            sprite(PANEL,0x12ad50,root,[A,C],{x:110,y:120});
+        }
         for(const [n,i] of [[A,0],[C,1]]) {
-            sprite(n,0x12daa8,PANEL,[],{x:20,y:40+i*40});
+            sprite(n,0x12daa8,opts.pathButtons&&n===C?PATH_PANEL:PANEL,[],{x:20,y:40+i*40});
             spriteID(n+0x12c,ids[i],n+0x500);
             if(i===0&&opts.wrongSpriteDescriptor)word(n+0x12c,B+opts.wrongSpriteDescriptor);
             word(n+0x20c,n+0x800);word(n+0x818,60);word(n+0x81c,20);
@@ -622,7 +635,7 @@ function fixture(opts={}) {
         },0,modalTarget(distinct));
     }
     function modalUp(node,offer,leaf,distinct=false,{parameter=0,notification=0,fault=''}={}) {
-        const full='MODAL/'+leaf+'/'+leaf, q=distinct?ALT_Q:Q;
+        const full=opts.pathButtons?attachedID(node,leaf):'MODAL/'+leaf+'/'+leaf, q=distinct?ALT_Q:Q;
         record(REC,full,notification,fault==='wrongLeaf'?'WRONG_CONTROL':leaf,parameter);
         record(OUT,fault==='wrongFull'?'OTHER/'+leaf:full,
             fault==='wrongNotification'?notification+1:notification,leaf,
@@ -630,7 +643,9 @@ function fixture(opts={}) {
         msg(0x202,offer.x,offer.y,()=>{
             const up=enter(0xc6c00,{ecx:node});
             word(node+0x238,parameter!==0?3:1);
+            const producer=opts.pathButtons&&fault!=='noProducer'?enter(0x5b580,{ecx:q},[fault==='wrongSender'?(node===A?C:A):node]):null;
             word(q+0x1a8,1);site(0x5b718,{esi:REC,edi:q});
+            if(producer&&fault!=='noProducerClose')leave(0x5b580,producer);
             if(fault!=='noReleaseClose')leave(0xc6c00,up,1);
         },0,modalTarget(distinct));
     }
@@ -1295,6 +1310,51 @@ for (const wrongSpriteDescriptor of [0x129518,0x1294e8]) {
     assert.equal(view.coverage.unmapped_buttons,1);
     assert.equal(f.rpc.controlsbegin(view.generation,dynamicButton('ID_GENERATED_TOGGLE'),view.hwnd),false);
 }
+// Two actual attached parent instances may independently expose the same
+// raw sender leaf. The typed command is copied back from the true producer,
+// not guessed from the selected hashed path. Actual duplicates still refuse.
+const slotLeaf='ID_GENERATED_SLOT';
+const slotPath=node=>['MODAL',node===A?'PARENT_A':'PARENT_B',slotLeaf,slotLeaf].join('\\');
+function pressPath(f,node,distinct=false,fault='') {
+    const view=f.snap(),name=dynamicButton(slotPath(node)),offer=view.offers.find(o=>o.name===name);
+    assert.ok(offer,name);
+    assert.equal(f.rpc.controlsbegin(view.generation,name,view.hwnd),true);
+    f.modalMove(node,offer,distinct);
+    assert.equal(f.rpc.controlspermit(view.generation,'hover'),true);
+    f.modalDown(node,offer,distinct);
+    assert.equal(f.rpc.controlspermit(view.generation,'held'),true);
+    f.modalUp(node,offer,slotLeaf,distinct,{notification:3,parameter:7,fault});
+    return view.generation;
+}
+fixture({pathButtons:true,badPathProducer:true,expectedRefusal:'module_sites'});
+for(const semanticGlyph of [false,true])for(const distinct of [false,true]){
+    const old=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,semanticGlyph});
+    assert.deepEqual(old.snap().offers,[]); // real old leaf ambiguity
+    const f=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,pathButtons:true,semanticGlyph});
+    assert.deepEqual(f.snap().offers.map(o=>o.name),[dynamicButton(slotPath(A)),dynamicButton(slotPath(C))].sort());
+    for(const node of [A,C]){
+        const gen=pressPath(f,node,distinct);
+        assert.equal(f.rpc.controlsresult(gen),'produced');
+        f.modalPoll(false,distinct);assert.equal(f.rpc.controlsresult(gen),'consumed');
+        f.afterModal(distinct);assert.equal(f.rpc.controlsresult(gen),'accepted');
+        const next=f.snap();
+        assert.deepEqual(JSON.parse(JSON.stringify(f.rpc.controlscommand(gen,next.generation))),{
+            id_sha256:commandDigest(slotLeaf),full_id_sha256:commandDigest(slotPath(node)),
+            control_sha256:commandDigest(slotPath(node)),notification:3,parameter:7});
+    }
+    const ambiguous=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,pathButtons:true,semanticGlyph,sameParentPath:true});
+    assert.deepEqual(ambiguous.snap().offers,[]);
+    const foreign=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,pathButtons:true,semanticGlyph,badParentType:true});
+    assert.deepEqual(foreign.snap().offers.map(o=>o.name),[dynamicButton(slotPath(C))]);
+    for(const fault of ['wrongSender','noProducer','noProducerClose','wrongFull','wrongLeaf']){
+        const bad=openedDynamicModal({ids:[slotLeaf,slotLeaf],distinct,pathButtons:true,semanticGlyph});
+        const gen=pressPath(bad,A,distinct,fault);
+        if(bad.rpc.controlsresult(gen)!=='refused')bad.modalPoll(false,distinct);
+        bad.afterModal(distinct);
+        assert.notEqual(bad.rpc.controlsresult(gen),'accepted',fault);
+        assert.equal(bad.rpc.controlscommand(gen,gen+1),null,fault);
+    }
+}
 // One shared live modal can independently offer ordinary pointer controls
 // and a real queried physical key. A closed button command does not destroy
 // the retained Title ancestry or lend its receipt to the next key lease.
@@ -1491,8 +1551,8 @@ function issueAdvance(f,gen,{wrongKey=false,noRelease=false,wrongBranch=false,no
 // A proven empty native glyph vector does not establish visual readiness.
 // Nevertheless a later independently closed ordinary key predicate can
 // attest the real semantic Story wait, without claiming visible glyphs.
-for(const [key,distinct] of [['enter',false],['space',true]]){
-    const f=fixture({story:true,filter:true,storyOutput:true,semanticGlyph:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+for(const pathButtons of [false,true])for(const [key,distinct] of [['enter',false],['space',true]]){
+    const f=fixture({story:true,filter:true,storyOutput:true,semanticGlyph:true,pathButtons,action:'new_game'}),gen=consumeTitle(f,'new_game');
     f.retireScript('title');f.storyScene({lexical:true});if(distinct)f.newModalOwner();
     f.storyOutput('zeroGlyphs',distinct?f.ALT_Q:Q,['empty']);f.afterStoryPoll({distinct});
     assert.equal(f.rpc.controlsresult(gen),'successor_story_empty_font_layout');

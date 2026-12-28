@@ -92,19 +92,47 @@ class EntisNativeControlsTests(unittest.TestCase):
 
     def test_private_original_led_scope_refuses_wrong_source_or_mixed_flags(self):
         good = {**_NATIVE_CONTROL_SCOPE, **dict.fromkeys(_NATIVE_CONTROL_OFF, "false")}
-        self.assertTrue(_native_controls_allowed(good, "nt"))
-        self.assertFalse(_native_controls_allowed(good, "posix"))
-        for key in _NATIVE_CONTROL_SCOPE:
-            with self.subTest(key=key):
-                self.assertFalse(_native_controls_allowed(good | {key: "unverified"}, "nt"))
-        for key in _NATIVE_CONTROL_OFF:
-            with self.subTest(key=key):
-                self.assertFalse(_native_controls_allowed(good | {key: "true"}, "nt"))
-        for key in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID",
-                    "HY_ALTERNATE_DRIVE_ID", "SR_OPENING_EVIDENCE_PASSPHRASE",
-                    "URGAL_PRIVATE_ASSETS_TOKEN", "URGAL_PRIVATE_ASSETS_PASSWORD"):
-            with self.subTest(key=key):
-                self.assertFalse(_native_controls_allowed(good | {key: "fixture"}, "nt"))
+        for expanded in (False, True):
+            env = good | {"OWNED_EXTENDED_CONTINUATION": "true" if expanded else "false"}
+            self.assertTrue(_native_controls_allowed(env, "nt", expanded=expanded))
+            self.assertFalse(_native_controls_allowed(env, "posix", expanded=expanded))
+            self.assertFalse(_native_controls_allowed(env, "nt", expanded=not expanded))
+            self.assertFalse(_native_controls_allowed(env, "nt", expanded="true"))
+            for key in _NATIVE_CONTROL_SCOPE:
+                with self.subTest(key=key, expanded=expanded):
+                    self.assertFalse(_native_controls_allowed(env | {key: "unverified"}, "nt", expanded=expanded))
+            for key in _NATIVE_CONTROL_OFF:
+                if key == "OWNED_EXTENDED_CONTINUATION":
+                    continue
+                with self.subTest(key=key, expanded=expanded):
+                    self.assertFalse(_native_controls_allowed(env | {key: "true"}, "nt", expanded=expanded))
+            for key in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID",
+                        "HY_ALTERNATE_DRIVE_ID", "SR_OPENING_EVIDENCE_PASSPHRASE",
+                        "URGAL_PRIVATE_ASSETS_TOKEN", "URGAL_PRIVATE_ASSETS_PASSWORD"):
+                with self.subTest(key=key, expanded=expanded):
+                    self.assertFalse(_native_controls_allowed(env | {key: "fixture"}, "nt", expanded=expanded))
+
+    def test_original_led_expansion_only_uses_common_fair_bounded_explorer(self):
+        from compare import MAX_EXPLORE_EDGES, MAX_EXPLORE_DEPTH
+        for expanded, budget in ((False, {"max_edges": 7, "max_depth": 3}),
+                (True, {"max_edges": MAX_EXPLORE_EDGES, "max_depth": MAX_EXPLORE_DEPTH,
+                        "fair_branches": True, "time_budget_seconds": 1200})):
+            with self.subTest(expanded=expanded), \
+                 patch("compare_entis_owned._import_owned_port", return_value=None), \
+                 patch("compare_entis_owned.explore", return_value={"status": "not_run"}) as walk:
+                result, code = _native_control_explore(None, None, None, "1" * 40, expanded=expanded)
+                self.assertEqual(code, 3)
+                self.assertFalse(result["left_catalog"]["catalog_complete"])
+                options = walk.call_args.kwargs
+                self.assertTrue(options.pop("prepare_right_first"))
+                self.assertTrue(options.pop("report_extra_actions"))
+                self.assertIn("entis.glyph_coverage", options.pop("optional_event_domains"))
+                self.assertEqual(options, budget)
+        with patch("compare_entis_owned._import_owned_port") as boot:
+            result, code = _native_control_explore(None, None, None, "1" * 40, expanded=1)
+            self.assertEqual(code, 2)
+            self.assertEqual(result["first"]["kind"], "native_control_scope_unverified")
+            boot.assert_not_called()
 
     def test_glyph_receipt_domain_is_bounded_and_never_equates_unknown_to_absent(self):
         story = {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}
@@ -366,6 +394,29 @@ class EntisNativeControlsTests(unittest.TestCase):
                                       _entis_named_modal_state(CONFIG)])
             self.assertEqual(rpc.requests, [(1, action, 7)])
 
+    def test_full_path_identity_is_independent_of_actual_command_leaf_and_full(self):
+        from hashlib import sha256
+        digest = lambda value: sha256(value.encode("utf-16le")).hexdigest()
+        path = digest("MODAL\\PARENT_A\\ID_GENERATED_SLOT\\ID_GENERATED_SLOT")
+        leaf = digest("ID_GENERATED_SLOT")
+        action = "b." + path[:62]
+        fields = {"id_sha256": leaf, "full_id_sha256": "a" * 64,
+                  "control_sha256": path, "notification": 3, "parameter": -7}
+        self.assertEqual(entis_modal_command_event(fields, action, path_identity=True)["fields"], fields)
+        # An actual command field difference does not invalidate an already
+        # independently proven attached source; the shared compare sees it.
+        other = fields | {"id_sha256": "b" * 64, "full_id_sha256": "c" * 64}
+        self.assertEqual(entis_modal_command_event(other, action, path_identity=True)["fields"], other)
+        for change in ({"control_sha256": "f" * 64}, {"control_sha256": 1},
+                       {"control_sha256": path[:-1]}, {"full_id_sha256": ""}):
+            with self.subTest(change=change), self.assertRaises(Refused):
+                entis_modal_command_event(fields | change, action, path_identity=True)
+        with self.assertRaises(Refused):
+            entis_modal_command_event(fields, action) # old recording schema cannot silently reinterpret it
+        with self.assertRaises(Refused):
+            entis_modal_command_event({k: v for k, v in fields.items() if k != "control_sha256"},
+                                      action, path_identity=True)
+
     def test_old_callback_cannot_click_new_generation(self):
         rpc = RPC()
         session = native(rpc)
@@ -507,6 +558,37 @@ class EntisNativeControlsTests(unittest.TestCase):
                 else:
                     device.kill.assert_not_called()
                 attached.detach.assert_not_called()
+
+    def test_install_preserves_independent_glyph_and_path_schema_flags(self):
+        from adapters.entis_port import (_ENTIS_NAMED_MODAL_EVENTS, _ENTIS_NAMED_GLYPH_EVENTS,
+            _ENTIS_NAMED_PATH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
+        class Gone(Exception):
+            pass
+        cases = ((_ENTIS_NAMED_MODAL_EVENTS, (), False, False),
+                 (_ENTIS_NAMED_GLYPH_EVENTS, (True,), True, False),
+                 (_ENTIS_NAMED_PATH_EVENTS, (False, True), False, True),
+                 (_ENTIS_NAMED_PATH_GLYPH_EVENTS, (True, True), True, True))
+        for events, options, glyph, paths in cases:
+            with self.subTest(glyph=glyph, paths=paths):
+                device, attached, script = Mock(), Mock(), Mock()
+                device.spawn.return_value = 123
+                device.attach.return_value = attached
+                attached.create_script.return_value = script
+                attached.is_detached = False
+                script.exports_sync.controlsinstall.return_value = "ready"
+                frida = SimpleNamespace(__version__="17.25.2", get_local_device=lambda: device,
+                                        ProcessNotFoundError=Gone)
+                original = Mock(catalog={})
+                exe = HERE / "fixture.exe"
+                with patch.dict(sys.modules, {"frida": frida}), \
+                     patch("native.windows_entis_controls.os", SimpleNamespace(name="nt")), \
+                     patch("native.windows_entis_controls._verify", return_value=(HERE, exe)), \
+                     patch("native.windows_entis_controls.NativeControls", return_value=original) as factory:
+                    with start_entis_original_controls({"left": IDENTITY, "events": events}, HERE):
+                        script.exports_sync.controlsinstall.assert_called_once_with(str(exe), *options)
+                        self.assertEqual(factory.call_args.kwargs["glyph_domain"], glyph)
+                        self.assertEqual(factory.call_args.kwargs["path_identity"], paths)
+                    device.kill.assert_called_once_with(123)
 
     @unittest.skipUnless(os.name == "nt" and importlib.util.find_spec("frida") is not None,
                          "existing Windows Frida provider required")

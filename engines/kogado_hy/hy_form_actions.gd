@@ -434,6 +434,11 @@ func _menu_win_runtime_disabled() -> int:
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_DURING_SCRIPT_PAUSE
 		elif vm.waiting_choice and not vm.active_choices.is_empty():
 			disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
+	if player.app_state == AppState.AVG and vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
+		# 4371D2 / 4371FB: the released native state 1 keeps Title/Exit,
+		# not Auto/Skip. Keep one live mask for both MenuWin and the
+		# port's ordinary command shortcuts; no latent Auto on handoff.
+		disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
 	# Native overlay bit 0 (00435360). This is the user-facing message hide,
 	# not a script update to vm.message_visible.
 	if not player.avg_mes_visible:
@@ -460,11 +465,6 @@ func open_menu_win() -> void:
 		return
 	player.surface_renderer.cancel_avg_press()
 	var disabled := _menu_win_runtime_disabled()
-	var vm := player.engine.vm
-	if player.app_state == AppState.AVG and vm != null and vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH_RELEASED:
-		# 4371D2 / 4371FB: MenuWin stays available, but Tags 1 and 2
-		# are disabled once the 0x46 handoff has left native state 5.
-		disabled |= HySystemUiRenderer.MenuWin.BLOCK_SKIP_AUTO
 	if player.app_state == AppState.MAP_SELECT:
 		# Phase 11: Save/Load/Config/Title/Exit. Preserve the map owner.
 		disabled = HySystemUiRenderer.MenuWin.BLOCK_MESSAGE_ACTIONS

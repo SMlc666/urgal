@@ -6,6 +6,7 @@ const MAX_NAMED_SURFACES := 16
 var _title_root_ref: WeakRef
 var _button_command := {}
 var dynamic_modal_buttons := false
+var full_button_identity := false
 
 
 func _retained_title_root() -> Variant:
@@ -86,13 +87,13 @@ func _modal_buttons(owner: Dictionary) -> Dictionary:
 	var modal := _vm.front_native_modal_frame(false)
 	if window == null or modal == null or modal.get_instance_id() != owner.modal:
 		return {}
-	var read := Title.modal_control_targets(_player, window, _vm.native_modal_surfaces(modal, false))
+	var read := Title.modal_control_targets(_player, window, _vm.native_modal_surfaces(modal, false), full_button_identity)
 	if read.is_empty() or owner != _projected_owner():
 		return {}
 	var targets := {}
 	var seen := {}
 	for row: Dictionary in read.rows:
-		var digest := _identifier_digest(row.leaf)
+		var digest := _identifier_digest(row.path if full_button_identity else row.leaf)
 		if digest.is_empty():
 			continue
 		var name := "b." + digest.left(62)
@@ -152,7 +153,8 @@ func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_con
 	var queued := _host.peek_command_for_window(offer.owner.window)
 	if _host.pending_command_count() != 1 or queued.get("window_id") != offer.owner.window \
 			or queued.get("scope_generation") != offer.owner.scope or queued.get("source_sprite_id") != target[1] \
-			or queued.get("id") != row.leaf or not queued.get("full_id") is String \
+			or not queued.get("id") is String or (not full_button_identity and queued.get("id") != row.leaf) \
+		or not queued.get("full_id") is String \
 			or not queued.get("notification") is int or not queued.get("parameter") is int \
 			or not queued.get("sequence") is int or queued.sequence <= 0:
 		return {}
@@ -168,10 +170,13 @@ func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_con
 		if receipt.matched:
 			var leaf := _identifier_digest(record.fields.strID)
 			var full := _identifier_digest(record.fields.strFullID)
-			receipt.matched = not leaf.is_empty() and not full.is_empty() and "b." + leaf.left(62) == action
+			var control := _identifier_digest(row.path) if full_button_identity else leaf
+			receipt.matched = not leaf.is_empty() and not full.is_empty() and "b." + control.left(62) == action
 			if receipt.matched:
 				_button_command = {"id_sha256": leaf, "full_id_sha256": full,
 					"notification": record.fields.nNotification, "parameter": record.fields.nParameter}
+				if full_button_identity:
+					_button_command["control_sha256"] = control
 				_mark_consumed(receipt, on_consumed)
 	return {"signal": _host.native_command_consumed, "listener": listener}
 

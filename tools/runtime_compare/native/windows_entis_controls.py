@@ -9,6 +9,7 @@ from time import monotonic, sleep
 
 from compare import Refused, _stream, accepted_action
 from adapters.entis_port import (_entis_named_modal_state, _ENTIS_NAMED_GLYPH_EVENTS,
+                                 _ENTIS_NAMED_PATH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS,
                                  entis_glyph_rows, entis_modal_button_name, entis_modal_command_event)
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
@@ -137,7 +138,7 @@ class NativeControls:
                  foreground=foreground_owned_client, owns=_owned_hwnd,
                  tap=tap_owned_client, escape=tap_owned_escape, story_key=tap_owned_story_key,
                  navigation_key=tap_owned_navigation_key, waiter=None, progress=lambda _: None,
-                 glyph_domain=False):
+                 glyph_domain=False, path_identity=False):
         self.pid, self.rpc, self.failed = pid, rpc, failed
         self.clock, self.pause, self.foreground, self.tap = clock, pause, foreground, tap
         self.owns, self.progress, self.escape, self.story_key = owns, progress, escape, story_key
@@ -147,6 +148,7 @@ class NativeControls:
         self.actions, self.broken = {}, False
         self.catalog = {}
         self.glyph_domain, self.glyph_presence = glyph_domain, None
+        self.path_identity = path_identity
 
     def _rpc(self, name, *args, seconds=RPC_SECONDS):
         if self.failed.is_set() or self.broken or seconds <= 0:
@@ -263,7 +265,8 @@ class NativeControls:
                        if type(v) is str else "native_wait_accepted_timeout")
             after, _, state, _, _ = self._view(3)
             _require(after != gen)
-            events = (entis_modal_command_event(self._rpc("controlscommand", gen, after), name),) \
+            events = (entis_modal_command_event(self._rpc("controlscommand", gen, after), name,
+                                                path_identity=self.path_identity),) \
                 if entis_modal_button_name(name) else ()
         except BaseException:
             # No retry after input may have happened. The context owner reaps
@@ -279,6 +282,9 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
     """Exactly the existing authenticated, suspended-spawn Frida model."""
     progress("native_verify_begin")
     _require(profile.get("left") == IDENTITY, "unsupported_fingerprint")
+    events = profile.get("events")
+    path_identity = events in (_ENTIS_NAMED_PATH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
+    glyph_domain = events in (_ENTIS_NAMED_GLYPH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
     _require(os.name == "nt" and struct.calcsize("P") == 8, "adapter_unavailable")
     try:
         import frida
@@ -328,9 +334,8 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
         _require(not failed.is_set(), "adapter_unavailable")
         progress("native_install_begin")
         try:
-            glyph_domain = profile.get("events") == _ENTIS_NAMED_GLYPH_EVENTS
-            installed = waiter.request_call(script.exports_sync.controlsinstall, str(exe),
-                *((True,) if glyph_domain else ()), seconds=10)
+            install_options = (glyph_domain, True) if path_identity else (True,) if glyph_domain else ()
+            installed = waiter.request_call(script.exports_sync.controlsinstall, str(exe), *install_options, seconds=10)
         except TitleOfferHostDeadline:
             progress("native_rpc_timeout")
             raise Refused("adapter_unavailable") from None
@@ -348,7 +353,7 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
         device.resume(pid)
         progress("native_resumed")
         original = NativeControls(pid, script.exports_sync, failed, waiter=waiter, progress=progress,
-                                  glyph_domain=glyph_domain)
+                                  glyph_domain=glyph_domain, path_identity=path_identity)
         progress("native_wait_view")
         original.initialize()
         progress("native_control_ready")

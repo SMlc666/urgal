@@ -668,3 +668,51 @@ an observed direct call identifies its callee, not its actual caller
 arguments or runtime execution. The result is always an unverified
 paint receipt. It is intended to pin the next native caller and release
 anchored visual observation, not to claim the artwork or clef is drawn.
+
+### Independently observed natural judgment from the existing generic Play
+
+The generic raw identity profile's optional logical-motion window can also
+observe the first naturally occurring manual-mode timeout after its own
+closed passive `rhythm_ready` successor. It uses the existing ordinary
+Play, no additional input or selected chart row. The independent original
+observer pins the same executable and real ordinary Perform entry
+`441200` (caller return `43E9C8`), score entry `4410E8` (natural tier-zero
+caller return `4414C8`), and the post-score/gauge boundary `4414EB`.
+The three optional listeners must all attach and flush or this facet stays
+unavailable without changing ordinary control/empty-rhythm admission.
+Only the captured typed manual-mode TMusicUnit, its same ordinary update
+thread, Perform stack frame and unique closed score/timeout occurrence
+qualify. Its signed score/gauge/streak at +2018/+2014/+201C are sampled
+before the actual award and after its actual score/gauge return chain.
+No chart pointer, row, key, audio, timing or pixel content is read/exported.
+The sample is sealed only by the already existing closed native update
+and same owned SheetP/compose/pump; no extra visual comparison is implied.
+
+The right side independently subscribes to the normal natural MISS commit
+from its current actual controller; it takes the same numeric before/after
+counters and waits for that live playing owner's ordinary CPU submission.
+The optional callback allocates its scalar record only when subscribed.
+The existing `4414EB` POST boundary is also after the independent clef
+reaction: `4414DA` gates only the CERR strip, not the prior clef/scoring
+calls (HY_MUSICU_BACKDROP_EVIDENCE.md). We may read the actual logical
+desired phase at unit+200 there; the port independently samples its
+actual controller's phase from the ordinary natural MISS commit. A
+missing/unreadable phase stays unknown independently of the other counters.
+This is a logical reaction, not a measurement of +204 prepared backing,
+the clef's actual paint, or its animation cadence. The common comparison
+receives just the untimed natural-timeout facet, score delta, gauge
+application relation (one step down clamped at zero), resulting streak,
+and the independently observed clef reaction phase. Independent unknown
+domains/fields cannot conceal known counter or logical reaction differences. A non-manual mode, replaced owner, ambiguous multiple
+occurrences, missing/unclosed award or submission, unavailable pin, or no
+qualifying occurrence within the existing 7.5-second observation bound
+stays unknown. A request queued in the current retained passive pump can
+only be satisfied by a later genuinely closed pump; an older occurrence
+cannot be reused. A retained previously closed snapshot with that same
+currently validated owner may also start this new request after an ordinary
+no-dirty pump; the no-dirty pump itself cannot satisfy the observation.
+A bad pump, owner loss, or invalidated snapshot still refuses admission.
+The observation establishes neither authored sequence
+equality nor matched note timing, animation, audio, or whole-song parity.
+Generated tests use the same ordinary shared explorer and actual Godot
+Play with generated assets; stock original acceptance is still separate.
