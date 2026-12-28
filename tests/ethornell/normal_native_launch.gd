@@ -79,6 +79,12 @@ func _run() -> void:
 	_check(int(status.get("software_audio_frames", 0)) > 0 and float(status.get("software_audio_peak", 0.0)) > 0.001,
 		"source-authored tone propagated to the ordinary Godot audio generator")
 	_check(not FileAccess.file_exists(save_file), "idle VM has not created a save")
+	var duplicate := launcher.boot_game_dir(args[0], "", patch_options)
+	_check(not duplicate.get("ok", false) and "save root is already in use" in String(duplicate.get("message", "")),
+		"same-root competing writer fails before any save restoration or step")
+	_check(launcher.active_engine == engine and engine.get_runtime_status().core_active
+		and _frames.size() == 1 and not FileAccess.file_exists(save_file),
+		"failed same-root candidate leaves the old visible session and save unchanged")
 	_key(launcher, KEY_ESCAPE, true)
 	launcher._process(0.016)
 	_key(launcher, KEY_ESCAPE, false)
@@ -99,5 +105,5 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	if not _failed:
-		print("ETHORNELL_NORMAL_LAUNCH=PASS ENGINE=BUILTIN NATIVE_VM=REAL_AUTHORED CPU_SUBMISSIONS=%d AUDIO=NONZERO INPUT=ESC_NEGATIVE_ENTER_GREEN SAVE=ISOLATED QUIT=OWNED" % _frames.size())
+		print("ETHORNELL_NORMAL_LAUNCH=PASS ENGINE=BUILTIN NATIVE_VM=REAL_AUTHORED CPU_SUBMISSIONS=%d AUDIO=NONZERO INPUT=ESC_NEGATIVE_ENTER_GREEN SAVE=ISOLATED SAME_ROOT_RETAINED=PASS QUIT=OWNED" % _frames.size())
 	quit(1 if _failed else 0)

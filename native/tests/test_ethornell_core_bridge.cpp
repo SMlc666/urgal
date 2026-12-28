@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <string_view>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -135,7 +136,7 @@ struct Session {
     UrgalCreateDescV1 desc() {
         return {sizeof(UrgalCreateDescV1), URGAL_ENGINE_ETHORNELL, URGAL_NLS_SHIFT_JIS,
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER, 320, 240, 48000, 2, host.game_dir.c_str(),
-            host.save_dir.c_str(), &host.vfs.base, &host.host_cb};
+            host.save_dir.c_str(), &host.vfs.owned_read.base, &host.host_cb};
     }
     int create() {
         auto d = desc();
@@ -179,6 +180,37 @@ int main(int argc, char** argv) {
         fixture(root, 0x81, &tone, true, argc == 5 && std::string_view(argv[4]) == "blue");
         return 0;
     }
+    if (argc == 6 && std::string_view(argv[1]) == "--writer-scope") {
+        auto loaded = urgal::UrgalCoreLoader::instance().load(argv[2]);
+        assert(loaded.ok());
+        Session session(*loaded.api, fs::canonical(argv[3]), fs::absolute(argv[4]));
+        const auto mode = std::string_view(argv[5]);
+        const auto status = session.create();
+        if (mode == "busy") {
+            assert(status == URGAL_CORE_ERR_IO && !session.host.core_instance);
+            assert(session.host.save_writer_token == 0 && !session.host.save_writer.active());
+            assert(!session.host.message_boxes.empty() &&
+                session.host.message_boxes.back() == "The installation save root is already in use");
+            std::puts("WRITER_BUSY=PASS");
+            return 0;
+        }
+        assert(mode == "open" || mode == "hold");
+        assert(status == 0 && session.host.save_writer_token != 0);
+        assert(session.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+        auto view = session.acquire();
+        assert(view.width == 800 && view.height == 600 && view.pixels[0] == 200);
+        session.release(view);
+        if (mode == "hold") {
+            std::puts("WRITER_READY");
+            std::fflush(stdout);
+            std::string release;
+            assert(std::getline(std::cin, release) && release == "release");
+        }
+        session.host.destroy_instance();
+        assert(!session.host.save_writer.active() && session.host.save_writer_token == 0);
+        std::puts("WRITER_OPEN=PASS");
+        return 0;
+    }
     assert(argc == 3);
     auto loaded = urgal::UrgalCoreLoader::instance().load(argv[1]);
     if (!loaded.ok()) std::fprintf(stderr, "%s\n", loaded.error.c_str());
@@ -197,11 +229,19 @@ int main(int argc, char** argv) {
     {
         Session old(api, root / "a", root / "old_save");
         auto d = old.desc();
-        UrgalVfsV1 prefix = old.host.vfs.base;
+        UrgalVfsV1 prefix = old.host.vfs.owned_read.base;
         prefix.struct_size = sizeof(prefix);
         d.vfs = &prefix;
         assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
         assert(!old.host.core_instance);
+        // The previous, complete descriptor ABI is still valid for
+        // read-only sessions, but cannot certify exclusive writable storage.
+        auto previous = old.host.vfs.owned_read;
+        previous.base.struct_size = sizeof(previous);
+        d = old.desc();
+        d.vfs = &previous.base;
+        assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
+        assert(!old.host.core_instance && !old.host.save_writer.active());
         d = old.desc();
         d.render_mode = URGAL_RENDER_MODE_RENDER_IR;
         assert(api.create(&d, &old.host.core_instance) == URGAL_CORE_ERR_UNSUPPORTED);
@@ -211,6 +251,12 @@ int main(int argc, char** argv) {
         Session first(api, root / "a", root / "save_a");
         Session other(api, root / "b", root / "save_b");
         assert(first.create() == 0 && other.create() == 0);
+        {
+            Session duplicate(api, root / "b", root / "save_a");
+            assert(duplicate.create() == URGAL_CORE_ERR_IO && !duplicate.host.core_instance);
+            assert(duplicate.host.save_writer_token == 0);
+        }
+        assert(first.host.save_writer.active() && other.host.save_writer.active());
         assert(first.pcm(1).empty() && other.pcm(1).empty());
         const auto r = first.step(16000);
         assert((r.flags & URGAL_STEP_FLAG_FRAME_DIRTY) && r.frame_index == 1);

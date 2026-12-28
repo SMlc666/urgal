@@ -20,7 +20,7 @@ use storage::{HostResources, HostSaves};
 use urgal_core_host::{
     abi::*,
     instance::{OwnerInstance, check_struct},
-    vfs::UrgalVfsClient,
+    vfs::{SaveWriterLease, UrgalVfsClient, VfsError},
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -71,6 +71,9 @@ struct State {
     clock_ns: u64,
     error: CString,
     pending_interaction: bool,
+    // Runtime precedes the lease, so its final store callbacks remain
+    // exclusive through all VM teardown.
+    _save_writer: Option<SaveWriterLease>,
 }
 type Instance = OwnerInstance<State, AudioQueue>;
 
@@ -218,6 +221,40 @@ unsafe extern "C" fn create(
             && !unsafe { CStr::from_ptr(desc.save_root_utf8) }
                 .to_bytes()
                 .is_empty();
+        let save_writer = if writable {
+            Some(client.acquire_save_writer().map_err(|error| {
+                let (message, code) = match error {
+                    VfsError::Unsupported => (
+                        "The host does not support exclusive save sessions",
+                        URGAL_CORE_ERR_UNSUPPORTED,
+                    ),
+                    VfsError::Io(URGAL_VFS_SAVE_WRITER_BUSY) => (
+                        "The installation save root is already in use",
+                        URGAL_CORE_ERR_IO,
+                    ),
+                    _ => (
+                        "Could not acquire exclusive save session",
+                        URGAL_CORE_ERR_IO,
+                    ),
+                };
+                if !desc.host_callbacks.is_null()
+                    && unsafe { check_struct(desc.host_callbacks) }.is_ok()
+                    && let Some(log) = unsafe { (*desc.host_callbacks).log }
+                {
+                    unsafe {
+                        log(
+                            (*desc.host_callbacks).user_data,
+                            URGAL_LOG_ERROR,
+                            message.as_ptr().cast(),
+                            message.len(),
+                        )
+                    }
+                }
+                code
+            })?)
+        } else {
+            None
+        };
         let saves = Arc::new(HostSaves::new(client, writable));
         let restored = saves.restore().map_err(io_code)?;
         let callbacks = if desc.host_callbacks.is_null() {
@@ -255,6 +292,7 @@ unsafe extern "C" fn create(
             clock_ns: 0,
             error: CString::default(),
             pending_interaction: false,
+            _save_writer: save_writer,
         };
         unsafe { out.write(Instance::into_raw(state, AudioQueue::new())) };
         Ok(())

@@ -527,3 +527,118 @@ mod native_owned {
         assert_eq!(native.calls.load(Ordering::Relaxed), 0);
     }
 }
+
+#[derive(Default)]
+struct WriterFixture {
+    active: AtomicUsize,
+    acquired: AtomicUsize,
+    released: AtomicUsize,
+}
+
+unsafe extern "C" fn acquire_writer(ctx: *mut c_void, out: *mut u64) -> i32 {
+    let state = unsafe { &*ctx.cast::<WriterFixture>() };
+    let sequence = state.acquired.fetch_add(1, Ordering::Relaxed) + 1;
+    if state
+        .active
+        .compare_exchange(0, sequence, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return URGAL_VFS_SAVE_WRITER_BUSY;
+    }
+    unsafe { out.write(sequence as u64) };
+    0
+}
+
+unsafe extern "C" fn release_writer(ctx: *mut c_void, token: u64) -> i32 {
+    let state = unsafe { &*ctx.cast::<WriterFixture>() };
+    if state
+        .active
+        .compare_exchange(token as usize, 0, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return -22;
+    }
+    state.released.fetch_add(1, Ordering::Relaxed);
+    0
+}
+
+#[test]
+fn save_writer_owner_prefix_and_raii_release() {
+    let ordinary = Fixture::default();
+    let fixture = WriterFixture::default();
+    let old = table(&ordinary);
+    let client = Arc::new(unsafe { UrgalVfsClient::from_raw(&old) }.unwrap());
+    assert!(matches!(
+        client.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    let mut api = UrgalVfsSaveWriterApiV1 {
+        owned_read: UrgalVfsOwnedReadApiV1 {
+            base: old,
+            owned_read_version: URGAL_VFS_OWNED_READ_VERSION_1,
+            owned_read_reserved: 0,
+            open_owned_read: None,
+        },
+        save_writer_version: URGAL_VFS_SAVE_WRITER_VERSION_1,
+        save_writer_reserved: 0,
+        acquire_save_writer: Some(acquire_writer),
+        release_save_writer: Some(release_writer),
+    };
+    api.owned_read.base.ctx = core::ptr::from_ref(&fixture).cast_mut().cast();
+    api.owned_read.base.struct_size = core::mem::size_of::<UrgalVfsOwnedReadApiV1>() as u32;
+    let old = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    assert!(matches!(
+        old.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    api.owned_read.base.struct_size = core::mem::size_of::<UrgalVfsSaveWriterApiV1>() as u32 - 1;
+    let short = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    assert!(matches!(
+        short.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    api.owned_read.base.struct_size += 1;
+    api.save_writer_reserved = 1;
+    let reserved = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    assert!(matches!(
+        reserved.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    api.save_writer_reserved = 0;
+    api.save_writer_version = 2;
+    let unknown = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    assert!(matches!(
+        unknown.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    api.save_writer_version = URGAL_VFS_SAVE_WRITER_VERSION_1;
+    api.release_save_writer = None;
+    let half = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    assert!(matches!(
+        half.acquire_save_writer(),
+        Err(VfsError::Unsupported)
+    ));
+    api.release_save_writer = Some(release_writer);
+    let client = Arc::new(unsafe { UrgalVfsClient::from_raw(&api.owned_read.base) }.unwrap());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(matches!(
+                client.acquire_save_writer(),
+                Err(VfsError::WrongThread)
+            ))
+        });
+    });
+    assert_eq!(fixture.acquired.load(Ordering::Relaxed), 0);
+    {
+        let _lease = client.acquire_save_writer().unwrap();
+        assert_eq!(fixture.active.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            client.acquire_save_writer(),
+            Err(VfsError::Io(URGAL_VFS_SAVE_WRITER_BUSY))
+        ));
+    }
+    assert_eq!(fixture.active.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.released.load(Ordering::Relaxed), 1);
+    drop(client.acquire_save_writer().unwrap());
+    assert_eq!(fixture.released.load(Ordering::Relaxed), 2);
+}

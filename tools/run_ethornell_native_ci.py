@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import os
 import re
+import queue
+import threading
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,6 +33,65 @@ def run(args: list[object], *, env=None, capture=False, timeout=1800) -> str:
             print(result.stdout, file=sys.stderr)
         raise RuntimeError(f"{args[0]} exited with status {result.returncode}")
     return result.stdout or ""
+
+
+def verify_writer_sessions(proof: Path, core: Path, game: Path, scratch: Path, env: dict[str, str]) -> None:
+    """Two actual independent native VM processes, not mock mutex calls."""
+    save = scratch / "writer-save"
+    independent = scratch / "independent-writer-save"
+    args = [str(proof), "--writer-scope", str(core), str(game)]
+
+    def start_holder() -> subprocess.Popen[str]:
+        holder = subprocess.Popen([*args, str(save), "hold"], cwd=ROOT, env=env,
+                                  text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+        result: queue.Queue[bool] = queue.Queue(1)
+        def ready() -> None:
+            for line in holder.stdout:
+                if line.strip() == "WRITER_READY":
+                    result.put(True)
+                    return
+            result.put(False)
+        thread = threading.Thread(target=ready, daemon=True)
+        thread.start()
+        try:
+            if not result.get(timeout=30):
+                raise RuntimeError("Native writer process failed before ready")
+            thread.join(timeout=2)
+            return holder
+        except BaseException:
+            holder.kill()
+            holder.wait(timeout=10)
+            thread.join(timeout=2)
+            if holder.stdin:
+                holder.stdin.close()
+            if holder.stdout:
+                holder.stdout.close()
+            raise
+
+    def attempt(root: Path, mode: str) -> None:
+        receipt = run([*args, root, mode], env=env, capture=True, timeout=60)
+        if f"WRITER_{mode.upper()}=PASS" not in receipt:
+            raise RuntimeError("Actual independent writer receipt absent")
+
+    for abrupt in (False, True):
+        holder = start_holder()
+        try:
+            attempt(save, "busy")
+            attempt(independent, "open")
+            if abrupt:
+                holder.kill()  # own generated fixture process; OS must release
+                holder.communicate(timeout=10)
+            else:
+                output, _ = holder.communicate("release\n", timeout=30)
+                if holder.returncode or "WRITER_OPEN=PASS" not in output:
+                    raise RuntimeError("Owned writer did not retire cleanly")
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.communicate(timeout=10)
+        attempt(save, "open")
+    print("ETHORNELL_WRITER_SESSIONS=PASS SAME_ROOT=BUSY INDEPENDENT_ROOT=OPEN CLEAN_AND_ABRUPT_EXIT=REACQUIRED")
 
 
 def main() -> None:
@@ -97,6 +158,7 @@ def main() -> None:
     # Same exact authored fixture for normal launcher, two patch conditions.
     game = scratch / "game"
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
+    verify_writer_sessions(proof, core, game, scratch, env)
     patch = game / "patches/blue"
     patch.mkdir(parents=True)
     run([proof, "--fixture", patch / "overlay", TONE, "blue"], env=env, timeout=60)
@@ -115,7 +177,7 @@ def main() -> None:
                        "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
                        game, scratch / mode, mode], env=env, capture=True, timeout=60)
         print(receipt, end="")
-        if PASS not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
+        if PASS not in receipt or "SAME_ROOT_RETAINED=PASS" not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 

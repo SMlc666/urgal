@@ -3,6 +3,7 @@
 
 #include "urgal_core_api.h"
 #include "urgal_reader.hpp"
+#include "urgal_local_save_writer.hpp"
 
 #include <atomic>
 #include <deque>
@@ -88,8 +89,12 @@ struct UrgalCoreHostInstance {
         open_files.clear();
         read_provider.reset();
         base_exclusions.clear();
+        save_writer.reset();
+        save_writer_token = 0;
     }
-    UrgalVfsOwnedReadApiV1 vfs{};
+    local_vfs::NativeSaveWriter save_writer;
+    uint64_t save_writer_token = 0;
+    UrgalVfsSaveWriterApiV1 vfs{};
     UrgalHostCallbacksV1 host_cb{};
     std::mutex msg_mutex;
     std::deque<std::string> message_boxes;

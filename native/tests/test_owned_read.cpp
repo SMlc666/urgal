@@ -104,7 +104,7 @@ public:
 };
 
 int32_t acquire(UrgalCoreHostInstance& host, const char* path, Descriptor& output) {
-    return host.vfs.open_owned_read(host.vfs.base.ctx, path, &output.view);
+    return host.vfs.owned_read.open_owned_read(host.vfs.owned_read.base.ctx, path, &output.view);
 }
 
 void test_lifecycle_and_policy(const fs::path& root) {
@@ -126,10 +126,10 @@ void test_lifecycle_and_policy(const fs::path& root) {
         host.save_dir = to_utf8(saved);
         init_host_tables(&host);
         // The original V1 ABI still works through the advertised longer table.
-        const auto& old = host.vfs.base;
+        const auto& old = host.vfs.owned_read.base;
         assert(urgal_vfs_validate_v1(&old));
-        assert(old.struct_size == sizeof(UrgalVfsOwnedReadApiV1));
-        const auto* extension = &host.vfs;
+        assert(old.struct_size == sizeof(UrgalVfsSaveWriterApiV1));
+        const auto* extension = &host.vfs.owned_read;
         assert(extension->owned_read_version == URGAL_VFS_OWNED_READ_VERSION_1);
         UrgalVfsFileHandle legacy{};
         assert(old.open_read(old.ctx, "asset", &legacy) == 0);
@@ -274,7 +274,7 @@ void test_exact_base_projection(const fs::path& root) {
     host.save_dir = to_utf8(save);
     host.base_exclusions.push_back("patches/blue");
     init_host_tables(&host);
-    auto& vfs = host.vfs.base;
+    auto& vfs = host.vfs.owned_read.base;
     using Names = std::vector<std::string>;
     auto list = [&](const char* path) {
         Names result;
@@ -319,6 +319,56 @@ void test_exact_base_projection(const fs::path& root) {
     assert(host.base_exclusions.empty()); // no stale projection on next session
 }
 
+void test_save_writer_lease(const fs::path& root) {
+    const auto save = root / "writer-save";
+    const auto other = root / "other-writer-save";
+    fs::create_directory(save);
+    fs::create_directory(other);
+    UrgalCoreHostInstance a;
+    UrgalCoreHostInstance b;
+    UrgalCoreHostInstance c;
+    for (auto* host : {&a, &b, &c}) init_host_tables(host);
+    a.save_dir = b.save_dir = to_utf8(save);
+    c.save_dir = to_utf8(other);
+    uint64_t first = 0;
+    uint64_t independent = 0;
+    uint64_t refused = 999;
+    assert(a.vfs.acquire_save_writer(&a, &first) == 0 && first);
+    assert(a.vfs.acquire_save_writer(&a, &refused) == -EBUSY && refused == 0);
+    assert(b.vfs.acquire_save_writer(&b, &refused) == URGAL_VFS_SAVE_WRITER_BUSY && refused == 0);
+    assert(c.vfs.acquire_save_writer(&c, &independent) == 0 && independent != first);
+    assert(b.vfs.release_save_writer(&b, first) != 0);
+    assert(a.vfs.release_save_writer(&a, independent) != 0);
+    std::thread foreign([&] {
+        uint64_t token = 111;
+        assert(a.vfs.acquire_save_writer(&a, &token) == -EPERM && token == 0);
+        assert(a.vfs.release_save_writer(&a, first) == -EPERM);
+    });
+    foreign.join();
+    assert(b.vfs.acquire_save_writer(&b, &refused) == URGAL_VFS_SAVE_WRITER_BUSY);
+    const uint8_t bytes[] = {'o','w','n','e','d'};
+    auto& avfs = a.vfs.owned_read.base;
+    assert(avfs.write_all(&a, "@save/slot", bytes, sizeof(bytes)) == 0);
+    assert(std::distance(fs::directory_iterator(save), fs::directory_iterator{}) == 1); // no lock artifact
+    assert(a.vfs.release_save_writer(&a, first) == 0);
+    uint64_t next = 0;
+    assert(b.vfs.acquire_save_writer(&b, &next) == 0 && next != first);
+    assert(b.vfs.release_save_writer(&b, first) != 0);
+    assert(a.vfs.acquire_save_writer(&a, &refused) == URGAL_VFS_SAVE_WRITER_BUSY);
+    b.destroy_instance(); // rollback/ordinary teardown also releases the lease
+    assert(a.vfs.acquire_save_writer(&a, &next) == 0 && next != first);
+    assert(a.vfs.release_save_writer(&a, next) == 0);
+    a.save_dir.clear();
+    assert(a.vfs.acquire_save_writer(&a, &refused) == -EROFS);
+    assert(c.vfs.release_save_writer(&c, independent) == 0);
+#if !defined(_WIN32)
+    const auto linked = root / "writer-link";
+    fs::create_directory_symlink(save, linked);
+    a.save_dir = to_utf8(linked);
+    assert(a.vfs.acquire_save_writer(&a, &refused) != 0 && refused == 0);
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -326,5 +376,6 @@ int main() {
     test_lifecycle_and_policy(scratch.root);
     test_symlinks_and_replacement(scratch.root);
     test_exact_base_projection(scratch.root);
-    std::puts("[PASS] Native owned-read descriptor lifetime, overlay and legacy VFS contracts");
+    test_save_writer_lease(scratch.root);
+    std::puts("[PASS] Native owned-read descriptor lifetime, overlay, writer lease and legacy VFS contracts");
 }

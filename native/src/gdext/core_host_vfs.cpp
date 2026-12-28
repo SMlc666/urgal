@@ -519,6 +519,35 @@ int32_t vfs_remove_dir_all(void* ctx, const char* path_utf8) {
     return ec ? map_fs_error(ec) : count > 0 ? 0 : -ENOENT;
 }
 
+int32_t vfs_acquire_save_writer(void* ctx, uint64_t* out_token) {
+    if (!ctx || !out_token) return -EINVAL;
+    *out_token = 0;
+    auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call || host->save_writer_token) return -EBUSY;
+    if (host->save_dir.empty()) return -EROFS;
+    const auto rc = host->save_writer.acquire(host->save_dir);
+    if (rc != 0) return rc;
+    // Opaque monotonic session token, independently verified on release.
+    const auto token = reinterpret_cast<uintptr_t>(new_file_token());
+    if (!token) {
+        host->save_writer.reset();
+        return -EMFILE;
+    }
+    *out_token = host->save_writer_token = static_cast<uint64_t>(token);
+    return 0;
+}
+
+int32_t vfs_release_save_writer(void* ctx, uint64_t token) {
+    if (!ctx || !token) return -EINVAL;
+    auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call || host->save_writer_token != token) return -EINVAL;
+    host->save_writer.reset();
+    host->save_writer_token = 0;
+    return 0;
+}
+
 int32_t vfs_canonicalize(void*, const char* path_utf8, char* out_buf, size_t out_cap, size_t* out_len) {
     if (!path_utf8) return -EINVAL;
     std::string rel;
@@ -559,10 +588,10 @@ uint64_t host_monotonic_time_us(void* user_data) {
 } // namespace
 
 void init_host_tables(UrgalCoreHostInstance* host) {
-    host->vfs = UrgalVfsOwnedReadApiV1{};
-    auto& vfs = host->vfs.base;
+    host->vfs = UrgalVfsSaveWriterApiV1{};
+    auto& vfs = host->vfs.owned_read.base;
     vfs.abi_version = URGAL_VFS_ABI_VERSION_1;
-    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsOwnedReadApiV1));
+    vfs.struct_size = static_cast<uint32_t>(sizeof(UrgalVfsSaveWriterApiV1));
     vfs.ctx = host;
     vfs.stat = CAbi<vfs_stat>::call;
     vfs.read_dir = CAbi<vfs_read_dir>::call;
@@ -577,8 +606,11 @@ void init_host_tables(UrgalCoreHostInstance* host) {
     vfs.remove_file = CAbi<vfs_remove_file>::call;
     vfs.remove_dir_all = CAbi<vfs_remove_dir_all>::call;
     vfs.canonicalize = CAbi<vfs_canonicalize>::call;
-    host->vfs.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
-    host->vfs.open_owned_read = CAbi<vfs_open_owned_read>::call;
+    host->vfs.owned_read.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
+    host->vfs.owned_read.open_owned_read = CAbi<vfs_open_owned_read>::call;
+    host->vfs.save_writer_version = URGAL_VFS_SAVE_WRITER_VERSION_1;
+    host->vfs.acquire_save_writer = CAbi<vfs_acquire_save_writer>::call;
+    host->vfs.release_save_writer = CAbi<vfs_release_save_writer>::call;
 
     host->host_cb = UrgalHostCallbacksV1{};
     host->host_cb.struct_size = static_cast<uint32_t>(sizeof(UrgalHostCallbacksV1));

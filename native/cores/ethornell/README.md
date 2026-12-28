@@ -23,9 +23,14 @@ window, audio device or second GPU runtime is required.
   physical manifest origins are excluded from base inventory; the selected
   virtual overlay is mounted through the host. Unknown override categories
   are rejected. Saves use only the explicitly provided, separate `@save`
-  namespace. The caller must provide an exclusive save root for each active
-  writer; same-root cross-process write coordination is not certified.
-  Missing save authority is an explicit failed save, never the game directory.
+  namespace. The core acquires the host's optional VFS session-writer
+  capability before restoring saves; an older host with writable storage
+  but no exclusive lease is unsupported. The local host uses exact native
+  directory identity with operating-system cross-process ownership and
+  releases it after runtime teardown. Concurrent participating same-root
+  sessions refuse before save restore. This does not lock other applications
+  or network-distributed writers. Missing save authority is an explicit
+  failed save, never the game directory.
 - Native modal responses and IME text entry are not implemented. A required
   modal response fails explicitly and is never selected automatically.
 

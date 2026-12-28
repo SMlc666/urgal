@@ -310,7 +310,7 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
     desc.audio_channels = 2u;
     desc.game_root_utf8 = inst->game_dir.empty() ? nullptr : inst->game_dir.c_str();
     desc.save_root_utf8 = inst->save_dir.empty() ? nullptr : inst->save_dir.c_str();
-    desc.vfs = &inst->vfs.base;
+    desc.vfs = &inst->vfs.owned_read.base;
     desc.host_callbacks = &inst->host_cb;
 
     UrgalCoreInstance* created = nullptr;
