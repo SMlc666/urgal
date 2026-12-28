@@ -270,6 +270,23 @@ class OwnedWaitTests(unittest.TestCase):
         self.assertEqual(src.arm_calls, [])
         self.assertEqual(src.host_calls, [])
 
+    def test_first_source_instruction_category_remains_an_unobserved_scope(self):
+        source = {"load": 0, "branch": 0, "handler": 0, "site": 0x63a4b9, "target": 0,
+                  "reason": "opcode_rep_movsd_m1134_om4wfsz_m4re0s", "hit": False}
+        def row(visit):
+            return sample("unobserved", proc={"type": 1, "visit": visit,
+                          "origin": "unwitnessed", "generation": 0}, proc1=source)
+        src = GeneratedNative(row(1))
+        src.queue = [row(1), row(2)]
+        owner = src.session()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize(.3)
+        self.assertEqual(owner.summary["native_proc1"], source)
+        self.assertEqual(owner.summary["scope"], "unobserved")
+        self.assertEqual(owner.actions, {})
+        self.assertEqual(src.arm_calls, [])
+        self.assertEqual(src.host_calls, [])
+
     def test_optional_proc_missing_throughout_does_not_block_native_action(self):
         src = GeneratedNative()
         underlying = src.live_sample

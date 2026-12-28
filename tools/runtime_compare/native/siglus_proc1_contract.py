@@ -1,4 +1,5 @@
 """Closed technical source facts, not a portable scene or input offer."""
+import re
 import struct
 
 _SOURCE_START, _SOURCE_END = 0x63a470, 0x63b657
@@ -93,6 +94,27 @@ _UNAVAILABLE = frozenset(("source_api", "source_header", "source_image",
 _REASONS = frozenset(("limit", "bounds", "decode", "loop", "condition", "indirect",
                       "call", "call_before", "return", "write", "opcode")) | _UNAVAILABLE
 
+# Only the first unresolved scheduler instruction can carry its bounded
+# local decoder category. These codes contain no operand values. Mnemonics
+# are the pinned x86 decoder's canonical spelling (or "other"); operand
+# shapes encode type, width, access, base-register class, addressing mode
+# and displacement category, plus at most three shapes/overflow marker.
+_SHAPE = r"[rmix][1248abcdx][rwb0x][a-hnx][01sbx][zapslx]"
+_OPCODE_DETAIL = re.compile(
+    r"opcode_[a-z][a-z0-9_]{0,24}_m([0-3])([0-3][0-9a-f]{2})_o"
+    rf"(?:0|{_SHAPE}(?:_{_SHAPE}){{0,2}}|{_SHAPE}_{_SHAPE}_{_SHAPE}_x)")
+
+
+def _first_opcode_detail(row):
+    reason = row["reason"]
+    if type(reason) is not str or len(reason) > 62:
+        return False
+    m = _OPCODE_DETAIL.fullmatch(reason)
+    return (m is not None and (m[1] != "0" or m[2] == "000")
+            and row["site"] == 0x63a4b9 and not row["hit"]
+            and not any(row[k] for k in ("load", "branch", "handler", "target")))
+
+
 
 def valid_source(row):
     if type(row) is not dict or row.keys() != {*_FIELDS, "reason", "hit"}:
@@ -103,7 +125,7 @@ def valid_source(row):
     if type(row["target"]) is not int or not (row["target"] == 0 or
                                               0x400000 <= row["target"] < 0x5011000):
         return False
-    return (type(row["reason"]) is str and row["reason"] in _REASONS
+    return (type(row["reason"]) is str and (row["reason"] in _REASONS or _first_opcode_detail(row))
             and type(row["hit"]) is bool
             and (row["reason"] not in _UNAVAILABLE or not row["hit"] and not any(row[k] for k in _FIELDS))
             and bool(row["branch"]) == bool(row["handler"])
