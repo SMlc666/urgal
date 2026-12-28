@@ -4,7 +4,9 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod render_plan;
 mod storage;
+use render_plan::{PlanFrame, PlanHost};
 
 use ethornell_vm::{HostConfig, HostFrameLease, HostRuntime};
 use std::{
@@ -20,6 +22,7 @@ use storage::{HostResources, HostSaves};
 use urgal_core_host::{
     abi::*,
     instance::{OwnerInstance, check_struct},
+    render::RenderIrLease,
     vfs::{SaveWriterLease, UrgalVfsClient, VfsError},
 };
 
@@ -66,6 +69,9 @@ struct State {
     callbacks: Option<UrgalHostCallbacksV1>,
     latest: Option<HostFrameLease>,
     borrowed: Option<BorrowedFrame>,
+    plan_host: Option<PlanHost>,
+    latest_ir: Option<PlanFrame>,
+    borrowed_ir: Option<RenderIrLease>,
     generation: u64,
     frame_index: u64,
     clock_ns: u64,
@@ -202,8 +208,10 @@ unsafe extern "C" fn create(
         {
             return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
-        if desc.render_mode != URGAL_RENDER_MODE_CPU_FRAMEBUFFER
-            || !matches!(desc.audio_sample_rate, 0 | SAMPLE_RATE)
+        if !matches!(
+            desc.render_mode,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER | URGAL_RENDER_MODE_RENDER_IR
+        ) || !matches!(desc.audio_sample_rate, 0 | SAMPLE_RATE)
             || !matches!(desc.audio_channels, 0 | CHANNELS)
             || !matches!(desc.nls, URGAL_NLS_SHIFT_JIS | URGAL_NLS_GBK)
         {
@@ -281,12 +289,24 @@ unsafe extern "C" fn create(
         runtime
             .resize_surface(desc.viewport_width, desc.viewport_height)
             .map_err(|_| URGAL_CORE_ERR_IO)?;
+        let plan_host = if desc.render_mode == URGAL_RENDER_MODE_RENDER_IR {
+            let (host, sink) = PlanHost::new()?;
+            runtime
+                .enable_render_plan(sink)
+                .map_err(|_| URGAL_CORE_ERR_UNSUPPORTED)?;
+            Some(host)
+        } else {
+            None
+        };
         runtime.step(0).map_err(|_| URGAL_CORE_ERR_IO)?;
         let state = State {
             runtime,
             callbacks,
             latest: None,
             borrowed: None,
+            plan_host,
+            latest_ir: None,
+            borrowed_ir: None,
             generation: 0,
             frame_index: 0,
             clock_ns: 0,
@@ -306,7 +326,7 @@ unsafe extern "C" fn destroy(instance: *mut UrgalCoreInstance) {
         let Ok(state) = (unsafe { Instance::owner_state(instance, true) }) else {
             return;
         };
-        if state.borrowed.is_some() {
+        if state.borrowed.is_some() || state.borrowed_ir.is_some() {
             return;
         }
         drop(state);
@@ -324,6 +344,12 @@ unsafe extern "C" fn step(
             check_struct(out)?;
             if dt_us > MAX_STEP_US {
                 return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            if s.plan_host.as_ref().is_some_and(|plan| plan.failed) {
+                return Err(s.fail(
+                    "native draw plan requires restart",
+                    URGAL_CORE_ERR_UNSUPPORTED,
+                ));
             }
             if s.pending_interaction {
                 return Err(s.fail(
@@ -353,6 +379,17 @@ unsafe extern "C" fn step(
             if let Some(frame) = s.runtime.take_frame_lease() {
                 s.latest = Some(frame);
                 flags |= URGAL_STEP_FLAG_FRAME_DIRTY;
+            }
+            if let Some(plan) = s.runtime.take_render_plan() {
+                let frame_index = s.frame_index;
+                let frame = s
+                    .plan_host
+                    .as_mut()
+                    .ok_or(URGAL_CORE_ERR_INTERNAL)?
+                    .capture(plan, frame_index)
+                    .map_err(|(message, code)| s.fail(message, code))?;
+                s.latest_ir = Some(frame);
+                flags |= URGAL_STEP_FLAG_IR_DIRTY;
             }
             if audio.append(s.runtime.take_pcm())? {
                 flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
@@ -403,6 +440,59 @@ unsafe extern "C" fn release(
             Ok(())
         })
     };
+}
+
+unsafe extern "C" fn acquire_ir(
+    instance: *mut UrgalCoreInstance,
+    out: *mut UrgalRenderIrViewV1,
+) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            check_struct(out)?;
+            if s.borrowed_ir.is_some() || s.plan_host.as_ref().is_none_or(|p| p.failed) {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let frame = s.latest_ir.as_ref().ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
+            s.generation = s.generation.checked_add(1).ok_or(URGAL_CORE_ERR_INTERNAL)?;
+            let lease = frame.acquire(s.generation)?;
+            out.write(lease.view);
+            s.borrowed_ir = Some(lease);
+            Ok(())
+        })
+    }
+}
+
+unsafe extern "C" fn release_ir(
+    instance: *mut UrgalCoreInstance,
+    view: *const UrgalRenderIrViewV1,
+) {
+    let _ = unsafe {
+        Instance::owner_call(instance, |s| {
+            check_struct(view)?;
+            let retained = s.borrowed_ir.as_ref().ok_or(URGAL_CORE_ERR_INVALID_ARG)?;
+            if !retained.matches_view(&*view) {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            s.borrowed_ir = None;
+            Ok(())
+        })
+    };
+}
+
+unsafe extern "C" fn acquire_texture(
+    instance: *mut UrgalCoreInstance,
+    id: u32,
+    out: *mut UrgalTextureViewV1,
+) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            check_struct(out)?;
+            let ir = s.borrowed_ir.as_ref().ok_or(URGAL_CORE_ERR_INVALID_ARG)?;
+            let texture = ir.texture(id).ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
+            out.write(*texture);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn pull(
@@ -518,7 +608,8 @@ static API: UrgalCoreApiV1 = UrgalCoreApiV1 {
     abi_version: URGAL_CORE_ABI_VERSION_1,
     struct_size: size_of::<UrgalCoreApiV1>() as u32,
     engine_kind: URGAL_ENGINE_ETHORNELL,
-    supported_render_modes: urgal_render_mode_bit(URGAL_RENDER_MODE_CPU_FRAMEBUFFER),
+    supported_render_modes: urgal_render_mode_bit(URGAL_RENDER_MODE_CPU_FRAMEBUFFER)
+        | urgal_render_mode_bit(URGAL_RENDER_MODE_RENDER_IR),
     core_name_utf8: c"urgal_ethornell_core".as_ptr(),
     core_version_utf8: c"0.1.0".as_ptr(),
     create: Some(create),
@@ -526,9 +617,9 @@ static API: UrgalCoreApiV1 = UrgalCoreApiV1 {
     step: Some(step),
     acquire_framebuffer: Some(acquire),
     release_framebuffer: Some(release),
-    acquire_render_ir: None,
-    release_render_ir: None,
-    acquire_texture: None,
+    acquire_render_ir: Some(acquire_ir),
+    release_render_ir: Some(release_ir),
+    acquire_texture: Some(acquire_texture),
     audio_pull_f32: Some(pull),
     on_pointer: Some(pointer),
     on_key: Some(key),

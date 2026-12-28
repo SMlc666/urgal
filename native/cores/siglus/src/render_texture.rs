@@ -5,127 +5,30 @@
 //! A frame's referenced pixels, owned by their original immutable allocation.
 //! Rendering and the C ABI use the same content keys; no oracle-only textures.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Weak};
-
 use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::emote::EmoteDecodedTexture;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use urgal_core_host::render::{PixelLease, PixelProjection, VecRgba};
 
-pub(crate) const RECENT_IMAGE_HASHES: usize = 128;
-const MIN_CACHED_IMAGE_BYTES: usize = 1024;
+pub(crate) use urgal_core_host::render::ImageHashMemo;
+#[cfg(test)]
+pub(crate) use urgal_core_host::render::RECENT_IMAGE_HASHES;
+pub use urgal_core_host::render::{FrameTexture, hash_rgba_image};
 
-pub(crate) trait PixelBytes: std::fmt::Debug + Send + Sync {
-    fn bytes(&self) -> &[u8];
-}
-impl PixelBytes for RgbaImage {
-    fn bytes(&self) -> &[u8] {
-        &self.rgba
-    }
-}
-impl PixelBytes for Vec<u8> {
-    fn bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct FrameTexture {
-    pub width: u32,
-    pub height: u32,
-    pub hash: u64,
-    pub(crate) owner: Arc<dyn PixelBytes>,
-}
-
-impl FrameTexture {
-    pub fn rgba(&self) -> &[u8] {
-        self.owner.bytes()
-    }
-    pub fn key(&self) -> String {
-        format!("img_{:016x}", self.hash)
-    }
-    fn matches(&self, other: &Self) -> bool {
-        self.width == other.width
-            && self.height == other.height
-            && (Arc::ptr_eq(&self.owner, &other.owner) || self.rgba() == other.rgba())
-    }
-
-    fn new(
-        width: u32,
-        height: u32,
-        owner: Arc<dyn PixelBytes>,
-        memo: Option<&mut ImageHashMemo>,
-    ) -> Self {
-        let hash = match memo {
-            Some(m) => m.hash_owner(&owner, width, height),
-            None => hash_rgba_image(width, height, owner.bytes()),
-        };
-        Self {
-            width,
-            height,
-            hash,
-            owner,
-        }
+// Only this native image projection belongs to the Siglus adapter.
+struct SpritePixels;
+impl PixelProjection<RgbaImage> for SpritePixels {
+    fn rgba(image: &RgbaImage) -> &[u8] {
+        &image.rgba
     }
 }
-
-/// Deterministic FNV-1a over the dimensions and the RGBA8 bytes; matches UrgalCoreHost.
-pub fn hash_rgba_image(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    for byte in width
-        .to_le_bytes()
-        .into_iter()
-        .chain(height.to_le_bytes())
-        .chain(rgba.iter().copied())
-    {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+fn sprite_pixels(image: &Arc<RgbaImage>) -> PixelLease {
+    PixelLease::from_arc::<_, SpritePixels>(image.clone())
 }
-
-/// A weak key reserves the allocation's identity but never retains its pixels.
-/// E-mote can share the underlying byte vector with a different geometry.
-#[derive(Default)]
-pub(crate) struct ImageHashMemo {
-    recent: VecDeque<(Weak<dyn PixelBytes>, u32, u32, u64)>,
-}
-impl ImageHashMemo {
-    fn hash_owner(&mut self, owner: &Arc<dyn PixelBytes>, w: u32, h: u32) -> u64 {
-        if owner.bytes().len() < MIN_CACHED_IMAGE_BYTES {
-            return hash_rgba_image(w, h, owner.bytes());
-        }
-        if let Some(index) = self.recent.iter().position(|(weak, old_w, old_h, _)| {
-            *old_w == w && *old_h == h && std::ptr::addr_eq(weak.as_ptr(), Arc::as_ptr(owner))
-        }) {
-            let entry = self.recent.remove(index).expect("known recent image");
-            let hash = entry.3;
-            self.recent.push_front(entry);
-            return hash;
-        }
-        let hash = hash_rgba_image(w, h, owner.bytes());
-        if self.recent.len() == RECENT_IMAGE_HASHES {
-            self.recent.pop_back();
-        }
-        self.recent.push_front((Arc::downgrade(owner), w, h, hash));
-        hash
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.recent.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn contains_sprite(&self, witness: &Weak<RgbaImage>) -> bool {
-        self.recent
-            .iter()
-            .any(|(owner, ..)| std::ptr::addr_eq(owner.as_ptr(), witness.as_ptr()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hash(&mut self, image: &Arc<RgbaImage>) -> u64 {
-        FrameTexture::new(image.width, image.height, image.clone(), Some(self)).hash
-    }
+#[cfg(test)]
+pub(crate) fn hash_sprite(memo: &mut ImageHashMemo, image: &Arc<RgbaImage>) -> u64 {
+    memo.hash_owner(&sprite_pixels(image), image.width, image.height)
 }
 
 #[derive(Default)]
@@ -142,7 +45,9 @@ impl FrameTextures {
     ) -> u64 {
         self.sprites
             .entry(id)
-            .or_insert_with(|| FrameTexture::new(image.width, image.height, image.clone(), memo))
+            .or_insert_with(|| {
+                FrameTexture::new(image.width, image.height, sprite_pixels(image), memo)
+            })
             .hash
     }
 
@@ -155,7 +60,12 @@ impl FrameTextures {
         if len == 0 || len.checked_mul(4) != Some(t.rgba.len() as u64) {
             return Err("invalid native E-mote texture dimensions or RGBA8 length".into());
         }
-        let view = FrameTexture::new(t.width, t.height, t.rgba.clone(), memo);
+        let view = FrameTexture::new(
+            t.width,
+            t.height,
+            PixelLease::from_arc::<_, VecRgba>(t.rgba.clone()),
+            memo,
+        );
         self.insert_material(view)
     }
 
@@ -168,7 +78,7 @@ impl FrameTextures {
         if len == 0 || len.checked_mul(4) != Some(image.rgba.len() as u64) {
             return Err("invalid generated wipe mask dimensions or RGBA8 length".into());
         }
-        let view = FrameTexture::new(image.width, image.height, image.clone(), memo);
+        let view = FrameTexture::new(image.width, image.height, sprite_pixels(image), memo);
         self.insert_material(view)
     }
 

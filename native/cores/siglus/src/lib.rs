@@ -333,7 +333,7 @@ unsafe extern "C" fn siglus_acquire_render_ir(
                 return Err(URGAL_CORE_ERR_INVALID_ARG);
             }
             let generation = state.next_lease()?;
-            let lease = state.host.render_ir_lease(generation);
+            let lease = state.host.render_ir_lease(generation)?;
             out_view.write(lease.view);
             state.ir = Some(lease);
             Ok(())
@@ -352,10 +352,11 @@ unsafe extern "C" fn siglus_release_render_ir(
         };
         if unsafe { check_struct(view) }.is_ok() {
             let view = unsafe { view.read() };
-            if state.ir.as_ref().is_some_and(|lease| {
-                lease.view.generation == view.generation
-                    && lease.view.command_bytes == view.command_bytes
-            }) {
+            if state
+                .ir
+                .as_ref()
+                .is_some_and(|lease| lease.matches_view(&view))
+            {
                 state.ir = None;
             }
         }
@@ -372,11 +373,7 @@ unsafe extern "C" fn siglus_acquire_texture(
         owner_call(instance, |state| {
             check_struct(out_view)?;
             let ir = state.ir.as_ref().ok_or(URGAL_CORE_ERR_INVALID_ARG)?;
-            let tex = ir
-                .textures
-                .iter()
-                .find(|t| t.texture_id == texture_id)
-                .ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
+            let tex = ir.texture(texture_id).ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
             out_view.write(*tex);
             Ok(())
         })
@@ -1817,7 +1814,7 @@ mod tests {
         // SAFETY: root remains live for the complete host lifetime.
         let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
         host.step(16_000).unwrap();
-        let held = host.render_ir_lease(101);
+        let held = host.render_ir_lease(101).unwrap();
         // SAFETY: held owns its command bytes, descriptors and pixel allocations.
         let plan = unsafe {
             core::slice::from_raw_parts(held.view.command_bytes, held.view.command_byte_len)
@@ -1852,7 +1849,7 @@ mod tests {
         for _ in 0..7 {
             host.step(16_000).unwrap();
         }
-        let gone = host.render_ir_lease(102);
+        let gone = host.render_ir_lease(102).unwrap();
         assert!(
             gone.textures.is_empty(),
             "FREE retained a historical E-mote resource"
@@ -2128,7 +2125,7 @@ mod tests {
         for frame in 1..=14 {
             ir_only.step(16_000).unwrap();
             eager.step(16_000).unwrap();
-            let ir = ir_only.render_ir_lease(frame);
+            let ir = ir_only.render_ir_lease(frame).unwrap();
             let command = unsafe {
                 core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
             };
@@ -2178,7 +2175,7 @@ mod tests {
             let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
             assert_eq!(host.detected_engine(), engine);
             host.step(16_000).unwrap();
-            let ir = host.render_ir_lease(1);
+            let ir = host.render_ir_lease(1).unwrap();
             assert_eq!(ir.textures.len(), 1);
             let fb = host.framebuffer_lease(2);
             let tex = ir.textures[0];
@@ -2235,7 +2232,7 @@ mod tests {
                         step.flags & (URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY),
                         render_flags
                     );
-                    let ir = host.render_ir_lease(step.frame_index);
+                    let ir = host.render_ir_lease(step.frame_index).unwrap();
                     // SAFETY: the lease owns these command bytes until the end of the iteration.
                     let commands = unsafe {
                         core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)

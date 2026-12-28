@@ -8,4 +8,5 @@
 
 pub mod abi;
 pub mod instance;
+pub mod render;
 pub mod vfs;

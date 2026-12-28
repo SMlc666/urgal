@@ -10,9 +10,15 @@ window, audio device or second GPU runtime is required.
 
 ## Boundaries
 
-- CPU rendering is supported in this first integration; GPU/RenderIR is
-  explicitly unsupported, not a placeholder GPU success. The existing
-  upstream standalone GPU path is still independently tested.
+- The native library supports explicit CPU and RenderIR modes. RenderIR
+  compiles the actual native graph into `urgal.render.affine.v1` commands
+  and immutable native source texture views (ABI IR version 2); the shared
+  host owns streams, stable texture IDs/revisions and leases. This mode
+  produces no complete CPU framebuffer. Native graph bitmaps are copied
+  once when a mutable source revision changes; newly owned glyph images
+  transfer their existing allocation. Unknown native blends fail explicitly.
+  A Godot consumer must be separately verified against the independently
+  tested WGPU path before making this a default presentation capability.
 - Keyboard, pointer, resize and quit enter the normal native event path.
   Audio is native mixed stereo PCM, delivered to the host with independent
   per-instance ownership and a bounded queue.
@@ -49,7 +55,11 @@ production C ABI using authored ARC20/BP fixtures and the upstream synthetic
 440-Hz test signal, then launches the same fixture through the ordinary
 Godot launcher. It verifies actual frame changes, retained immutable leases,
 input, synthetic PCM, independent saves and patch selection, and checks explicit
-no-provider/modal refusal. No commercial game or extracted game audio is
+no-provider/modal refusal. The same real authored interactive VM executes
+separately in CPU and native IR mode: complete source bitmap bytes, native PCM,
+actual accepted input/save/quit, immutable retained texture leases and denied
+wrong releases are compared. The upstream generated seven-case Vulkan oracle
+covers affine geometry, sampling, recovered blends and native styled text. No commercial game or extracted game audio is
 required. This test does not establish commercial-title compatibility,
 original-runtime parity, Android device compatibility or shared GPU parity.
 
