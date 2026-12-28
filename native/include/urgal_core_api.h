@@ -429,6 +429,44 @@ typedef struct UrgalCoreGroupObservationApiV1 {
     int32_t (*observe_group)(UrgalCoreInstance*, uint32_t include_choices, UrgalGroupObservationV1*);
 } UrgalCoreGroupObservationApiV1;
 
+/* Independent native blocking MWND selection. Slots are the uncompressed
+ * native message-window result indices, not GROUP button numbers. */
+#define URGAL_CORE_MWND_OBSERVATION_VERSION_1 1u
+#define URGAL_MWND_SCOPE_UNOBSERVED 0u
+#define URGAL_MWND_SCOPE_OFFERS 1u
+#define URGAL_MWND_SCOPE_HELD 2u
+#define URGAL_MWND_SCOPE_UNADMITTED_WAIT 3u
+#define URGAL_MWND_MAX_CHOICES 128u
+
+typedef struct UrgalMwndChoiceV1 {
+    uint32_t slot;
+    int32_t x;
+    int32_t y;
+} UrgalMwndChoiceV1;
+
+typedef struct UrgalMwndObservationV1 {
+    uint32_t struct_size;
+    uint32_t scope;
+    uint32_t choice_count;
+    uint32_t hovered_valid;
+    uint64_t frame_index;
+    uint64_t wait_sequence;
+    uint64_t delivered_sequence;
+    uint64_t consumed_sequence;
+    uint32_t hovered_slot;
+    uint32_t held_slot;
+    uint32_t delivered_slot;
+    uint32_t consumed_slot;
+    UrgalMwndChoiceV1 choices[URGAL_MWND_MAX_CHOICES];
+} UrgalMwndObservationV1;
+
+typedef struct UrgalCoreMwndObservationApiV1 {
+    UrgalCoreGroupObservationApiV1 group;
+    uint32_t mwnd_version;
+    uint32_t mwnd_reserved;
+    int32_t (*observe_mwnd)(UrgalCoreInstance*, uint32_t include_choices, UrgalMwndObservationV1*);
+} UrgalCoreMwndObservationApiV1;
+
 typedef const UrgalCoreApiV1* (*UrgalCoreGetApiFn)(uint32_t requested_abi_version);
 
 static inline int32_t urgal_core_validate_api_v1(const UrgalCoreApiV1* api) {

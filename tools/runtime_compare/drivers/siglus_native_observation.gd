@@ -118,6 +118,50 @@ static func read_group(core: Object, frame: int, size: Vector2i, include_choices
 	return raw if raw.hovered_valid == 0 or hovered else {}
 
 
+static func read_mwnd(core: Object, frame: int, size: Vector2i, include_choices: bool) -> Dictionary:
+	if not core.has_method("observe_mwnd_json"):
+		return {}
+	var encoded := String(core.call("observe_mwnd_json", int(include_choices)))
+	if encoded.is_empty():
+		return {}
+	var raw: Variant = JSON.parse_string(encoded)
+	if not raw is Dictionary or raw.size() != 12 or not raw.get("choices") is Array:
+		return {}
+	for key in ["schema", "frame", "scope", "wait_sequence", "hovered_valid", "hovered_slot", "held_slot",
+			"delivered_sequence", "delivered_slot", "consumed_sequence", "consumed_slot"]:
+		var value: Variant = raw.get(key)
+		var limit := 127 if key.ends_with("_slot") else 9007199254740991
+		if typeof(value) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(value)) \
+				or value < 0 or value > limit or float(int(value)) != float(value):
+			return {}
+		raw[key] = int(value)
+	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2, 3] \
+			or (raw.scope != 0) != (raw.wait_sequence > 0) or raw.choices.size() > 128 \
+			or (not include_choices and raw.scope in [1, 2]) \
+			or (raw.scope != 1 and (not raw.choices.is_empty() or raw.hovered_valid != 0)) \
+			or raw.hovered_valid not in [0, 1] or (raw.hovered_valid == 0 and raw.hovered_slot != 0) \
+			or (raw.scope != 2 and raw.held_slot != 0) or (raw.delivered_sequence == 0 and raw.delivered_slot != 0) \
+			or (raw.consumed_sequence == 0 and raw.consumed_slot != 0) \
+			or (raw.consumed_sequence > 0 and (raw.consumed_sequence != raw.delivered_sequence or raw.consumed_slot != raw.delivered_slot)):
+		return {}
+	var previous := -1
+	var hovered := false
+	for choice: Variant in raw.choices:
+		if not choice is Array or choice.size() != 3:
+			return {}
+		for i in range(3):
+			var limit := 127 if i == 0 else (size.x if i == 1 else size.y) - 1
+			if typeof(choice[i]) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(choice[i])) \
+					or choice[i] < 0 or choice[i] > limit or float(int(choice[i])) != float(choice[i]):
+				return {}
+			choice[i] = int(choice[i])
+		if choice[0] <= previous:
+			return {}
+		previous = choice[0]
+		hovered = hovered or choice[0] == raw.hovered_slot
+	return raw if raw.hovered_valid == 0 or hovered else {}
+
+
 static func choice_position(fb: UrgalFramebuffer, row: Array) -> Variant:
 	# Native logical row bounds, mapped through the actual letterboxed viewport.
 	return point_position(fb, Vector2i(floori((row[1] + row[3]) * 0.5), floori((row[2] + row[4]) * 0.5)))

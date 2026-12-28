@@ -594,6 +594,48 @@ pub struct UrgalCoreGroupObservationApiV1 {
     >,
 }
 
+pub const URGAL_CORE_MWND_OBSERVATION_VERSION_1: u32 = 1;
+pub const URGAL_MWND_SCOPE_UNOBSERVED: u32 = 0;
+pub const URGAL_MWND_SCOPE_OFFERS: u32 = 1;
+pub const URGAL_MWND_SCOPE_HELD: u32 = 2;
+pub const URGAL_MWND_SCOPE_UNADMITTED_WAIT: u32 = 3;
+pub const URGAL_MWND_MAX_CHOICES: usize = 128;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UrgalMwndChoiceV1 {
+    pub slot: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+pub struct UrgalMwndObservationV1 {
+    pub struct_size: u32,
+    pub scope: u32,
+    pub choice_count: u32,
+    pub hovered_valid: u32,
+    pub frame_index: u64,
+    pub wait_sequence: u64,
+    pub delivered_sequence: u64,
+    pub consumed_sequence: u64,
+    pub hovered_slot: u32,
+    pub held_slot: u32,
+    pub delivered_slot: u32,
+    pub consumed_slot: u32,
+    pub choices: [UrgalMwndChoiceV1; URGAL_MWND_MAX_CHOICES],
+}
+
+#[repr(C)]
+pub struct UrgalCoreMwndObservationApiV1 {
+    pub group: UrgalCoreGroupObservationApiV1,
+    pub mwnd_version: u32,
+    pub mwnd_reserved: u32,
+    pub observe_mwnd: Option<
+        unsafe extern "C" fn(*mut UrgalCoreInstance, u32, *mut UrgalMwndObservationV1) -> i32,
+    >,
+}
+
 pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
     if api.abi_version != URGAL_CORE_ABI_VERSION_1 {
         return false;

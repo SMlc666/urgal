@@ -447,6 +447,67 @@ pub fn write_siglus_activity_progress_fixture(dir: &Path) -> io::Result<()> {
     )
 }
 
+/// Ordinary message-window GLOBAL.SEL with uncompressed generated rows.
+/// Only the actual authored native choice may select its distinct successor.
+pub fn write_siglus_mwnd_choice_fixture(dir: &Path, single: bool) -> io::Result<()> {
+    use codes::*;
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    code.line(1);
+    // Real normal GLOBAL.SEL command. Row 1 is a nonselectable item, so
+    // the native result index must remain 0 or 2 rather than compressed 0/1.
+    let args = if single {
+        vec![(FM_STR, 0), (FM_INT, 1), (FM_STR, 1), (FM_INT, 0)]
+    } else {
+        vec![
+            (FM_STR, 0),
+            (FM_INT, 1),
+            (FM_STR, 1),
+            (FM_INT, 0),
+            (FM_STR, 2),
+            (FM_INT, 1),
+        ]
+    };
+    code.typed_command(&[ELM_GLOBAL_SEL], &args);
+    let end = code.0.len();
+    code.0[end - 4..].copy_from_slice(&FM_INT.to_le_bytes());
+    // MWND.SEL requests the authored native read-flag DWORD just as PRINT.
+    code.word(0);
+    for (label, index) in [(1, 0), (2, 2)] {
+        code.0.push(cd::COPY);
+        code.word(FM_INT);
+        code.0.push(cd::PUSH);
+        code.word(FM_INT).word(index);
+        code.0.push(cd::OPERATE_2);
+        code.word(FM_INT).word(FM_INT);
+        code.0.push(op::EQUAL);
+        code.0.push(cd::GOTO_TRUE);
+        code.word(label);
+    }
+    code.0.push(cd::EOF);
+    let a = code.0.len() as i32;
+    code.0.push(cd::POP);
+    code.word(FM_INT);
+    code.line(2)
+        .command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    code.0.push(cd::EOF);
+    let b = code.0.len() as i32;
+    code.0.push(cd::POP);
+    code.word(FM_INT);
+    code.line(3)
+        .command(&[ELM_GLOBAL_SCRIPT, ELM_SCRIPT_SET_KEY_DISABLE], &[13])
+        .command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    let mut body = scene_chunk(&code.eof(), &["Choice A", "Unselectable", "Choice B"]);
+    let labels = body.len();
+    for address in [0, a, b] {
+        body.extend(address.to_le_bytes());
+    }
+    put(&mut body, 7, labels);
+    put(&mut body, 8, 3);
+    fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
+    fs::write(dir.join("Gameexe.ini"),b"#SCREEN_SIZE=800,600\r\n#START_SCENE=\"start\",0\r\n#MWND.CNT=1\r\n#MWND.DEFAULT_MWND_NO=0\r\n")
+}
+
 /// Ordinary front-stage GROUP.SEL, with two independent generated real buttons.
 /// No scripted driver or test hooks execute inside the compiled scene.
 pub fn write_siglus_group_startup_fixture(
