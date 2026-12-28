@@ -235,7 +235,10 @@ if (out.ready) for (const call of sample.calls) {
             edx:ptr(event.edx),ecx:ptr(event.ecx)},returnAddress:ptr(event.caller),threadId:event.thread};
         callbacks.onEnter.call(invocation);
         load(event.between || []);
-        if (!event.unclosed) callbacks.onLeave.call(invocation);
+        if (!event.unclosed) {
+            if (event.closeThread!==undefined) invocation.threadId=event.closeThread;
+            callbacks.onLeave.call(invocation);
+        }
     }
     for (const move of call.controlMoves || []) {
         load(move.before || []);
@@ -2579,16 +2582,19 @@ class HySliderCatalogTests(unittest.TestCase):
         return dict(_ctl_pump((HYP+0x388,u32(1)),between=((HYP+0x388,u32(int(pending))),),
             drags=[e] if outside else []),controlEdges=[ordinary,*extra])
 
-    def returned_pending_release(self,i,before=None,move_value=None):
+    def returned_pending_release(self,i,before=None,move_value=None,*,supplemental_hover=False):
         _,_,_,_,store,maximum,inverse=_SLIDER_SPECS[i];sender=_SLIDER_CONTROLS[i]
         initial=maximum//2 if before is None else before
         rows=((store,u32(initial)),(sender+0xc,u32(maximum-initial if inverse else initial)))
         move=self.event(i,'move')
         if move_value is not None:
             move={**move,'between':((store,u32(move_value)),(sender+0xc,u32(maximum-move_value if inverse else move_value)))}
+        release=self.release_with_hover(i,pending=True) if supplemental_hover else self.root_drag_edge(i,'up',pending=True)
+        if supplemental_hover:
+            rows=(*rows,(0x4d83f5,[0xff,0x53,0x44]))
         return self.run_drag(*self.lease(i),self.root_drag_edge(i,'down'),_ctl_rpc('controlDragPhase',1,'pressed'),
             self.drag_pump(i,'move',move),_ctl_rpc('controlDragPhase',1,'moved'),
-            self.root_drag_edge(i,'up',pending=True),_ctl_rpc('controlClickResult',True),
+            release,_ctl_rpc('controlClickResult',True),
             _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
             _ctl_pump((HYP+0x388,u32(0))),_ctl_rpc('controlView'),rows=rows)
 
@@ -2741,6 +2747,153 @@ class HySliderCatalogTests(unittest.TestCase):
             got=self.run_drag(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),rows=update)
             self.assertNotIn('tconfigmenu.bgmvslider',got['returns'][-1]['candidates'])
 
+
+    @classmethod
+    def terminal_hover(cls,i,**override):
+        # Exact ordinary idle VMT+44 return of the already selected panel
+        # after the nested Up leaf returned. Do not rewrite capture/pressed
+        # or the stored value to synthesize a successful release.
+        return cls.event(i,"move",**({"caller":0x4d83f8,"edx":0,
+            "before":((STACK+4,u32(7)),),"between":()}|override))
+
+    @classmethod
+    def release_with_hover(cls,i,*,pending=False,hover=None,edge=None,up=None,after=False,extra=()):
+        release=cls.root_drag_edge(i,"up",pending=pending,edge=edge,event=up,extra=extra)
+        leaf=cls.terminal_hover(i) if hover is None else hover
+        if after:
+            release["drags"]=[leaf]
+        else:
+            release["controlEdges"][0]["drags"].append(leaf)
+        return release
+
+    def test_all_nine_actual_terminal_idle_hover_keeps_one_returned_up_and_fresh_successor(self):
+        for i,(_,field,_,_,_,maximum,inverse) in enumerate(_SLIDER_SPECS):
+            for pending in (False,True):
+                with self.subTest(field=field,pending=pending):
+                    name="tconfigmenu."+field.lower()
+                    release=self.release_with_hover(i,pending=pending)
+                    got=self.run_drag(*self.lease(i),self.root_drag_edge(i,"down"),
+                        _ctl_rpc("controlDragPhase",1,"pressed"),
+                        self.drag_pump(i,"move",self.event(i,"move")),
+                        _ctl_rpc("controlDragPhase",1,"moved"),release,
+                        _ctl_rpc("controlClickResult",True),
+                        _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+                        _ctl_pump((HYP+0x388,u32(0))),_ctl_rpc("controlView"),
+                        rows=[(0x4d83f5,[0xff,0x53,0x44])])
+                    self.assertEqual(got["returns"][4:7],[True,True,True],got)
+                    values=dict(kind="drag",before=maximum//2,down=maximum*3//4 if inverse else maximum//4,
+                        move=maximum//4 if inverse else maximum*3//4,maximum=maximum,inverse=inverse)
+                    self.assertEqual(got["returns"][7],dict(id=name,generation=1,status="native_drag_observed",
+                        host_attributed=False,successor="unobserved",values=values),got)
+                    self.assertTrue(got["returns"][-3],got)
+                    if pending:
+                        self.assertIsNone(got["returns"][-2],got)
+                    else:
+                        self.assertEqual(got["returns"][-2]["generation"],2,got)
+                    closed=got["returns"][-1]
+                    self.assertEqual(closed["generation"],2,got)
+                    self.assertEqual(next(x for x in closed["config_values"] if x["name"]==name)["value"],values["move"],got)
+
+    def test_terminal_idle_hover_never_spends_foreign_changed_or_unclosed_root_or_leaf(self):
+        sender=_SLIDER_CONTROLS[0];store=_SLIDER_SPECS[0][4];up=self.event(0,"up")
+        hover=self.terminal_hover(0)
+        anchor=[(0x4d83f5,[0xff,0x53,0x44])]
+        cases={
+            "foreign_sender":(self.release_with_hover(0,hover={**hover,"sender":_SLIDER_CONTROLS[1]}),
+                              "move_entry_hover_after_leaf_up_other_sender"),
+            "foreign_thread":(self.release_with_hover(0,hover={**hover,"thread":18}),"move_entry_thread"),
+            "held_caller":(self.release_with_hover(0,hover={**hover,"caller":0x4d8333}),"move_entry_prior_after_leaf_up"),
+            "after_root":(self.release_with_hover(0,after=True),"move_entry_hover_after_root_up"),
+            "active_leaf_up":(self.release_with_hover(0,up={**up,"unclosed":True}),"move_entry_hover_during_leaf_up"),
+            "wrong_root":(self.release_with_hover(0,edge={"root":_SLIDER_PANEL}),"move_entry_hover_caller"),
+            "wrong_root_point":(self.release_with_hover(0,edge={"x":124}),"move_entry_hover_caller"),
+            "wrong_root_thread":(self.release_with_hover(0,edge={"thread":18}),"move_entry_hover_caller"),
+            "left_shift":(self.release_with_hover(0,hover={**hover,"edx":8}),"terminal_hover_entry_input"),
+            "wrong_x":(self.release_with_hover(0,hover={**hover,"ecx":84}),"terminal_hover_entry_input"),
+            "wrong_y":(self.release_with_hover(0,hover={**hover,"before":((STACK+4,u32(6)),)}),"terminal_hover_entry_input"),
+            "invalid_stack":(self.release_with_hover(0,hover={**hover,"esp":0x10}),"terminal_hover_entry_input"),
+            "deadline":(self.release_with_hover(0,hover={**hover,"advance":6001}),"terminal_hover_entry_scope"),
+            "foreign_return_thread":(self.release_with_hover(0,hover={**hover,"closeThread":18}),"terminal_hover_return_scope"),
+            "unreturned_hover":(self.release_with_hover(0,hover={**hover,"unclosed":True}),"terminal_hover_unclosed"),
+            "unreturned_root":(self.release_with_hover(0,edge={"unclosed":True}),"terminal_hover_unclosed"),
+            "unconsumed_root":(self.release_with_hover(0,edge={"consumed":False}),"terminal_hover_unclosed"),
+            "duplicate_root":(self.release_with_hover(0,extra=(_ctl_edge("up",x=125,y=37),)),"terminal_hover_unclosed"),
+        }
+        outside=self.root_drag_edge(0,"up",outside=True)
+        outside["drags"].append(hover)
+        cases["leaf_outside_root"]=(outside,"move_entry_hover_up_unqualified")
+        duplicate=self.release_with_hover(0)
+        duplicate["controlEdges"][0]["drags"].append(hover)
+        cases["duplicate_hover"]=(duplicate,"terminal_hover_entry_scope")
+        for phase,changed,restored,gate in (
+            ("entry",((ROOT+0x54,u32(sender)),),((ROOT+0x54,u32(0)),),"capture"),
+            ("entry",((sender+0x51,[1]),),((sender+0x51,[0]),),"capture"),
+            ("entry",((sender+0xd8,u32(0)),),((sender+0xd8,u32(_SLIDER_SPECS[0][3])),),"capture"),
+            ("entry",((store,u32(76)),(sender+0xc,u32(76))),
+                     ((store,u32(75)),(sender+0xc,u32(75))),"value"),
+            ("entry",((OWNER+8,u32(18)),),((OWNER+8,u32(17)),),"scope"),
+            ("return",((ROOT+0x54,u32(sender)),),((ROOT+0x54,u32(0)),),"capture"),
+            ("return",((sender+0xd8,u32(0)),),((sender+0xd8,u32(_SLIDER_SPECS[0][3])),),"capture"),
+            ("return",((store,u32(76)),(sender+0xc,u32(76))),
+                      ((store,u32(75)),(sender+0xc,u32(75))),"value"),
+            ("return",((OWNER+8,u32(18)),),((OWNER+8,u32(17)),),"scope")):
+            # A defect at either exact callback boundary cannot be
+            # laundered by restoring it before the later root/pump closes.
+            if phase=="entry":
+                altered={**hover,"before":(*hover["before"],*changed),"between":restored}
+                release=self.release_with_hover(0,hover=altered)
+            else:
+                release=self.release_with_hover(0,hover={**hover,"between":changed})
+                release["between"]=(*release["between"],*restored)
+            cases[f"{phase}_aba_{changed[0][0]}"]=(release,f"terminal_hover_{phase}_{gate}")
+        for label,(release,gate) in cases.items():
+            with self.subTest(label=label):
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                    _ctl_rpc("controlDragPhase",1,"pressed"),self.drag_pump(0,"move",self.event(0,"move")),
+                    _ctl_rpc("controlDragPhase",1,"moved"),release,_ctl_rpc("controlClickResult",True),rows=anchor)
+                self.assertEqual(got["returns"][4:7],[True,True,True],got)
+                receipt=got["returns"][-1]
+                self.assertEqual(receipt["drag_refusal"],gate,got)
+                self.assertNotIn("values",receipt,got)
+
+    def test_optional_idle_call_shape_never_vetoes_existing_drag_or_guesses_another_caller(self):
+        for code,qualifies in ((None,False),([0xff,0x53,0x48],False),([0xff,0x54,0x44],False),
+                               ([0xff,0x52,0x44],True)):
+            with self.subTest(code=code):
+                rows=[] if code is None else [(0x4d83f5,code)]
+                for supplemental in (False,True):
+                    release=self.release_with_hover(0) if supplemental else self.root_drag_edge(0,"up")
+                    got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                        _ctl_rpc("controlDragPhase",1,"pressed"),self.drag_pump(0,"move",self.event(0,"move")),
+                        _ctl_rpc("controlDragPhase",1,"moved"),release,_ctl_rpc("controlClickResult",True),rows=rows)
+                    self.assertTrue(got["ready"],got)
+                    if supplemental and not qualifies:
+                        self.assertEqual(got["returns"][-1]["drag_refusal"],"move_entry_hover_after_leaf_up",got)
+                    else:
+                        self.assertEqual(got["returns"][-1]["status"],"native_drag_observed",got)
+
+    def test_terminal_idle_hover_does_not_replace_down_audio_anchor_or_fresh_successor(self):
+        before={"channel":"ui_se","source":"syssefixture","phase":"before"}
+        after={"channel":"bgm","source":"track14","phase":"after"}
+        for unknown in (False,True):
+            with self.subTest(unknown=unknown):
+                down=dict(self.root_drag_edge(0,"down"),audioBefore=[{"retval":0 if unknown else 1}])
+                release=dict(self.release_with_hover(0,pending=True),audioAfter=[{"channel":"bgm"}])
+                got=run(*self.lease(0),down,_ctl_rpc("controlDragPhase",1,"pressed"),
+                        self.drag_pump(0,"move",self.event(0,"move")),_ctl_rpc("controlDragPhase",1,"moved"),
+                        release,_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),
+                        _ctl_pump(),_ctl_rpc("controlView"),_ctl_rpc("controlAudioResult",1,2),
+                        _ctl_pump((HYP+0x388,u32(0))),_ctl_rpc("controlView"),
+                        _ctl_rpc("controlAudioResult",1,2),_ctl_rpc("controlAudioResult",1,2),
+                        controls=True,controlProjection=True,controlDrag=True,audioStarts=True,
+                        rows=_slider_sample()+_audio_control_memory()+[(0x4d83f5,[0xff,0x53,0x44])])
+                self.assertEqual(got["returns"][7]["status"],"native_drag_observed",got)
+                self.assertIsNone(got["returns"][-5],got)
+                self.assertIsNone(got["returns"][-4],got)
+                self.assertEqual(got["returns"][-3]["generation"],2,got)
+                self.assertEqual(got["returns"][-2],{"generation":1,"successor_generation":2,
+                    **({"status":"unverified"} if unknown else {"status":"observed","starts":[before,after]})},got)
+                self.assertIsNone(got["returns"][-1],got)
 
     def test_terminal_release_followed_by_native_move_distinguishes_actual_first_failed_scope(self):
         # #741 reaches this terminal phase: the host reads the detailed

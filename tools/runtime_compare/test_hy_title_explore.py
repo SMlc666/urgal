@@ -2451,7 +2451,7 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             # Read the actual production native root/leaf callback result
             # and fresh idle successor from generated memory/events. No
             # guessed port coordinates, action values or idle fallback.
-            got=fixture.returned_pending_release(i,before=initial[field],move_value=move_value)
+            got=fixture.returned_pending_release(i,before=initial[field],move_value=move_value,supplemental_hover=True)
             self.assertEqual(got['returns'][4:7],[True,True,True],got)
             receipt=got['returns'][7]
             identity="tconfigmenu."+field
@@ -2839,12 +2839,14 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             "move_entry_hover_caller", "move_entry_prior_up_returned",
             "move_entry_hover_after_leaf_up", "move_entry_hover_after_root_up",
             "move_entry_hover_during_leaf_up", "move_entry_hover_up_unqualified",
-            "move_entry_prior_after_leaf_up_other_sender"))]
+            "move_entry_prior_after_leaf_up_other_sender", "terminal_hover_entry_input",
+            "terminal_hover_return_capture", "terminal_hover_unclosed"))]
         bad=[{**valid,**mutation} for mutation in ({"generation":1},{"generation":True},
             {"id":"tconfigmenu.keyvslider"},{"drag_refusal":"private/address/value"},
             {"drag_refusal":[]},{"drag_refusal":"unknown"},{"value":75},
             {"drag_refusal":"move_entry_4d83f8"},{"drag_refusal":"move_entry_prior_foreign_returned"},
-            {"drag_refusal":"move_entry_hover_after_root_up_0x700000"})]
+            {"drag_refusal":"move_entry_hover_after_root_up_0x700000"},
+            {"drag_refusal":"terminal_hover_entry_0x700000"})]
         bad.append({k:v for k,v in valid.items() if k!="drag_refusal"})
         for index,reply in enumerate([*valids,*bad]):
             with self.subTest(reply=reply):

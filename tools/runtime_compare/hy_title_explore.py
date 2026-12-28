@@ -156,7 +156,10 @@ _CONTROL_DRAG_REFUSALS = frozenset({f"{phase}_{gate}" for phase in ("down", "mov
     | {f"move_entry_{kind}_{phase}{sender}" for kind in ("hover", "prior")
        for phase in ("during_leaf_up", "after_leaf_up", "after_root_up", "up_unqualified")
        for sender in ("", "_other_sender")}
-    | {"move_entry_hover_caller_other_sender"})
+    | {"move_entry_hover_caller_other_sender", "terminal_hover_unclosed"}
+    | {f"terminal_hover_{phase}_{gate}" for phase in ("entry", "return")
+       for gate in ("scope", "capture", "value")}
+    | {"terminal_hover_entry_input", "terminal_hover_return_read"})
 _CONTROL_PENDING_RHYTHM = frozenset(("rhythm_no_pump", "rhythm_perform_not_observed",
     "rhythm_perform_active", "rhythm_owned", "rhythm_update_closed", "rhythm_sheet_closed",
     "rhythm_compose_closed", "rhythm_pump_closed", "rhythm_unavailable"))
