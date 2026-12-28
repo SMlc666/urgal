@@ -1,6 +1,7 @@
 extends SceneTree
 
 const CpuText = preload("res://engines/entis_gls/generated/scripts/native_window_text_readback.gd")
+const CommandOutput = preload("res://engines/entis_gls/generated/scripts/host_window_command_output.gd")
 const CpuBitmap = preload("res://engines/entis_gls/generated/scripts/native_bitmap_compositor.gd")
 const CsxVMReader = preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const CsxHostClass = preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
@@ -338,7 +339,7 @@ static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary
 # eligible-but-unprojectable rows so a duplicate technical leaf cannot be
 # turned into an arbitrary gesture. The existing legacy catalog projects
 # only qualified targets; the independent named explorer uses the same read.
-static func modal_control_targets(player: Variant, window: CsxHostClass.HostWindow, surfaces: Array) -> Dictionary:
+static func modal_control_targets(player: Variant, window: CsxHostClass.HostWindow, surfaces: Array, path_identity := false) -> Dictionary:
 	var pending := surfaces.duplicate()
 	var seen := {}
 	var rows: Array[Dictionary] = []
@@ -357,6 +358,10 @@ static func modal_control_targets(player: Variant, window: CsxHostClass.HostWind
 				or not sprite._allows_sprite_hit() or not player._can_deliver_native_sprite_input(sprite):
 			continue
 		var row := {"leaf": sprite.btn_id, "full": sprite.full_btn_id, "target": []}
+		if path_identity:
+			# This read is independent of legacy command metadata. Unknown
+			# or duplicated attached paths cannot become pointer offers.
+			row.path = CommandOutput.sprite_command_ids(sprite).get("full_id", "")
 		rows.append(row)
 		var wrapper: Variant = player.host_sprite_controls.get(id)
 		if not is_instance_valid(wrapper) or not wrapper is Control or not player.is_ancestor_of(wrapper):

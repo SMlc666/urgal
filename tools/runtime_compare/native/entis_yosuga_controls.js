@@ -58,10 +58,36 @@
         // Existing shared action-name maximum is 64 characters.
         return digest?'b.'+digest.slice(0,62):null;
     }
-    function commandFields(row) {
+    function attachedButtonPath(chain, sender) {
+        try {
+            // Q::PushCommand (45b580) seeds the sender ID, then
+            // prefixes every nonempty actual attached Sprite ID from
+            // that same sender through its ancestors, excluding Q.
+            let full=sender;
+            if(!full||chain.length<2)return null;
+            for(let i=chain.length-1;i>0;--i){
+                const node=chain[i];
+                if(!baseSprite(node)||u32(node+8)!==chain[i-1]||
+                    !native(u32(node+0x12c),0x129708))return null;
+                const part=descriptor(node+0x12c);
+                if(i===chain.length-1&&part!==sender)return null;
+                if(part)full=part+'5c00'+full;
+                if(full.length>128*4)return null;
+            }
+            return full;
+        }catch(_){return null;}
+    }
+    function commandFields(row, action) {
         const id=commandDigest(row.leaf),full=commandDigest(row.full);
-        return id&&full?{id_sha256:id,full_id_sha256:full,
-            notification:row.notification,parameter:row.parameter}:null;
+        if(!id||!full)return null;
+        const fields={id_sha256:id,full_id_sha256:full,
+            notification:row.notification,parameter:row.parameter};
+        if(pathIdentityEnabled){
+            const control=commandDigest(action.path);
+            if(!control||buttonIdentity(action.path)!==action.name)return null;
+            fields.control_sha256=control;
+        }
+        return fields;
     }
     function successorRefusal(ctx, reason) {
         const advancing=activeStoryAdvance();
@@ -246,8 +272,9 @@
                 if(state.scene==='front_modal'&&units>0&&units<=128&&native(u32(node+0x12c),0x129708)){
                     try{leaf=descriptor(node+0x12c,true);}catch(_){}
                 }
+                const path=pathIdentityEnabled&&leaf?attachedButtonPath(chain,leaf):null;
                 let alias = state.scene==='title' && [8,9,11].includes(units)
-                    ? ALIASES.get(descriptor(node+0x12c)) : buttonIdentity(leaf);
+                    ? ALIASES.get(descriptor(node+0x12c)) : buttonIdentity(pathIdentityEnabled?path:leaf);
                 // Do not make Start runnable without the independently
                 // retained owning Starting frame. Unknown Exit/other IDs
                 // remain in coverage rather than becoming guessed routes.
@@ -257,7 +284,7 @@
                     // nominate the click point. Only a real hit/dispatch
                     // can grant input; no opaque pixels are read here.
                     const point=buttonPoint(node,chain);
-                    const candidate=point ? {name:alias,node,chain,leaf,...point} : null;
+                    const candidate=point ? {name:alias,node,chain,leaf,path,...point} : null;
                     if (found.has(alias)) {
                         if (found.get(alias)) ++coverage.unmapped_buttons;
                         found.set(alias,null);
@@ -288,6 +315,7 @@
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
     let keyAttempt=null, modalAttempt=null, storyOutputObserverAvailable=false, semanticGlyphEnabled=false;
+    let pathIdentityEnabled=false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -297,7 +325,7 @@
         0x5c09f:'wait_other_entry', 0x5c0a5:'wait_other_return',
         0x5b0d8:'post_lock', 0xc6920:'hit',
         0xc6a30:'hover', 0xc6b70:'down', 0xc6c00:'up',
-        0x5b718:'produce', 0x484a0:'callback', 0x5bcc0:'poll',
+        0x5b580:'produce', 0x5b718:'produce', 0x484a0:'callback', 0x5bcc0:'poll',
         0x5bebb:'pop', 0x48663:'copyback', 0x46c10:'owner_retire', 0xa31a0:'frame_retire',
         0xb62b0:'tree_attach', 0xb6320:'tree_detach',
         0x586c0:'id_change', 0x58740:'enable_change'
@@ -1324,7 +1352,7 @@
                 if(!clean)throw Error();}
         }catch(_){if(hook)try{hook.detach();}catch(_){throw Error();}}
     }
-    function install(path,glyphDomain=false) {
+    function install(path,glyphDomain=false,pathButtons=false) {
         installStage = 'module';
         try {
             if(typeof glyphDomain!=='boolean')return 'refused:module';
@@ -1336,7 +1364,9 @@
             installStage='module_extent';
             if (mod.size <= 0x12daa8+0xe8) return 'refused:module_extent';
             installStage='module_sites';
-            if (!SITES.every(([a,h])=>matches(a,h))) return 'refused:module_sites';
+            if (!SITES.every(([a,h])=>matches(a,h))||typeof pathButtons!=='boolean'||
+                pathButtons&&!matches(BASE+0x5b580,'64a1000000006aff6856ed4f00')) return 'refused:module_sites';
+            pathIdentityEnabled=pathButtons;
             for (const [stage,address,target] of [
                 ['message_vtable',MSGVT+0x1c,0x46240], ['mutex_vtable',QVT+0xf4,0x5c040],
                 ['picker_vtable',QVT+0xe8,0x59650], ['button_hit_vtable',BUTTON+0x70,0xc6920],
@@ -1468,6 +1498,31 @@
                     }
                 });
             }
+            // The full-path offer identifies an actual attached native
+            // sender, not the text copied into the eventual command. Bind
+            // that sender at the ordinary producer's real entry and close
+            // the callback before granting an independent consumer receipt.
+            if(pathIdentityEnabled)attach(0x5b580,{
+                onEnter(args){
+                    const m=active(this,0x202),a=pointerAttempt();
+                    if(!m||a!==modalAttempt)return;
+                    try{
+                        if(reg(this,'ecx')!==a.q||args[0].toUInt32()!==a.node||
+                            a.phase!=='released'||a.sourceProducer||a.produced||
+                            attachedButtonPath(a.chain,a.leaf)!==a.path)throw Error();
+                        this.producer={a,m};a.sourceProducer=this.producer;
+                    }catch(_){refuse();}
+                },
+                onLeave(){
+                    const p=this.producer;
+                    if(!p||p.a!==modalAttempt||p.a.failed)return;
+                    try{
+                        if(p.a.sourceProducer!==p||active(this,0x202)!==p.m||
+                            !p.a.produced||p.a.producerClosed)throw Error();
+                        p.a.producerClosed=true;
+                    }catch(_){refuse();}
+                }
+            });
             // At the real append continuation ESI is the producer record and
             // EDI is Q. Its complete (including full ID) typed signature
             // stays in the process and must match the consumed result.
@@ -1477,7 +1532,9 @@
                 try {
                     const row=command(reg(this,'esi'));
                     const identity=a===modalAttempt?
-                        row.leaf===a.leaf&&buttonIdentity(row.leaf)===a.name:
+                        (pathIdentityEnabled?a.sourceProducer?.m===m&&a.sourceProducer.a===a&&
+                            !a.producerClosed&&buttonIdentity(a.path)===a.name:
+                            row.leaf===a.leaf&&buttonIdentity(row.leaf)===a.name):
                         row.alias===a.name&&row.signature.endsWith(':0:0');
                     if (a.phase!=='released' || a.produced || !identity ||
                         u32(a.q+0x1a8)!==1) throw Error();
@@ -1556,7 +1613,8 @@
                         const row=command(p.output);
                         if(!origin||row.signature!==a.produced)throw Error();
                         if(a===modalAttempt){
-                            p.c.command=commandFields(row);
+                            if(pathIdentityEnabled&&!a.producerClosed)throw Error();
+                            p.c.command=commandFields(row,a);
                             if(!p.c.command)throw Error();
                         }
                         p.c.receipt=a;

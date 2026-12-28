@@ -38,17 +38,27 @@ _ENTIS_NAMED_MODAL_EVENTS = {
                                   "notification": "int", "parameter": "int"}},
 }
 
+_ENTIS_NAMED_PATH_EVENTS = {
+    **_ENTIS_NAMED_MODAL_EVENTS,
+    "entis.command": {"fields": {**_ENTIS_NAMED_MODAL_EVENTS["entis.command"]["fields"],
+                                  "control_sha256": "str"}},
+}
+
 
 def entis_modal_button_name(name):
     return type(name) is str and re.fullmatch(r"b\.[0-9a-f]{62}", name) is not None
 
 
-def entis_modal_command_event(row, action):
-    _check(entis_modal_button_name(action) and type(row) is dict
-           and row.keys() == {"id_sha256", "full_id_sha256", "notification", "parameter"})
+def entis_modal_command_event(row, action, *, path_identity=False):
+    fields = {"id_sha256", "full_id_sha256", "notification", "parameter"}
+    if path_identity:
+        fields.add("control_sha256")
+    _check(entis_modal_button_name(action) and type(row) is dict and row.keys() == fields)
+    digests = ("id_sha256", "full_id_sha256", "control_sha256") if path_identity else ("id_sha256", "full_id_sha256")
+    identity = "control_sha256" if path_identity else "id_sha256"
     _check(all(type(row[key]) is str and re.fullmatch(r"[0-9a-f]{64}", row[key]) is not None
-               for key in ("id_sha256", "full_id_sha256"))
-           and action == "b." + row["id_sha256"][:62]
+               for key in digests)
+           and action == "b." + row[identity][:62]
            and all(type(row[key]) is int and -(2**31) <= row[key] < 2**31
                    for key in ("notification", "parameter")))
     return {"event": "entis.command", "t_us": 0, "fields": dict(row)}
@@ -57,6 +67,10 @@ def entis_modal_command_event(row, action):
 class EntisNamedModalPort(OwnedPort):
     """Current independently discovered Entis modal command identities."""
     MAX_RECORD_BYTES = 8192
+
+    def __init__(self, *args, path_identity=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.path_identity = path_identity
 
     def _admit_codes(self, state, enabled):
         _check(type(enabled) is list and len(enabled) <= 96
@@ -75,12 +89,19 @@ class EntisNamedModalPort(OwnedPort):
         return {"post_action"} if entis_modal_button_name(action) else set()
 
     def _window(self, state, row, action, media):
-        return (entis_modal_command_event(row["post_action"], action), state) if entis_modal_button_name(action) else (state,)
+        return (entis_modal_command_event(row["post_action"], action, path_identity=self.path_identity), state) \
+            if entis_modal_button_name(action) else (state,)
 
 _ENTIS_NAMED_GLYPH_EVENTS = {
     **_ENTIS_NAMED_MODAL_EVENTS,
     "entis.glyph_presence": {"fields": {"present": "bool"}},
     "entis.glyph_coverage": {"fields": {"status": "str"}},
+}
+# The original-led path profile independently adds glyph presence. The
+# prior leaf/path-only and leaf-glyph recording schemas remain accepted.
+_ENTIS_NAMED_PATH_GLYPH_EVENTS = {
+    **_ENTIS_NAMED_GLYPH_EVENTS,
+    "entis.command": _ENTIS_NAMED_PATH_EVENTS["entis.command"],
 }
 ENTIS_GLYPH_DOMAINS = {"entis.glyph_coverage": ("entis.glyph_presence",)}
 
@@ -192,16 +213,22 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
         raise Refused("explore_state")
     adapter = ENTIS_NAMED_MODAL_ADAPTER if named_modal else ENTIS_INPUT_ADAPTER
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project, adapter)
-    glyph_domain = named_modal and profile.get("events") == _ENTIS_NAMED_GLYPH_EVENTS
-    named_dynamic = glyph_domain or named_modal and profile.get("events") == _ENTIS_NAMED_MODAL_EVENTS
-    expected_events = (_ENTIS_NAMED_GLYPH_EVENTS if glyph_domain else _ENTIS_NAMED_MODAL_EVENTS if named_dynamic
+    events = profile.get("events")
+    glyph_domain = named_modal and events in (_ENTIS_NAMED_GLYPH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
+    named_path = named_modal and events in (_ENTIS_NAMED_PATH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
+    named_dynamic = glyph_domain or named_path or named_modal and events == _ENTIS_NAMED_MODAL_EVENTS
+    expected_events = (_ENTIS_NAMED_PATH_GLYPH_EVENTS if glyph_domain and named_path
+                       else _ENTIS_NAMED_GLYPH_EVENTS if glyph_domain
+                       else _ENTIS_NAMED_PATH_EVENTS if named_path
+                       else _ENTIS_NAMED_MODAL_EVENTS if named_dynamic
                        else _ENTIS_NAMED_MODAL_RECORDING_EVENTS) if named_modal else _ENTIS_INPUT_EVENTS
     if (profile.get("events") != expected_events
             or type(story_successor) is not bool or (story_successor and acceptance_timing)
             or type(extended_continuation) is not bool or (extended_continuation and not story_successor)):
         raise Refused("explore_state")
-    extras = (("--owned-named-modal", "--owned-dynamic-modal", "--glyph-presence") if glyph_domain else
-              ("--owned-named-modal", "--owned-dynamic-modal") if named_dynamic else
+    extras = (("--owned-named-modal", "--owned-dynamic-modal") +
+              (("--glyph-presence",) if glyph_domain else ()) +
+              (("--full-button-identity",) if named_path else ())) if named_dynamic else (
               ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ())
     args = (str(game), *extras)
     codes = {} if named_dynamic else {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor or named_modal else _ENTIS_INPUT_CODES
@@ -214,7 +241,7 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
                                           else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
                             **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else
                                {"session_factory": partial(_EntisNamedGlyphPort if glyph_domain else EntisNamedModalPort,
-                                                            settlement_incomplete_close=True)}
+                                                            settlement_incomplete_close=True, path_identity=named_path)}
                                if named_dynamic else {}))
 
 

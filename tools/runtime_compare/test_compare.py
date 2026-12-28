@@ -2636,6 +2636,150 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                         self.assertEqual(set(port.observe()["enabled"]), set(names.values()))
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_modal_distinct_parent_instances_have_independent_pointer_offers(self):
+        from hashlib import sha256
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS,
+            _ENTIS_NAMED_PATH_EVENTS, entis_modal_command_event)
+        tree = "e" * 40
+        def profile(events):
+            return load_profile(stream({"schema": 1, "id": "entis_named_paths_generated",
+                "left": {"adapter": "generated_native_paths", "fingerprint": "technical-paths"},
+                "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+                "events": events, "route": [{"expect": "scene.ready"}]}))
+        def digest(value):
+            return sha256(value.encode("utf-16le")).hexdigest()
+        def action(value):
+            return "b." + digest(value)[:62]
+        leaf = "ID_GENERATED_SLOT"
+        top = ("ID_GENERATED_TOGGLE", "ID_GENERATED_RADIO")
+        slots = ["\\".join(["ID_PAGE_LOAD", f"ID_SELECT{i:02d}", leaf, leaf]) for i in range(1, 10)]
+        direct = ["\\".join(["ID_PAGE_LOAD", value, value]) for value in top]
+        with _stage_entis_fixture(self, "named-modals-dynamic-path") as (project, game):
+            # The old leaf-only recording semantics really lose all nine
+            # independent current slot buttons, not just the generated names.
+            with start_entis_authored_input_port(self.godot, profile(_ENTIS_NAMED_MODAL_EVENTS), game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                with port.actions["continue"]():
+                    pass
+                self.assertNotIn(action(leaf), port.observe()["enabled"])
+                self.assertEqual(set(port.observe()["enabled"]), set(map(action, top)))
+            with start_entis_authored_input_port(self.godot, profile(_ENTIS_NAMED_PATH_EVENTS), game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                with port.actions["continue"]():
+                    pass
+                expected = set(map(action, slots + direct))
+                self.assertEqual(set(port.observe()["enabled"]), expected)
+                actual = []
+                for path in slots[:2]:
+                    name = action(path)
+                    with port.actions[name]() as wire:
+                        row = next(row for row in map(json.loads, wire) if row.get("event") == "entis.command")
+                    fields = row["fields"]
+                    # The action identity comes from actual attached ancestry;
+                    # the emitted command fields are independently copied back
+                    # and still reveal differences rather than normalizing them.
+                    self.assertEqual(fields["id_sha256"], digest(leaf))
+                    self.assertEqual(fields["control_sha256"], digest(path))
+                    self.assertEqual(fields["full_id_sha256"], digest(path))
+                    self.assertEqual(row, entis_modal_command_event(fields, name, path_identity=True))
+                    actual.append(fields["full_id_sha256"])
+                    self.assertEqual(set(port.observe()["enabled"]), expected)
+                self.assertEqual(len(set(actual)), 2)
+        with _stage_entis_fixture(self, "named-modals-dynamic-path-overlap") as (project, game):
+            with start_entis_authored_input_port(self.godot, profile(_ENTIS_NAMED_PATH_EVENTS), game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                with port.actions["continue"]():
+                    pass
+                # A same-name sibling physically obscures this point. The
+                # independently discovered identity does not authorize a
+                # click to the wrong hovered object.
+                with port.actions[action(slots[0])]():
+                    pass
+                with self.assertRaises(Refused):
+                    with port.actions[action(slots[1])]():
+                        pass
+        with _stage_entis_fixture(self, "named-modals-dynamic-duplicate") as (project, game):
+            with start_entis_authored_input_port(self.godot, profile(_ENTIS_NAMED_PATH_EVENTS), game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                with port.actions["config"]():
+                    pass
+                self.assertEqual(set(port.observe()["enabled"]), {action("\\".join(["ID_PAGE_CONFIG", top[1], top[1]]))})
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_full_path_keeps_actual_command_difference_in_shared_explorer(self):
+        self._exercise_named_full_path_difference(False)
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_path_glyph_keeps_actual_command_difference_in_shared_explorer(self):
+        self._exercise_named_full_path_difference(True)
+
+    def _exercise_named_full_path_difference(self, combined_glyph):
+        from hashlib import sha256
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_PATH_EVENTS,
+            _ENTIS_NAMED_PATH_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS,
+            _entis_named_modal_state, entis_modal_command_event, entis_glyph_rows)
+        tree = "e" * 40
+        def profile_for(events):
+            return load_profile(stream({"schema": 1, "id": "entis_named_path_difference_generated",
+                "left": {"adapter": "generated_native_paths", "fingerprint": "technical-paths"},
+                "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+                "events": events, "route": [{"expect": "scene.ready"}]}))
+        profile = profile_for(_ENTIS_NAMED_PATH_GLYPH_EVENTS if combined_glyph else _ENTIS_NAMED_PATH_EVENTS)
+        leaf = "ID_GENERATED_SLOT"
+        source = "\\".join(["ID_PAGE_LOAD", "ID_SELECT01", leaf, leaf])
+        digest = lambda value: sha256(value.encode("utf-16le")).hexdigest()
+        path = digest(source)
+        action = "b." + path[:62]
+        title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+        load = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "load"})
+        command = None
+
+        class Reference:
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+
+            def __init__(self):
+                self.state = title
+                self.actions = {"continue": self.enter}
+
+            def observe(self):
+                return {"state": self.state, "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def enter(self):
+                self.state = load
+                self.actions = {action: self.button}
+                glyph = entis_glyph_rows(load) if combined_glyph else ()
+                yield stream(self.header, _accepted_action("continue"), *glyph, load, {"end": True})
+
+            @contextmanager
+            def button(self):
+                glyph = entis_glyph_rows(load) if combined_glyph else ()
+                yield stream(self.header, _accepted_action(action), *glyph, command, load, {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        for full_digest, expected in ((path, "pass"), ("d" * 64, "diff")):
+            # A correct independent authored path is genuinely equivalent.
+            # The actual command is copied back separately, so a different
+            # reference FullID must remain a known difference even when the
+            # independently discovered control identity agrees.
+            command = entis_modal_command_event({"control_sha256": path, "id_sha256": digest(leaf),
+                "full_id_sha256": full_digest, "notification": 0, "parameter": 0}, action, path_identity=True)
+            with self.subTest(combined_glyph=combined_glyph, expected=expected), _stage_entis_fixture(self, "named-modals-dynamic-path") as (project, game):
+                report = explore(profile, left, lambda: start_entis_authored_input_port(
+                    self.godot, profile, game, port_tree=tree, project=project, named_modal=True),
+                    max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True,
+                    optional_event_domains=ENTIS_GLYPH_DOMAINS if combined_glyph else None)
+                row = next(edge for edge in report["results"] if edge["path"] == ("continue", action))
+                self.assertEqual(row["action_window_status"], expected, report)
+                if expected == "diff":
+                    self.assertEqual(row["first"]["event"], "entis.command", report)
+                    self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_named_modal_duplicate_technical_identity_is_not_a_pointer_offer(self):
         from hashlib import sha256
         from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS
@@ -3076,6 +3220,28 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
             settled, = [child for child in children if child.history == ["new_game", "advance", "advance"]]
             self.assertEqual(settled.proc.returncode, 0)
             settled.verify_retained_close()
+
+    def test_named_path_glyph_schema_preserves_ordinary_story_receipts(self):
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_PATH_GLYPH_EVENTS)
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        profile = load_profile(stream({"schema": 1, "id": "entis_named_path_glyph_story_generated",
+            "left": {"adapter": "generated_native_story_wait", "fingerprint": "technical-path-glyph"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_PATH_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}]}))
+        with _stage_entis_fixture(self, "story-advance") as (project, game):
+            with start_entis_authored_input_port(self.godot, profile, game, port_tree=tree,
+                    project=project, named_modal=True) as port:
+                for action in ("new_game", "advance", "advance"):
+                    self.assertIn(action, port.observe()["enabled"])
+                    with port.actions[action]() as wire:
+                        rows = read_trace(profile, "right", wire)
+                    self.assertEqual([r["fields"] for r in rows if r["event"] == "entis.glyph_presence"],
+                                     [{"present": True}])
+                    self.assertEqual([r["fields"] for r in rows if r["event"] == "entis.glyph_coverage"],
+                                     [{"status": "observed"}])
+                    self.assertFalse(any(r["event"] == "entis.command" for r in rows))
+                    self.assertEqual(port.observe()["state"]["fields"]["scene"], "story_wait")
 
     def test_named_story_transparent_projection_preserves_real_input_not_fake_text(self):
         from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_GLYPH_EVENTS,
