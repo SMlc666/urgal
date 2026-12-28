@@ -214,7 +214,14 @@ def _same_repo(value):
 
 
 def gh_get(path):
-    response = subprocess.run(["gh", "api", "--method", "GET", path],
+    command = ["gh", "api", "--method", "GET", path]
+    # GitHub job logs contain ordinary ANSI colour escapes. In gh 2.107.0
+    # its non-JSON display guard refuses them even when stdout is a pipe.
+    # Only the exact job-log endpoint may yield raw bytes into this private
+    # pipe: from_log validates the scalar and never displays the raw log.
+    if re.fullmatch(rf"repos/{re.escape(REPO)}/actions/jobs/[1-9][0-9]{{0,15}}/logs", path):
+        command.append("--allow-escape-sequences")
+    response = subprocess.run(command,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=True,
                               env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"})
     need(0 < len(response.stdout) <= MAX_LOG)

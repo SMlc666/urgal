@@ -124,7 +124,8 @@ class FrontierHintsTests(unittest.TestCase):
         # a failed authenticated request never yields an admissible frontier.
         run, jobs, log = self.source()
         payloads = [json.dumps(run).encode(), json.dumps(jobs).encode(),
-                    b"\xef\xbb\xbf" + log.replace(b"\n", b"\r\n")]
+                    b"\xef\xbb\xbf" + STAMP + b"\x1b[36;1mgenerated colour status\x1b[0m\r\n"
+                    + log.replace(b"\n", b"\r\n")]
         prefix = f"repos/{REPO}/actions"
         paths = [f"{prefix}/runs/{ID}", f"{prefix}/runs/{ID}/jobs?per_page=100",
                  f"{prefix}/jobs/{JOB}/logs"]
@@ -134,6 +135,7 @@ class FrontierHintsTests(unittest.TestCase):
             self.assertEqual(kwargs["stderr"], subprocess.PIPE)
             self.assertTrue(kwargs["check"])
             index = paths.index(args[0][4])
+            self.assertEqual(args[0][5:], ["--allow-escape-sequences"] if index == 2 else [])
             return subprocess.CompletedProcess(args[0], 0, stdout=payloads[index], stderr=b"")
         with patch("frontier_hints.subprocess.run", side_effect=simulated_request):
             self.assertEqual(fetch_hints(ID, gh_get), self.check_source(run,jobs,log)[0])
@@ -187,6 +189,7 @@ class FrontierHintsTests(unittest.TestCase):
     def test_injected_or_malformed_scalar_never_supplies_hints(self):
         valid=report_log(self.report())
         for bad in (valid+valid,b"echo "+valid,
+                    STAMP+b"\x1b[36;1m"+valid[len(STAMP):]+b"\x1b[0m",
                     STAMP+b'{"comparison":{},"comparison":{},"native":{}}\n'):
             with self.assertRaises(Refused):
                 from_log(bad)
