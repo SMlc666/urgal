@@ -3243,6 +3243,29 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                     self.assertFalse(any(r["event"] == "entis.command" for r in rows))
                     self.assertEqual(port.observe()["state"]["fields"]["scene"], "story_wait")
 
+    def test_named_story_positive_count_comparison_preserves_ordinary_advance(self):
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_GLYPH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS,
+                                          _entis_named_modal_state, entis_glyph_rows)
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        story = _entis_named_modal_state({"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"})
+        for events in (_ENTIS_NAMED_GLYPH_EVENTS, _ENTIS_NAMED_PATH_GLYPH_EVENTS):
+            profile = load_profile(stream({"schema": 1, "id": "entis_story_positive_count_compare",
+                "left": {"adapter": "generated_native_story_wait", "fingerprint": "generated-glyph-contract"},
+                "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+                "events": events, "route": [{"expect": "scene.ready"}]}))
+            for variant in ("story-advance-positive-compare", "story-advance-direct-positive-compare"):
+                with self.subTest(variant=variant, full_path=events is _ENTIS_NAMED_PATH_GLYPH_EVENTS), \
+                        _stage_entis_fixture(self, variant) as (project, game):
+                    with start_entis_authored_input_port(self.godot, profile, game,
+                            port_tree=tree, project=project, named_modal=True) as port:
+                        for action in ("new_game", "advance", "advance"):
+                            self.assertIn(action, port.observe()["enabled"])
+                            with port.actions[action]() as trace:
+                                rows = read_trace(profile, "right", trace)
+                            self.assertEqual(rows, [_accepted_action(action), *entis_glyph_rows(story, "present"), story])
+                    port.verify_retained_close()
+
     def test_named_story_transparent_projection_preserves_real_input_not_fake_text(self):
         from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_GLYPH_EVENTS,
                                           _entis_named_modal_state, entis_glyph_rows)
