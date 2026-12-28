@@ -21,7 +21,8 @@ Urgal (Universal Retro Galgame Abstraction Layer) decouples **engine-specific fo
    Subclass `UrgalEngine` and override:
    - `get_engine_id() -> String`
    - `probe_game_dir(dir_path: String) -> Dictionary` (return `matched`, `confidence`, `game_id`, `title`)
-   - `boot(game_dir: String) -> Error`, `attach_hosted_player(...)`, `get_player()`, and `shutdown()` for a playable hosted session
+   - Optional `validate_hosted_installation(detection)` and `configure_hosted_patches(patches)` before core boot
+   - `boot(game_dir: String) -> Error`, `attach_hosted_player(...)`, `get_player()`, and `shutdown()` for a playable hosted session. Use the shared `start_hosted` transaction rather than overriding it; present the already-mounted core once.
    - `tick(delta_sec: float)` and `handle_input(event_info: Dictionary)`
 4. **Register in `engines/builtin_launcher.gd`**, the application composition root (not the generic launcher):
    ```gdscript

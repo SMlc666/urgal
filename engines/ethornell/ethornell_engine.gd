@@ -162,7 +162,7 @@ func boot(path: String) -> Error:
 func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch: bool) -> Error:
 	if require_touch:
 		return ERR_UNAVAILABLE
-	if not is_booted or not is_instance_valid(parent) or not parent.is_inside_tree():
+	if not is_booted or not hosted_mount_ready(parent):
 		return ERR_UNCONFIGURED
 	if is_instance_valid(_player):
 		return ERR_ALREADY_IN_USE
