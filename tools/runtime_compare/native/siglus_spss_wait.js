@@ -260,7 +260,8 @@
                 const r=Process.findRangeByAddress(ptr(a));
                 if(!r||r.protection!=='r-x'||a+16>r.base.toUInt32()+r.size)return null;
                 const i=Instruction.parse(ptr(a));
-                return {address:i.address.toUInt32(),next:i.next.toUInt32(),mnemonic:i.mnemonic,operands:i.operands};
+                return {address:i.address.toUInt32(),next:i.next.toUInt32(),mnemonic:i.mnemonic,operands:i.operands,
+                    effects:p.effects(i)};
             };
             const map=p.capture(decode);
             if(!map.has(p.LOOP))return unavailable(diskReason||'source_decode');

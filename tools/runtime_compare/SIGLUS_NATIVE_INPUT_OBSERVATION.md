@@ -157,6 +157,13 @@ native source report. Actual #23 (52136041205) then independently
 observed native type 1, original GPU composite and both owned processes
 while returning the bounded zero-address `source_section` reason.
 This is not a decoded handler and does not identify a portable scope.
+Actual #24 (52270559932) then passed that exact source mapping and the
+independent source pins: its bounded result was
+`0_0_0_63a4b9_0_0_opcode`. Both owned processes and the scaled original
+GPU composite were present. The actual decoder reached the scheduler
+loop, but had not loaded/isolated type 1 or witnessed a matching source
+marker. The port reported actual proc progress, not an offered action.
+No pair edge, visual, or audio comparison was measured.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -175,8 +182,20 @@ and arbitrary live memory values never leave the owned runner.
 
 The finite source walk starts at 63a4b9, the independently pinned
 scheduler loop target. At most 384 decoded instructions are cached;
-type 1 is isolated only after loading the actual proc type through
-global aeca94 or a real native owner/proc pointer. No indirect target is
+the source walk has one shared 96-instruction budget across every
+possible path. Type 1 is isolated only after loading the actual proc
+type through global aeca94 or a real native owner/proc pointer. A
+zero/sign extension may use the low byte/word of that verified enum
+(0…52), not a different native field. The pinned decoder's complete
+`regsAccessed.written` (not implicit-only `regsWritten`), operand access,
+and groups are retained in the local technical analysis. A narrow
+non-control data operation without a value model invalidates every
+written register alias and flags; unknown control, incomplete
+metadata, and unproved memory writes do not become no-ops. An unknown
+condition must independently establish the exact same isolating load,
+branch, handler, stop and callee for every possible continuation
+before a later route can be retained. One unresolved/conflicting path
+cannot borrow another's source proof. No indirect target is
 dereferenced. A marker for a file-derived route additionally requires
 the full live RX code window to match the held bytes before patching.
 The existing checked live decoder remains an optional fallback.

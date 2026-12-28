@@ -7,8 +7,8 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const vm = require('node:vm');
-const SOURCE = readFileSync(join(__dirname,'native/siglus_proc1_source.js'),'utf8')+'\n'+
-    readFileSync(join(__dirname,'native/siglus_spss_wait.js'),'utf8');
+const PROC_SOURCE = readFileSync(join(__dirname,'native/siglus_proc1_source.js'),'utf8');
+const SOURCE = PROC_SOURCE+'\n'+readFileSync(join(__dirname,'native/siglus_spss_wait.js'),'utf8');
 const SHA = '0d67787ca9abbadbdd8133a2e991e8d7f68d52d0311faa2ac2454cb4ceda8208';
 const PATH = 'C:\\test\\SiglusEngine.exe';
 const BASE=0x10000000, PROC=BASE+0x67470, INPUT=BASE+0x369c0;
@@ -235,6 +235,19 @@ function fixture(options={}) {
             add(0x63a4b9,5,'jmp',imm(0x63b648));
             add(0x63b648,1,'ret');
         }
+
+        if(options.effectPrelude){
+            map.clear();
+            const at=0x63a4b9, written=options.badEffectMetadata?[]:['edx'];
+            add(at,2,'bswap',{...reg('edx'),access:'rw'});
+            Object.assign(map.get(at),{regsAccessed:{read:['edx'],written},groups:[]});
+            add(at+2,5,'mov',reg('eax'),mem(0xaeca94));
+            add(at+7,2,'mov',reg('eax'),mem(0,'eax'));
+            add(at+9,3,'cmp',reg('eax'),imm(1));
+            add(at+12,2,'jne',imm(at+20));
+            add(at+14,5,'call',imm(0x650010));
+            add(at+19,1,'ret');add(at+20,1,'ret');
+        }
         const scratchBase=0x31000000, originalBase=0x63a470, originalEnd=0x63b657;
         if(options.diskSource){
             const code=new Array(originalEnd-originalBase).fill(0x90);
@@ -242,8 +255,17 @@ function fixture(options={}) {
                 if(+at>=originalBase&&+at+h.length/2<=originalEnd)
                     Buffer.from(h,'hex').forEach((x,j)=>code[+at-originalBase+j]=x);
             }
-            for(const [a,b,target,len] of [[0x63a4c2,0x74,0x63a4f0,2],[0x63a4c7,0x75,0x63a4e0,2],
-                                         [0x63a4ca,0xe8,options.nonTextTarget?0x401:0x650010,5]]){
+            const at=0x63a4b9;
+            if(options.effectPrelude){
+                // Independent synthetic instruction bytes; only the actual
+                // decoded relative control operands are used by fileDecoder.
+                Buffer.from('0fca a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
+                    .forEach((b,j)=>code[at-originalBase+j]=b);
+            }
+            const relatives=options.effectPrelude?[[at+12,0x75,at+20,2],[at+14,0xe8,0x650010,5]]:
+                [[0x63a4c2,0x74,0x63a4f0,2],[0x63a4c7,0x75,0x63a4e0,2],
+                 [0x63a4ca,0xe8,options.nonTextTarget?0x401:0x650010,5]];
+            for(const [a,b,target,len] of relatives){
                 const disp=target-a-len;
                 code[a-originalBase]=b;
                 for(let j=1;j<len;j++)code[a-originalBase+j]=(disp>>>(8*(j-1)))&255;
@@ -1026,4 +1048,110 @@ test('host tags cannot attribute unarmed, foreign, missing, contaminated or expi
     assert.equal(missing.live().enter_gate,null);
     const equal=fixture();assert(equal.install());hardEnterReady(equal);
     assert.equal(equal.arm(1,HWND,1234,1234),null);
+});
+
+
+test('decoded register effects preserve only a real subsequent type proof in both live and held source',()=>{
+    const at=0x63a4b9;
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,effectPrelude:true,diskSource,noSourceDecode:diskSource});
+        assert(f.install());f.proc(1);let done=f.scheduler();
+        f.call(at+14,0,{},12)();done();
+        const expected={load:at+7,branch:at+12,handler:at+14,site:at+14,
+            target:0x650010,reason:'call',hit:false};
+        assert.deepEqual(f.live().native_proc1,expected); // different native thread
+        done=f.scheduler();f.call(at+14,0)();done();
+        assert.deepEqual(f.live().native_proc1,{...expected,hit:true});
+        assert.deepEqual(f.live().view,unknown); // source proof is not an action offer
+        const bad=fixture({procOne:true,effectPrelude:true,badEffectMetadata:true,diskSource,
+            noSourceDecode:diskSource});
+        assert(bad.install());bad.proc(1);bad.scheduler()();
+        assert.deepEqual(bad.live().native_proc1,{load:0,branch:0,handler:0,site:at,
+            target:0,reason:'opcode',hit:false});
+        assert(!bad.hooks.has(at+14));
+    }
+});
+
+test('unknown conditions require identical isolated type source on every possible route',()=>{
+    const p=vm.runInNewContext(PROC_SOURCE+'\nSiglusProcOneSource;',{}), at=p.LOOP, join=at+0x20;
+    const r=(value,size=4,access='r')=>({type:'reg',size,value,access}),
+        imm=value=>({type:'imm',size:4,value,access:''}),
+        m=(disp,base,size=4,access='r')=>({type:'mem',size,value:{disp,base},access}),
+        map=new Map(), add=(a,next,mnemonic,operands=[],written=[],groups=[])=>
+            map.set(a,{address:a,next,mnemonic,operands,effects:{written,groups}}),
+        run=(seeds={})=>JSON.parse(JSON.stringify(p.resolve(map,seeds,a=>a>=0x400000&&a<0x701000)));
+    add(at,at+1,'test',[r('ecx'),r('ecx')]);
+    add(at+1,at+2,'je',[imm(at+4)]);
+    add(at+2,join,'bswap',[r('edx',4,'rw')],['edx']);
+    add(at+4,join,'nop');
+    add(join,join+1,'mov',[r('eax',4,'w'),m(0xaeca94)]);
+    add(join+1,join+2,'movzx',[r('eax',4,'w'),m(0,'eax',1)],['eax']);
+    add(join+2,join+3,'cmp',[r('eax'),imm(1)]);
+    add(join+3,join+4,'jne',[imm(join+8)]);
+    add(join+4,join+5,'call',[imm(0x650010)]);
+    add(join+8,join+9,'ret');
+    assert.deepEqual(run(),{load:join+1,branch:join+3,handler:join+4,site:join+4,
+        target:0x650010,reason:'call'});
+    add(at+4,at+5,'ret');
+    assert.deepEqual(run(),{load:0,branch:0,handler:0,site:at+1,target:0,reason:'condition'});
+    add(at+4,at+5,'jmp',[imm(at+4)]); // one possible route never proves the source
+    assert.equal(run().handler,0);assert.equal(run().reason,'condition');
+    add(at+4,join,'xchg',[r('eax',4,'rw'),m(0,'esi',4,'rw')],['eax']);
+    assert.equal(run({esi:'proc'}).handler,0);assert.equal(run({esi:'proc'}).reason,'condition');
+    add(at,join,'xchg',[r('eax',4,'rw'),m(0,'esi',4,'rw')],['eax']);
+    assert.equal(run({esi:'proc'}).reason,'write');
+    add(at,join,'mov',[m(0,'esi',1,'w'),imm(0)],[]);
+    assert.equal(run({esi:'proc'}).reason,'write');
+    add(at,join,'stosb',[],['edi']); // implicit memory destination, not a pure data op
+    assert.equal(run().reason,'opcode');
+    add(at,join,'bswap',[r('edx',4,'rw')],['edx'],['jump']);
+    assert.equal(run().reason,'opcode');
+    add(at,join,'setssbsy',[],[],[]); // not a conditional SETcc
+    assert.equal(run().reason,'opcode');
+    add(at,join,'cdq',[],[]); // implicit EDX destination must be present
+    assert.equal(run({edx:'proc'}).reason,'opcode');
+    add(at,join,'cdq',[],['edx']);
+    assert.equal(run({edx:'proc'}).reason,'call'); // fresh independent type load later
+    add(at,join,'bswap',[r('edx',4,'rw')],['edx']);
+    map.get(at).effects=null;assert.equal(run().reason,'opcode');
+    add(at,join,'mov',[r('eax',4,'w'),r('cr0')],['eax'],['privilege']);
+    assert.equal(run().reason,'opcode');
+    // A partial register's decoded write must kill its full pointer alias.
+    for(const [name,size] of [['al',1],['ah',1],['ax',2]]){
+        add(at,at+1,'mov',[r(name,size,'w'),imm(0)],[name]);
+        add(at+1,join+1,'nop');
+        const lost=run({eax:'proc'});
+        assert.equal(lost.load,0);assert.equal(lost.handler,0);assert.equal(lost.reason,'condition');
+    }
+    // No preexisting flags may survive an unmodelled write.
+    add(at,at+1,'mov',[r('eax',4,'w'),m(0xaeca94)]);
+    add(at+1,at+2,'mov',[r('eax',4,'w'),m(0,'eax')]);
+    add(at+2,at+3,'cmp',[r('eax'),imm(1)]);
+    add(at+3,join+3,'bswap',[r('edx',4,'rw')],['edx']);
+    const flagsLost=run();
+    assert.equal(flagsLost.handler,0);assert.equal(flagsLost.reason,'condition');
+    // Both possible paths can isolate real type 1, yet they disagree on
+    // the handler. The common source must not choose either one.
+    map.clear();
+    add(at,at+1,'mov',[r('eax',4,'w'),m(0xaeca94)]);
+    add(at+1,at+2,'mov',[r('eax',4,'w'),m(0,'eax')]);
+    add(at+2,at+3,'test',[r('ecx'),r('ecx')]);
+    add(at+3,at+4,'je',[imm(at+9)]);
+    add(at+4,at+5,'cmp',[r('eax'),imm(1)]);
+    add(at+5,at+6,'jne',[imm(at+14)]);
+    add(at+6,at+7,'call',[imm(0x650010)]);
+    add(at+9,at+10,'cmp',[r('eax'),imm(1)]);
+    add(at+10,at+11,'jne',[imm(at+14)]);
+    add(at+11,at+12,'call',[imm(0x650020)]);
+    add(at+14,at+15,'ret');
+    const conflict=run();
+    assert.deepEqual(conflict,{load:at+1,branch:0,handler:0,site:at+3,target:0,reason:'condition'});
+    // If the type has already genuinely been isolated before an unknown
+    // condition, later distinct calls cannot manufacture a common callee.
+    add(at+2,at+3,'cmp',[r('eax'),imm(1)]);
+    add(at+3,at+4,'jne',[imm(at+14)]);
+    add(at+4,at+5,'test',[r('ecx'),r('ecx')]);
+    add(at+5,at+6,'je',[imm(at+11)]);
+    const later=run();
+    assert.deepEqual(later,{load:at+1,branch:at+3,handler:at+4,site:at+5,target:0,reason:'condition'});
 });
