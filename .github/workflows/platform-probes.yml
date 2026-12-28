@@ -647,7 +647,7 @@ jobs:
           persist-credentials: false
       - name: Build the x64 codec and decode generated media in Godot
         shell: pwsh
-        run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke')
+        run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke') -CheckSharedSave
 
   windows-save:
     needs: route

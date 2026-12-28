@@ -72,6 +72,11 @@ CMake 是 Urgal 原生目标、编解码器和测试的统一定义。`build_lin
 和 macOS 动态库位置。macOS 的加载路径不代表已有该平台发布包或真实设备验收。
 Windows 可用 `cmake -S native -B build/native-win -A x64` 配置并构建
 `urgal_native`，再将 Release 的 `urgal_native.dll` 放至 `native/bin/windows/`。
+Windows 下完整的 Entis 托管播放器还需 YzkCodec；可使用现有的
+`tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root <新的工作目录> -PrepareHostedRuntime`
+同时构建必需的 Urgal 原生桥与 Entis codec，再运行
+`python tools/prepare_entis_player.py --windows-codec <工作目录>/build/Release/yzk_codec.dll`。
+原生桥缺失时不以删除旧文件的方式回退存档提交。
 
 公用流水线、手动运行方式与旧工作流的复现路径见 [CI 入口](docs/CI.md)。
 

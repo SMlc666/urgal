@@ -1,6 +1,8 @@
 class_name UrgalSaveSandbox
 extends RefCounted
 
+const _ResourcePath := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
+
 var root_dir: String = "user://urgal_saves"
 var game_id: String = "default"
 
@@ -13,7 +15,7 @@ func configure(p_game_id: String, p_root_dir: String = "user://urgal_saves") -> 
 ## attributed to the currently selected installation.
 func configure_installation(engine_id: String, title_id: String, game_root: String,
 		save_root: String = "user://urgal_saves", create_directory := true) -> Error:
-	if game_root.is_empty() or (UrgalResourcePath.is_saf(game_root) and not UrgalResourcePath.is_tree(game_root)):
+	if game_root.is_empty() or (_ResourcePath.is_saf(game_root) and not _ResourcePath.is_tree(game_root)):
 		return ERR_INVALID_PARAMETER
 	game_id = installation_id(engine_id, title_id, game_root)
 	root_dir = save_root.rstrip("/")
@@ -24,8 +26,8 @@ func configure_installation(engine_id: String, title_id: String, game_root: Stri
 
 
 static func installation_id(engine_id: String, title_id: String, game_root: String) -> String:
-	var identity := UrgalResourcePath.canonical(game_root).rstrip("/")
-	if UrgalResourcePath.is_tree(identity):
+	var identity := _ResourcePath.canonical(game_root).rstrip("/")
+	if _ResourcePath.is_tree(identity):
 		var tree := identity.split("/")
 		identity = "content://%s/tree/%s" % [tree[2].to_lower(), tree[4].uri_decode().uri_encode()]
 	var disc := ("%s
@@ -40,14 +42,20 @@ func get_game_dir() -> String:
 func get_file_path(filename: String) -> String:
 	return get_game_dir() + "/" + filename.get_file()
 
+## Windows product callers can refuse before staging any write when the
+## native one-operation replacement was not packaged/loaded.
+static func prepared_file_replacement_available() -> bool:
+	return OS.get_name() != "Windows" or (ClassDB.class_exists("UrgalCoreHost") \
+		and ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs"))
+
+
 ## Replace a fully written file without ever removing the destination first.
 ## Windows Godot 4.7 DirAccess.rename removes the destination before MoveFileW.
 ## The native operation must therefore replace in one move, or fail closed.
 static func replace_prepared_file(from: String, to: String) -> Error:
 	if OS.get_name() != "Windows":
 		return DirAccess.rename_absolute(from, to)
-	if not ClassDB.class_exists("UrgalCoreHost") \
-			or not ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs"):
+	if not prepared_file_replacement_available():
 		return ERR_UNAVAILABLE
 	return ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", ProjectSettings.globalize_path(from),
 		ProjectSettings.globalize_path(to))

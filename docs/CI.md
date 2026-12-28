@@ -64,6 +64,19 @@ The Windows save witness builds the actual x64 extension and uses the pinned
 Godot 4.7 binary. A real file handle denies delete sharing on a generated
 save. The test requires the existing bytes to survive the failed replacement
 and a normal replacement to work. It does not use proprietary game data.
+The existing Windows Entis codec job also uses that same native prepared-file
+replacement in the ordinary hosted player, with the codec it just built and
+source-generated Cotomi/JSON saves. The legacy rename control locks the
+prepared source (destination remains unlocked); the shared helper must
+preserve both files on failed replacement and publish after release. Separate
+backup and primary file leases exercise real SaveObject failures, exact
+previous bytes and the established backup order, followed by a newly launched
+ordinary LoadObject and idempotent native redo recovery. No native save
+format or index ordering is changed. Existing actual hosted Windows Entis
+preparation installs the same required native bridge before private data is
+staged and retires its owned DLL with the existing scratch cleanup; it does
+not run the synthetic file-lease fixtures. A standalone Windows decoder-only
+fixture explicitly refuses save writes before creating any stage.
 
 ## Reproducing replaced workflow routes
 
