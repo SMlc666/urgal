@@ -15,7 +15,7 @@ static func retire(session: _Session, tree: SceneTree) -> bool:
 	if session == null or tree == null or not is_instance_valid(tree.root):
 		return false
 	if not session.begin_close(): return false
-	var owner := UrgalResidentRetirement.new()
+	var owner := new()
 	owner.name = "UrgalResidentRetirement"
 	owner._session = session
 	# Root can be busy when the old player is removed inside a notification.
