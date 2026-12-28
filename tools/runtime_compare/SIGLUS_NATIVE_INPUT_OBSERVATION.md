@@ -176,6 +176,13 @@ general-register or flag writes. Both processes and original GPU
 composite were present, the right VM still progressed, and both
 portable scopes remained unobserved with zero pair edges. The vector
 value and memory address were not read or reported.
+Actual #27 (52301406896) then crossed this decoded MOVAPS and
+stopped at the next original unknown condition, 63a4c7:
+`0_0_0_63a4c7_0_0_condition`. Both processes and the original GPU
+composite were independently present; the ordinary right VM reported
+proc progress. No original type-field load, discriminating branch,
+marker, portable action, pair edge, visual or audio comparison was
+observed. Numeric type 1 remained unwitnessed with generation zero.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -206,9 +213,30 @@ written register alias and flags; unknown control, incomplete
 metadata, and unproved memory writes do not become no-ops. An unknown
 condition must independently establish the exact same isolating load,
 branch, handler, stop and callee for every possible continuation
-before a later route can be retained. One unresolved/conflicting path
-cannot borrow another's source proof. No indirect target is
-dereferenced. The exact original MOVAPS read-only load follows the
+before a later static route can be retained. One unresolved/conflicting
+path cannot borrow another's source proof. As the pinned Frida IA-32
+context exposes no EFLAGS, an independent actual successor can refine
+only the first unknown pre-type condition. The source must provide
+both distinct direct successors of one exact deterministic loop prefix.
+Each optional inline hook uses a complete, disjoint x86 relocation
+span of at least five bytes, rejecting decoded alternate entries into
+its interior, overlaps with the scheduler entry, loop, prefix or
+other successor, and uncertain boundaries. A held-file plan requires
+the existing exact live RX equality before any optional marker.
+A fresh actual loop visit on the same owner, thread and proc core
+opens one local observation. Only its first actually executed direct
+successor chooses the continuation, without excluding any possible
+proc type. The independent subsequent verified type load and
+type-derived branch must still prove an isolated handler; a separate
+safe marker and closed native scheduler visit are required for hit=true.
+A later loop or actual native push/copy/pop retires that observation,
+including restoration of numerically identical type/depth/flags.
+Unsupported, conflicting, stale, unsafe-to-hook or unexecuted routes
+remain unknown. Generated tests distinguish both actual successor
+routes, missing independent type proof, foreign thread, stale visit,
+failed installation and overlapping spans. This correction has not
+yet been witnessed against the stock condition in a new paired run.
+No indirect target is dereferenced. The exact original MOVAPS read-only load follows the
 legacy IA-32 m128-to-XMM semantics in Intel SDM Vol. 2B, MOVAPS
 ([operation reference](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=782)).
 The pinned Frida Capstone mapping
