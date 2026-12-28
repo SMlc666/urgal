@@ -83,7 +83,26 @@ and live-binding witnesses:
 | +34 | `4D87E3` | `4D87E3` |
 
 This stack distinction follows the actual prologues and return addresses,
-not a guessed time relation. `436ACC` stops the current wait (marker
+not a guessed time relation. The last row is the original return of
+`THyRGBPanel` Down at `4D4BF0`. When the existing optional slider observer
+wraps this common panel method, Frida Gum 17.25.2 runs its entry listener
+before replacing that raw return slot with the onLeave trampoline.
+See [Gum's invocation implementation](https://github.com/frida/frida-gum/blob/17.25.2/gum/guminterceptor.c#L2195-L2222)
+and [original caller accessor](https://github.com/frida/frida-gum/blob/17.25.2/gum/guminvocationcontext.c#L41-L45):
+the caller remains in Gum's invocation frame until the leave listener
+finishes. Thus the existing observer records the exact original return
+both through the entry accessor and the pre-rewrite raw slot, for the
+same prior certified Story hover, active pump, thread, left button and
+pressed Sender. The nested release must reach that same stack slot,
+`leaf ESP == release ESP + 34h`. Its matching original caller proof
+replaces only the now instrumented final raw row, never using a
+trampoline address as an original caller. The same leaf must actually
+return normally after the qualified nested release and before the outer
+pump closes. With the optional observer absent, the original raw check
+remains mandatory. This does not create a hook, a new input, an
+alternate route, or a new successful receipt from a changed frame.
+
+`436ACC` stops the current wait (marker
 request `SubWin+1F8` or `+5A4` goes to zero and marker is hidden), then
 sets mode 1 or starts the held stage/delay path (`436B5D` or `436B64`,
 which reaches mode 4 or 2). A normal return with the same old committed
