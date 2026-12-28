@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render_backend::CapturedFramebuffer;
 use crate::render_texture::FrameTexture;
 use anyhow::{Context, Result};
 use avg32::{
@@ -759,7 +760,7 @@ pub(crate) struct RenderIrLease {
     pub(crate) view: UrgalRenderIrViewV1,
     pub(crate) textures: Box<[UrgalTextureViewV1]>,
     _commands: Arc<Vec<u8>>,
-    _flat_pixels: Arc<Vec<u8>>,
+    _flat_pixels: Option<Arc<Vec<u8>>>,
     _images: Vec<(u32, FrameTexture)>,
 }
 
@@ -787,7 +788,7 @@ pub struct EngineHost {
     ir_json: Arc<Vec<u8>>,
     ir_command_count: u32,
     ir_generation: u64,
-    framebuffer_rgba: Arc<Vec<u8>>,
+    framebuffer: CapturedFramebuffer,
     fb_generation: u64,
     retained_images: Vec<(u32, FrameTexture)>,
     texture_views: Vec<UrgalTextureViewV1>,
@@ -978,9 +979,6 @@ impl EngineHost {
                 Ok(opened)
             })?;
 
-        let initial_fb_len = (logical_width as usize)
-            .saturating_mul(logical_height as usize)
-            .saturating_mul(4);
         let mut instance = Self {
             engine_kind: layout.kind,
             runtime,
@@ -1004,7 +1002,8 @@ impl EngineHost {
             ir_json: Arc::new(Vec::new()),
             ir_command_count: 0,
             ir_generation: 0,
-            framebuffer_rgba: Arc::new(vec![0u8; initial_fb_len]),
+            // The owner captures the first frame before publishing this instance.
+            framebuffer: CapturedFramebuffer::eager(Vec::new()),
             fb_generation: 0,
             retained_images: Vec::new(),
             texture_views: Vec::new(),
@@ -1095,6 +1094,11 @@ impl EngineHost {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn resident_cpu_framebuffer_bytes(&self) -> usize {
+        self.framebuffer.materialized().map_or(0, |rgba| rgba.len())
+    }
+
     pub fn detected_engine(&self) -> EngineKind {
         self.engine_kind
     }
@@ -1136,6 +1140,10 @@ impl EngineHost {
     fn rebuild_texture_view_from_framebuffer(&mut self) {
         self.retained_images.clear();
         self.texture_views.clear();
+        let rgba = self
+            .framebuffer
+            .materialized()
+            .expect("flat engine framebuffer");
         self.texture_views.push(UrgalTextureViewV1 {
             struct_size: size_of::<UrgalTextureViewV1>() as u32,
             texture_id: 1,
@@ -1144,8 +1152,8 @@ impl EngineHost {
             stride_bytes: self.logical_width.saturating_mul(4),
             pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
             generation: self.fb_generation,
-            pixels: self.framebuffer_rgba.as_ptr(),
-            byte_len: self.framebuffer_rgba.len(),
+            pixels: rgba.as_ptr(),
+            byte_len: rgba.len(),
         });
     }
 
@@ -1158,13 +1166,13 @@ impl EngineHost {
                 let lh = rt.vm.ctx.screen_h.max(1);
                 let out = rt
                     .render_cache
-                    .translate_with_cpu_emote(
-                        &render_frame,
+                    .translate_for_host(
+                        render_frame,
                         &rt.vm.ctx.images,
                         lw,
                         lh,
                         frame_index,
-                        self.render_mode != URGAL_RENDER_MODE_RENDER_IR,
+                        self.render_mode == URGAL_RENDER_MODE_RENDER_IR,
                     )
                     .map_err(|err| {
                         self.set_error(&err);
@@ -1175,7 +1183,7 @@ impl EngineHost {
                 self.ir_json = Arc::new(out.ir_json);
                 self.ir_command_count = out.command_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = Arc::new(out.framebuffer_rgba);
+                self.framebuffer = out.framebuffer_rgba;
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.retained_images = out.referenced_images;
                 self.rebuild_texture_views_from_retained();
@@ -1197,7 +1205,7 @@ impl EngineHost {
                 self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = Arc::new(surf.rgba);
+                self.framebuffer = CapturedFramebuffer::eager(surf.rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
                 false
@@ -1218,7 +1226,7 @@ impl EngineHost {
                 self.ir_json = Arc::new(ir_json);
                 self.ir_command_count = cmd_count;
                 self.ir_generation = self.ir_generation.saturating_add(1);
-                self.framebuffer_rgba = Arc::new(rgba);
+                self.framebuffer = CapturedFramebuffer::eager(rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
                 false
@@ -1867,8 +1875,9 @@ impl EngineHost {
         out_view.pixel_format = URGAL_PIXEL_FORMAT_RGBA8888;
         out_view.reserved = 0;
         out_view.generation = self.fb_generation;
-        out_view.pixels = self.framebuffer_rgba.as_ptr();
-        out_view.byte_len = self.framebuffer_rgba.len();
+        let rgba = self.framebuffer.pixels();
+        out_view.pixels = rgba.as_ptr();
+        out_view.byte_len = rgba.len();
         Ok(())
     }
 
@@ -1907,7 +1916,7 @@ impl EngineHost {
         view.generation = generation;
         FramebufferLease {
             view,
-            _pixels: Arc::clone(&self.framebuffer_rgba),
+            _pixels: Arc::clone(self.framebuffer.pixels()),
         }
     }
 
@@ -1938,7 +1947,18 @@ impl EngineHost {
             view,
             textures,
             _commands: Arc::clone(&self.ir_json),
-            _flat_pixels: Arc::clone(&self.framebuffer_rgba),
+            // Siglus leases only own their referenced native images; a
+            // flat engine's IR texture instead points into its eager CPU
+            // framebuffer. Acquiring native Siglus IR must not materialize
+            // an unrelated CPU fallback or retain historical full frames.
+            _flat_pixels: match &self.runtime {
+                ActiveRuntime::RealLive(_) | ActiveRuntime::Avg32(_) => Some(Arc::clone(
+                    self.framebuffer
+                        .materialized()
+                        .expect("flat engine framebuffer"),
+                )),
+                ActiveRuntime::Siglus(_) => None,
+            },
             _images: self.retained_images.clone(),
         }
     }

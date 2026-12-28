@@ -170,6 +170,38 @@ Captures MUST execute the exact same render graph as live presentation so 3D mes
 | 6 | `render_frame(&mut self, images: &ImageManager, frame: &RenderFrame) -> Result<()>` | Execute the full frame render graph to the presentation surface. |
 | 7 | `capture_render_frame(&mut self, images: &ImageManager, frame: &RenderFrame, logical_width: u32, logical_height: u32) -> Result<RgbaImage>` | Execute the identical render graph offscreen and return RGBA8 readback (`FrameCaptureBackend`). |
 
+### 5.3 Ordinary native IR-only CPU fallback ownership (#808)
+
+The production Siglus Vulkan path selects `RENDER_IR` and consumes only its
+native draw plan and leased texture pixels. Previously the same owner step
+also allocated, cleared and composited a complete software framebuffer,
+although `FRAME_DIRTY` was not returned. Ordinary (non-global-WIPE) IR-only
+frames now retain the actual submitted sprite order, only the ordinary CPU
+geometry and immutable ordinary image allocations during the same owner
+step, then defer that fallback work. They do not retain a live ImageHandle,
+whole sprite, unrelated E-mote/material owner or mesh data for CPU drawing.
+An explicit v1 framebuffer acquire materializes the same old ordinary
+software operation once for that captured frame, including the existing
+ordinary-image fallback for E-mote; it never resolves a live ImageManager
+handle after the step. Subsequent same-frame leases share that allocation
+but keep their distinct ABI lease IDs. Earlier CPU and IR leases remain
+independent through image replacement, later steps and resize. CPU/HYBRID,
+global-WIPE and inherently flat RealLive/AVG32 captures remain eager;
+no new ABI mode, shader, rendering capability or numerical gate is asserted.
+
+The generated ordinary project exercises actual normal VM rectangles and a
+normal key transition. Before this change the real IR-only owner retained
+76,800 CPU framebuffer bytes on its first 160x120 visible frame despite
+only acquiring IR. With this change three ordinary frames retain none until
+explicit acquire; the resulting complete RGBA8 bytes equal the separately
+eager native instance, including a 1281x721 resize (3,694,404 RGBA bytes).
+The tests also hold both old native texture and CPU leases across real steps,
+replace an image in place before materialization and drop its manager,
+check visible/hidden E-mote fallback and a foreign image handle, and drive
+real authored global WIPE back to ordinary rendering plus flat-engine IR
+leases. These establish removed redundant CPU raster work and v1 lifetime
+equivalence, not a measured handset or complete GPU-frame speedup.
+
 ---
 
 ## 6. Dual-Backend Lockstep Differential Verification Protocol
