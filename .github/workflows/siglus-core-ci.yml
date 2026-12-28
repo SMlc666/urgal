@@ -581,6 +581,22 @@ jobs:
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
               -- --backend rd_vulkan "$REF" "$OUT"
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py "$REF" "$OUT"
+            # The actual restricted ordinary VM WIPE0/1/2 fixture compares
+            # native CPU with independent WGPU inside its source oracle,
+            # then also checks the existing Godot renderer against WGPU.
+            BASIC_REF="$TMP_DIR/basic_cpu_wipe_reference_$SIZE"
+            BASIC_OUT="$TMP_DIR/basic_cpu_wipe_godot_$SIZE"
+            timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
+              "$ORACLE_BIN" --out "$BASIC_REF" --basic-wipe-cpu-controls "$SIZE"
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+              --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+              -- --backend rd_vulkan "$BASIC_REF" "$BASIC_OUT"
+            python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py "$BASIC_REF" "$BASIC_OUT"
+            for INDEX in {0..17}; do
+              cmp "$BASIC_REF/frame_${INDEX}_fb.rgba" "$BASIC_OUT/frame_${INDEX}_fb.rgba"
+            done
+            echo "[OK] $SIZE: 18 actual basic WIPE frames exact in native CPU, WGPU and Godot"
             LIFE_REF="$TMP_DIR/global_wipe_lifecycle_reference_$SIZE"
             LIFE_OUT="$TMP_DIR/global_wipe_lifecycle_godot_$SIZE"
             timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \

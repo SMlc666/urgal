@@ -10,17 +10,20 @@ const CANVAS := preload("res://tools/runtime_compare/drivers/owned_canvas_window
 const WIPE_SCOPE := "siglus_generated_wipe"
 const WIPE_PHASES := ["first_wait", "ramp_1", "ramp_2", "ramp_3", "ramp_4", "ramp_5", "second_wait", "scope_end"]
 const WIPE_GAP_US := 300_000
-# SHA-256 of complete 160×120 RGBA rasters, not sample colors. Independently
-# draw red (0,0)..(64,64) then green (16,8)..(64,64) over opaque black, with
-# incoming weights 0,43,85,128,170,213,255 and outgoing 255 minus incoming;
-# the next scope-end rect is blue (0,0)..(64,64). Never fitted to observations.
+# SHA-256 of independently derived complete 160×120 RGBA rasters,
+# not sample colors. The actual ordinary WIPE0 has two complete opaque
+# scenes: old red (0,0)..(64,64) and new green (16,8)..(64,64), each against
+# black. Mix their finished pixels once at authored progress k/6, k=0..6;
+# the next scope-end rect is blue (0,0)..(64,64). The independent rational
+# palette check in test_siglus_generated_frontier.py proves all eight
+# digests without fitting any captured observation.
 const WIPE_RASTERS := [
 	"8ea4ba67cd3770befc048f87770605ef98650926cee559e27cd91243ec82c735",
-	"673ccdd99244cad79637d44bfcb23b0078e161623e2f63a4cc3bc1705b352ab2",
-	"30f8ffbc6cf3e976d2d6ebb0d996bdfe2e6192d92c36d990054893d2fbe12dfa",
-	"84dd4f9e09cfa52bd09f882d5d3da2d24a0be63aea42ecbcb6198e232390bf4d",
-	"01d4b3a510abb3220513d67f90f4886ca98f21c96ba4894f579d9fbefcbf39ad",
-	"ab05ce48d19b39b217d9fa75514f17563c69c1f48e1de049cc67cbfd97870c3d",
+	"c4670421477f8fbb557d78974d2df1e391dcdfed0915d69827279581f350b4dd",
+	"faca7bef75f872b90b3587b77655cbd408ad2d2e8a467ee02ba61e451f66a54e",
+	"fc4dd06e89710def081188abf82550c16f3d8bffca2a1c4ce7427b1eff9ee8c9",
+	"9db192fcb54e53a4313d41d8e60007c670420c5aeb538b4690c6b73c0349902c",
+	"b8861df24bc150e6940718d009a613f147aced90f6a40d75a6a11d6cfb70e145",
 	"d940b1a0a8521d5f0e935f8ede6d1b6f68049d37153b89b74ac2328835935e9a",
 	"bedc818c6e69297ecf156b6bbd512bd1af1a1b3b888aff05a86fe275503c9e31",
 ]
