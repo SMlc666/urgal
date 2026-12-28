@@ -94,7 +94,7 @@ _UNAVAILABLE = frozenset(("source_api", "source_header", "source_image",
 _REASONS = frozenset(("limit", "bounds", "decode", "loop", "condition", "indirect",
                       "call", "call_before", "return", "write", "opcode")) | _UNAVAILABLE
 
-# Only the first unresolved scheduler instruction can carry its bounded
+# Only the first unresolved pre-type-load scheduler instruction can carry its bounded
 # local decoder category. These codes contain no operand values. Mnemonics
 # are the pinned x86 decoder's canonical spelling (or "other"); operand
 # shapes encode type, width, access, base-register class, addressing mode
@@ -111,7 +111,7 @@ def _first_opcode_detail(row):
         return False
     m = _OPCODE_DETAIL.fullmatch(reason)
     return (m is not None and (m[1] != "0" or m[2] == "000")
-            and row["site"] == 0x63a4b9 and not row["hit"]
+            and _SOURCE_START <= row["site"] < _SOURCE_END and not row["hit"]
             and not any(row[k] for k in ("load", "branch", "handler", "target")))
 
 

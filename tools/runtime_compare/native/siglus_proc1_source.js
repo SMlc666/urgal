@@ -206,8 +206,8 @@ const SiglusProcOneSource=(()=>{
             if(n==='jo')return f.o;if(n==='jno')return !f.o;
             return null;
         };
-        // One bounded semantic classification for the actual first blocked
-        // instruction only. No instruction bytes, opStr, immediates,
+        // One bounded semantic classification for the first blocked
+        // instruction of the unambiguous source walk, before a type load. No instruction bytes, opStr, immediates,
         // absolute addresses, guest register values or resource data leave
         // the runner. The canonical decoder mnemonic and operand shapes
         // identify the next real source operation, not an action offer.
@@ -246,7 +246,7 @@ const SiglusProcOneSource=(()=>{
         }
         const clone=(s,at,remaining)=>({...s,at,remaining,regs:new Map(s.regs),seen:new Set(s.seen)});
         const result=(s,site,reason,target=0)=>({load:s.load,branch:s.branch,handler:s.handler,
-            site:inCode(site)?site:0,target,reason:reason==='opcode'&&site===LOOP&&
+            site:inCode(site)?site:0,target,reason:reason==='opcode'&&inCode(site)&&
                 !s.load&&!s.branch&&!s.handler&&!target?firstOpcode(map.get(site)):reason});
         const sameResult=(a,b)=>a.load===b.load&&a.branch===b.branch&&a.handler===b.handler&&
             a.site===b.site&&a.target===b.target&&a.reason===b.reason;
@@ -263,6 +263,34 @@ const SiglusProcOneSource=(()=>{
         const dataOp=/^(mov|movzx|movsx|lea|xchg|bswap|neg|not|shl|sal|shr|sar|rol|ror|rcl|rcr|imul|mul|adc|sbb|bt|btc|btr|bts|cdq|cwd|cbw|cwde|lahf|sahf|inc|dec|add|sub|and|or|xor)$/;
         const conditionalData=/^(cmov|set)(e|z|ne|nz|a|nbe|ae|nb|nc|b|c|nae|be|na|g|nle|ge|nl|l|nge|le|ng|s|ns|o|no|p|pe|np|po)$/;
         const harmlessGroups=groups=>Array.isArray(groups)&&groups.every(g=>['cmov','mode32','not64bitmode'].includes(g));
+        // Legacy IA-32 MOVAPS m128 -> XMM is a read-only load of a vector
+        // we do not model. The pinned decoder marks exactly SSE1, WRITE
+        // on the XMM destination and READ on the memory source. It writes
+        // neither a general register nor flags, and never the stack/memory.
+        // Do not read the referenced memory or generalize to store, AVX,
+        // unknown register, segment or incompatible decoder metadata.
+        function ordinaryMovapsLoad(i) {
+            if(i.mnemonic!=='movaps'||i.operands.length!==2)return false;
+            const [dst,src]=i.operands,e=i.effects,v=src&&src.value;
+            if(!dst||dst.type!=='reg'||dst.size!==16||dst.access!=='w'||
+                    typeof dst.value!=='string'||dst.value.length!==4||!/^xmm[0-7]$/.test(dst.value)||
+                    !src||src.type!=='mem'||src.size!==16||src.access!=='r'||
+                    !v||typeof v!=='object'||!e||!Array.isArray(e.groups)||
+                    e.groups.length!==1||e.groups[0]!=='sse1'||
+                    !Array.isArray(e.written)||e.written.length!==1||e.written[0]!==dst.value)
+                return false;
+            const base=v.base,index=v.index,segment=v.segment,disp=num(v.disp);
+            if((base!==undefined&&!REGS.includes(base))||
+                    (index!==undefined&&(!REGS.includes(index)||index==='esp'))||
+                    (segment!==undefined&&!['ds','ss'].includes(segment))||
+                    ![1,2,4,8].includes(v.scale)||
+                    !Number.isSafeInteger(disp)||disp< -0x80000000||disp>0xffffffff)
+                return false;
+            // The absolute form in the observed scheduler is aligned by
+            // the instruction's static address. For a based address only
+            // normal continuation can be proved; no runtime value is read.
+            return base!==undefined||index!==undefined||(disp&15)===0;
+        }
         function dropEffects(i,s) {
             if(!dataOp.test(i.mnemonic)&&!conditionalData.test(i.mnemonic))return 'opcode';
             const e=i.effects;
@@ -370,6 +398,12 @@ const SiglusProcOneSource=(()=>{
                     return result(s,site,s.handler?'indirect':'call_before');
                 }
                 if(n.startsWith('ret'))return result(s,site,'return');
+                if(n==='movaps'){
+                    if(!ordinaryMovapsLoad(i))return result(s,site,'opcode');
+                    // Only the untracked XMM destination changes; preserve
+                    // the existing integer register and condition facts.
+                    s.at=i.next;continue;
+                }
                 // Do not treat a decoder-reported control/system group as
                 // one of the ordinary data operations modelled below.
                 if(i.effects&&!harmlessGroups(i.effects.groups))return result(s,site,'opcode');

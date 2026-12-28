@@ -169,6 +169,13 @@ again returned the same first blocked opcode at 63a4b9. Both owned
 processes, original GPU composite and right ordinary runtime progress
 were witnessed; type 1 still had unwitnessed creation, no generation,
 no native scope and zero pair edges. This is not a named native wait.
+Actual #26 (52290811437) then identified that exact original first
+instruction as `opcode_movaps_m3200_orbwx0z_mbrn0a`: legacy MOVAPS,
+128-bit vector register write and absolute memory source read, no
+general-register or flag writes. Both processes and original GPU
+composite were present, the right VM still progressed, and both
+portable scopes remained unobserved with zero pair edges. The vector
+value and memory address were not read or reported.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -201,7 +208,18 @@ condition must independently establish the exact same isolating load,
 branch, handler, stop and callee for every possible continuation
 before a later route can be retained. One unresolved/conflicting path
 cannot borrow another's source proof. No indirect target is
-dereferenced. A marker for a file-derived route additionally requires
+dereferenced. The exact original MOVAPS read-only load follows the
+legacy IA-32 m128-to-XMM semantics in Intel SDM Vol. 2B, MOVAPS
+([operation reference](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=782)).
+The pinned Frida Capstone mapping
+([instruction groups](https://github.com/frida-forks/capstone/blob/f919a03a5417e1c7ea3af7035225073437030ef2/arch/X86/X86MappingInsn.inc),
+[operand access](https://github.com/frida-forks/capstone/blob/f919a03a5417e1c7ea3af7035225073437030ef2/arch/X86/X86MappingInsnOp.inc))
+confirms the SSE1 group and the single explicit vector destination.
+Only an exact decoded 128-bit memory read into XMM0…7 with that
+complete write metadata preserves existing integer/flag facts; memory
+stores, malformed addresses/access, other groups or writes are
+unsupported. No reference memory is read by this source model. A
+marker for a file-derived route additionally requires
 the full live RX code window to match the held bytes before patching.
 The existing checked live decoder remains an optional fallback.
 The 25 ordinary verified native hooks commit before optional source
@@ -215,16 +233,19 @@ isolated handler, stopping instruction, direct callee, actual marker
 bit and finite stop reason. When both technical sources fail, the
 specific held source header/image/section/raw/pin/decoder refusal is
 retained with zero addresses and no marker (or an absent source API).
-Only an unresolved first instruction at 63a4b9, before any type load
-or handler is proved, may refine `opcode` to the local decoder's
+Only the first unresolved instruction of the unambiguous ordinary
+source walk within the approved scheduler window, before any type
+load or handler is proved, may refine `opcode` to the local decoder's
 bounded technical category. It contains a canonical mnemonic, metadata
 group (unavailable/ordinary/control/other), written-register class
 bitset and up to three operand shapes (type, width, access, base
 register class, addressing mode and displacement class). No raw code,
 operand values, absolute address, register value, disassembly text,
-or resource content is retained. A later unsupported instruction
-keeps the existing finite `opcode` stop reason. This category must have
-zero type-load/handler/callee and hit=false. An unresolved path/static
+or resource content is retained. An ambiguous conditional route cannot
+select a category from one speculative continuation. A later
+unsupported instruction after a type load keeps the existing finite
+`opcode` stop reason. The category requires zero type-load/handler/callee
+and hit=false. An unresolved path/static
 source is not an input action, script/result interpretation or portable
 scene.
 

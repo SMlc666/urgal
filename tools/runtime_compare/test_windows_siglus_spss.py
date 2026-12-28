@@ -276,16 +276,18 @@ class OwnedWaitTests(unittest.TestCase):
         def row(visit):
             return sample("unobserved", proc={"type": 1, "visit": visit,
                           "origin": "unwitnessed", "generation": 0}, proc1=source)
-        src = GeneratedNative(row(1))
-        src.queue = [row(1), row(2)]
-        owner = src.session()
-        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
-            owner.initialize(.3)
-        self.assertEqual(owner.summary["native_proc1"], source)
-        self.assertEqual(owner.summary["scope"], "unobserved")
-        self.assertEqual(owner.actions, {})
-        self.assertEqual(src.arm_calls, [])
-        self.assertEqual(src.host_calls, [])
+        for site in (0x63a4b9, 0x63a4c0):
+            source["site"] = site
+            src = GeneratedNative(row(1))
+            src.queue = [row(1), row(2)]
+            owner = src.session()
+            with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                owner.initialize(.3)
+            self.assertEqual(owner.summary["native_proc1"], source)
+            self.assertEqual(owner.summary["scope"], "unobserved")
+            self.assertEqual(owner.actions, {})
+            self.assertEqual(src.arm_calls, [])
+            self.assertEqual(src.host_calls, [])
 
     def test_optional_proc_missing_throughout_does_not_block_native_action(self):
         src = GeneratedNative()
