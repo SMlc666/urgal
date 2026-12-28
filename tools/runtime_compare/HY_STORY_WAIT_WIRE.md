@@ -153,6 +153,26 @@ is the existing exact disk executable and owned Windows x86 module, plus
   the next semantic state. The caller still rejects missing/conflicting
   trace windows and invalid cleanup. The old snapshot or same-looking
   static PC alone cannot satisfy this condition.
+- The normal host finishes its physical tap (including Up) before
+  reading the result. Native story Down may already have dispatched
+  and independently closed the **next** WAIT by then. A subsequent
+  exact one-record type-2 FIFO at `HYP+388/+360` is allowed only as
+  cleanup of that previously certified action: same preceding client
+  point, current owner/window/root/member chain and complete next-WAIT
+  witness, no new capture or competing native edge/dispatch. The
+  existing `416DAA → 4D8800` root observer (return `416DAF`) must
+  independently bracket that exact ordinary Up (either normal boolean return);
+  the record may already have been popped by its native worker.
+  Recheck the same WAIT and any remaining exact record at entry and
+  return, then require a genuinely closed idle WAIT with the same
+  witness. No public point/hit/action or fresh offer is admitted
+  inside this private pump, and a requested successor still needs its
+  own later independent closed pump. The cleanup is one-shot within
+  the existing dispatch lifetime; an already observed Up, unrelated
+  input, changed owner/WAIT/queue or unreturned scope cannot reuse it.
+  Generated exact-native-ABI controls reproduce a formerly lost
+  already closed receipt and its strict negatives; the timeout seen
+  in actual run #753 has not yet been attributed to this ordering.
 
 The primitive never initiates input, calls a game method, alters a game
 file, or installs/dispatches a hook in its unreviewed standalone form.

@@ -141,9 +141,10 @@ function hySrStoryWaitProfile(m) {
             host_attributed:false,dialogue_emitted:'unverified'};
     }
     return {codeMatches:guard(codeMatches), readScope:guard(scope), readWait:guard(read),
-        // Only the exact native queued root move calls this private
-        // projection. Permit its in-flight queue, not capture or WAIT
-        // changes. The enclosing closed pump still uses readWait.
+        // Only the retained native hover or an exact later ordinary
+        // root cleanup Up uses this private projection. Permit its
+        // in-flight queue, not capture or WAIT changes. The enclosing
+        // closed pump still uses readWait.
         readMoveWait:guard(ctx=>read(ctx,false,true)), sealWait:guard(sealWait), releaseEntry:guard(releaseEntry), releaseExit:guard(releaseExit),
         firstDispatch:guard(firstDispatch), successor:guard(successor)};
 }
