@@ -5,6 +5,7 @@ on:
     paths:
       - "native/cores/siglus/**"
       - "native/cores/host/**"
+      - "native/CMakeLists.txt"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -60,6 +61,7 @@ on:
       - "tools/runtime_compare/siglus_publisher_replay.py"
       - "tools/runtime_compare/test_siglus_publisher_replay.py"
       - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/engine/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
@@ -69,6 +71,7 @@ on:
     paths:
       - "native/cores/siglus/**"
       - "native/cores/host/**"
+      - "native/CMakeLists.txt"
       - "third_party/siglus_rs"
       - ".gitmodules"
       - "native/include/urgal_core_api.h"
@@ -124,6 +127,7 @@ on:
       - "tools/runtime_compare/siglus_publisher_replay.py"
       - "tools/runtime_compare/test_siglus_publisher_replay.py"
       - "addons/urgal_core/vfs/**"
+      - "addons/urgal_core/engine/**"
       - "addons/urgal_core/render/**"
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"

@@ -172,6 +172,8 @@ fn exact_stream_lifecycle_and_owner_write_routes() {
             kind: VfsKind::File
         }]
     );
+    assert_eq!(client.list_dir_bounded("", 0), Err(VfsError::TooLarge));
+    assert_eq!(client.list_dir_bounded("", 1).unwrap().len(), 1);
     {
         let mut reader = client.open("fixture").unwrap();
         let mut bytes = [0u8; 3];

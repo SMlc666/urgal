@@ -27,22 +27,9 @@ function Require-Success([string]$Action) {
 
 Push-Location -LiteralPath $workspace
 try {
-    $godotZip = Join-Path $Scratch 'godot.zip'
     $godotRoot = Join-Path $Scratch 'godot'
-    # Same Godot 4.7 release member and independently verified pin as the
-    # Windows Entis lane. No private resources or secrets are used.
-    & curl.exe --silent --fail --location --max-redirs 4 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 150 --max-filesize 83764371 --output "$godotZip" 'https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip'
-    Require-Success 'Download Godot'
-    if ((Get-Item -LiteralPath $godotZip).Length -ne 83764371 -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $godotZip).Hash -cne '02A5312236F4E0209C78BCB2F52135B1963E6B8888C873C9CEE81459E60BCD71') {
-        throw 'Unexpected official Godot archive'
-    }
-    Expand-Archive -LiteralPath $godotZip -DestinationPath $godotRoot
-    $godot = Join-Path $godotRoot 'Godot_v4.7-stable_win64_console.exe'
-    $version = & $godot --version
-    Require-Success 'Read Godot version'
-    if ($version -notmatch '^4\.7\.stable\.official') { throw "Unexpected Godot runtime: $version" }
-    Write-Output $version
+    $godot = & (Join-Path $PSScriptRoot '../install_ci_godot_windows.ps1') -Scratch $Scratch
+    if (-not (Test-Path -LiteralPath $godot -PathType Leaf)) { throw 'Pinned Godot installer did not produce a console executable' }
 
     & py -3 -B tools/prepare_entis_player.py
     Require-Success 'Prepare hosted Entis GDScript classes'

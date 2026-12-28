@@ -26,17 +26,17 @@ use core::mem::size_of;
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::thread::{self, ThreadId};
+use std::sync::MutexGuard;
+use urgal_core_host::instance::{OwnerInstance, check_struct};
 
 use siglus_scene_vm::audio::pull_backend::PullAudioOutput;
 
 use crate::abi::{
-    URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL,
-    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
-    URGAL_CORE_OK, URGAL_CORE_SELBTN_OBSERVATION_VERSION_1, URGAL_ENGINE_SIGLUS,
-    URGAL_RENDER_MODE_KNOWN_MASK, UrgalCoreApiV1, UrgalCoreInputObservationApiV1,
-    UrgalCoreInstance, UrgalCoreSelbtnObservationApiV1, UrgalCreateDescV1, UrgalFramebufferViewV1,
+    URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
+    URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_INPUT_OBSERVATION_VERSION_1, URGAL_CORE_OK,
+    URGAL_CORE_SELBTN_OBSERVATION_VERSION_1, URGAL_ENGINE_SIGLUS, URGAL_RENDER_MODE_KNOWN_MASK,
+    UrgalCoreApiV1, UrgalCoreInputObservationApiV1, UrgalCoreInstance,
+    UrgalCoreSelbtnObservationApiV1, UrgalCreateDescV1, UrgalFramebufferViewV1,
     UrgalInputObservationV1, UrgalRenderIrViewV1, UrgalSelbtnObservationV1, UrgalStepResultV1,
     UrgalTextureViewV1,
 };
@@ -93,13 +93,7 @@ pub fn core_api_v1() -> &'static UrgalCoreApiV1 {
     &SIGLUS_CORE_API_V1.group.selbtn.input.base
 }
 
-struct CoreInstance {
-    owner: ThreadId,
-    state: Mutex<OwnerState>,
-    // Immutable, independently synchronized; the audio callback does not
-    // create a reference to the VM or to the whole CoreInstance.
-    audio: AudioOutput,
-}
+type CoreInstance = OwnerInstance<OwnerState, AudioOutput>;
 
 struct AudioOutput {
     channels: u32,
@@ -138,48 +132,14 @@ unsafe fn owner_state<'a>(
     instance: *mut UrgalCoreInstance,
     cleanup: bool,
 ) -> Result<MutexGuard<'a, OwnerState>, i32> {
-    if instance.is_null() {
-        return Err(URGAL_CORE_ERR_INVALID_ARG);
-    }
-    let raw = instance.cast::<CoreInstance>();
-    // SAFETY: Caller keeps the create-owned allocation alive for this call.
-    // Read only the immutable owner field until thread identity is verified.
-    if *unsafe { &*core::ptr::addr_of!((*raw).owner) } != thread::current().id() {
-        return Err(URGAL_CORE_ERR_INVALID_ARG);
-    }
-    // SAFETY: The owner thread alone accesses this field. The callback
-    // may re-enter from a host call, so never wait for an already-held lock.
-    match unsafe { &*core::ptr::addr_of!((*raw).state) }.try_lock() {
-        Ok(state) => Ok(state),
-        Err(TryLockError::Poisoned(poisoned)) if cleanup => Ok(poisoned.into_inner()),
-        Err(TryLockError::Poisoned(_)) => Err(URGAL_CORE_ERR_INTERNAL),
-        Err(TryLockError::WouldBlock) => Err(URGAL_CORE_ERR_INVALID_ARG),
-    }
+    unsafe { CoreInstance::owner_state(instance, cleanup) }
 }
 
 unsafe fn owner_call(
     instance: *mut UrgalCoreInstance,
     f: impl FnOnce(&mut OwnerState) -> Result<(), i32>,
 ) -> i32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: FFI callers must keep a live, create-owned instance.
-        let mut state = unsafe { owner_state(instance, false) }?;
-        f(&mut state)
-    }))
-    .unwrap_or(Err(URGAL_CORE_ERR_INTERNAL))
-    .map_or_else(|code| code, |_| URGAL_CORE_OK)
-}
-
-unsafe fn check_struct<T>(ptr: *const T) -> Result<(), i32> {
-    if ptr.is_null() {
-        return Err(URGAL_CORE_ERR_INVALID_ARG);
-    }
-    // SAFETY: All structs passed here have an initialized leading u32
-    // struct_size. Do not form a reference into potentially uninitialized output.
-    if (unsafe { ptr.cast::<u32>().read() } as usize) < size_of::<T>() {
-        return Err(URGAL_CORE_ERR_ABI_MISMATCH);
-    }
-    Ok(())
+    unsafe { CoreInstance::owner_call(instance, f) }
 }
 
 unsafe extern "C" fn siglus_create(
@@ -208,20 +168,16 @@ unsafe extern "C" fn siglus_create(
                     },
                     output: host.audio_output(),
                 };
-                let boxed = Box::new(CoreInstance {
-                    owner: thread::current().id(),
-                    state: Mutex::new(OwnerState {
+                let raw = CoreInstance::into_raw(
+                    OwnerState {
                         host,
                         framebuffer: None,
                         ir: None,
                         lease_generation: 0,
-                    }),
+                    },
                     audio,
-                });
-                // SAFETY: `out_instance` was checked non-null.
-                unsafe {
-                    *out_instance = Box::into_raw(boxed).cast::<UrgalCoreInstance>();
-                }
+                );
+                unsafe { out_instance.write(raw) };
                 URGAL_CORE_OK
             }
             Err(code) => code,
@@ -243,7 +199,7 @@ unsafe extern "C" fn siglus_destroy(instance: *mut UrgalCoreInstance) {
         let _ = catch_unwind(AssertUnwindSafe(|| state.host.shutdown()));
         drop(state);
         // SAFETY: No owner call, audio pull or lease can outlive the allocation.
-        drop(unsafe { Box::from_raw(instance.cast::<CoreInstance>()) });
+        unsafe { CoreInstance::drop_instance(instance) };
     }));
 }
 
@@ -437,10 +393,9 @@ unsafe extern "C" fn siglus_audio_pull_f32(
         if instance.is_null() || out_interleaved_pcm.is_null() {
             return URGAL_CORE_ERR_INVALID_ARG;
         }
-        let raw = instance.cast::<CoreInstance>();
-        // SAFETY: The host keeps the allocation alive (join all audio pulls
-        // before destroy). We reference only the independent immutable field.
-        let audio = unsafe { &*core::ptr::addr_of!((*raw).audio) };
+        let Ok(audio) = (unsafe { CoreInstance::audio_ref(instance) }) else {
+            return URGAL_CORE_ERR_INVALID_ARG;
+        };
         let Ok(frames) = i32::try_from(frame_count) else {
             return URGAL_CORE_ERR_INVALID_ARG;
         };

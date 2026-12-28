@@ -219,6 +219,8 @@ unsafe extern "C" fn rust_vfs_alloc_cb(
 struct DirCollector {
     entries: Vec<VfsDirEntry>,
     invalid: bool,
+    limit: usize,
+    overflow: bool,
 }
 
 unsafe extern "C" fn rust_vfs_dir_entry_cb(
@@ -233,6 +235,10 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
         }
         // SAFETY: `user_data` points to our stack-pinned `DirCollector` during `read_dir`.
         let collector = unsafe { &mut *(user_data.cast::<DirCollector>()) };
+        if collector.entries.len() >= collector.limit {
+            collector.overflow = true;
+            return 1;
+        }
         let len = name_len as usize;
         // SAFETY: Host guarantees `name_utf8` points to at least `name_len` readable bytes.
         let slice = unsafe { core::slice::from_raw_parts(name_utf8.cast::<u8>(), len) };
@@ -521,12 +527,24 @@ impl UrgalVfsClient {
     }
 
     pub fn list_dir(&self, rel_path: &str) -> Result<Vec<VfsDirEntry>, VfsError> {
+        self.list_dir_bounded(rel_path, usize::MAX)
+    }
+
+    /// Refuse an incomplete directory enumeration, rather than returning a
+    /// partial result when an engine's resource budget is exceeded.
+    pub fn list_dir_bounded(
+        &self,
+        rel_path: &str,
+        limit: usize,
+    ) -> Result<Vec<VfsDirEntry>, VfsError> {
         self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, true)?;
         let read_dir_fn = self.table.read_dir.ok_or(VfsError::InvalidAbi)?;
         let mut collector = DirCollector {
             entries: Vec::new(),
             invalid: false,
+            limit,
+            overflow: false,
         };
         // SAFETY: `collector` lives for the entire synchronous `read_dir_fn` call.
         let rc = unsafe {
@@ -537,6 +555,9 @@ impl UrgalVfsClient {
                 (&mut collector as *mut DirCollector).cast::<c_void>(),
             )
         };
+        if collector.overflow {
+            return Err(VfsError::TooLarge);
+        }
         if rc != 0 {
             return Err(VfsError::Io(rc));
         }

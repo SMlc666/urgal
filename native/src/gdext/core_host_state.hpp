@@ -75,6 +75,8 @@ struct UrgalCoreHostInstance {
     std::string game_dir;
     std::string save_dir;
     std::string overlay_dir;
+    std::vector<std::string> pending_base_exclusions;
+    std::vector<std::string> base_exclusions;
     const std::thread::id owner_thread = std::this_thread::get_id();
     bool on_owner_thread() const noexcept { return std::this_thread::get_id() == owner_thread; }
     bool core_transition = false;
@@ -85,6 +87,7 @@ struct UrgalCoreHostInstance {
         const core_host::ActiveFlag busy(core_transition);
         open_files.clear();
         read_provider.reset();
+        base_exclusions.clear();
     }
     UrgalVfsOwnedReadApiV1 vfs{};
     UrgalHostCallbacksV1 host_cb{};

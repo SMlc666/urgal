@@ -68,6 +68,7 @@ allowed_build_output() {
   case "$1" in
     .godot/uid_cache.bin|apps/entis/godot_port/.godot/uid_cache.bin|godot_port/.godot/uid_cache.bin|\
     native/bin/linux/liburgal_native.so|native/build/liburgal_mock_core.so|native/bin/android/arm64-v8a/liburgal_native.so|native/bin/android/arm64-v8a/liburgal_siglus_core.so|\
+    native/bin/linux/liburgal_ethornell_core.so|native/bin/windows/urgal_native.dll|native/bin/windows/urgal_ethornell_core.dll|native/bin/android/arm64-v8a/liburgal_ethornell_core.so|\
     apps/entis/godot_port/tools/bin/linux/libyzk_codec.so|apps/entis/godot_port/android/libs/arm64-v8a/libyzk_codec.so|\
     godot_port/tools/bin/linux/libyzk_codec.so|godot_port/android/libs/arm64-v8a/libyzk_codec.so|\
     engines/entis_gls/generated/tools/bin/linux/libyzk_codec.so|engines/entis_gls/generated/android/libs/arm64-v8a/libyzk_codec.so)

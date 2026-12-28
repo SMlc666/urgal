@@ -28,10 +28,11 @@ func _init() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 
 
-func configure(width: int, height: int) -> void:
+func configure(width: int, height: int, present_initial := true) -> void:
 	logical_size = Vector2i(maxi(1, width), maxi(1, height))
 	surface = UrgalSurface.new(logical_size.x, logical_size.y, Color(0, 0, 0, 1))
-	present()
+	if present_initial:
+		present()
 
 
 # A producer can bind a local input projection to exactly one CPU texture

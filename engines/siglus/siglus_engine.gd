@@ -293,30 +293,12 @@ func scan_and_apply_patches(p_game_dir: String, engine_family: String) -> Dictio
 		if not bool(resolved["ok"]):
 			return resolved
 		ordered = resolved["ordered"]
+		native_base_exclusions = resolved.get("native_base_exclusions", PackedStringArray())
 
-	# The native host only receives one root overlay. Never mark an overlay
-	# stack, archive entry, or other unapplied metadata active.
-	var primary_overlay_dir := ""
-	for item: Variant in ordered:
-		var patch: UrgalPatchManifest = item
-		if not patch.archive_overlays.is_empty() or not patch.font_map.is_empty() or not patch.nls_override.is_empty() or not patch.save_profile.is_empty():
-			return {"ok": false, "error": "Siglus patch '%s' requests a feature its native host cannot apply" % patch.id}
-		for overlay in patch.file_overlays:
-			if not primary_overlay_dir.is_empty() or String(overlay["mount_point"]) != "" or int(overlay["priority"]) < 0:
-				return {"ok": false, "error": "The Siglus host supports only one nonnegative-priority root file overlay"}
-			primary_overlay_dir = UrgalResourcePath.child(patch.patch_root, String(overlay["path"]))
-			if primary_overlay_dir.is_empty():
-				return {"ok": false, "error": "Invalid Siglus overlay directory"}
-
-	var total_applied := 0
-	for item: Variant in ordered:
-		var patch: UrgalPatchManifest = item
-		var applied := patch.apply_to_vfs(vfs, target_engine)
-		if not bool(applied["ok"]):
-			return {"ok": false, "error": String(applied["error"])}
-		active_patches.append(patch)
-		total_applied += int(applied["applied"])
-	return {"ok": true, "applied_count": total_applied, "overlay_dir": primary_overlay_dir}
+	var result := UrgalNativeCoreSupport.apply_root_patches(vfs, ordered, target_engine, "Siglus")
+	if bool(result.get("ok", false)):
+		active_patches.assign(ordered)
+	return result
 
 
 func boot(p_game_dir: String) -> Error:
@@ -357,6 +339,10 @@ func boot(p_game_dir: String) -> Error:
 		last_error = "Could not create UrgalCoreHost"
 		return ERR_CANT_CREATE
 
+	if not UrgalNativeCoreSupport.configure_base_projection(core_host, native_base_exclusions):
+		last_error = "Native core host could not exclude physical patch origins"
+		core_host = null
+		return ERR_UNAVAILABLE
 	var overlay_dir: String = String(patch_res.get("overlay_dir", ""))
 	if not overlay_dir.is_empty():
 		core_host.call("set_overlay_dir", overlay_dir)
@@ -530,20 +516,10 @@ func tick(delta_sec: float) -> void:
 			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
 			return
 	elif (last_step_flags & FRAME_DIRTY) != 0:
-		var rgba: PackedByteArray = core_host.call("acquire_framebuffer_rgba8")
-		var fbw: int = int(core_host.call("get_framebuffer_width"))
-		var fbh: int = int(core_host.call("get_framebuffer_height"))
-		if fbw < 1 or fbh < 1 or fbw > 16384 or fbh > 16384 or rgba.size() != fbw * fbh * 4:
-			_fail_step("Native core produced an invalid RGBA framebuffer")
+		var present_result := UrgalNativeCpuPresenter.present(core_host, framebuffer)
+		if not bool(present_result.get("ok", false)):
+			_fail_step(String(present_result.get("error", "Native CPU presentation failed")))
 			return
-		if framebuffer != null:
-			if framebuffer.logical_size.x != fbw or framebuffer.logical_size.y != fbh or framebuffer.surface == null:
-				framebuffer.configure(fbw, fbh)
-			if framebuffer.surface == null or framebuffer.surface.image == null:
-				_fail_step("Unable to bind the native frame to its presentation surface")
-				return
-			framebuffer.surface.image.set_data(fbw, fbh, false, Image.FORMAT_RGBA8, rgba)
-			framebuffer.present()
 
 	if (last_step_flags & AUDIO_ACTIVE) != 0 and is_instance_valid(_audio_player):
 		var playback := _audio_player.get_stream_playback() as AudioStreamGeneratorPlayback
@@ -626,8 +602,7 @@ func get_runtime_status() -> Dictionary:
 
 
 func shutdown() -> void:
-	if is_instance_valid(_audio_player):
-		_audio_player.stop()
+	_audio_host.detach_player(_audio_player)
 	_audio_player = null
 	framebuffer = null
 	retire_hosted_player(_player)
@@ -643,18 +618,4 @@ func shutdown() -> void:
 
 
 func _resolve_core_search_dirs() -> PackedStringArray:
-	var out: PackedStringArray = PackedStringArray()
-	for d: String in core_search_dirs:
-		if not d.is_empty():
-			out.append(d)
-	var exe_dir: String = OS.get_executable_path().get_base_dir()
-	if not exe_dir.is_empty():
-		out.append(exe_dir)
-	var proj_root: String = ProjectSettings.globalize_path("res://").rstrip("/")
-	if not proj_root.is_empty():
-		match OS.get_name():
-			"Linux": out.append(proj_root.path_join("native/bin/linux"))
-			"Windows": out.append(proj_root.path_join("native/bin/windows"))
-			"macOS": out.append(proj_root.path_join("native/bin/macos"))
-		out.append(proj_root.path_join("native/build"))
-	return out
+	return UrgalNativeCoreSupport.core_search_paths(core_search_dirs)

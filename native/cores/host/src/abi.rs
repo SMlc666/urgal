@@ -219,6 +219,7 @@ pub const URGAL_ENGINE_UNKNOWN: u32 = 0;
 pub const URGAL_ENGINE_SIGLUS: u32 = 1;
 pub const URGAL_ENGINE_ENTIS_GLS: u32 = 2;
 pub const URGAL_ENGINE_KOGADO_HY: u32 = 3;
+pub const URGAL_ENGINE_ETHORNELL: u32 = 4;
 pub const URGAL_ENGINE_MOCK: u32 = 1000;
 
 pub const URGAL_NLS_SHIFT_JIS: u32 = 0;

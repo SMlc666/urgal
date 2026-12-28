@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Exercise real production native Ethornell with only authored ARC20/BP controls."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+TONE = ROOT / "third_party/ethornell-rs/crates/ethornell-vm/testdata/sine-440hz-10007-frames.ogg"
+TONE_SHA = "2fffea1406534113711883b13680a38218a3ee9d61d1ef34ebd42a3496914e99"
+WINDOWS_FONT_SHA = "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5"
+PASS = "ETHORNELL_NORMAL_LAUNCH=PASS"
+WINDOWS = os.name == "nt"
+
+
+def run(args: list[object], *, env=None, capture=False, timeout=1800) -> str:
+    result = subprocess.run(
+        [str(x) for x in args], check=False, cwd=ROOT, env=env,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
+        text=True, timeout=timeout,
+    )
+    if result.returncode:
+        if result.stdout:
+            print(result.stdout, file=sys.stderr)
+        raise RuntimeError(f"{args[0]} exited with status {result.returncode}")
+    return result.stdout or ""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--godot", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--debug", action="store_true", help="local same-product build without release optimizations")
+    args = parser.parse_args()
+    scratch = args.scratch.resolve()
+    if scratch == ROOT or scratch.is_relative_to(ROOT) or scratch.exists():
+        raise ValueError("Use a fresh scratch directory outside the project")
+    scratch.mkdir(parents=True)
+    if hashlib.sha256(TONE.read_bytes()).hexdigest() != TONE_SHA:
+        raise ValueError("Authored test tone hash mismatch")
+    godot = args.godot.resolve(strict=True)
+    if not run([godot, "--version"], capture=True).startswith("4.7.stable.official"):
+        raise ValueError("Expected verified Godot 4.7")
+    env = dict(os.environ)
+    env["YOSUGA_GAME_DIR"] = env["URGAL_SR_DIR"] = env["KOGADO_SR_DIR"] = ""
+    if WINDOWS:
+        env["APPDATA"] = str(scratch / "data")
+        env["LOCALAPPDATA"] = str(scratch / "cache")
+    else:
+        env["XDG_DATA_HOME"] = str(scratch / "data")
+        env["XDG_CACHE_HOME"] = str(scratch / "cache")
+    for dirname in ("data", "cache"):
+        (scratch / dirname).mkdir()
+    if WINDOWS:
+        # The ordinary font finder uses LOCALAPPDATA; retain the exact public
+        # OFL font installed by the Windows job in the isolated test profile.
+        font = Path(env["ETHORNELL_TEST_PROPORTIONAL_FONT"]).resolve(strict=True)
+        if hashlib.sha256(font.read_bytes()).hexdigest() != WINDOWS_FONT_SHA:
+            raise ValueError("Pinned Windows OFL test font hash mismatch")
+        font_dir = scratch / "cache/Microsoft/Windows/Fonts"
+        font_dir.mkdir(parents=True)
+        shutil.copy2(font, font_dir / "NotoSansCJKjp-Regular.otf")
+    target = scratch / "rust-target"
+    manifest = ROOT / "native/cores/ethornell/Cargo.toml"
+    graph = run(["cargo", "tree", "--locked", "--manifest-path", manifest,
+                 "-e", "normal", "--prefix", "none"], env=env, capture=True)
+    if re.search(r"(?m)^(?:wgpu(?:-[\w-]+)?|winit|cpal|ruffle_[\w_]+|raw-window-handle) v[0-9]", graph):
+        raise RuntimeError("Native wrapper inherited a standalone graphics or audio-device dependency")
+    run(["cargo", "fmt", "--manifest-path", manifest, "--", "--check"], env=env)
+    run(["cargo", "clippy", "--locked", "--manifest-path", manifest, "--target-dir", target,
+         "--no-deps", "--all-targets", "--", "-D", "warnings"], env=env)
+    run(["cargo", "build", "--locked", "--manifest-path", manifest, "--target-dir", target,
+         "--lib", *([] if args.debug else ["--release"])], env=env)
+    build = scratch / "native"
+    run(["cmake", "-S", "native", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+         "-DBUILD_TESTING=ON", "-DURGAL_CODEC_USE_HIGHWAY=OFF",
+         *(["-A", "x64"] if WINDOWS else [])], env=env)
+    run(["cmake", "--build", build, "--config", "Release", "--target",
+         "urgal_native", "test_ethornell_core_bridge", "--parallel", "4"], env=env)
+    binary_dir = ROOT / "native/bin" / ("windows" if WINDOWS else "linux")
+    binary_dir.mkdir(parents=True, exist_ok=True)
+    if WINDOWS:
+        shutil.copy2(build / "Release/urgal_native.dll", binary_dir)
+    profile = "debug" if args.debug else "release"
+    core_name = "urgal_ethornell_core.dll" if WINDOWS else "liburgal_ethornell_core.so"
+    core = binary_dir / core_name
+    shutil.copy2(target / profile / core_name, core)
+    proof = build / ("Release/test_ethornell_core_bridge.exe" if WINDOWS else "test_ethornell_core_bridge")
+    run([proof, core, TONE], env=env, timeout=60)
+    # Same exact authored fixture for normal launcher, two patch conditions.
+    game = scratch / "game"
+    run([proof, "--fixture", game, TONE], env=env, timeout=60)
+    patch = game / "patches/blue"
+    patch.mkdir(parents=True)
+    run([proof, "--fixture", patch / "overlay", TONE, "blue"], env=env, timeout=60)
+    (patch / "urgal_patch.toml").write_text(
+        'schema_version = 1\nid = "blue_patch"\nengine = "ethornell"\n'
+        '[[file_overlays]]\npath = "overlay"\nmount_point = ""\npriority = 100\n',
+        encoding="utf-8",
+    )
+    run([sys.executable, "-B", ROOT / "tools/prepare_entis_player.py"], env=env)
+    imported = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                    "--editor", "--import", "--quit"], env=env, capture=True, timeout=180)
+    if any(marker in imported for marker in ("SCRIPT ERROR:", "Parse Error:", "native registration was stopped")):
+        raise RuntimeError("Native project import failed:\n" + imported)
+    for mode in ("disabled", "selected"):
+        receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                       "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
+                       game, scratch / mode, mode], env=env, capture=True, timeout=60)
+        print(receipt, end="")
+        if PASS not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
+            raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
+    print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
+
+
+if __name__ == "__main__":
+    main()

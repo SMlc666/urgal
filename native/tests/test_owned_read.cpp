@@ -2,6 +2,7 @@
 #include "core_host_state.hpp"
 #include "urgal_local_vfs_path.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -258,11 +259,72 @@ void test_symlinks_and_replacement(const fs::path& root) {
 #endif
 }
 
+void test_exact_base_projection(const fs::path& root) {
+    const auto base = root / "projection-base";
+    const auto overlay = base / "patches" / "blue" / "overlay";
+    const auto save = root / "projection-save";
+    write(base / "system.arc", "base");
+    write(overlay / "system.arc", "overlay");
+    write(base / "patches" / "nearby" / "system.arc", "ordinary");
+    write(base / "patches" / "blue2" / "system.arc", "sibling");
+    write(overlay / "patches" / "blue" / "virtual", "virtual");
+    write(save / "patches" / "blue" / "slot", "save");
+    UrgalCoreHostInstance host;
+    host.game_dir = to_utf8(base);
+    host.save_dir = to_utf8(save);
+    host.base_exclusions.push_back("patches/blue");
+    init_host_tables(&host);
+    auto& vfs = host.vfs.base;
+    using Names = std::vector<std::string>;
+    auto list = [&](const char* path) {
+        Names result;
+        const auto collect = [](void* ctx, const char* name, uint32_t len, uint32_t) -> int32_t {
+            static_cast<Names*>(ctx)->emplace_back(name, len);
+            return 0;
+        };
+        assert(vfs.read_dir(vfs.ctx, path, collect, &result) == 0);
+        return result;
+    };
+    auto names = list("patches");
+    assert(std::find(names.begin(), names.end(), "blue") == names.end());
+    assert(std::find(names.begin(), names.end(), "blue2") != names.end());
+    assert(std::find(names.begin(), names.end(), "nearby") != names.end());
+    Descriptor original;
+    assert(acquire(host, "system.arc", original) == 0 && original.read() == "base");
+    UrgalVfsStat hidden{};
+    assert(vfs.stat(vfs.ctx, "patches/blue/overlay/system.arc", &hidden) == -ENOENT);
+    UrgalVfsFileHandle old_token{};
+    assert(vfs.open_read(vfs.ctx, "patches/blue/overlay/system.arc", &old_token) == -ENOENT);
+    Descriptor denied;
+    assert(acquire(host, "patches/blue/overlay/system.arc", denied) == -ENOENT);
+    Descriptor sibling;
+    assert(acquire(host, "patches/blue2/system.arc", sibling) == 0 && sibling.read() == "sibling");
+    Descriptor ordinary;
+    assert(acquire(host, "patches/nearby/system.arc", ordinary) == 0 && ordinary.read() == "ordinary");
+
+    host.overlay_dir = to_utf8(overlay);
+    Descriptor selected;
+    assert(acquire(host, "system.arc", selected) == 0 && selected.read() == "overlay");
+    names = list("patches");
+    assert(std::count(names.begin(), names.end(), "blue") == 1); // actual overlay mount
+    Descriptor virtual_mount;
+    assert(acquire(host, "patches/blue/virtual", virtual_mount) == 0 && virtual_mount.read() == "virtual");
+    assert(acquire(host, "patches/blue/overlay/system.arc", denied) == -ENOENT);
+    assert(vfs.stat(vfs.ctx, "@save/patches/blue/slot", &hidden) == 0 && hidden.size_bytes == 4);
+    assert(acquire(host, "@save/patches/blue/slot", denied) < 0); // save not detached
+    const uint8_t replacement[] = {'s', 'a', 'v', 'e', '2'};
+    assert(vfs.write_all(vfs.ctx, "@save/patches/blue/slot", replacement, sizeof(replacement)) == 0);
+    assert(vfs.stat(vfs.ctx, "@save/patches/blue/slot", &hidden) == 0 && hidden.size_bytes == 5);
+    host.destroy_instance();
+    assert(host.base_exclusions.empty()); // no stale projection on next session
+}
+
 } // namespace
 
 int main() {
     Scratch scratch;
     test_lifecycle_and_policy(scratch.root);
     test_symlinks_and_replacement(scratch.root);
+    test_exact_base_projection(scratch.root);
     std::puts("[PASS] Native owned-read descriptor lifetime, overlay and legacy VFS contracts");
 }

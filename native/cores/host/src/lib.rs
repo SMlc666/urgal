@@ -7,4 +7,5 @@
 //! engine core. This crate has no engine or graphics/audio dependencies.
 
 pub mod abi;
+pub mod instance;
 pub mod vfs;

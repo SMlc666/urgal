@@ -26,3 +26,10 @@ A provider without a transferable native handle (including the current
 Godot/SAF provider) explicitly returns unsupported, never falls back to a
 different physical root or copies a whole archive. The owner VFS remains
 the only interface for the reserved save namespace.
+
+`OwnerInstance<S, A>` provides one creator-thread-only execution state, a
+separately synchronized audio state, structure-size checks, and panic
+containment. Each engine retains its own VM and declares its own optional
+semantics; it does not link another engine. The bounded inventory collector
+rejects excess entries before retaining them, rather than silently skipping
+resources.
