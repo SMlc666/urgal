@@ -100,6 +100,63 @@ def _write_sequence(
         (seq_dir / f"frame_{i}_fb.rgba").write_bytes(rgba)
 
 
+class DispatchBatchEvidenceTests(unittest.TestCase):
+    def test_exact_batch_evidence_rejects_pixels_work_and_forged_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync, batch = root / "sync", root / "batch"
+            for directory in (sync, batch):
+                _write_sequence(directory, 2, 2, 3)
+            def manifest(directory, mode):
+                data = json.loads((directory / "manifest.json").read_text())
+                data.update(capture_origin="reference_plan_replay", execution_backend="rd_vulkan",
+                            rd_device_name="generated test device", rd_dispatch_mode=mode)
+                data["rd_batch_frames"] = [dict(dispatches=2, copies=1, submits=3 if mode == "synchronous" else 1,
+                    syncs=3 if mode == "synchronous" else 1, readbacks=1, peak_upload_bytes=8,
+                    peak_retired_bytes=0, elapsed_us=50, pending=0, deferred=0, active=False) for _ in range(3)]
+                return data
+            ref, cand = manifest(sync, "synchronous"), manifest(batch, "batch")
+            def put(directory, data):
+                (directory / "manifest.json").write_text(json.dumps(data))
+            put(sync, ref)
+            put(batch, cand)
+            report = e2e.verify_dispatch_batch_sequences(sync, batch)
+            self.assertEqual(report["explicit_syncs"], {"synchronous": 9, "batch": 3})
+            self.assertEqual(report["exact_frames"], 3)
+            self.assertEqual(report["reduced_frames"], 3)
+            for name, value in (("dispatches", 1), ("copies", 0), ("readbacks", 2), ("syncs", 0),
+                                ("active", True), ("deferred", 1), ("pending", 1), ("elapsed_us", True)):
+                with self.subTest(name=name):
+                    old = cand["rd_batch_frames"][1][name]
+                    cand["rd_batch_frames"][1][name] = value
+                    put(batch, cand)
+                    with self.assertRaises(ValueError):
+                        e2e.verify_dispatch_batch_sequences(sync, batch)
+                    cand["rd_batch_frames"][1][name] = old
+            put(batch, cand)
+            pixels = batch / "frame_1_fb.rgba"
+            original = pixels.read_bytes()
+            pixels.write_bytes(bytes([original[0] + 1]) + original[1:])
+            with self.assertRaisesRegex(ValueError, "RGBA8"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+            pixels.write_bytes(original)
+            ir = batch / "frame_1_ir.json"
+            ir.write_text(ir.read_text() + " ")
+            with self.assertRaisesRegex(ValueError, "exact plan"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+            ir.write_bytes((sync / ir.name).read_bytes())
+            for row in cand["rd_batch_frames"]:
+                row.update(submits=3, syncs=3)
+            put(batch, cand)
+            with self.assertRaisesRegex(ValueError, "no actual frame reduced"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+            for row in cand["rd_batch_frames"]:
+                row.update(submits=0, syncs=0)
+            put(batch, cand)
+            with self.assertRaisesRegex(ValueError, "did not submit"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+
+
 class VerifySiglusLockstepE2ETests(unittest.TestCase):
     def test_2d_exact_mode_supported_directly(self) -> None:
         ref = bytes([10, 20, 30, 255]) * 4

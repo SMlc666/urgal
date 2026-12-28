@@ -188,3 +188,38 @@ To guarantee 100% rendering parity between the **Reference Oracle** (`siglus_sce
 3. **Stage 3 — Multi-Frame Feedback Drift Gate (`render_lockstep_diff.py`)**:
    - Runs virtual-clock `FrameCapture` and E-mote `feedback` loops across `N` frames and evaluates the Stage-2 diff series.
    - Fails if any frame violates its per-frame gate, carries non-finite/invalid metrics, OR if error drifts upward beyond configured `max_drift_delta` / `max_upward_slope` / `max_max_delta` (including mid-sequence peak spikes), catching subtle rounding accumulation in persistent render targets.
+
+
+### Ordered device command aggregation (shared renderer work, #808)
+
+The Godot local RenderingDevice execution uses a neutral `UrgalRdCommandBatch`
+for command/fence and RID lifetime only. Each existing compute dispatch still
+ends its own compute list, and an Overlay backdrop copy is still a distinct
+GPU command. Godot 4.7's `RenderingDevice::compute_list_end` records resource
+usage into `RenderingDeviceGraph`; `buffer_copy` records the same source/dest
+resource trackers, and the graph inserts dependency barriers. No shader, pass
+ordering, input texture, geometry, blend equation or numerical gate changes.
+
+A successful full render closes one owned batch before it can publish a frame.
+An actual CPU observation (including E-mote history materialization or final
+framebuffer readback), bounded command/upload/retired-target residency, or
+failure cleanup closes recorded GPU work with submit+sync. Command-local
+uniforms and uploaded buffers, and logically retired targets required by
+pending commands, survive to that fence; their dependent uniform sets are
+released first. An already retired target cannot be borrowed again. Non-frame
+callers and the test oracle's explicit historical mode remain synchronous.
+This deliberately does **not** remove the full-frame CPU readback/upload or
+change E-mote target representation, which are separate work. GLES and native
+CPU behavior are unchanged.
+
+The existing Vulkan matrix still runs all unchanged independent WGPU/IR/pixel/
+temporal gates. It also replays the rich generated plans and the real authored
+64x48 global-wipe interruption/restart sequence on the same device with every
+command fence restored, requiring identical plan bytes and every RGBA8 byte,
+identical actual dispatch/copy/readback counts, no live batch, and at least one
+frame with fewer explicit submit/sync pairs. The verifier emits actual renderer
+wall-clock totals and p95 for both runs without hardware-independent speed
+claims. The direct Vulkan contract additionally checks a known green draw,
+GPU-only copy, later red overwrite, independent snapshot and final target,
+then deferred retirement and failure cleanup before a fresh frame. Headless
+lifetime recording validates fence/resource order only, not GPU rendering.

@@ -184,12 +184,16 @@ func _run() -> void:
 	var positional: Array[String] = []
 	var backend_mode: String = "software"
 	var verify_emote_gpu: bool = false
+	var synchronous_dispatch := false
 	var idx: int = 0
 	while idx < user_args.size():
 		var a: String = user_args[idx]
 		if a == "--backend" and idx + 1 < user_args.size():
 			backend_mode = user_args[idx + 1]
 			idx += 2
+		elif a == "--synchronous-dispatch":
+			synchronous_dispatch = true
+			idx += 1
 		elif a == "--verify-emote-gpu":
 			verify_emote_gpu = true
 			idx += 1
@@ -198,7 +202,7 @@ func _run() -> void:
 			idx += 1
 
 	if positional.size() < 2:
-		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] <oracle_dir> <out_dir>")
+		_fail_and_quit("usage: godot --path . --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- [--backend rd_vulkan|software] [--verify-emote-gpu] [--synchronous-dispatch] <oracle_dir> <out_dir>")
 		return
 
 	var oracle_dir: String = positional[0]
@@ -227,12 +231,16 @@ func _run() -> void:
 	var tex_manifest: Dictionary = tex_manifest_var
 	var textures: Array = tex_manifest.get("textures", [])
 
+	if synchronous_dispatch and backend_mode != "rd_vulkan":
+		_fail_and_quit("synchronous dispatch requires the real RD Vulkan renderer")
+		return
 	var renderer: Object
 	match backend_mode:
 		"software":
 			renderer = SiglusReferenceRenderer.new()
 		"rd_vulkan":
 			renderer = UrgalSiglusGodotRendererScript.new()
+			renderer._aggregate_rd_commands = not synchronous_dispatch
 			var mode_res: Dictionary = renderer.set_backend_mode("rd_vulkan")
 			if not bool(mode_res.get("ok", false)):
 				renderer.dispose_rd()
@@ -253,6 +261,7 @@ func _run() -> void:
 	var lease_uploads: Array[int] = []
 	var lease_retirements: Array[int] = []
 	var lease_sampled_masks: Array[int] = []
+	var batch_frames: Array[Dictionary] = []
 	for entry_var in textures:
 		if typeof(entry_var) != TYPE_DICTIONARY:
 			renderer.dispose_rd()
@@ -338,7 +347,9 @@ func _run() -> void:
 					retired += 1
 			lease_uploads.append(expected_uploads)
 			lease_retirements.append(retired)
+		var start_us := Time.get_ticks_usec()
 		var exec_res: Dictionary = renderer.execute_draw_plan(plan)
+		var elapsed_us := Time.get_ticks_usec() - start_us
 		if not bool(exec_res.get("ok", false)):
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d execute_draw_plan failed: %s" % [i, String(exec_res.get("error", ""))])
@@ -352,6 +363,14 @@ func _run() -> void:
 			_fail_and_quit("frame %d expected rd_vulkan execution, got '%s'" % [i, String(exec_res.get("execution_backend", ""))])
 			return
 
+		if backend_mode == "rd_vulkan":
+			var batch: Dictionary = exec_res.get("batch_stats", {})
+			if batch.is_empty() or batch.get("active", true) or batch.get("pending", -1) != 0 or batch.get("deferred", -1) != 0:
+				renderer.dispose_rd()
+				_fail_and_quit("frame %d did not close the actual RD command batch" % i)
+				return
+			batch["elapsed_us"] = elapsed_us
+			batch_frames.append(batch)
 		if native_frames != null:
 			lease_sampled_masks.append(renderer._rd_backend._sampled_tex_rids.size())
 		var rgba: PackedByteArray = exec_res["rgba8"]
@@ -390,6 +409,9 @@ func _run() -> void:
 		"execution_backend": renderer.get_last_execution_backend(),
 		"rd_device_name": renderer.get_rd_device_name(),
 	}
+	if backend_mode == "rd_vulkan":
+		out_manifest_dict["rd_dispatch_mode"] = "synchronous" if synchronous_dispatch else "batch"
+		out_manifest_dict["rd_batch_frames"] = batch_frames
 	if native_frames != null:
 		out_manifest_dict["native_texture_uploads"] = lease_uploads
 		out_manifest_dict["native_texture_retirements"] = lease_retirements

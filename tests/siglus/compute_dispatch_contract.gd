@@ -1,9 +1,77 @@
 extends RefCounted
 
 const Backend := preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
+const Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+
+
+# This records only resource/fence order, never pixels or a GPU success.
+class FenceRecorder extends RefCounted:
+	var calls: Array = []
+	func submit() -> void: calls.append("submit")
+	func sync() -> void: calls.append("sync")
+	func free_rid(rid: RID) -> void: calls.append(rid)
+
+
+static func _new_rid() -> RID:
+	return rid_from_int64(rid_allocate_id())
+
+
+static func _batch_lifetime(check: Callable) -> void:
+	var device := FenceRecorder.new()
+	var batch := Batch.new(device)
+	var uniform := _new_rid()
+	var upload := _new_rid()
+	var target := _new_rid()
+	var uploads: Array[RID] = [upload]
+	check.call(batch.begin(true) and not batch.begin(true), "A frame owns one non-nested RD batch")
+	batch.recorded_dispatch(uniform, uploads, 8)
+	batch.recorded_copy()
+	batch.retire(target, 4)
+	batch.retire(target, 4)
+	check.call(device.calls.is_empty() and batch.is_retired(target) and batch.snapshot().deferred == 3,
+		"Recorded commands and an already retired target retain all RIDs until a real boundary")
+	batch.readback_boundary()
+	check.call(device.calls == ["submit", "sync", uniform, upload, target]
+		and batch.snapshot().submits == 1 and batch.snapshot().readbacks == 1 and batch.is_retired(target),
+		"A CPU observation fences both commands and frees dependent uniforms before buffers exactly once")
+	batch.finish()
+	check.call(device.calls.size() == 5 and batch.snapshot().pending == 0 and batch.snapshot().deferred == 0
+		and not batch.snapshot().active, "Closing an already drained frame does not submit or sync again")
+	device.calls.clear()
+	check.call(batch.begin(false), "Historical synchronous oracle path can open a fresh batch")
+	batch.recorded_dispatch(uniform, uploads, 8)
+	batch.recorded_copy()
+	batch.finish()
+	check.call(device.calls == ["submit", "sync", uniform, upload, "submit", "sync"]
+		and batch.snapshot().syncs == 2, "Synchronous reference fences each individual dispatch and copy")
+	device.calls.clear()
+	check.call(batch.begin(true), "A new frame resets the counters after previous completion")
+	batch.recorded_copy()
+	batch.reserve_upload(Batch.MAX_UPLOAD_BYTES + 1)
+	# A previously recorded copy uses no upload bytes. A single large payload
+	# cannot hold an earlier batch pending and itself fences immediately.
+	batch.recorded_dispatch(uniform, uploads, Batch.MAX_UPLOAD_BYTES + 1)
+	batch.recorded_copy()
+	batch.retire(target, Batch.MAX_RETIRED_BYTES + 1)
+	batch.finish()
+	check.call(batch.snapshot().submits == 3 and batch.snapshot().pending == 0
+		and batch.snapshot().peak_retired_bytes == 0 and device.calls.back() == target,
+		"Large uploads and retired backing allocations force a bounded real fence")
+	device.calls.clear()
+	check.call(batch.begin(true), "A bounded new frame can start after large-resource cleanup")
+	for i in Batch.MAX_COMMANDS:
+		batch.recorded_copy()
+	check.call(batch.snapshot().submits == 1 and batch.snapshot().copies == Batch.MAX_COMMANDS
+		and batch.snapshot().pending == 0, "Command-count limit closes a real batch without retaining unbounded work")
+	batch.recorded_copy()
+	batch.retire(target, -1)
+	batch.finish()
+	check.call(batch.snapshot().submits == 2 and device.calls.back() == target,
+		"An unknown-size external resource is never retained behind unfinished commands")
 
 
 static func run(check: Callable, real_backend: Variant) -> void:
+	_batch_lifetime(check)
 	var cold := Backend.new()
 	var empty_params := PackedFloat32Array()
 	check.call(not cold.dispatch_sprite_2d(RID(), 1, 1, "", "", {}, empty_params).ok,
@@ -53,8 +121,57 @@ static func run(check: Callable, real_backend: Variant) -> void:
 			"Refreshing the next group copies new pixels into the same owned allocation")
 		real_backend.free_rt_buffer(copied.rid)
 	real_backend.free_rt_buffer(target)
+	_live_batch(check, real_backend, params)
 	_sampled_texture_cache(check, real_backend)
 
+
+
+static func _live_batch(check: Callable, backend: Variant, green: PackedFloat32Array) -> void:
+	var initial := PackedByteArray([12, 34, 56, 255])
+	var expected := PackedByteArray([0, 255, 0, 255])
+	var red := green.duplicate()
+	red[38] = 1.0
+	red[39] = 0.0
+	var expected_red := PackedByteArray([255, 0, 0, 255])
+	for aggregate: bool in [false, true]:
+		var target: RID = backend.create_rt_buffer(initial)
+		check.call(backend.begin_frame_batch(aggregate) and not backend.begin_frame_batch(aggregate),
+			"Real RD frame batch ownership is non-nested")
+		check.call(backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, green).ok,
+			"Genuine GPU green compute recorded")
+		var snapshot: Dictionary = backend.snapshot_overlay_backdrop(target, 1, 1)
+		if not snapshot.ok:
+			check.call(false, "Genuine dependent copy was refused")
+			backend.finish_frame_batch()
+			backend.free_rt_buffer(target)
+			continue
+		check.call(backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, red).ok,
+			"Second dependent draw was recorded after the GPU copy")
+		var pending: Dictionary = backend.get_batch_stats()
+		check.call(pending.dispatches == 2 and pending.copies == 1
+			and pending.pending == (3 if aggregate else 0) and pending.submits == (0 if aggregate else 3),
+			"Actual RenderingDevice records three GPU commands, aggregated only in production mode")
+		check.call(backend.readback_rt_buffer(snapshot.rid) == expected and backend.readback_rt_buffer(target) == expected_red,
+			"Actual copy observes the first GPU draw, neither stale bytes nor the second write")
+		backend.free_rt_buffer(snapshot.rid)
+		# Existing reject-after-partial-frame semantics require no dangling
+		# successful command or resource when the renderer abandons its frame.
+		check.call(backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, green).ok,
+			"Later genuine write before controlled failure")
+		backend.free_rt_buffer(target)
+		check.call(not backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, green).ok,
+			"Retired target cannot be reborrowed even while its queued write is alive")
+		backend.finish_frame_batch()
+		var stats: Dictionary = backend.get_batch_stats()
+		check.call(stats.dispatches == 3 and stats.copies == 1 and stats.readbacks == 2
+			and stats.submits == (2 if aggregate else 4) and stats.syncs == stats.submits
+			and stats.pending == 0 and stats.deferred == 0 and not stats.active,
+			"Actual GPU frame fences at readback and failure cleanup, never for each aggregated command")
+	var fresh: RID = backend.create_rt_buffer(initial)
+	check.call(backend.begin_frame_batch(true) and backend.dispatch_sprite_2d(fresh, 1, 1, "", "", {}, green).ok
+		and backend.readback_rt_buffer(fresh) == expected, "Fresh frame succeeds after failed previous partial frame")
+	backend.finish_frame_batch()
+	backend.free_rt_buffer(fresh)
 
 
 static func _sampled_texture_cache(check: Callable, backend: Variant) -> void:
