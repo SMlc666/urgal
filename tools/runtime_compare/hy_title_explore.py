@@ -141,6 +141,24 @@ _CONTROL_EDGE_PHASES = frozenset(("unavailable", "not_seen", "entered", "consume
 _CONTROL_CAPTURE_PHASES = frozenset(("not_seen", "unverified", "chain", "flat", "changed"))
 _CONTROL_BRIDGE_PHASES = frozenset(("not_applicable", "not_seen", "entered", "returned", "lease_refused", "binding_refused", "multiple"))
 _CONTROL_CLICK_REFUSALS = frozenset(("scope_lost", "pump_unclosed", "armed_binding_lost", "watch_expired"))
+# Existing Story predicates/receipts only. No native addresses or arbitrary
+# detail strings may be admitted, and a refusal can never be an advance.
+_CONTROL_STORY_REFUSALS = frozenset("story_" + phase for phase in (
+    "await_release", "await_release_pump", "await_first_dispatch", "await_dispatch_return",
+    "await_next_barrier", "await_next_wait", "watch_scope_lost", "watch_pump_unclosed",
+    "watch_armed_binding_lost", "release_competing", "release_unowned", "release_unarmed",
+    "release_hit_lost", "release_pump", "release_owner", "release_entry_unknown",
+    "release_entry_wait", "release_entry_witness", "release_entry_receiver", "release_entry_stack",
+    "release_entry_pressed", "release_return_scope", "release_exit_unknown", "release_exit_owner",
+    "release_exit_mode", "release_exit_cursor", "release_exit_marker", "release_pump_close",
+    "dispatch_provider", "dispatch_entry_unowned", "dispatch_entry_pump", "dispatch_entry_overlap",
+    "dispatch_after_barrier", "dispatch_entry_owner", "dispatch_return_scope", "dispatch_terminal_other",
+    "dispatch_wait_unready", "first_dispatch_unknown", "first_dispatch_owner", "first_dispatch_mode",
+    "first_dispatch_cursor", "first_dispatch_ordinal", "advance_owner", "next_wait_scope",
+    "next_wait_unknown", "next_wait_changed", "next_wait_barrier", "next_wait_cursor",
+    "next_wait_projection", "cleanup_entry", "cleanup_return", "successor_entry", "successor_close",
+    "scope_invalidated", "pump_unclosed", "pump_read_error", "ordinary_click_bridge"))
+
 # Only a failed drag's finite first native gate, never coordinates, values,
 # addresses or untrusted provider text. Ordinary button receipts unchanged.
 _CONTROL_DRAG_REFUSALS = frozenset({f"{phase}_{gate}" for phase in ("down", "move", "up") for gate in (
@@ -452,8 +470,18 @@ class OriginalControlCatalog:
         story = identity in _STORY_IDS
         status = "native_drag_observed" if drag else "native_advance_observed" if story else "native_click_observed"
         successor = "observed" if story else "unobserved"
-        got = self._wait_rpc("control_click_result", *(() if story else (True,)),
-                             timeout=WAIT_TIMEOUT if story else 4)
+        got = self._wait_rpc("control_click_result", True, timeout=WAIT_TIMEOUT if story else 4)
+        if story and type(got) is dict and "refused" in got:
+            if (got.keys() != {"generation", "id", "refused"}
+                    or type(got["generation"]) is not int or got["generation"] != generation
+                    or got["id"] != identity or type(got["refused"]) is not str
+                    or got["refused"] not in _CONTROL_STORY_REFUSALS):
+                self._control_refused("control_click_result", "invalid", "explore_action_receipt")
+            failures = self.diagnostic.setdefault("control_click_failures", {})
+            key = identity + ":" + got["refused"]
+            if key in failures or len(failures) < 96:
+                failures[key] = min(65535, failures.get(key, 0) + 1)
+            self._control_refused("control_click_result", got["refused"])
         if not story and type(got) is dict and "refused" in got:
             keys = {"id", "generation", "refused", "down", "capture", "up", "bridge"} | ({"drag_refusal"} if drag else set())
             phases = (("refused", _CONTROL_CLICK_REFUSALS), ("down", _CONTROL_EDGE_PHASES),

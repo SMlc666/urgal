@@ -174,6 +174,24 @@ is the existing exact disk executable and owned Windows x86 module, plus
   already closed receipt and its strict negatives; the timeout seen
   in actual run #753 has not yet been attributed to this ordering.
 
+- A failed already-delivered Story occurrence uses the existing
+  `controlClickResult(true)` failed receipt with only its exact generation,
+  discovered identity and first finite `story_…` predicate. The old
+  unqualified read before physical press still sees no failed receipt.
+  This distinguishes an unowned/missing native release, the current WAIT
+  and exact return-stack/receiver gates, the release's mode/cursor/marker
+  transition, the first dispatch and its own normal return/barrier,
+  the next WAIT's unchanged owner/closure, and the exact Up cleanup.
+  If the existing lease deadline expires before one of these predicates
+  closed, report which already-owned phase was pending, never invent a
+  failure at a later unobserved stage. No new hook, native field read,
+  deadline, action or successful receipt is introduced. Raw pointers,
+  cursor values and stack data remain private. The host strictly validates
+  the finite failed receipt and counts it as refused, never a successor.
+  Actual #773 repeated the two Story timeouts after the prior cleanup
+  candidate; this change does not attribute either timeout to a guessed
+  source condition.
+
 The primitive never initiates input, calls a game method, alters a game
 file, or installs/dispatches a hook in its unreviewed standalone form.
 It exposes no script text or image/audio content. `host_attributed=false`

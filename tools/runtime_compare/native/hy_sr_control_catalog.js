@@ -8,7 +8,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     const image = (p, n) => code(p, n) || (p >= 0x57d000 && p + n <= 0x5dcc00);
     const read16 = p => u8(p) | (u8(p + 1) << 8);
     let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
-    let pointRefusal = null, clickRefusal = null;
+    let pointRefusal = null, clickRefusal = null, storyRefusal = null;
     let pointerAvailable=false;
     const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
     const dragWait={pressed:hySrClosedWait(false),moved:hySrClosedWait(false)};
@@ -78,7 +78,31 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             ...(observed?{status:'observed',starts:audio.rows}:{status:qualified?'unverified':'incomplete'})};
         audio=null;
     }
-    function abandonStory() {
+    function storyFailure(gate) {
+        const w=advancing?.watch ?? watched;
+        if (w?.target.story && w.pointDelivered)
+            return {generation:w.view.generation,id:w.id,refused:'story_'+gate};
+        // A previously closed advance can still be revoked by its exact
+        // post-Down owner/cleanup checks before the host takes the result.
+        if (nextStory && result?.status==='native_advance_observed')
+            return {generation:result.generation,id:result.id,refused:'story_'+gate};
+        return null;
+    }
+    function waitingStoryPhase(a) {
+        return !a.closed ? 'await_release_pump' : a.inDispatch ? 'await_dispatch_return'
+            : !a.first ? 'await_first_dispatch' : !a.barrier ? 'await_next_barrier' : 'await_next_wait';
+    }
+    function terminalStoryFailure() {
+        if (!storyRefusal && advancing && Date.now()>advancing.deadline)
+            storyRefusal=storyFailure(waitingStoryPhase(advancing));
+        if (!storyRefusal && watched?.target.story && Date.now()>watched.deadline)
+            storyRefusal=storyFailure('await_release');
+        return storyRefusal;
+    }
+    function abandonStory(gate) {
+        // This is the existing terminal refusal, tied to a delivered
+        // generation, not a new observation or a later successful retry.
+        storyRefusal ??= storyFailure(gate);
         if (advancing || nextStory || watched?.target.story) { storyRevoked = true; result = null; }
         advancing = nextStory = nextStoryUp = null;
         if (watched?.target.story) watched = null;
@@ -156,7 +180,9 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             for (const wait of Object.values(dragWait)) wait.finish(generation,false);
         }
         if (audio && audio.watch===watched) audio.scopeBad=true;
-        if (watched?.target.story) abandonStory(); else watched=null;
+        if (watched?.target.story)
+            abandonStory(reason==='watch_expired'?'await_release':'watch_'+reason);
+        else watched=null;
     }
     function storyView(s, discovered=null) {
         const root=u32(s.hyp+0x4d8), avgPanel=u32(s.avg+0x50);
@@ -191,29 +217,34 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     const dispatchHooks = {
         interested: () => !!story && !!(advancing || nextStory || watched?.target.story || snapshot?.story
                                          || wanted?.prior?.story || wanted?.successor),
-        fault: () => { abandonStory(); story=null; },
+        fault: () => { abandonStory('dispatch_provider'); story=null; },
         enter(o) {
             const a=advancing, p=pump;
-            if (!a || !p || p.bad || a.inDispatch || a.barrier || Date.now()>a.deadline
-                || o.thread!==a.watch.view.thread || o.receiver!==a.release.entry.sample.vm
-                || o.avg!==a.release.entry.sample.avg) { abandonStory(); return; }
+            const refused=!a?'dispatch_entry_unowned':!p||p.bad?'dispatch_entry_pump'
+                :a.inDispatch?'dispatch_entry_overlap':a.barrier?'dispatch_after_barrier'
+                :Date.now()>a.deadline?waitingStoryPhase(a)
+                :o.thread!==a.watch.view.thread || o.receiver!==a.release.entry.sample.vm
+                    || o.avg!==a.release.entry.sample.avg ? 'dispatch_entry_owner' : null;
+            if (refused) { abandonStory(refused); return; }
             if (!a.first) {
-                a.first=story.firstDispatch(a.release,{...p.ctx,receiver:o.receiver,caller:o.caller},o.ordinal);
-                if (!a.first) { abandonStory(); return; }
+                let gate='first_dispatch_unknown';
+                a.first=story.firstDispatch(a.release,{...p.ctx,receiver:o.receiver,caller:o.caller},
+                    o.ordinal,why=>gate=why);
+                if (!a.first) { abandonStory(gate); return; }
             }
             a.inDispatch=o.ordinal;
         },
         returned(o) {
             const a=advancing;
             if (!a || a.inDispatch!==o.ordinal || o.thread!==a.watch.view.thread || !pump || pump.bad) {
-                abandonStory(); return;
+                abandonStory('dispatch_return_scope'); return;
             }
             a.inDispatch=null;
             if (!o.barrier) return;
             const f=o.barrier.fields;
-            if (f.after_halted || f.after_pending || f.after_kind>1) { abandonStory(); return; }
+            if (f.after_halted || f.after_pending || f.after_kind>1) { abandonStory('dispatch_terminal_other'); return; }
             if (f.after_kind===1) {
-                if (f.avg_mode!==3 || !f.yielded) { abandonStory(); return; }
+                if (f.avg_mode!==3 || !f.yielded) { abandonStory('dispatch_wait_unready'); return; }
                 a.barrier={...o.barrier,first:a.first,ordinal:o.ordinal};
             }
         }
@@ -228,31 +259,35 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             onEnter() {
                 if (!story) return;
                 const p=pump, w=p?.watch;
-                if (advancing || nextStory) { abandonStory(); return; }
+                if (advancing || nextStory) { abandonStory('release_competing'); return; }
                 if (!w?.target.story) {
-                    if (watched?.target.story || snapshot?.story || wanted?.prior?.story) abandonStory();
+                    if (watched?.target.story || snapshot?.story || wanted?.prior?.story) abandonStory('release_unowned');
                     return;
                 }
-                if (!w.armed || !w.hit || p.bad || p.hit || watched!==w || this.threadId!==p.ctx.thread
-                    || Date.now()>w.deadline) { abandonStory(); return; }
+                const refused=!w.armed?'release_unarmed':!w.hit?'release_hit_lost':p.bad||p.hit?'release_pump'
+                    :watched!==w||this.threadId!==p.ctx.thread?'release_owner'
+                    :Date.now()>w.deadline?'await_release':null;
+                if (refused) { abandonStory(refused); return; }
                 try {
+                    let gate='release_entry_unknown';
                     const entry=story.releaseEntry(w.target.story,{...p.ctx,receiver:this.context.eax.toUInt32(),
-                        caller:this.returnAddress.toUInt32(),esp:this.context.esp.toUInt32()});
-                    if (!entry) { abandonStory(); return; }
+                        caller:this.returnAddress.toUInt32(),esp:this.context.esp.toUInt32()},why=>gate=why);
+                    if (!entry) { abandonStory(gate); return; }
                     this.advanceEntry={p,entry};
                     p.hit=true;
                     consumeAudio(w);
-                } catch (_) { abandonStory(); }
+                } catch (_) { abandonStory('release_entry_unknown'); }
             },
             onLeave() {
                 const proof=this.advanceEntry;
                 if (!proof) return;
                 const {p,entry}=proof;
                 if (!story || p!==pump || p.bad || this.threadId!==p.ctx.thread || !watched || watched!==p.watch) {
-                    abandonStory(); return;
+                    abandonStory('release_return_scope'); return;
                 }
-                const release=story.releaseExit(entry,p.ctx);
-                if (!release) { abandonStory(); return; }
+                let gate='release_exit_unknown';
+                const release=story.releaseExit(entry,p.ctx,why=>gate=why);
+                if (!release) { abandonStory(gate); return; }
                 p.returned=true;
                 // The first VM dispatch may occur in THIS pump, before the
                 // host has released the physical mouse. Track now, publish later.
@@ -1036,7 +1071,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     try {
                         if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
                         if (w.drag) { badDrag(p,w,'unexpected_click'); return; }
-                        if (w.target.story) { abandonStory(); return; }
+                        if (w.target.story) { abandonStory('ordinary_click_bridge'); return; }
                         const esp = this.context.esp.toUInt32();
                         if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
                         if (p.hit || watched !== w || Date.now() > w.deadline
@@ -1065,14 +1100,18 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             try {
                 if (!scope(owner, hyp, thread)) { this.invalidate(); return null; }
                 const ctx=context(owner,hyp,thread);
-                if (advancing && (Date.now()>advancing.deadline || advancing.watch.view.owner!==owner
-                    || advancing.watch.view.hyp!==hyp || advancing.watch.view.thread!==thread)) abandonStory();
+                if (advancing) {
+                    const refused=Date.now()>advancing.deadline?waitingStoryPhase(advancing)
+                        :advancing.watch.view.owner!==owner || advancing.watch.view.hyp!==hyp
+                            || advancing.watch.view.thread!==thread ? 'advance_owner' : null;
+                    if (refused) abandonStory(refused);
+                }
                 let storyCleanup=null;
                 if (nextStory) {
                     const now=read(owner,hyp,thread);
                     if (!now?.story || !sameFields(nextStory.witness,now.witness)) {
                         storyCleanup=pendingStoryCleanup(ctx);
-                        if (!storyCleanup) abandonStory();
+                        if (!storyCleanup) abandonStory('cleanup_entry');
                     }
                 }
                 if (snapshot) {
@@ -1090,7 +1129,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 const rhythmVisit=rhythm?.begin(ctx);
                 const view = wanted && !storyCleanup ? read(owner, hyp, thread,true) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness) || !sameHud(view,wanted.prior))) wanted = null;
-                if (wanted?.successor && !storyCleanup && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
+                if (wanted?.successor && !storyCleanup && (!view || !sameFields(view.witness,wanted.successor.witness)))
+                    abandonStory('successor_entry');
                 // No pointer has been delivered yet. Observe the same
                 // semantic lease afresh at arm entry rather than reusing
                 // the preceding view's potentially obsolete center.
@@ -1124,12 +1164,12 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     dragRootUp:null,dragRootUpClosed:false,dragHoverProof:null,bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
-        invalidate() {
+        invalidate(storyGate='scope_invalidated') {
             clearMotion();
             if (pump) pump.bad = true;
             if (watched?.armed) retireWatch(pump?'pump_unclosed':'scope_lost');
             rhythm?.invalidate();
-            abandonStory();
+            abandonStory(storyGate);
             if (watched?.drag) watched=null;
             snapshot = null;
             if (wanted?.prior) wanted = null;
@@ -1142,7 +1182,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     if (p.watch && p.watch === watched) {
                         dragFailure(watched,'pump_invalid');retireWatch('pump_unclosed');
                     }
-                    this.invalidate();
+                    this.invalidate(p.storyCleanup?'cleanup_return':'pump_unclosed');
                     return;
                 }
                 if (p.storyCleanup) {
@@ -1155,7 +1195,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     const closed=c.entered && c.returned && thread===p.ctx.thread
                         && sameCleanupWait(lease,p.ctx) ? read(p.ctx.owner,p.ctx.hyp,thread) : null;
                     if (!closed?.story || !sameFields(closed.witness,next.witness)
-                        || !sameFields(closed.vector,next.vector)) {abandonStory();return;}
+                        || !sameFields(closed.vector,next.vector)) {abandonStory('cleanup_return');return;}
                     lease.used=true;
                     return;
                 }
@@ -1185,7 +1225,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         closeAudio(p, closed, snapshot.generation);
                         wanted = null;
                         if (successor) nextStory=nextStoryUp=null;
-                    } else if (successor) abandonStory();
+                    } else if (successor) abandonStory('successor_close');
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
                     const ending=p.armView && thread===watched.view.thread
@@ -1258,7 +1298,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         && scope(p.watch.view.owner,p.watch.view.hyp,thread);
                     if (p.watch.target.story) {
                         if (closed && advancing?.watch===watched) { advancing.closed=true; watched=null; }
-                        else abandonStory();
+                        else abandonStory('release_pump_close');
                     } else {
                         watched=null;
                         if (closed) result={id:p.watch.id,generation:p.watch.view.generation,
@@ -1268,11 +1308,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 }
                 if (p.storyEntry && advancing && p.advancing===advancing) {
                     const a=advancing;
-                    const successor=thread===p.ctx.thread && !a.inDispatch && Date.now()<=a.deadline
-                        && story?.successor(a.first,a.barrier,p.storyEntry,p.ctx);
-                    if (!successor) { abandonStory(); return; }
+                    if (thread!==p.ctx.thread || a.inDispatch || Date.now()>a.deadline) {
+                        abandonStory('next_wait_scope'); return;
+                    }
+                    let gate='next_wait_unknown';
+                    const successor=story?.successor(a.first,a.barrier,p.storyEntry,p.ctx,why=>gate=why);
+                    if (!successor) { abandonStory(gate); return; }
                     const settled=read(p.ctx.owner,p.ctx.hyp,thread);
-                    if (!settled?.story || !sameFields(settled.story.witness,p.storyEntry.witness)) { abandonStory(); return; }
+                    if (!settled?.story || !sameFields(settled.story.witness,p.storyEntry.witness)) {
+                        abandonStory('next_wait_projection'); return;
+                    }
                     result={id:a.watch.id,generation:a.watch.view.generation,status:'native_advance_observed',
                         host_attributed:false,successor:'observed'};
                     nextStory=settled;
@@ -1286,7 +1331,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             } catch (_) {
                 if (p.watch && p.watch===watched)
                     retireWatch(p.watch.armed ? 'armed_binding_lost' : 'arm_close_read_error');
-                else if (p.watch?.target.story || p.advancing || p.request?.successor) abandonStory();
+                else if (p.watch?.target.story || p.advancing || p.request?.successor) abandonStory('pump_read_error');
             }
         },
         request(expected = null) {
@@ -1307,7 +1352,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null,
                 ...(passiveRefresh?{queuedFrom:pump}:{})};
             rhythm?.beginRequest();
-            snapshot = null; result = null; pointRefusal=clickRefusal=null;
+            snapshot = null; result = null; pointRefusal=clickRefusal=storyRefusal=null;
             return true;
         },
         view(diagnose=false) {
@@ -1328,7 +1373,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             if (target.slider && !dragAvailable) return false;
             if (target.observeOnly) return false; // Never arm or revoke motion for a merely discovered story HUD.
             clearMotion();
-            snapshot = null; pointRefusal=clickRefusal=null;
+            snapshot = null; pointRefusal=clickRefusal=storyRefusal=null;
             watched = {view, target, id, armed:false, hit:false,idleHit:false,held:null,
                 pointReady:false,pointDelivered:false, deadline:Date.now()+(target.slider ? 6000 : 4000),
                 trace:{down:pointerAvailable?'not_seen':'unavailable',capture:'not_seen',
@@ -1471,7 +1516,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             return packet;
         },
         result: diagnose => pump?.storyCleanup ? null : result ?? (diagnose===true ?
-            clickRefusal ?? (watched && Date.now()>watched.deadline
+            clickRefusal ?? terminalStoryFailure() ?? (watched && Date.now()>watched.deadline
                 ? clickFailure(watched,pump?'pump_unclosed':'watch_expired') : null) : null)
     };
 }

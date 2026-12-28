@@ -2829,6 +2829,38 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 else:
                     self.assertNotIn("control_click_failures",diagnostic)
 
+    def test_story_failed_receipt_is_finite_generation_bound_and_not_an_advance(self):
+        self.profile=adapter.title_profile("1"*40,control_identity=True)
+        title,story=("title","none"),("story_wait","none")
+        entry,identity="ttitlemenu.btnstart","tsubwinunit.meswinmousedown"
+        valid={"generation":2,"id":identity,"refused":"story_release_entry_stack"}
+        cases=[valid]+[{**valid,**mutation} for mutation in (
+            {"generation":True},{"generation":1},{"id":"tsubwinunit.novelwinmousedown"},
+            {"refused":"unknown"},{"refused":[]},{"stack":1234},{"status":"native_advance_observed"})]
+        for index,packet in enumerate(cases):
+            with self.subTest(index=index):
+                rpc,diagnostic=GeneratedControlRPC({title:{entry:story},story:{identity:story}}),{}
+                def response(diagnose=False):
+                    if rpc.clicked and rpc.clicked["id"]==identity:
+                        return packet if diagnose else None
+                    return rpc.clicked
+                with self.session(rpc,diagnostic) as left:
+                    with left.actions[entry](): pass
+                    with patch.object(rpc,"control_click_result",side_effect=response), \
+                            patch.object(adapter,"WAIT_TIMEOUT",.1):
+                        with self.assertRaisesRegex(Refused,"^"+("explore_view" if index==0 else "explore_action_receipt")+"$"), \
+                                left.actions["advance"]():
+                            self.fail("story refusal became an advance")
+                self.assertEqual(rpc.clicks,[entry,identity])
+                self.assertEqual(diagnostic.get("native_click_observed"),1)
+                self.assertEqual(diagnostic.get("fresh_successor_observed"),1)
+                self.assertNotIn("native_advance_observed",diagnostic)
+                self.assertEqual(diagnostic["control_refusals"],{
+                    "control_click_result_"+("story_release_entry_stack" if index==0 else "invalid"):1})
+                if index==0:
+                    self.assertEqual(diagnostic["control_click_failures"],{identity+":story_release_entry_stack":1})
+                else:self.assertNotIn("control_click_failures",diagnostic)
+
     def test_drag_terminal_gate_is_finite_generation_bound_and_never_accepts_action(self):
         self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
         field="tconfigmenu.bgmvslider"
