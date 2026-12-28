@@ -39,7 +39,8 @@
           "native/cores/siglus/Cargo.lock",
           "native/src/urgal_core_loader.cpp",
           "third_party/siglus_rs",
-          "tools/checkout_siglus_ci_source.sh"
+          "tools/checkout_siglus_ci_source.sh",
+          "tools/checkout_engine_ci_source.sh"
         ]
       },
       "workflow_dispatch": true
@@ -431,6 +432,7 @@
           "addons/urgal_core/input/**",
           "tools/prepare_entis_player.py",
           "tools/checkout_siglus_ci_source.sh",
+          "tools/checkout_engine_ci_source.sh",
           "tools/asset_free_ci_guard.sh",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",

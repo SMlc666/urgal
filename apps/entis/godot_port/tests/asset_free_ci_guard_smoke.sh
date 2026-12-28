@@ -125,6 +125,22 @@ for suffix in bgm pck png mp4 bin so; do
   rm -- "$marker"
 done
 
+# A reviewed gitlink admits source, not an arbitrary vendor or audio file.
+revision="$(git -C "$repo" rev-parse HEAD)"
+git -C "$repo" update-index --add --cacheinfo 160000,"$revision",third_party/ethornell-rs
+"$repo/godot_port/tests/asset_free_checkout_guard.sh" "$repo" "$tmp_root"
+git -C "$repo" update-index --add --cacheinfo 160000,"$revision",third_party/unknown-engine
+expect_guard_rejection "unreviewed vendor gitlink" "Unexpected gitlink in asset-free index"
+git -C "$repo" rm --cached -q third_party/unknown-engine
+tone="$repo/third_party/ethornell-rs/crates/ethornell-vm/testdata/sine-440hz-10007-frames.ogg"
+mkdir -p "$(dirname "$tone")"
+printf 'not the pinned synthetic fixture' > "$tone"
+expect_guard_rejection "substituted vendor sine fixture" "protected game resource file(s)"
+rm -- "$tone"
+ln -s "$tmp_root" "$tone"
+expect_guard_rejection "symlinked vendor sine fixture" "protected game resource file(s)"
+rm -- "$tone"
+
 expect_guard_rejection "external original directory" "URGAL_SR_DIR must be empty" URGAL_SR_DIR=/games/sr
 library="$repo/native/bin/linux/liburgal_native.so"
 : > "$library"
@@ -139,4 +155,4 @@ expect_guard_rejection "staged native output despite post-build mode" "Protected
 rm -- "$library"
 git -C "$repo" rm --cached -q native/bin/linux/liburgal_native.so
 
-printf 'PASS asset-free CI guard failure smoke (15 cases)\n'
+printf 'PASS asset-free CI guard failure smoke (19 cases)\n'

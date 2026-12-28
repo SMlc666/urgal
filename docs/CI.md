@@ -1,6 +1,6 @@
 # CI entry points
 
-Use one of the four public, asset-free workflows. A one-time diagnostic belongs
+Use one of the five public, asset-free workflows. A one-time diagnostic belongs
 in an existing lane or a reproducible script, not a new persistent workflow.
 
 | Workflow | What it verifies |
@@ -8,7 +8,10 @@ in an existing lane or a reproducible script, not a new persistent workflow.
 | [Runtime CI](../.github/workflows/asset-free-runtime.yml) | Shared Urgal/Kogado/Entis Godot runtime, generated MPEG-1/MP2, pixel rendering, codec co-loading and Linux sanitizers. Dispatch quick guards or full regression. |
 | [Platform Probes CI](../.github/workflows/platform-probes.yml) | Generated Windows desktop, DirectSound, render endpoint and Godot saves, Wine/X11/Godot input and display, Entis Windows codec, and native HyPack sanitizers. Dispatch with the named `probe` to run one probe without the others. |
 | [Siglus Rust Core CI](../.github/workflows/siglus-core-ci.yml) | Feature-free release ABI, generated multi-engine fixtures, independent CPU lockstep and Vulkan/Lavapipe oracle. Production and test/oracle builds have separate Cargo targets. |
+| [Ethornell Rust Core CI](../.github/workflows/ethornell-core-ci.yml) | Exact public source-only pin, headless embedded CPU VM/PCM/independent storage contracts on Linux and Windows, preservation of the existing WGPU host with a real Vulkan software device, native Android ARM64 Rust cross-check, and no inherited window/GPU/device-audio dependencies in the headless core. Not an APK, Godot integration or device/stock game parity claim. |
 | [Android CI](../.github/workflows/urgal-android-apk.yml) | Urgal or Entis debug APK, plus native ARM64 Android/Bionic codec via the `bionic` lane. APK build, signature and virtual tests do not establish handset/device behavior. |
+
+Ethornell's initial upstream integration retains its runtime behavior rather than changing recovered numeric constants or native dispatch to satisfy lints. On the original upstream baseline `1bb067313b1d9b2460221fac26c205f69b6ee948` and the reviewed embedded-core candidate, plain library Clippy reports the same eight existing errors: six approximate constants in `image/cbg.rs` (four), `image/cbg2_encode.rs` and `logic/space.rs`, and two duplicate native selector conditions in `lib.rs` (0x90/0xbe and 0x90/0xcc). This CI verifies builds and the real host tests; strict Clippy is not claimed green. Correct those lints independently with behavior tests, not a blanket allow or a change to reverse-engineered algorithms.
 
 The existing approved workflows `manual-opening-draft.yml`,
 `native-runtime-profile.yml`, `seed-opening-original-cache.yml`,
@@ -449,6 +452,7 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/check_ci_layout.py`: Runtime CI checks layout, new tools, dependency direction and fixture isolation.
 - `tools/hosted_windows_desktop/owned_wgc_frames.cpp`: Platform Probes qualifies owned title compositor frame sources; the existing protected native profile can opt in to the same scalar initializer.
 - `tools/hosted_windows_desktop/mouse_dequeue_canary.cs`: Platform Probes checks marked Win32 mouse removal and matching dispatch in a self-created test window, with a direct-message rejection control. No original game, capture, or protected workflow admission.
+- `tools/checkout_engine_ci_source.sh`: shared exact source-only gitlink materialization with separate audited Siglus and Ethornell source profiles.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
