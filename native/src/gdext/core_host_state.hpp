@@ -86,7 +86,7 @@ struct UrgalCoreHostInstance {
         open_files.clear();
         read_provider.reset();
     }
-    UrgalVfsV1 vfs{};
+    UrgalVfsOwnedReadApiV1 vfs{};
     UrgalHostCallbacksV1 host_cb{};
     std::mutex msg_mutex;
     std::deque<std::string> message_boxes;

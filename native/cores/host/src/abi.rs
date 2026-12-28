@@ -153,6 +153,38 @@ pub struct UrgalVfsV1 {
     pub canonicalize: Option<UrgalVfsCanonicalizeFn>,
 }
 
+// Optional owner-issued native descriptor extension. V1 stays an unchanged
+// prefix, so older cores/hosts can continue using the same ABI.
+pub const URGAL_VFS_OWNED_READ_VERSION_1: u32 = 1;
+pub const URGAL_VFS_NATIVE_HANDLE_NONE: u32 = 0;
+pub const URGAL_VFS_NATIVE_HANDLE_POSIX_FD: u32 = 1;
+pub const URGAL_VFS_NATIVE_HANDLE_WIN32: u32 = 2;
+pub const URGAL_VFS_OWNED_READ_UNSUPPORTED: i32 = -95;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UrgalVfsOwnedReadV1 {
+    pub struct_size: u32,
+    pub handle_kind: u32,
+    pub size_bytes: u64,
+    pub native_handle: usize,
+}
+
+pub type UrgalVfsOpenOwnedReadFn = unsafe extern "C" fn(
+    ctx: *mut c_void,
+    path_utf8: *const c_char,
+    out_file: *mut UrgalVfsOwnedReadV1,
+) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalVfsOwnedReadApiV1 {
+    pub base: UrgalVfsV1,
+    pub owned_read_version: u32,
+    pub owned_read_reserved: u32,
+    pub open_owned_read: Option<UrgalVfsOpenOwnedReadFn>,
+}
+
 pub fn validate_vfs_v1(api: &UrgalVfsV1) -> bool {
     if api.abi_version != URGAL_VFS_ABI_VERSION_1 {
         return false;
@@ -501,6 +533,9 @@ mod tests {
         }
         layout!(UrgalVfsStat, 24, size_bytes, 8);
         layout!(UrgalVfsV1, 120, canonicalize, 112);
+        layout!(UrgalVfsOwnedReadV1, 24, native_handle, 16);
+        layout!(UrgalVfsOwnedReadApiV1, 136, open_owned_read, 128);
+        assert_eq!(offset_of!(UrgalVfsOwnedReadApiV1, base), 0);
         layout!(UrgalHostCallbacksV1, 48, monotonic_time_us, 40);
         layout!(UrgalCreateDescV1, 64, vfs, 48);
         layout!(UrgalStepResultV1, 24, frame_index, 8);

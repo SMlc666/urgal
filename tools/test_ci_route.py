@@ -125,6 +125,7 @@ class CiRoutes(unittest.TestCase):
     def test_normal_windows_siglus_launch_reuses_the_native_contract_only_when_selected(self):
         for path in ("native/cores/siglus/Cargo.lock", "third_party/siglus_rs",
                      "native/cores/host/src/vfs.rs",
+                     "native/tests/test_owned_read.cpp",
                      "engines/siglus/siglus_engine.gd", "core/launcher/urgal_launcher.gd",
                      "tools/runtime_compare/test_windows_client_pixels.py",
                      "tools/runtime_compare/run_siglus_inner_direct.py",

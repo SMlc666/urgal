@@ -11,14 +11,17 @@
 use core::ffi::{c_char, c_void};
 use std::borrow::Borrow;
 use std::ffi::CString;
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
 use crate::abi::{
-    URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, URGAL_VFS_SEEK_CUR, URGAL_VFS_SEEK_END,
-    URGAL_VFS_SEEK_SET, UrgalVfsFileHandle, UrgalVfsStat, UrgalVfsV1, validate_vfs_v1,
+    URGAL_VFS_KIND_DIR, URGAL_VFS_KIND_FILE, URGAL_VFS_OWNED_READ_UNSUPPORTED,
+    URGAL_VFS_OWNED_READ_VERSION_1, URGAL_VFS_SEEK_CUR, URGAL_VFS_SEEK_END, URGAL_VFS_SEEK_SET,
+    UrgalVfsFileHandle, UrgalVfsOpenOwnedReadFn, UrgalVfsOwnedReadApiV1, UrgalVfsOwnedReadV1,
+    UrgalVfsStat, UrgalVfsV1, validate_vfs_v1,
 };
 
 const MAX_VFS_READ_BYTES: usize = 256 * 1024 * 1024;
@@ -258,6 +261,7 @@ unsafe extern "C" fn rust_vfs_dir_entry_cb(
 
 pub struct UrgalVfsClient {
     table: UrgalVfsV1,
+    owned_read: Option<UrgalVfsOpenOwnedReadFn>,
     owner: ThreadId,
 }
 
@@ -274,7 +278,9 @@ impl UrgalVfsClient {
     /// # Safety
     /// If `raw` is non-null, its version/size prefix must be readable. If the
     /// advertised size covers V1, it must be a valid callback table whose
-    /// context and callbacks outlive this client.
+    /// context and callbacks outlive this client. Any advertised supported
+    /// extension must likewise be readable and honor its ABI, including
+    /// transfer of a valid, exclusively owned OS read descriptor on success.
     pub unsafe fn from_raw(raw: *const UrgalVfsV1) -> Result<Self, VfsError> {
         if raw.is_null() {
             return Err(VfsError::InvalidAbi);
@@ -289,8 +295,23 @@ impl UrgalVfsClient {
         if !validate_vfs_v1(&table) {
             return Err(VfsError::InvalidAbi);
         }
+        let owned_read = if (size as usize) >= core::mem::size_of::<UrgalVfsOwnedReadApiV1>() {
+            // SAFETY: The caller guarantees a readable extension when its size
+            // covers the complete table. Unknown versions/reserved bits fail closed.
+            let extension = unsafe { &*raw.cast::<UrgalVfsOwnedReadApiV1>() };
+            if extension.owned_read_version == URGAL_VFS_OWNED_READ_VERSION_1
+                && extension.owned_read_reserved == 0
+            {
+                extension.open_owned_read
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
             table,
+            owned_read,
             owner: thread::current().id(),
         })
     }
@@ -421,6 +442,84 @@ impl UrgalVfsClient {
         })
     }
 
+    /// Open a genuinely detached OS file, not a movable owner VFS token.
+    /// The owner must acquire it; the returned standard File owns its native
+    /// closing responsibility and can safely be read/dropped on another thread.
+    /// Old V1 tables and providers without this capability return Unsupported.
+    pub fn open_owned_read(&self, rel: &str) -> Result<OwnedVfsRead, VfsError> {
+        self.check_owner()?;
+        let path = sanitize_rel_path(rel, false)?;
+        let open = self.owned_read.ok_or(VfsError::Unsupported)?;
+        if is_save_relative(
+            path.to_str()
+                .map_err(|_| VfsError::InvalidPath("UTF-8 path"))?,
+        ) {
+            return Err(VfsError::Io(-13));
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (path, open);
+            Err(VfsError::Unsupported)
+        }
+        #[cfg(any(unix, windows))]
+        {
+            let mut view = UrgalVfsOwnedReadV1 {
+                struct_size: core::mem::size_of::<UrgalVfsOwnedReadV1>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: The callback belongs to this owner; success transfers one
+            // native descriptor to the caller according to the advertised ABI.
+            let status = unsafe { open(self.table.ctx, path.as_ptr(), &mut view) };
+            if status == URGAL_VFS_OWNED_READ_UNSUPPORTED {
+                return Err(VfsError::Unsupported);
+            }
+            if status != 0 {
+                return Err(VfsError::Io(status));
+            }
+            #[cfg(unix)]
+            let file = {
+                use crate::abi::URGAL_VFS_NATIVE_HANDLE_POSIX_FD;
+                use std::os::fd::FromRawFd;
+                if view.handle_kind != URGAL_VFS_NATIVE_HANDLE_POSIX_FD
+                    || view.native_handle > i32::MAX as usize
+                {
+                    return Err(VfsError::InvalidAbi);
+                }
+                // SAFETY: Successful POSIX descriptor transfer is unique.
+                unsafe { File::from_raw_fd(view.native_handle as i32) }
+            };
+            #[cfg(windows)]
+            let file = {
+                use crate::abi::URGAL_VFS_NATIVE_HANDLE_WIN32;
+                use std::os::windows::io::FromRawHandle;
+                if view.handle_kind != URGAL_VFS_NATIVE_HANDLE_WIN32
+                    || view.native_handle == 0
+                    || view.native_handle == usize::MAX
+                {
+                    return Err(VfsError::InvalidAbi);
+                }
+                // SAFETY: Successful Win32 handle transfer is unique.
+                unsafe { File::from_raw_handle(view.native_handle as *mut c_void) }
+            };
+            // From here any malformed length or file kind closes the native
+            // handle through the standard File destructor before returning.
+            if view.struct_size as usize != core::mem::size_of::<UrgalVfsOwnedReadV1>()
+                || view.size_bytes > i64::MAX as u64
+            {
+                return Err(VfsError::InvalidAbi);
+            }
+            let metadata = file.metadata().map_err(|_| VfsError::Io(-5))?;
+            if !metadata.is_file() || metadata.len() != view.size_bytes {
+                return Err(VfsError::Io(-5));
+            }
+            Ok(OwnedVfsRead {
+                file,
+                length: view.size_bytes,
+                position: 0,
+            })
+        }
+    }
+
     pub fn list_dir(&self, rel_path: &str) -> Result<Vec<VfsDirEntry>, VfsError> {
         self.check_owner()?;
         let c_path = sanitize_rel_path(rel_path, true)?;
@@ -522,6 +621,74 @@ impl UrgalVfsClient {
 
     pub fn remove_dir_all(&self, rel: &str) -> Result<(), VfsError> {
         self.path_operation(rel, self.table.remove_dir_all)
+    }
+}
+
+/// Independently owned, seekable native read descriptor. Unlike VfsReader
+/// this contains no owner callback or host context. Its standard File is
+/// already Send; no unsafe thread-trait implementation is needed.
+pub struct OwnedVfsRead {
+    file: File,
+    length: u64,
+    position: u64,
+}
+
+impl std::fmt::Debug for OwnedVfsRead {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnedVfsRead")
+            .field("length", &self.length)
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OwnedVfsRead {
+    pub fn len(&self) -> u64 {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+}
+
+impl Read for OwnedVfsRead {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.length.saturating_sub(self.position);
+        let count = (dst.len() as u64).min(remaining) as usize;
+        if count == 0 {
+            return Ok(0);
+        }
+        let read = self.file.read(&mut dst[..count])?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "native resource truncated",
+            ));
+        }
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for OwnedVfsRead {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let position = match from {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+            SeekFrom::End(offset) => self.length.checked_add_signed(offset),
+        }
+        .filter(|position| *position <= self.length)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        let actual = self.file.seek(SeekFrom::Start(position))?;
+        if actual != position {
+            return Err(io::Error::other(
+                "native resource seek did not reach the requested position",
+            ));
+        }
+        self.position = position;
+        Ok(position)
     }
 }
 

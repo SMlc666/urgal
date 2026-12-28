@@ -12,25 +12,6 @@
 
 namespace urgal::gdext {
 
-UrgalCoreHostInstance::~UrgalCoreHostInstance() {
-    try { destroy_instance(); } catch (...) {}
-}
-
-void UrgalCoreHostInstance::destroy_instance() {
-    const core_host::ActiveFlag busy(core_transition);
-    core_host::ScopeGuard close_vfs([&] { reset_vfs_session(); });
-    auto* old = std::exchange(core_instance, nullptr);
-    fb_width = 0;
-    fb_height = 0;
-    frame_index = 0;
-    cached_ir_textures.clear();
-    virtual_clock_us.store(core_host::kNoVirtualClock, std::memory_order_relaxed);
-    core_host::ScopeGuard clear_messages([&] {
-        std::lock_guard<std::mutex> lk(msg_mutex);
-        message_boxes.clear();
-    });
-    if (old && api && api->destroy) api->destroy(old);
-}
 
 namespace {
 
@@ -305,7 +286,7 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
     desc.audio_channels = 2u;
     desc.game_root_utf8 = inst->game_dir.empty() ? nullptr : inst->game_dir.c_str();
     desc.save_root_utf8 = inst->save_dir.empty() ? nullptr : inst->save_dir.c_str();
-    desc.vfs = &inst->vfs;
+    desc.vfs = &inst->vfs.base;
     desc.host_callbacks = &inst->host_cb;
 
     UrgalCoreInstance* created = nullptr;

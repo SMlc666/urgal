@@ -27,6 +27,7 @@ add_library(urgal_native SHARED
     src/gdext/entis_codec_bindings.cpp
     src/gdext/mpeg1_decoder_bindings.cpp
     src/gdext/core_host_bindings.cpp
+    src/gdext/core_host_state.cpp
     src/gdext/core_host_vfs.cpp
 )
 target_include_directories(urgal_native PRIVATE include codecs/kogado_hy codecs/entis_gls codecs/mpeg1)
@@ -89,6 +90,14 @@ if(BUILD_TESTING AND NOT ANDROID)
     )
     target_include_directories(test_vfs_api PRIVATE include)
 
+    add_executable(test_owned_read
+        src/gdext/core_host_state.cpp
+        src/gdext/core_host_vfs.cpp
+        tests/test_owned_read.cpp
+    )
+    target_include_directories(test_owned_read PRIVATE include src/gdext)
+    target_link_libraries(test_owned_read PRIVATE Threads::Threads)
+
     add_library(urgal_mock_core SHARED
         tests/mock_urgal_core.cpp
     )
@@ -111,7 +120,7 @@ if(BUILD_TESTING AND NOT ANDROID)
 
     # Release optimizations must not erase the generated coverage: these
     # fixture executables intentionally use C/C++ assertions as their oracle.
-    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_core_loader)
+    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read test_core_loader)
         if(MSVC)
             target_compile_options(${test_name} PRIVATE /UNDEBUG)
         else()
@@ -122,6 +131,7 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_test(NAME entis_codec COMMAND test_entis_codec)
     add_test(NAME mpeg1_codec COMMAND test_mpeg1_codec)
     add_test(NAME vfs_api COMMAND test_vfs_api)
+    add_test(NAME owned_read COMMAND test_owned_read)
     add_test(NAME core_loader COMMAND
         "${CMAKE_COMMAND}"
         "-DTEST_CORE_LOADER=$<TARGET_FILE:test_core_loader>"
@@ -129,7 +139,7 @@ if(BUILD_TESTING AND NOT ANDROID)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_core_loader.cmake"
     )
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api)
+        foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read)
             target_compile_options(${test_name} PRIVATE -Wall -Wextra)
         endforeach()
         target_compile_options(urgal_mock_core PRIVATE -Wall -Wextra -Wpedantic -Werror)

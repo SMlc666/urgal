@@ -287,3 +287,241 @@ fn bad_abi_and_invalid_paths_fail_before_any_provider_call() {
     assert!(is_save_relative("@save/data"));
     assert!(!is_save_relative("@save-other/data"));
 }
+
+#[cfg(any(unix, windows))]
+mod native_owned {
+    use super::*;
+    use std::fs::{self, File};
+    use std::path::PathBuf;
+
+    struct NativeFixture {
+        path: PathBuf,
+        calls: AtomicUsize,
+    }
+
+    impl NativeFixture {
+        fn new() -> Self {
+            static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "urgal-owned-read-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            // A generated open-new fixture, never a real resource file.
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            use std::io::Write;
+            file.write_all(b"0123456789").unwrap();
+            Self {
+                path,
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl Drop for NativeFixture {
+        fn drop(&mut self) {
+            fs::remove_file(&self.path).unwrap();
+        }
+    }
+
+    unsafe extern "C" fn native_open(
+        ctx: *mut c_void,
+        rel: *const c_char,
+        out: *mut UrgalVfsOwnedReadV1,
+    ) -> i32 {
+        let fixture = unsafe { &*ctx.cast::<NativeFixture>() };
+        fixture.calls.fetch_add(1, Ordering::Relaxed);
+        let rel = unsafe { CStr::from_ptr(rel) }.to_bytes();
+        if rel == b"virtual" {
+            return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+        }
+        if rel != b"fixture" && rel != b"wrong-size" {
+            return -2;
+        }
+        let Ok(file) = File::open(&fixture.path) else {
+            return -5;
+        };
+        #[cfg(unix)]
+        let (handle_kind, native_handle) = {
+            use std::os::fd::IntoRawFd;
+            (
+                URGAL_VFS_NATIVE_HANDLE_POSIX_FD,
+                file.into_raw_fd() as usize,
+            )
+        };
+        #[cfg(windows)]
+        let (handle_kind, native_handle) = {
+            use std::os::windows::io::IntoRawHandle;
+            (
+                URGAL_VFS_NATIVE_HANDLE_WIN32,
+                file.into_raw_handle() as usize,
+            )
+        };
+        unsafe {
+            out.write(UrgalVfsOwnedReadV1 {
+                struct_size: core::mem::size_of::<UrgalVfsOwnedReadV1>() as u32,
+                handle_kind,
+                size_bytes: if rel == b"wrong-size" { 11 } else { 10 },
+                native_handle,
+            })
+        };
+        0
+    }
+
+    // This VFS table advertises a valid old prefix and only exercises its new
+    // descriptor callback. Prefix callbacks are unused and must not be invoked.
+    fn extended(ordinary: &Fixture, native: &NativeFixture) -> UrgalVfsOwnedReadApiV1 {
+        let mut base = table(ordinary);
+        base.struct_size = core::mem::size_of::<UrgalVfsOwnedReadApiV1>() as u32;
+        base.ctx = core::ptr::from_ref(native).cast_mut().cast();
+        // Replace all mandatory callbacks: the context is NativeFixture,
+        // never the unrelated ordinary Fixture used by other unit tests.
+        base.stat = Some(refuse_stat);
+        base.read_dir = Some(refuse_dir);
+        base.open_read = Some(refuse_open);
+        base.file_read = Some(refuse_read);
+        base.file_seek = Some(refuse_seek);
+        base.file_close = Some(refuse_close);
+        base.write_all = None;
+        base.create_dir_all = None;
+        base.remove_file = None;
+        base.remove_dir_all = None;
+        UrgalVfsOwnedReadApiV1 {
+            base,
+            owned_read_version: URGAL_VFS_OWNED_READ_VERSION_1,
+            owned_read_reserved: 0,
+            open_owned_read: Some(native_open),
+        }
+    }
+
+    unsafe extern "C" fn refuse_stat(
+        _: *mut c_void,
+        _: *const c_char,
+        _: *mut UrgalVfsStat,
+    ) -> i32 {
+        -13
+    }
+    unsafe extern "C" fn refuse_dir(
+        _: *mut c_void,
+        _: *const c_char,
+        _: Option<UrgalVfsDirEntryCb>,
+        _: *mut c_void,
+    ) -> i32 {
+        -13
+    }
+    unsafe extern "C" fn refuse_open(
+        _: *mut c_void,
+        _: *const c_char,
+        _: *mut UrgalVfsFileHandle,
+    ) -> i32 {
+        -13
+    }
+    unsafe extern "C" fn refuse_read(
+        _: *mut c_void,
+        _: UrgalVfsFileHandle,
+        _: *mut u8,
+        _: usize,
+    ) -> i64 {
+        -13
+    }
+    unsafe extern "C" fn refuse_seek(_: *mut c_void, _: UrgalVfsFileHandle, _: i64, _: u32) -> i64 {
+        -13
+    }
+    unsafe extern "C" fn refuse_close(_: *mut c_void, _: UrgalVfsFileHandle) {}
+
+    #[test]
+    fn native_descriptor_outlives_owner_and_reads_on_worker() {
+        fn require_send<T: Send>(_: &T) {}
+        let fixture = NativeFixture::new();
+        let ordinary = Fixture::default();
+        let mut stream = {
+            let table = extended(&ordinary, &fixture);
+            let client = Arc::new(unsafe { UrgalVfsClient::from_raw(&table.base) }.unwrap());
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert!(matches!(
+                        client.open_owned_read("fixture"),
+                        Err(VfsError::WrongThread)
+                    ))
+                });
+            });
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
+            assert!(matches!(
+                client.open_owned_read("@save/data"),
+                Err(VfsError::Io(-13))
+            ));
+            assert!(matches!(
+                client.open_owned_read("virtual"),
+                Err(VfsError::Unsupported)
+            ));
+            assert!(matches!(
+                client.open_owned_read("wrong-size"),
+                Err(VfsError::Io(-5))
+            ));
+            let valid = client.open_owned_read("fixture").unwrap();
+            // No retained callback table is needed once a native file transfers.
+            require_send(&valid);
+            valid
+        };
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 3);
+        std::thread::spawn(move || {
+            assert_eq!(stream.len(), 10);
+            assert!(!stream.is_empty());
+            let mut bytes = [0; 3];
+            stream.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"012");
+            assert_eq!(stream.seek(SeekFrom::End(-3)).unwrap(), 7);
+            assert!(stream.seek(SeekFrom::Start(11)).is_err());
+            stream.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"789");
+            assert_eq!(stream.read(&mut bytes).unwrap(), 0);
+            assert!(stream.seek(SeekFrom::Current(-11)).is_err());
+            stream.seek(SeekFrom::Start(0)).unwrap();
+            let mut all = Vec::new();
+            stream.read_to_end(&mut all).unwrap();
+            assert_eq!(all, b"0123456789");
+            // Standard File closes here on the foreign worker, without VFS.
+        })
+        .join()
+        .unwrap();
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn old_short_unknown_and_reserved_extension_tables_do_not_offer_owned_reads() {
+        let ordinary = Fixture::default();
+        let old = table(&ordinary);
+        let client = unsafe { UrgalVfsClient::from_raw(&old) }.unwrap();
+        assert!(matches!(
+            client.open_owned_read("fixture"),
+            Err(VfsError::Unsupported)
+        ));
+        let native = NativeFixture::new();
+        let mut api = extended(&ordinary, &native);
+        api.base.struct_size = core::mem::size_of::<UrgalVfsOwnedReadApiV1>() as u32 - 1;
+        let short = unsafe { UrgalVfsClient::from_raw(&api.base) }.unwrap();
+        assert!(matches!(
+            short.open_owned_read("fixture"),
+            Err(VfsError::Unsupported)
+        ));
+        api.base.struct_size += 1;
+        api.owned_read_version = 2;
+        let unknown = unsafe { UrgalVfsClient::from_raw(&api.base) }.unwrap();
+        assert!(matches!(
+            unknown.open_owned_read("fixture"),
+            Err(VfsError::Unsupported)
+        ));
+        api.owned_read_version = URGAL_VFS_OWNED_READ_VERSION_1;
+        api.owned_read_reserved = 1;
+        let reserved = unsafe { UrgalVfsClient::from_raw(&api.base) }.unwrap();
+        assert!(matches!(
+            reserved.open_owned_read("fixture"),
+            Err(VfsError::Unsupported)
+        ));
+        assert_eq!(native.calls.load(Ordering::Relaxed), 0);
+    }
+}
