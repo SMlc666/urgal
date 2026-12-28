@@ -23,7 +23,7 @@ const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]}, audioHooks = new Map();
 let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, motionUpdate, timerId=0, clock=10000;
 const controlPointers={};
-const rhythmHooks=new Map();
+const rhythmHooks=new Map(), naturalHooks=new Map();
 let composePatched=false;
 const dragHooks={};
 if (sample.traceReads) out.reads=[];
@@ -59,6 +59,10 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
                 if(sample.rhythmFault==='detach_throw' && site===0x43e6c4) throw Error('private optional rhythm detach');
                 rhythmHooks.delete(site);
             }};
+        } else if (sample.naturalOccurrence&&[0x441200,0x4410e8,0x4414eb].includes(site)) {
+            if (sample.naturalFault==='attach'&&site===0x4410e8)return null;
+            naturalHooks.set(site,callbacks);
+            return {detach(){naturalHooks.delete(site);}};
         } else if ([0x419280,0x4173b4,0x4b1d6c,0x4b1df8,0x4b2d24,0x4b2e80,0x4b1438,0x4b144e].includes(site)) {
             if (sample.audioAttach==='missing' && site===0x4173b4) return null;
             if (sample.audioAttach==='throw' && site===0x4173b4) throw Error('private audio attach');
@@ -113,6 +117,7 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
         if (!controlClick && ((sample.dragFlush && Object.keys(dragHooks).length) || (sample.audioFlush && audioHooks.size)))
             throw Error('private optional media flush');
         if(motionUpdate && ['flush_throw','detach_throw'].includes(sample.motionFault))throw Error('private motion flush');
+        if(naturalHooks.size&&sample.naturalFault==='flush')throw Error('private natural flush');
         if (sample.rhythmView && !controlClick && rhythmHooks.size && ['flush_throw','detach_throw'].includes(sample.rhythmFault))
             throw Error('private optional rhythm flush');
         if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)
@@ -301,7 +306,27 @@ if (out.ready) for (const call of sample.calls) {
                 Object.entries(registers).map(([k,v])=>[k,ptr(v)])),returnAddress:ptr(caller),threadId:thread};
             h.onEnter.call(inv);return (value=1)=>h.onLeave.call(inv,ptr(value));
         };
-        invoke(0x43e6c4,{eax:0x760000,edx:3},0x41b6ab,call.rhythmPaint==='foreign_update'?18:17)();
+        const update=invoke(0x43e6c4,{eax:0x760000,edx:3},0x41b6ab,call.rhythmPaint==='foreign_update'?18:17);
+        if (call.naturalEvent && naturalHooks.size) {
+            const n=call.naturalEvent, u=0x760000, sp=0x76c000, fp=sp-4;
+            const invokeNatural=(site,registers,caller,thread=17)=>{
+                const h=naturalHooks.get(site), inv={context:Object.fromEntries(
+                    Object.entries(registers).map(([k,v])=>[k,ptr(v)])), returnAddress:ptr(caller),threadId:thread};
+                h.onEnter.call(inv);
+                return ()=>h.onLeave?.call(inv,ptr(1));
+            };
+            const perform=invokeNatural(0x441200,{eax:u,edx:3,esp:sp},0x43e9c8,n==='foreign_perform'?18:17);
+            const score=invokeNatural(0x4410e8,{eax:n==='wrong_owner'?0x76d000:u,edx:n==='wrong_tier'?1:0,ebx:u,ebp:fp},
+                    n==='wrong_caller'?0x441920:0x4414c8);
+            load([[u+0x2018,[n==='wrong_score'?1:0,0,0,0]],[u+0x201c,[0,0,0,0]]]);
+            if(n!=='score_unclosed')score();
+            load([[u+0x2014,[n==='wrong_gauge'?20:n==='queued'?18:19,0,0,0]],
+                  [u+0x200,[n==='wrong_clef'?2:(n==='wrong_gauge'||n==='unknown_clef')?9:0,0,0,0]]]);
+            if(n!=='no_post')invokeNatural(0x4414eb,{ebx:u,ebp:fp},0)();
+            if(n==='multiple')invokeNatural(0x4410e8,{eax:u,edx:0,ebx:u,ebp:fp},0x4414c8)();
+            if(n!=='perform_unclosed')perform();
+        }
+        update();
         const compose=invoke(0x4db194,{eax:0x704000,edx:0x768000,ebp:0x76a100},0x41a223);
         invoke(0x43f17c,{eax:0x760000,edx:0x767000,ecx:0x768000,esp:0x76b100},0x4d4dfa)();
         compose(call.rhythmPaint==='failed_compose'?0:1);
@@ -3167,6 +3192,82 @@ class HyControlCatalogTests(unittest.TestCase):
                 self.assertEqual(out["sites"].count(0x4db194),1,out)
                 self.assertIn(state,out["returns"],out)
                 self.assertEqual(out["returns"][-4:],[None,expected,None,None],out)
+
+    def natural_occurrence_episode(self, case="valid"):
+        pins,active=_audio_rhythm_fixture()
+        unit=0x760000
+        pins += [(address,list(bytes.fromhex(code))) for address,code in (
+            (0x441200,'558bec81c460ffffff535657'),(0x4410e8,'53568bd833c083fa03'),(0x4414eb,'c7461801000000'))]
+        pins += [(ret-5,[0xe8]+list(struct.pack("<i",target-ret))) for ret,target in (
+            (0x43e9c8,0x441200),(0x4414c8,0x4410e8))]
+        active += [(unit+0x224,[1 if case=="auto" else 0,0]),(unit+0x2018,u32(0)),
+                   (unit+0x2014,u32(20)),(unit+0x201c,u32(3)),(unit+0x200,u32(2))]
+        click=_ctl_pump(clicks=(_ctl_click(),),between=active)
+        def paint(natural=None,mode=True,**kw):return dict(_ctl_pump(**kw),rhythmPaint=mode,naturalEvent=natural)
+        steps=[*self.watch(),click,_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),
+               paint(),_ctl_rpc("controlView")]
+        request=_ctl_rpc("requestControlMotion",2);result=_ctl_rpc("controlMotionResult",2)
+        if case=="queued":
+            # The already in-flight valid score/paint cannot satisfy the
+            # subsequently queued request. Only the next closed Perform.
+            steps += [paint("valid",during=(request,)),result,
+                      paint("queued"),result,result]
+        elif case=="idle_no_dirty":
+            # The previously closed exact snapshot survives an ordinary
+            # no-dirty pump. Its idle result cannot satisfy the new request.
+            steps += [paint(mode=False),request,result,paint("valid"),result,result]
+        elif case in ("auto","attach","flush"):
+            steps += [request,result,_ctl_rpc("controlView")]
+        elif case=="stale_request":
+            steps += [{**request,"rows":[(unit+0x135,[2])]},result]
+        elif case=="idle_stale":
+            steps += [paint(mode=False),{**request,"rows":[(unit+0x135,[2])]},result]
+        elif case=="bad_queued":
+            steps += [paint(mode="foreign_update",afterClick=(request,)),result]
+        elif case=="prior_lost":
+            steps += [paint(mode="failed_compose"),request,result]
+        elif case=="stale_result":
+            steps += [request,paint("valid"),{**result,"rows":[(unit+0x135,[2])]},
+                      {**result,"rows":[(unit+0x135,[3])]}]
+        elif case=="none":
+            steps += [request,paint(),{"advance":7100},result,result]
+        else:
+            fault="valid" if case in ("valid","stale","compose_failed") else case
+            steps += [_ctl_rpc("requestControlMotion",1),request,
+                      paint(fault,mode="failed_compose" if case=="compose_failed" else True),
+                      paint(during=(_ctl_rpc("controlMotionResult",1),result)),result]
+        return run(*steps,controls=True,rhythmView=True,motion=True,naturalOccurrence=True,
+                   naturalFault=case if case in ("attach","flush") else None,rows=_ctl_sample()+pins)
+
+    def test_current_natural_occurrence_is_closed_without_chart_or_fixed_key(self):
+        from hy_motion_wire import native_natural_rows,NATURAL_EVENT
+        for case in ("valid","queued","wrong_score","wrong_gauge","wrong_clef","unknown_clef","wrong_owner","wrong_tier","wrong_caller",
+                     "foreign_perform","no_post","score_unclosed","perform_unclosed","multiple",
+                     "compose_failed","none","auto","attach","flush","stale_request","stale_result","idle_no_dirty","idle_stale","bad_queued","prior_lost"):
+            with self.subTest(case=case):
+                out=self.natural_occurrence_episode(case)
+                self.assertTrue(out["ready"],out)
+                self.assertIn({"generation":2,"candidates":[],"catalog_complete":False,
+                               "state":{"scene":"rhythm_ready","selection":"SR01"}},out["returns"],out)
+                if case in ("stale_request","stale_result","idle_stale","bad_queued","prior_lost"):
+                    self.assertEqual(out["returns"][-2:],[None,None] if case=="stale_result" else [False,None],out)
+                    continue
+                if case in ("auto","attach","flush"):
+                    self.assertEqual(out["returns"][-3:-1],[False,None],out)
+                    self.assertEqual(out["returns"][-1]["state"]["scene"],"rhythm_ready",out)
+                    continue
+                packet=out["returns"][-2]
+                self.assertIsNone(out["returns"][-1],out) # single-use eventual receipt
+                if case in ("queued","idle_no_dirty"):
+                    self.assertEqual(out["returns"][-4:-2],[True,None],out)
+                if case in ("valid","queued","idle_no_dirty","wrong_score","wrong_gauge","wrong_clef","unknown_clef"):
+                    fields=native_natural_rows(packet,2)[0]["fields"]
+                    self.assertEqual(fields,{"facet":"natural_timeout","trigger":"timeout","score":"1" if case=="wrong_score" else "0",
+                                             "gauge":"violates_update" if case=="wrong_gauge" else "applied",
+                                             "streak":"0","clef":"2" if case=="wrong_clef" else "unverified" if case in ("wrong_gauge","unknown_clef") else "0"},out)
+                    self.assertGreaterEqual(packet["sample"]["ordinal"],1)
+                else:
+                    self.assertTrue(all(v=="unverified" for k,v in native_natural_rows(packet,2)[0]["fields"].items() if k!="facet"),out)
 
     def test_immutable_audio_receipt_is_not_starved_by_retained_passive_rhythm(self):
         expected=dict(generation=1,successor_generation=2,status='observed',starts=[

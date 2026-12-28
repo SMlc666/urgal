@@ -13,7 +13,7 @@ from owned_explorer_pipe import (
     _read_bounded_records, _save_scope_entry, start_owned_port,
 )
 from title_channel import TitleChannel, _start_authored_title_port
-from hy_motion_wire import MOTION_EVENTS, rows as motion_rows, paint_rows as motion_paint_rows
+from hy_motion_wire import MOTION_EVENTS, rows as motion_rows, paint_rows as motion_paint_rows, natural_rows
 
 
 HY_PREFIX = b"HY_TITLE_CHANNEL_V1 "
@@ -559,7 +559,12 @@ class HyControlIdentityPort(OwnedPort):
         motion = ()
         if self.logical_motion:
             sample = packet["motion"]
-            if scene != "story_wait":
+            if scene == "rhythm_ready":
+                _check(type(sample) is dict and (sample == {"status": "unverified"}
+                       or sample.keys() == {"status", "natural"} and sample["status"] == "observed"
+                       and type(sample["natural"]) is dict))
+                motion = natural_rows(sample.get("natural"))
+            elif scene != "story_wait":
                 _check(sample == {"status": "not_applicable"})
             else:
                 _check(type(sample) is dict and sample.keys() == {"status", "samples", "paint"}

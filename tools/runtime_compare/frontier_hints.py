@@ -19,16 +19,22 @@ WORKFLOW = ".github/workflows/native-runtime-profile.yml"
 WORKFLOW_NAME = "Native runtime profile"
 MAX_HINTS = 16
 MAX_LOG = 16 * 1024 * 1024
+# Each profile admits only its own exact historical or current producer
+# scope/media combination. In particular, natural judgment does not silently
+# upgrade an old semantic/audio-only source or a motion-only audio label.
 PROFILE_SCOPES = {
-    "hy_live_control_identity_exploration": ("semantic_state_only", "not_run"),
-    "hy_live_control_identity_audio_start_exploration": ("semantic_and_audio_starts", "audio_starts_only"),
-    "hy_live_control_drag_exploration": ("semantic_state_and_nine_config_track_values_only", "not_run"),
-    "hy_live_control_drag_and_audio_starts": ("semantic_state_nine_config_tracks_and_audio_starts", "audio_starts_only"),
-    "hy_live_control_identity_motion": ("semantic_state_and_logical_motion", "clock_roi_change_only"),
-    "hy_live_control_drag_audio_motion": (
-        "semantic_state_nine_config_tracks_audio_starts_and_logical_motion", "audio_starts_and_clock_roi_change_only"),
-    "hy_live_control_audio_motion": ("semantic_state_audio_starts_and_logical_motion", "audio_starts_and_clock_roi_change_only"),
-    "hy_live_control_drag_motion": ("semantic_state_and_nine_config_tracks_and_logical_motion", "clock_roi_change_only"),
+    "hy_live_control_identity_exploration": ("semantic_state_only", ("not_run",)),
+    "hy_live_control_identity_audio_start_exploration": ("semantic_and_audio_starts", ("audio_starts_only",)),
+    "hy_live_control_drag_exploration": ("semantic_state_and_nine_config_track_values_only", ("not_run",)),
+    "hy_live_control_drag_and_audio_starts": ("semantic_state_nine_config_tracks_and_audio_starts", ("audio_starts_only",)),
+    "hy_live_control_identity_motion": ("semantic_state_and_logical_motion",
+        ("clock_roi_change_only", "clock_roi_and_natural_judgment_only")),
+    "hy_live_control_drag_audio_motion": ("semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
+        ("audio_starts_and_clock_roi_change_only", "audio_starts_clock_roi_and_natural_judgment_only")),
+    "hy_live_control_audio_motion": ("semantic_state_audio_starts_and_logical_motion",
+        ("audio_starts_and_clock_roi_change_only", "audio_starts_clock_roi_and_natural_judgment_only")),
+    "hy_live_control_drag_motion": ("semantic_state_and_nine_config_tracks_and_logical_motion",
+        ("clock_roi_change_only", "clock_roi_and_natural_judgment_only")),
 }
 RESULT_STATUSES = frozenset({"pass", "diff", "not_run"})
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
@@ -93,6 +99,11 @@ def encode_hints(paths):
     return value
 
 
+def _profile_scope_matches(profile, native):
+    scope, media = PROFILE_SCOPES[profile]
+    return native.get("scope") == scope and native.get("media_comparison") in media
+
+
 def select_hints(report):
     """Prefer fresh ending identities and diverse contexts, never discard a path.
 
@@ -106,7 +117,7 @@ def select_hints(report):
          and type(comparison["status"]) is str and comparison["status"] in RESULT_STATUSES
          and type(native) is dict and native.get("admission") == "live_control_identity"
          and type(native.get("catalog_complete")) is bool
-         and (native.get("scope"),native.get("media_comparison")) == PROFILE_SCOPES[comparison["profile"]]
+         and _profile_scope_matches(comparison["profile"], native)
          and native.get("physical_host_attribution") == "not_run"
          and type(native.get("exploration_budget")) is dict)
     budget = native["exploration_budget"]
