@@ -12,6 +12,7 @@ const DesktopMode := preload("res://addons/urgal_core/platform/desktop_window_mo
 # another game, so it must not look up a filter or services on the launcher.
 class HostedSession:
 	var engine: UrgalEngine
+	var compositor: UrgalLayerCompositor
 	var filters: UrgalPostFilterHost
 	var patches: Array[UrgalPatchManifest] = []
 
@@ -24,10 +25,24 @@ class HostedSession:
 			engine.vfs.clear()
 		if engine.audio_clock != null:
 			engine.audio_clock.stop()
+		# Retire this exact session's compatibility drawing service, never
+		# the launcher's current service after a synchronous shutdown callback.
+		var ending_compositor := compositor
+		compositor = null
+		if engine.compositor == ending_compositor:
+			engine.compositor = null
+		if is_instance_valid(ending_compositor):
+			ending_compositor.hide()
+			ending_compositor.process_mode = Node.PROCESS_MODE_DISABLED
+			ending_compositor.queue_free()
+			if ending_compositor.get_parent() != null:
+				ending_compositor.get_parent().remove_child(ending_compositor)
 
 
 var registry := UrgalEngineRegistry.new()
-var compositor: UrgalLayerCompositor
+var _idle_compositor: UrgalLayerCompositor
+var compositor: UrgalLayerCompositor:
+	get: return _session.compositor if _session != null else _idle_compositor
 var _desktop_mode := DesktopMode.new()
 var _session: HostedSession
 var _starting := false
@@ -58,9 +73,10 @@ var save_root := "user://urgal_launcher_saves"
 
 
 func _ready() -> void:
-	compositor = UrgalLayerCompositor.new()
-	compositor.name = "LayerCompositor"
-	add_child(compositor)
+	if not is_instance_valid(_idle_compositor):
+		_idle_compositor = UrgalLayerCompositor.new()
+		_idle_compositor.name = "IdleLayerCompositor"
+		add_child(_idle_compositor)
 
 	_register_engines()
 
@@ -80,7 +96,7 @@ func _ready() -> void:
 
 func _start_mobile(grants: Variant = null, read_root := Callable()) -> void:
 	$VBox.hide()
-	compositor.hide()
+	_idle_compositor.hide()
 	mobile = preload("res://core/launcher/mobile/session.gd").new()
 	var tree_grants: Variant = grants if grants != null else _create_folder_grants()
 	mobile.library.configure_host(registry, tree_grants, save_root, read_root)
@@ -147,7 +163,13 @@ func _start_candidate(game_dir: String, source_identity: String, patch_options: 
 	var err := next_saves.configure_installation(eid, title_id, identity, save_root)
 	if err != OK:
 		return _boot_failure(det, err, "Unable to open the installation save directory: %s" % error_string(err))
-	eng.bind_core(UrgalVFS.new(), UrgalSampleAudioClock.new(), compositor, UrgalInputBus.new(), next_saves)
+	# Every staged core gets its own hidden service. A later failed boot
+	# can neither resize nor publish into the active owner's compositor.
+	candidate.compositor = UrgalLayerCompositor.new()
+	candidate.compositor.name = "SessionLayerCompositorStaging"
+	candidate.compositor.hide()
+	add_child(candidate.compositor)
+	eng.bind_core(UrgalVFS.new(), UrgalSampleAudioClock.new(), candidate.compositor, UrgalInputBus.new(), next_saves)
 	var initial_bounds := filter_bounds if filter_bounds.size.x > 0.0 and filter_bounds.size.y > 0.0 else Rect2(Vector2.ZERO, size if size.x > 0.0 and size.y > 0.0 else Vector2(1280, 720))
 	var mount_parent: Control = self
 	if PostFilterChain.has_enabled_nodes(filter_chain):
@@ -194,8 +216,10 @@ func _activate(candidate: HostedSession, det: Dictionary, bounds: Rect2) -> Dict
 		candidate.filters.activate_mounted(eng, player, bounds)
 	if has_node("VBox"):
 		$VBox.visible = player == null
-	if compositor != null:
-		compositor.visible = player == null
+	if is_instance_valid(_idle_compositor):
+		_idle_compositor.hide()
+	candidate.compositor.name = "SessionLayerCompositor"
+	candidate.compositor.visible = player == null
 	var status: Dictionary = eng.get_runtime_status()
 	var phase := "Starting" if player != null else "Detected"
 	if bool(status.get("running", false)):
@@ -247,8 +271,8 @@ func stop_game() -> void:
 	else:
 		if has_node("VBox"):
 			$VBox.show()
-		if compositor != null:
-			compositor.show()
+		if is_instance_valid(_idle_compositor):
+			_idle_compositor.show()
 	if status_label != null:
 		status_label.text = "Urgal Multi-Engine Runtime Ready"
 

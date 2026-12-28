@@ -19,10 +19,16 @@ destruction. A deferred exit is bound to the originating engine instance and
 cannot stop a newer one.
 
 The launcher commits one session, not separate mutable pointers for the
-player, VFS, clock, input, saves and filter. Inspect those services only
-after a successful boot; they are null while idle. The empty patch list
-and full bypass filter status remain available without creating an idle
-filter node. A failed candidate never borrows the current session's filter.
+player, VFS, clock, input, saves, compositor and filter. The current session
+also owns its compatibility compositor: each staged core receives a separate
+hidden one, so a failed boot cannot change the outgoing session's geometry
+or layers. Retirement detaches only that session's compositor even if an
+old player callback immediately launches a successor. The idle placeholder
+is independent and never bound to a game core. Inspect the other services
+only after a successful boot; they are null while idle. The empty patch
+list and full bypass filter status remain available without creating an
+idle filter node. A failed candidate never borrows the current session's
+filter.
 
 An explicit stop unpublishes the outgoing session before its callbacks run;
 a successor started by such a callback owns its own display. In contrast, a
