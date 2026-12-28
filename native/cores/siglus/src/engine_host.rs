@@ -40,7 +40,8 @@ use siglus_scene_vm::runtime::forms::{codes, syscom};
 use siglus_scene_vm::runtime::globals::{SyscomPendingProcKind, WipeState};
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
 use siglus_scene_vm::runtime::{
-    DecideAction, DecideScope, DecidedWait, PointerReceipt, ProcKind, SelectedChoice, SelectedGroup,
+    DecideAction, DecideScope, DecidedWait, PointerReceipt, ProcKind, SelectedChoice,
+    SelectedGroup, SelectedMwnd,
 };
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
@@ -780,6 +781,7 @@ pub struct EngineHost {
     input_frame: Option<(u64, Option<DecidedWait>)>,
     selbtn_frame: Option<(Option<SelectedChoice>, Option<SelectedChoice>)>,
     group_frame: Option<(Option<SelectedGroup>, Option<SelectedGroup>)>,
+    mwnd_frame: Option<(Option<SelectedMwnd>, Option<SelectedMwnd>)>,
     quit_requested: bool,
     last_error: CString,
     ir_json: Arc<Vec<u8>>,
@@ -996,6 +998,7 @@ impl EngineHost {
             input_frame: None,
             selbtn_frame: None,
             group_frame: None,
+            mwnd_frame: None,
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
             ir_json: Arc::new(Vec::new()),
@@ -1278,7 +1281,8 @@ impl EngineHost {
                                     }
                                     Some(
                                         receipt @ (PointerReceipt::Selection(_)
-                                        | PointerReceipt::Group(_)),
+                                        | PointerReceipt::Group(_)
+                                        | PointerReceipt::Mwnd(_)),
                                     ) => {
                                         selected = Some(receipt);
                                     }
@@ -1580,6 +1584,77 @@ impl EngineHost {
         Ok(row)
     }
 
+    pub(crate) fn observe_mwnd(
+        &self,
+        include_choices: bool,
+    ) -> Result<crate::abi::UrgalMwndObservationV1, i32> {
+        use crate::abi::*;
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            return Err(URGAL_CORE_ERR_UNSUPPORTED);
+        };
+        if !self.input_queue.is_empty() {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        }
+        let Some((frame_index, _)) = self.input_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let Some((delivered, consumed)) = self.mwnd_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let mut row = UrgalMwndObservationV1 {
+            struct_size: size_of::<UrgalMwndObservationV1>() as u32,
+            scope: URGAL_MWND_SCOPE_UNOBSERVED,
+            choice_count: 0,
+            hovered_valid: 0,
+            frame_index,
+            wait_sequence: 0,
+            delivered_sequence: delivered.map_or(0, |r| r.generation),
+            consumed_sequence: consumed.map_or(0, |r| r.generation),
+            hovered_slot: 0,
+            held_slot: 0,
+            delivered_slot: delivered.map_or(0, |r| r.slot as u32),
+            consumed_slot: consumed.map_or(0, |r| r.slot as u32),
+            choices: [UrgalMwndChoiceV1::default(); URGAL_MWND_MAX_CHOICES],
+        };
+        if rt.host_transition_active() || rt.vm.is_halted() {
+            return Ok(row);
+        }
+        if let Some(generation) = rt.vm.ctx.observe_mwnd_wait_identity() {
+            row.scope = URGAL_MWND_SCOPE_UNADMITTED_WAIT;
+            row.wait_sequence = generation;
+        }
+        if !include_choices {
+            return Ok(row);
+        }
+        let (held, wait) = with_runtime_io(
+            &self.vm_clock,
+            &self.vfs_adapter,
+            self.runtime_save_dir.as_deref(),
+            || (rt.vm.ctx.observe_held_mwnd(), rt.vm.ctx.observe_mwnd_wait()),
+        );
+        if let Some(held) = held {
+            row.scope = URGAL_MWND_SCOPE_HELD;
+            row.wait_sequence = held.generation;
+            row.held_slot = held.slot as u32;
+        } else if let Some(wait) = wait {
+            row.scope = URGAL_MWND_SCOPE_OFFERS;
+            row.wait_sequence = wait.generation;
+            row.choice_count = wait.choices.len() as u32;
+            if let Some(slot) = wait.hovered {
+                row.hovered_valid = 1;
+                row.hovered_slot = slot as u32;
+            }
+            for (out, choice) in row.choices.iter_mut().zip(wait.choices) {
+                *out = UrgalMwndChoiceV1 {
+                    slot: choice.slot as u32,
+                    x: choice.x,
+                    y: choice.y,
+                };
+            }
+        }
+        Ok(row)
+    }
+
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         let adapter = self.vfs_adapter.clone();
         let save = self.runtime_save_dir.clone();
@@ -1593,6 +1668,7 @@ impl EngineHost {
         self.input_frame = None;
         self.selbtn_frame = None;
         self.group_frame = None;
+        self.mwnd_frame = None;
         let host_transition =
             matches!(&self.runtime, ActiveRuntime::Siglus(rt) if rt.host_transition_active());
         let (mut decided, mut selector) = self.drain_input_queue();
@@ -1604,6 +1680,7 @@ impl EngineHost {
         }
         let mut consumed = None;
         let mut group_consumed = None;
+        let mut mwnd_consumed = None;
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
 
@@ -1632,6 +1709,13 @@ impl EngineHost {
                             .run_script_proc_observed_group(group)
                             .map(|(running, receipt)| {
                                 group_consumed = receipt;
+                                running
+                            }),
+                        Some(PointerReceipt::Mwnd(mwnd)) => rt
+                            .vm
+                            .run_script_proc_observed_mwnd(mwnd)
+                            .map(|(running, receipt)| {
+                                mwnd_consumed = receipt;
                                 running
                             }),
                         Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc(),
@@ -1745,14 +1829,25 @@ impl EngineHost {
         self.input_frame = Some((frame_index, decided));
         let selected = match selector {
             Some(PointerReceipt::Selection(choice)) => Some(choice),
-            Some(PointerReceipt::Decide(_) | PointerReceipt::Group(_)) | None => None,
+            Some(
+                PointerReceipt::Decide(_) | PointerReceipt::Group(_) | PointerReceipt::Mwnd(_),
+            )
+            | None => None,
         };
         let group_selected = match selector {
             Some(PointerReceipt::Group(group)) => Some(group),
-            Some(PointerReceipt::Decide(_) | PointerReceipt::Selection(_)) | None => None,
+            Some(
+                PointerReceipt::Decide(_) | PointerReceipt::Selection(_) | PointerReceipt::Mwnd(_),
+            )
+            | None => None,
         };
         self.selbtn_frame = Some((selected, consumed));
         self.group_frame = Some((group_selected, group_consumed));
+        let mwnd_selected = match selector {
+            Some(PointerReceipt::Mwnd(mwnd)) => Some(mwnd),
+            _ => None,
+        };
+        self.mwnd_frame = Some((mwnd_selected, mwnd_consumed));
         Ok(UrgalStepResultV1 {
             struct_size: size_of::<UrgalStepResultV1>() as u32,
             flags,

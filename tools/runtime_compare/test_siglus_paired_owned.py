@@ -153,7 +153,7 @@ class PairControls(unittest.TestCase):
                     self.assertTrue(pair_observed(value))
 
     def test_bounded_runtime_activity_is_never_a_closed_or_equal_pair(self):
-        for phase in SIGLUS_RUNTIME_ACTIVITY_REFUSALS:
+        for phase in SIGLUS_RUNTIME_ACTIVITY_REFUSALS | {"port_offer_mwnd_unadmitted"}:
             value = ('semantic=not_run left=unobserved right=unobserved edges=0 closed=0 '
                      'matched=0 differing=0 frontier=1 first=adapter_unavailable '
                      'native_report=not_observed original_phase=not_started '

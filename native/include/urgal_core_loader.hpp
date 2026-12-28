@@ -50,6 +50,15 @@ inline const UrgalCoreGroupObservationApiV1* group_observation_api(const UrgalCo
            extended->group_reserved == 0 && extended->observe_group ? extended : nullptr;
 }
 
+/** The MWND tail retains every older independent native observation API. */
+inline const UrgalCoreMwndObservationApiV1* mwnd_observation_api(const UrgalCoreApiV1* api) noexcept {
+    if (!group_observation_api(api) ||
+        api->struct_size < sizeof(UrgalCoreMwndObservationApiV1)) return nullptr;
+    const auto* extended = reinterpret_cast<const UrgalCoreMwndObservationApiV1*>(api);
+    return extended->mwnd_version == URGAL_CORE_MWND_OBSERVATION_VERSION_1 &&
+           extended->mwnd_reserved == 0 && extended->observe_mwnd ? extended : nullptr;
+}
+
 /**
  * Cross-platform selective on-demand engine core loader.
  *

@@ -114,6 +114,19 @@ class SelectionPacket(unittest.TestCase):
             with self.subTest(cross=cross), self.assertRaises(Refused):
                 port._admit_codes(group, [cross])
 
+    def test_blocking_mwnd_slots_require_independent_opt_in(self):
+        port = SiglusAuthoredPort.__new__(SiglusAuthoredPort)
+        for options in ({}, {"enable_group": True}):
+            with self.assertRaises(Refused):
+                _state({"scene": "native_mwnd_wait"}, **options)
+        mwnd = _state({"scene": "native_mwnd_wait"}, enable_mwnd=True)
+        self.assertEqual(port._admit_codes(mwnd, ["select_mwnd_choice_0", "select_mwnd_choice_2"]),
+                         {"select_mwnd_choice_0": b"@00", "select_mwnd_choice_2": b"@01"})
+        for cross in ["select_choice_2", "select_group_button_2", "advance_key",
+                      "select_mwnd_choice_02", "select_mwnd_choice_128"]:
+            with self.subTest(cross=cross), self.assertRaises(Refused):
+                port._admit_codes(mwnd, [cross])
+
     def test_semantic_only_projection_still_requires_local_frame_receipt(self):
         port = SiglusSemanticPort.__new__(SiglusSemanticPort)
         state = _state({"scene": "message_key_wait"})
@@ -425,7 +438,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.ports = []
 
     @contextmanager
-    def start(self, mode, *, profile=None, defer_ready=False, enable_group=False):
+    def start(self, mode, *, profile=None, defer_ready=False, enable_group=False, enable_mwnd=False):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "game"
             if mode == "message_key":
@@ -443,7 +456,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
             before = fixture_contents()
             with start_siglus_authored_port(self.godot, profile or self.profile, game,
                                             port_tree="c" * 40, defer_ready=defer_ready,
-                                            timeout=150 if defer_ready else 30, enable_group=enable_group) as port:
+                                            timeout=150 if defer_ready else 30, enable_group=enable_group, enable_mwnd=enable_mwnd) as port:
                 self.ports.append(port)
                 yield port
             self.assertEqual(fixture_contents(), before, "ordinary launcher changed its game data")
@@ -628,6 +641,33 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.assertEqual(paths[("select_group_button_43",)]["first"],
                          {"kind": "unsupported_action", "side": "right"})
         self.assertEqual(paths[("select_group_button_7",)]["action_window_status"], "pass")
+        self.assertEqual(report["status"], "not_run")
+        self.assertTrue(all(port._closed and port.proc.returncode == 0 for port in self.ports))
+
+    def test_normal_mwnd_raw_choices_reach_distinct_actual_successors(self):
+        for slot, enter in ((0, True), (2, False)):
+            with self.subTest(slot=slot):
+                with self.start("siglus_mwnd_choice", enable_mwnd=True) as port:
+                    first = port.observe()
+                    self.assertEqual(first["state"]["fields"], {"scene": "native_mwnd_wait"})
+                    self.assertEqual(first["enabled"], ["select_mwnd_choice_0", "select_mwnd_choice_2"])
+                    self.assertFalse(first["terminal"] or first["catalog_complete"])
+                    action = f"select_mwnd_choice_{slot}"
+                    with port.actions[action]():
+                        pass
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
+                    self.assertEqual("advance_key" in port.observe()["enabled"], enter)
+                    self.assertEqual(len(port.frame_evidence), 1)
+                self.assertTrue(port._closed and port.proc.returncode == 0)
+
+    def test_same_shared_explorer_finds_real_missing_mwnd_choice(self):
+        start_left = partial(self.start, "siglus_mwnd_choice", enable_mwnd=True)
+        start_right = partial(self.start, "siglus_mwnd_choice_single", enable_mwnd=True)
+        report = explore(self.profile, start_left, start_right, max_edges=2, max_depth=1, report_extra_actions=True)
+        paths = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(paths[("select_mwnd_choice_2",)]["first"],
+                         {"kind": "unsupported_action", "side": "right"})
+        self.assertEqual(paths[("select_mwnd_choice_0",)]["action_window_status"], "pass")
         self.assertEqual(report["status"], "not_run")
         self.assertTrue(all(port._closed and port.proc.returncode == 0 for port in self.ports))
 

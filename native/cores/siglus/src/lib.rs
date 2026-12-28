@@ -46,46 +46,51 @@ const CORE_NAME_CSTR: &[u8] = b"urgal_siglus_core\0";
 const CORE_VERSION_CSTR: &[u8] = b"0.1.0\0";
 const EMPTY_ERROR_CSTR: &[u8] = b"\0";
 
-static SIGLUS_CORE_API_V1: abi::UrgalCoreGroupObservationApiV1 =
-    abi::UrgalCoreGroupObservationApiV1 {
-        selbtn: UrgalCoreSelbtnObservationApiV1 {
-            input: UrgalCoreInputObservationApiV1 {
-                base: UrgalCoreApiV1 {
-                    abi_version: URGAL_CORE_ABI_VERSION_1,
-                    struct_size: size_of::<abi::UrgalCoreGroupObservationApiV1>() as u32,
-                    engine_kind: URGAL_ENGINE_SIGLUS,
-                    supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
-                    core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
-                    core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
-                    create: Some(siglus_create),
-                    destroy: Some(siglus_destroy),
-                    step: Some(siglus_step),
-                    acquire_framebuffer: Some(siglus_acquire_framebuffer),
-                    release_framebuffer: Some(siglus_release_framebuffer),
-                    acquire_render_ir: Some(siglus_acquire_render_ir),
-                    release_render_ir: Some(siglus_release_render_ir),
-                    acquire_texture: Some(siglus_acquire_texture),
-                    audio_pull_f32: Some(siglus_audio_pull_f32),
-                    on_pointer: Some(siglus_on_pointer),
-                    on_key: Some(siglus_on_key),
-                    on_resize: Some(siglus_on_resize),
-                    last_error: Some(siglus_last_error),
+static SIGLUS_CORE_API_V1: abi::UrgalCoreMwndObservationApiV1 =
+    abi::UrgalCoreMwndObservationApiV1 {
+        group: abi::UrgalCoreGroupObservationApiV1 {
+            selbtn: UrgalCoreSelbtnObservationApiV1 {
+                input: UrgalCoreInputObservationApiV1 {
+                    base: UrgalCoreApiV1 {
+                        abi_version: URGAL_CORE_ABI_VERSION_1,
+                        struct_size: size_of::<abi::UrgalCoreMwndObservationApiV1>() as u32,
+                        engine_kind: URGAL_ENGINE_SIGLUS,
+                        supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
+                        core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
+                        core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
+                        create: Some(siglus_create),
+                        destroy: Some(siglus_destroy),
+                        step: Some(siglus_step),
+                        acquire_framebuffer: Some(siglus_acquire_framebuffer),
+                        release_framebuffer: Some(siglus_release_framebuffer),
+                        acquire_render_ir: Some(siglus_acquire_render_ir),
+                        release_render_ir: Some(siglus_release_render_ir),
+                        acquire_texture: Some(siglus_acquire_texture),
+                        audio_pull_f32: Some(siglus_audio_pull_f32),
+                        on_pointer: Some(siglus_on_pointer),
+                        on_key: Some(siglus_on_key),
+                        on_resize: Some(siglus_on_resize),
+                        last_error: Some(siglus_last_error),
+                    },
+                    observation_version: URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
+                    observation_reserved: 0,
+                    observe_input: Some(siglus_observe_input),
                 },
-                observation_version: URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
-                observation_reserved: 0,
-                observe_input: Some(siglus_observe_input),
+                selbtn_version: URGAL_CORE_SELBTN_OBSERVATION_VERSION_1,
+                selbtn_reserved: 0,
+                observe_selbtn: Some(siglus_observe_selbtn),
             },
-            selbtn_version: URGAL_CORE_SELBTN_OBSERVATION_VERSION_1,
-            selbtn_reserved: 0,
-            observe_selbtn: Some(siglus_observe_selbtn),
+            group_version: abi::URGAL_CORE_GROUP_OBSERVATION_VERSION_1,
+            group_reserved: 0,
+            observe_group: Some(siglus_observe_group),
         },
-        group_version: abi::URGAL_CORE_GROUP_OBSERVATION_VERSION_1,
-        group_reserved: 0,
-        observe_group: Some(siglus_observe_group),
+        mwnd_version: abi::URGAL_CORE_MWND_OBSERVATION_VERSION_1,
+        mwnd_reserved: 0,
+        observe_mwnd: Some(siglus_observe_mwnd),
     };
 
 pub fn core_api_v1() -> &'static UrgalCoreApiV1 {
-    &SIGLUS_CORE_API_V1.selbtn.input.base
+    &SIGLUS_CORE_API_V1.group.selbtn.input.base
 }
 
 struct CoreInstance {
@@ -463,6 +468,24 @@ unsafe extern "C" fn siglus_audio_pull_f32(
         }
     }))
     .unwrap_or(URGAL_CORE_ERR_INTERNAL)
+}
+
+unsafe extern "C" fn siglus_observe_mwnd(
+    instance: *mut UrgalCoreInstance,
+    include_choices: u32,
+    out: *mut abi::UrgalMwndObservationV1,
+) -> i32 {
+    // SAFETY: Existing owner and bounded output ABI contract.
+    unsafe {
+        owner_call(instance, |state| {
+            if include_choices > 1 {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            check_struct(out)?;
+            out.write(state.host.observe_mwnd(include_choices != 0)?);
+            Ok(())
+        })
+    }
 }
 
 unsafe extern "C" fn siglus_on_pointer(
@@ -2381,6 +2404,109 @@ mod tests {
             host.observe_input().unwrap().scope,
             URGAL_INPUT_SCOPE_HARD_DECIDE
         );
+    }
+
+    #[test]
+    fn siglus_real_mwnd_choice_keeps_distinct_native_slot_and_release() {
+        use crate::abi::*;
+        use crate::engine_host::InputEvent;
+        let dir = TempDir::new("ordinary-mwnd-choice");
+        crate::fixture::write_siglus_mwnd_choice_fixture(&dir.0, false).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        for slot in [0, 2] {
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.viewport_width = 800;
+            desc.viewport_height = 600;
+            desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            let mut initial = None;
+            for _ in 0..90 {
+                host.step(16_000).unwrap();
+                let row = host.observe_mwnd(true).unwrap();
+                if row.scope == URGAL_MWND_SCOPE_OFFERS && row.choice_count == 2 {
+                    initial = Some(row);
+                    break;
+                }
+            }
+            let row = initial.unwrap_or_else(|| {
+                let last = host.observe_mwnd(true).unwrap();
+                panic!("generated real normal MWND choices: position={:?}, scope={} generation={} count={} activity={}",
+                    host.siglus_test_position(),last.scope,last.wait_sequence,last.choice_count,host.observe_input().unwrap().runtime_activity);
+            });
+            assert_eq!(
+                host.observe_mwnd(false).unwrap().scope,
+                URGAL_MWND_SCOPE_UNADMITTED_WAIT
+            );
+            assert_eq!(
+                row.choices[..2].iter().map(|c| c.slot).collect::<Vec<_>>(),
+                [0, 2]
+            );
+            let choice = *row.choices[..2].iter().find(|c| c.slot == slot).unwrap();
+            let send = |host: &mut EngineHost, kind, point: UrgalMwndChoiceV1| {
+                host.push_input(InputEvent::Pointer {
+                    kind,
+                    x: point.x as f32,
+                    y: point.y as f32,
+                    button: URGAL_MOUSE_BUTTON_LEFT,
+                    wheel_delta_x: 0.0,
+                    wheel_delta_y: 0.0,
+                    modifiers: 0,
+                })
+                .unwrap();
+                assert!(host.observe_mwnd(true).is_err());
+                host.step(16_000).unwrap();
+            };
+            let other = *row.choices[..2].iter().find(|c| c.slot != slot).unwrap();
+            // A real down on one MWND row cannot produce a different
+            // row's native result or borrowed receipt after motion/release.
+            send(&mut host, URGAL_POINTER_MOVE, choice);
+            send(&mut host, URGAL_POINTER_DOWN, choice);
+            send(&mut host, URGAL_POINTER_MOVE, other);
+            send(&mut host, URGAL_POINTER_UP, other);
+            let refused = host.observe_mwnd(true).unwrap();
+            assert_eq!(
+                (refused.delivered_sequence, refused.consumed_sequence),
+                (0, 0)
+            );
+            assert_eq!(refused.wait_sequence, row.wait_sequence);
+            send(&mut host, URGAL_POINTER_MOVE, choice);
+            let offered = host.observe_mwnd(true).unwrap();
+            assert_eq!((offered.hovered_valid, offered.hovered_slot), (1, slot));
+            send(&mut host, URGAL_POINTER_DOWN, choice);
+            let held = host.observe_mwnd(true).unwrap();
+            assert_eq!(
+                (held.scope, held.wait_sequence, held.held_slot),
+                (URGAL_MWND_SCOPE_HELD, row.wait_sequence, slot)
+            );
+            send(&mut host, URGAL_POINTER_UP, choice);
+            let release = host.observe_mwnd(true).unwrap();
+            assert_eq!(
+                (release.delivered_sequence, release.delivered_slot),
+                (row.wait_sequence, slot)
+            );
+            assert_eq!(
+                (release.consumed_sequence, release.consumed_slot),
+                (row.wait_sequence, slot)
+            );
+            for _ in 0..90 {
+                if host.observe_input().unwrap().scope == URGAL_INPUT_SCOPE_HARD_DECIDE {
+                    break;
+                }
+                host.step(16_000).unwrap();
+            }
+            let input = host.observe_input().unwrap();
+            assert_eq!(input.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+            assert_eq!(
+                input.offers & URGAL_INPUT_OFFER_ENTER,
+                if slot == 0 { 1 } else { 0 }
+            );
+            host.step(16_000).unwrap();
+            let retired = host.observe_mwnd(true).unwrap();
+            assert_eq!(
+                (retired.delivered_sequence, retired.consumed_sequence),
+                (0, 0)
+            );
+        }
     }
 
     #[test]

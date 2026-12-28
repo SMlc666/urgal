@@ -443,6 +443,24 @@ int main(int argc, char** argv) {
     wrong.observe_input = nullptr;
     CHECK(urgal::input_observation_api(&wrong.base) == nullptr);
 
+    CHECK(urgal::mwnd_observation_api(old.api) == nullptr);
+    const auto* mwnd = urgal::mwnd_observation_api(current.api);
+    CHECK(mwnd);
+    auto group_prefix = mwnd->group;
+    group_prefix.selbtn.input.base.struct_size = sizeof(group_prefix);
+    CHECK(urgal::group_observation_api(&group_prefix.selbtn.input.base) &&
+          !urgal::mwnd_observation_api(&group_prefix.selbtn.input.base));
+    auto invalid_mwnd = *mwnd;
+    ++invalid_mwnd.mwnd_version;
+    CHECK(urgal::group_observation_api(&invalid_mwnd.group.selbtn.input.base) &&
+          !urgal::mwnd_observation_api(&invalid_mwnd.group.selbtn.input.base));
+    invalid_mwnd = *mwnd;
+    invalid_mwnd.observe_mwnd = nullptr;
+    CHECK(!urgal::mwnd_observation_api(&invalid_mwnd.group.selbtn.input.base));
+    invalid_mwnd = *mwnd;
+    invalid_mwnd.group.selbtn.input.base.struct_size = sizeof(invalid_mwnd) - 1;
+    CHECK(!urgal::mwnd_observation_api(&invalid_mwnd.group.selbtn.input.base));
+
     CHECK(urgal::selbtn_observation_api(old.api) == nullptr);
     auto only_v1 = *known;
     only_v1.base.struct_size = sizeof(only_v1);
