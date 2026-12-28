@@ -42,6 +42,7 @@ const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
+const SaveSandbox = preload("res://addons/urgal_core/save/save_sandbox.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
 const HostScopedInputPress = preload("res://scripts/host_scoped_input_press.gd")
 const HostInputMapping = preload("res://scripts/host_input_mapping.gd")
@@ -5298,7 +5299,7 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 
 
 func _save_replacement_available() -> bool:
-	if UrgalSaveSandbox.prepared_file_replacement_available():
+	if SaveSandbox.prepared_file_replacement_available():
 		return true
 	last_error = "Windows save requires the Urgal native bridge (urgal_native.dll). Existing files were not changed."
 	push_error(last_error)
@@ -5388,7 +5389,7 @@ func _commit_thumbnail_data(filename: String, thumbnail_data: Dictionary, output
 		return false
 	# One prepared-file publication keeps the previous thumbnail readable
 	# until the new bytes commit. Never park/delete it before replacement.
-	if UrgalSaveSandbox.replace_prepared_file(temporary_path, tp) != OK:
+	if SaveSandbox.replace_prepared_file(temporary_path, tp) != OK:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
 	print("[CSX Host] Saved thumbnail to: ", tp)
@@ -5432,7 +5433,7 @@ func _write_thumbnail_file(path: String, png_bytes: PackedByteArray) -> bool:
 	if not verification.get("ok", false) or _sha256_bytes(verification.get("data", PackedByteArray())) != _sha256_bytes(png_bytes):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
-	if UrgalSaveSandbox.replace_prepared_file(temporary_path, path) != OK:
+	if SaveSandbox.replace_prepared_file(temporary_path, path) != OK:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
 		return false
 	return true
@@ -5706,14 +5707,14 @@ func write_save_atomically(save_path: String, content: String) -> bool:
 		var backup_temporary_path := backup_path + ".tmp"
 		var backup_error := DirAccess.copy_absolute(absolute_save, backup_temporary_path)
 		if backup_error == OK:
-			backup_error = UrgalSaveSandbox.replace_prepared_file(backup_temporary_path, backup_path)
+			backup_error = SaveSandbox.replace_prepared_file(backup_temporary_path, backup_path)
 		if backup_error != OK:
 			DirAccess.remove_absolute(backup_temporary_path)
 			DirAccess.remove_absolute(temporary_path)
 			last_error = "无法保留旧存档: %s (%s)" % [absolute_save, error_string(backup_error)]
 			push_error(last_error)
 			return false
-	var commit_error := UrgalSaveSandbox.replace_prepared_file(temporary_path, absolute_save)
+	var commit_error := SaveSandbox.replace_prepared_file(temporary_path, absolute_save)
 	if commit_error != OK:
 		DirAccess.remove_absolute(temporary_path)
 		last_error = "无法提交新存档: %s (%s)" % [absolute_save, error_string(commit_error)]

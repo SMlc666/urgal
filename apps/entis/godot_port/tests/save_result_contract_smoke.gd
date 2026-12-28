@@ -4,6 +4,7 @@ const AdvPlayerScript = preload("res://scripts/adv_player.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
 const TestSupport = preload("res://tests/test_support.gd")
+const SaveSandbox = preload("res://addons/urgal_core/save/save_sandbox.gd")
 
 
 func _initialize() -> void:
@@ -16,7 +17,7 @@ func _initialize() -> void:
 func _missing_windows_helper() -> void:
 	# The standalone Windows codec fixture deliberately lacks UrgalCoreHost.
 	# It is a developer-only configuration, never a valid hosted product.
-	expect(OS.get_name() == "Windows" and not UrgalSaveSandbox.prepared_file_replacement_available(),
+	expect(OS.get_name() == "Windows" and not SaveSandbox.prepared_file_replacement_available(),
 		"Missing Windows helper fixture must not load the native bridge")
 	var directory := TestSupport.new_save_dir("missing_windows_save_helper")
 	expect(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directory)) == OK, "generated isolated save directory")
