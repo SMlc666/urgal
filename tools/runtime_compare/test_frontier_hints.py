@@ -1,12 +1,15 @@
 """Prior public scalar hints never grant a path or an old verdict."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
 from compare import Refused
 from frontier_hints import (fetch_hints, from_log, parse_hints, encode_hints, select_hints,
-                            REPO, OWNER, WORKFLOW, WORKFLOW_NAME)
+                            gh_get, main, SourceUnverified, REPO, OWNER, WORKFLOW, WORKFLOW_NAME)
 import test_compare
 
 
@@ -116,9 +119,77 @@ class FrontierHintsTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 fetch_hints(bad,get)
 
+    def test_exact_transport_phases_do_not_echo_stderr_or_response_content(self):
+        # The public GitHub REST job log is BOM/CRLF timestamped plain text;
+        # a failed authenticated request never yields an admissible frontier.
+        run, jobs, log = self.source()
+        payloads = [json.dumps(run).encode(), json.dumps(jobs).encode(),
+                    b"\xef\xbb\xbf" + STAMP + b"\x1b[36;1mgenerated colour status\x1b[0m\r\n"
+                    + log.replace(b"\n", b"\r\n")]
+        prefix = f"repos/{REPO}/actions"
+        paths = [f"{prefix}/runs/{ID}", f"{prefix}/runs/{ID}/jobs?per_page=100",
+                 f"{prefix}/jobs/{JOB}/logs"]
+        def simulated_request(*args, **kwargs):
+            self.assertEqual(args[0][:4], ["gh", "api", "--method", "GET"])
+            self.assertEqual(kwargs["stdout"], subprocess.PIPE)
+            self.assertEqual(kwargs["stderr"], subprocess.PIPE)
+            self.assertTrue(kwargs["check"])
+            index = paths.index(args[0][4])
+            self.assertEqual(args[0][5:], ["--allow-escape-sequences"] if index == 2 else [])
+            return subprocess.CompletedProcess(args[0], 0, stdout=payloads[index], stderr=b"")
+        with patch("frontier_hints.subprocess.run", side_effect=simulated_request):
+            self.assertEqual(fetch_hints(ID, gh_get), self.check_source(run,jobs,log)[0])
+        for index, phase in enumerate(("run_request", "jobs_request", "log_request")):
+            for problem, reason in ((subprocess.CalledProcessError(1, ["synthetic argv"],
+                                     stderr=b"synthetic response (HTTP 403)\r\n"), "gh_reported_http_403"),
+                                    (subprocess.CalledProcessError(1, ["synthetic argv"],
+                                     stderr=b"unrecognized synthetic response"), "command_failed"),
+                                    (subprocess.TimeoutExpired(["synthetic argv"], 45), "timeout")):
+                with self.subTest(phase=phase,reason=reason):
+                    def fetch(path):
+                        i = paths.index(path)
+                        if i == index:
+                            raise problem
+                        return payloads[i]
+                    stdout, stderr = StringIO(), StringIO()
+                    with patch("frontier_hints.fetch_hints", side_effect=lambda value: fetch_hints(value, fetch)), \
+                         redirect_stdout(stdout), redirect_stderr(stderr):
+                        self.assertEqual(main([ID]), 2)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(stderr.getvalue(),
+                                     f"HY_FRONTIER_HINTS=SOURCE_UNVERIFIED phase={phase} reason={reason}\n")
+
+    def test_source_record_and_contract_fail_closed_at_exact_phase(self):
+        run, jobs, log = self.source()
+        raw = [json.dumps(run).encode(), json.dumps(jobs).encode(), log]
+        wrong_run = {**run, "head_branch": "unowned"}
+        wrong_job = deepcopy(jobs)
+        wrong_job["jobs"][0]["run_attempt"] = 2
+        wrong_report = self.report()
+        wrong_report["comparison"]["profile"] = "entis_not_hy"
+        for index, bad, phase in ((0, b"not json", "run_json"),
+                                  (0,json.dumps(wrong_run).encode(),"run_contract"),
+                                  (1,b"not json","jobs_json"),
+                                  (1,json.dumps(wrong_job).encode(),"jobs_contract"),
+                                  (2,b"\xff","log_decode"),(2,b"not a record","scalar_record"),
+                                  (2,log+log,"scalar_record"),
+                                  (2,report_log(wrong_report),"scalar_contract")):
+            with self.subTest(phase=phase):
+                responses = list(raw)
+                responses[index] = bad
+                observed = []
+                def fetch(path):
+                    observed.append(path)
+                    return responses[len(observed)-1]
+                with self.assertRaises(SourceUnverified) as error:
+                    fetch_hints(ID, fetch)
+                self.assertEqual(error.exception.phase, phase)
+                self.assertEqual(len(observed), index + 1)
+
     def test_injected_or_malformed_scalar_never_supplies_hints(self):
         valid=report_log(self.report())
         for bad in (valid+valid,b"echo "+valid,
+                    STAMP+b"\x1b[36;1m"+valid[len(STAMP):]+b"\x1b[0m",
                     STAMP+b'{"comparison":{},"comparison":{},"native":{}}\n'):
             with self.assertRaises(Refused):
                 from_log(bad)

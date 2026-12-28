@@ -5,6 +5,7 @@ fresh explore(). The only output is a bounded list of semantic path names.
 """
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import os
 import re
 import subprocess
@@ -32,6 +33,38 @@ PROFILE_SCOPES = {
 RESULT_STATUSES = frozenset({"pass", "diff", "not_run"})
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
 SOURCE_ID = re.compile(r"[1-9][0-9]{0,15}\Z")
+
+
+class SourceUnverified(Refused):
+    """A finite failure location, never upstream response text."""
+
+    def __init__(self, phase, reason):
+        super().__init__("frontier_source_unverified")
+        self.phase = phase
+        self.reason = reason
+
+
+@contextmanager
+def source_phase(phase):
+    try:
+        yield
+    except SourceUnverified:
+        raise
+    except subprocess.TimeoutExpired as exc:
+        raise SourceUnverified(phase, "timeout") from exc
+    except subprocess.CalledProcessError as exc:
+        # gh appends this status suffix to REST errors. Do not expose its
+        # message, redirect target, command argv, response body or stderr.
+        stderr = exc.stderr if type(exc.stderr) is bytes else b""
+        match = re.search(rb"\(HTTP ([1-5][0-9]{2})\)\s*\Z", stderr[-4096:])
+        reason = "gh_reported_http_" + match[1].decode("ascii") if match else "command_failed"
+        raise SourceUnverified(phase, reason) from exc
+    except OSError as exc:
+        raise SourceUnverified(phase, "os_error") from exc
+    except UnicodeError as exc:
+        raise SourceUnverified(phase, "encoding") from exc
+    except (Refused, ValueError, subprocess.SubprocessError) as exc:
+        raise SourceUnverified(phase, "unverified") from exc
 
 
 def need(ok):
@@ -155,17 +188,21 @@ def select_hints(report):
 
 
 def from_log(raw):
-    need(type(raw) is bytes and 0 < len(raw) <= MAX_LOG)
-    reports = []
-    for line in raw.decode("utf-8-sig").splitlines():
-        value = TIMESTAMP.sub("", line, count=1)
-        # GitHub's decoded job log has one timestamped Python JSON line. A
-        # displayed shell command, arbitrary diagnostic, or another lane
-        # cannot serve as the actual prior paired frontier.
-        if value != line and value.startswith('{"comparison":'):
-            reports.append(_json(value.encode("utf-8")))
-    need(len(reports) == 1)
-    return select_hints(reports[0])
+    with source_phase("log_decode"):
+        need(type(raw) is bytes and 0 < len(raw) <= MAX_LOG)
+        lines = raw.decode("utf-8-sig").splitlines()
+    with source_phase("scalar_record"):
+        reports = []
+        for line in lines:
+            value = TIMESTAMP.sub("", line, count=1)
+            # GitHub's decoded job log has one timestamped Python JSON line. A
+            # displayed shell command, arbitrary diagnostic, or another lane
+            # cannot serve as the actual prior paired frontier.
+            if value != line and value.startswith('{"comparison":'):
+                reports.append(_json(value.encode("utf-8")))
+        need(len(reports) == 1)
+    with source_phase("scalar_contract"):
+        return select_hints(reports[0])
 
 
 def _owner(value):
@@ -177,36 +214,54 @@ def _same_repo(value):
 
 
 def gh_get(path):
-    response = subprocess.run(["gh", "api", "--method", "GET", path],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=True,
+    command = ["gh", "api", "--method", "GET", path]
+    # GitHub job logs contain ordinary ANSI colour escapes. In gh 2.107.0
+    # its non-JSON display guard refuses them even when stdout is a pipe.
+    # Only the exact job-log endpoint may yield raw bytes into this private
+    # pipe: from_log validates the scalar and never displays the raw log.
+    if re.fullmatch(rf"repos/{re.escape(REPO)}/actions/jobs/[1-9][0-9]{{0,15}}/logs", path):
+        command.append("--allow-escape-sequences")
+    response = subprocess.run(command,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=True,
                               env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"})
     need(0 < len(response.stdout) <= MAX_LOG)
     return response.stdout
 
 
 def fetch_hints(run_id, get=gh_get):
-    need(type(run_id) is str and SOURCE_ID.fullmatch(run_id) is not None)
+    with source_phase("source_id"):
+        need(type(run_id) is str and SOURCE_ID.fullmatch(run_id) is not None)
     prefix = f"repos/{REPO}/actions"
-    run = _json(get(f"{prefix}/runs/{run_id}"))
-    need(type(run) is dict and run.get("id") == int(run_id)
-         and run.get("name") == WORKFLOW_NAME and run.get("path") == WORKFLOW
-         and run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
-         and run.get("status") == "completed" and run.get("conclusion") in ("success", "failure")
-         and type(run.get("run_attempt")) is int and run["run_attempt"] > 0
-         and _owner(run.get("actor")) and _owner(run.get("triggering_actor"))
-         and _same_repo(run.get("repository")) and _same_repo(run.get("head_repository"))
-         and type(run.get("head_sha")) is str and re.fullmatch("[0-9a-f]{40}", run["head_sha"]))
-    listing = _json(get(f"{prefix}/runs/{run_id}/jobs?per_page=100"))
-    need(type(listing) is dict and type(listing.get("jobs")) is list
-         and listing.get("total_count") == len(listing["jobs"]) <= 100)
-    matches = [job for job in listing["jobs"] if type(job) is dict and job.get("name") == "capture"]
-    need(len(matches) == 1)
-    job = matches[0]
-    need(type(job.get("id")) is int and 0 < job["id"] < 10**16
-         and job.get("run_id") == int(run_id) and job.get("head_sha") == run["head_sha"]
-         and job.get("run_attempt") == run["run_attempt"]
-         and job.get("status") == "completed" and job.get("conclusion") in ("success", "failure"))
-    return from_log(get(f"{prefix}/jobs/{job['id']}/logs"))
+    with source_phase("run_request"):
+        raw_run = get(f"{prefix}/runs/{run_id}")
+    with source_phase("run_json"):
+        run = _json(raw_run)
+    with source_phase("run_contract"):
+        need(type(run) is dict and run.get("id") == int(run_id)
+             and run.get("name") == WORKFLOW_NAME and run.get("path") == WORKFLOW
+             and run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
+             and run.get("status") == "completed" and run.get("conclusion") in ("success", "failure")
+             and type(run.get("run_attempt")) is int and run["run_attempt"] > 0
+             and _owner(run.get("actor")) and _owner(run.get("triggering_actor"))
+             and _same_repo(run.get("repository")) and _same_repo(run.get("head_repository"))
+             and type(run.get("head_sha")) is str and re.fullmatch("[0-9a-f]{40}", run["head_sha"]))
+    with source_phase("jobs_request"):
+        raw_jobs = get(f"{prefix}/runs/{run_id}/jobs?per_page=100")
+    with source_phase("jobs_json"):
+        listing = _json(raw_jobs)
+    with source_phase("jobs_contract"):
+        need(type(listing) is dict and type(listing.get("jobs")) is list
+             and listing.get("total_count") == len(listing["jobs"]) <= 100)
+        matches = [job for job in listing["jobs"] if type(job) is dict and job.get("name") == "capture"]
+        need(len(matches) == 1)
+        job = matches[0]
+        need(type(job.get("id")) is int and 0 < job["id"] < 10**16
+             and job.get("run_id") == int(run_id) and job.get("head_sha") == run["head_sha"]
+             and job.get("run_attempt") == run["run_attempt"]
+             and job.get("status") == "completed" and job.get("conclusion") in ("success", "failure"))
+    with source_phase("log_request"):
+        raw_log = get(f"{prefix}/jobs/{job['id']}/logs")
+    return from_log(raw_log)
 
 
 def main(argv=None):
@@ -215,11 +270,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         hints = fetch_hints(args.run_id)
-        print(encode_hints(hints))
+        with source_phase("hint_output"):
+            print(encode_hints(hints))
         return 0
-    except (Refused, OSError, ValueError, UnicodeError, subprocess.SubprocessError):
-        # Never echo prior raw log text or command/transport errors.
-        print("HY_FRONTIER_HINTS=SOURCE_UNVERIFIED", file=sys.stderr)
+    except SourceUnverified as exc:
+        print(f"HY_FRONTIER_HINTS=SOURCE_UNVERIFIED phase={exc.phase} reason={exc.reason}", file=sys.stderr)
         return 2
 
 
