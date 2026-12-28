@@ -248,6 +248,20 @@ function fixture(options={}) {
             add(at+14,5,'call',imm(0x650010));
             add(at+19,1,'ret');add(at+20,1,'ret');
         }
+        if(options.movapsPrelude){
+            map.clear();
+            const at=0x63a4b9,dst={type:'reg',size:16,value:'xmm0',access:'w'},
+                src={type:'mem',size:16,value:{disp:0x500000,scale:1},access:'r'};
+            add(at,7,'movaps',dst,src);
+            Object.assign(map.get(at),{regsAccessed:{read:[],written:['xmm0']},groups:['sse1']});
+            if(options.movapsMutate)options.movapsMutate(map.get(at));
+            add(at+7,5,'mov',reg('eax'),mem(0xaeca94));
+            add(at+12,2,'mov',reg('eax'),mem(0,'eax'));
+            add(at+14,3,'cmp',reg('eax'),imm(1));
+            add(at+17,2,'jne',imm(at+25));
+            add(at+19,5,'call',imm(0x650010));
+            add(at+24,1,'ret');add(at+25,1,'ret');
+        }
         const scratchBase=0x31000000, originalBase=0x63a470, originalEnd=0x63b657;
         if(options.diskSource){
             const code=new Array(originalEnd-originalBase).fill(0x90);
@@ -262,7 +276,14 @@ function fixture(options={}) {
                 Buffer.from('0fca a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
                     .forEach((b,j)=>code[at-originalBase+j]=b);
             }
-            const relatives=options.effectPrelude?[[at+12,0x75,at+20,2],[at+14,0xe8,0x650010,5]]:
+            if(options.movapsPrelude){
+                // Public synthetic legacy MOVAPS xmm0,[aligned generated
+                // address], followed by the generated native proc load.
+                Buffer.from('0f280500005000 a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
+                    .forEach((b,j)=>code[at-originalBase+j]=b);
+            }
+            const relatives=options.movapsPrelude?[[at+17,0x75,at+25,2],[at+19,0xe8,0x650010,5]]:
+                options.effectPrelude?[[at+12,0x75,at+20,2],[at+14,0xe8,0x650010,5]]:
                 [[0x63a4c2,0x74,0x63a4f0,2],[0x63a4c7,0x75,0x63a4e0,2],
                  [0x63a4ca,0xe8,options.nonTextTarget?0x401:0x650010,5]];
             for(const [a,b,target,len] of relatives){
@@ -1129,7 +1150,19 @@ test('unknown conditions require identical isolated type source on every possibl
         m(-4,'esi',4,'r')],['edi','esi','ecx','eflags']);
     assert.equal(run().reason,'opcode_rep_movsd_m1134_om4wfsz_m4re0s');
     add(at,at+1,'nop');add(at+1,join,'stosb',[],['edi']);
-    assert.deepEqual(run(),{load:0,branch:0,handler:0,site:at+1,target:0,reason:'opcode'});
+    assert.deepEqual(run(),{load:0,branch:0,handler:0,site:at+1,target:0,
+        reason:'opcode_stosb_m1020_o0'});
+    // An unresolved branch cannot select a later classification from only
+    // one possible path. A real type load before an opcode also retains
+    // the old plain reason rather than a new pre-type-load detail.
+    add(at,at+1,'test',[r('ecx'),r('ecx')]);
+    add(at+1,at+2,'je',[imm(at+4)]);
+    add(at+2,join,'stosb',[],['edi']);add(at+4,join,'nop');
+    assert.deepEqual(run(),{load:0,branch:0,handler:0,site:at+1,target:0,reason:'condition'});
+    add(at,at+1,'mov',[r('eax',4,'w'),m(0xaeca94)]);
+    add(at+1,at+2,'mov',[r('eax',4,'w'),m(0,'eax')]);
+    add(at+2,join,'stosb',[],['edi']);
+    assert.deepEqual(run(),{load:at+1,branch:0,handler:0,site:at+2,target:0,reason:'opcode'});
     // A partial register's decoded write must kill its full pointer alias.
     for(const [name,size] of [['al',1],['ah',1],['ax',2]]){
         add(at,at+1,'mov',[r(name,size,'w'),imm(0)],[name]);
@@ -1168,4 +1201,74 @@ test('unknown conditions require identical isolated type source on every possibl
     add(at+5,at+6,'je',[imm(at+11)]);
     const later=run();
     assert.deepEqual(later,{load:at+1,branch:at+3,handler:at+4,site:at+5,target:0,reason:'condition'});
+});
+
+
+test('the observed legacy MOVAPS read-only XMM load permits independent real type proof',()=>{
+    const at=0x63a4b9;
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,movapsPrelude:true,diskSource,noSourceDecode:diskSource});
+        assert(f.install());f.proc(1);let done=f.scheduler();
+        f.call(at+19,0,{},12)();done();
+        const expected={load:at+12,branch:at+17,handler:at+19,site:at+19,
+            target:0x650010,reason:'call',hit:false};
+        assert.deepEqual(f.live().native_proc1,expected);
+        done=f.scheduler();f.call(at+19,0)();done();
+        assert.deepEqual(f.live().native_proc1,{...expected,hit:true});
+        assert.deepEqual(f.live().view,unknown);
+        for(const mutate of [
+            i=>{i.regsAccessed.written.push('eax');},
+            i=>{i.regsAccessed.written.push('eflags');},
+            i=>{i.regsAccessed.written.push('esp');},
+            i=>{i.regsAccessed.written=['xmm1'];},
+            i=>{i.regsAccessed.written=[];},
+            i=>{delete i.regsAccessed;},
+            i=>{i.groups=['sse2'];},
+            i=>{i.groups.push('jump');},
+            i=>{i.operands[0].value='xmm8';i.regsAccessed.written=['xmm8'];},
+            i=>{i.operands[0].size=8;},
+            i=>{i.operands[0].access='rw';},
+            i=>{i.operands[1].size=4;},
+            i=>{i.operands[1].access='rw';},
+            i=>{i.operands.reverse();i.operands[0].access='w';i.operands[1].access='r';},
+            i=>{i.operands[1].type='reg';i.operands[1].value='xmm1';},
+            i=>{i.operands[1].value.scale=3;},
+            i=>{i.operands[1].value.index='esp';},
+            i=>{i.operands[1].value.base='xmm1';},
+            i=>{i.operands[1].value.segment='fs';},
+            i=>{i.operands[1].value.disp=0x500011;},
+            i=>{i.operands[1].value.disp=NaN;},
+        ]){
+            const bad=fixture({procOne:true,movapsPrelude:true,movapsMutate:mutate,diskSource,
+                noSourceDecode:diskSource});
+            assert(bad.install());bad.proc(1);bad.scheduler()();
+            const f=bad.live().native_proc1;
+            assert.equal(f.site,at);assert.equal(f.load,0);assert.equal(f.handler,0);
+            assert.equal(f.hit,false);assert(f.reason.startsWith('opcode_movaps_'));
+            assert(!bad.hooks.has(at+19));assert.deepEqual(bad.live().view,unknown);
+        }
+    }
+});
+
+test('ordinary vector load preserves independent integer register and flag provenance',()=>{
+    const p=vm.runInNewContext(PROC_SOURCE+'\nSiglusProcOneSource;',{}),at=p.LOOP;
+    const r=(value,size=4,access='r')=>({type:'reg',size,value,access}),
+        imm=value=>({type:'imm',size:4,value,access:''}),
+        mem=(disp,base,size=4,access='r')=>({type:'mem',size,value:{disp,base,scale:1},access}),
+        map=new Map(), add=(a,next,mnemonic,operands=[],written=[],groups=[])=>
+            map.set(a,{address:a,next,mnemonic,operands,effects:{written,groups}}),
+        run=()=>JSON.parse(JSON.stringify(p.resolve(map,{},a=>a>=0x400000&&a<0x701000)));
+    add(at,at+1,'mov',[r('eax',4,'w'),mem(0xaeca94)]);
+    // The helper is semantic, not tied to the actual observed source VA.
+    add(at+1,at+2,'movaps',[r('xmm2',16,'w'),mem(16,'ecx',16,'r')],['xmm2'],['sse1']);
+    add(at+2,at+3,'mov',[r('eax',4,'w'),mem(0,'eax')]);
+    add(at+3,at+4,'cmp',[r('eax'),imm(1)]);
+    add(at+4,at+5,'movaps',[r('xmm3',16,'w'),{...mem(0x500000,undefined,16,'r'),
+        value:{disp:0x500000,scale:2}}],['xmm3'],['sse1']); // absent index: SIB scale is immaterial
+    add(at+5,at+6,'jne',[imm(at+8)]);
+    add(at+6,at+7,'call',[imm(0x650010)]);
+    add(at+8,at+9,'ret');
+    assert.deepEqual(run(),{load:at+2,branch:at+5,handler:at+6,site:at+6,target:0x650010,reason:'call'});
+    map.get(at+4).effects.written.push('eflags');
+    assert.deepEqual(run(),{load:at+2,branch:0,handler:0,site:at+4,target:0,reason:'opcode'});
 });

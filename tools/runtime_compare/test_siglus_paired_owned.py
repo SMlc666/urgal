@@ -248,7 +248,14 @@ class PairControls(unittest.TestCase):
         first_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
         self.assertTrue(valid_pair_result(first_value))
         self.assertFalse(pair_observed(first_value))
-        for changes in ({'site': 0x63a4ba}, {'load': 0x63a4b9}, {'target': 0x650010},
+        # A subsequent first unmodelled instruction remains within the
+        # same approved scheduler and still provides no type or hit proof.
+        later = {**first, 'site': 0x63a4c0}
+        later_scalar = _native_report({**report1, 'native_proc1': later})
+        later_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], later_scalar)
+        self.assertTrue(valid_pair_result(later_value))
+        self.assertFalse(pair_observed(later_value))
+        for changes in ({'site': 0x63a46f}, {'site': 0x63b657}, {'load': 0x63a4b9}, {'target': 0x650010},
                         {'handler': 0x63a4c9, 'branch': 0x63a4be, 'load': 0x63a4b9}, {'hit': True},
                         {'reason': 'opcode_mov_m0001_om1wb0s_i40n0z'}, # missing metadata cannot carry writes
                         {'reason': 'opcode_mov_m0000_om1wb0s_i40n0z_0x12345678'},
@@ -258,7 +265,7 @@ class PairControls(unittest.TestCase):
             with self.assertRaises(Refused):
                 _native_report({**report1, 'native_proc1': {**first, **changes}})
         for bad_detail in (first_value.replace(detail, 'opcode_mov_m0001_om1wb0s_i40n0z'),
-                           first_value.replace('63a4b9_0_0_', '63a4ba_0_0_'),
+                           first_value.replace('63a4b9_0_0_', '63b657_0_0_'),
                            first_value.replace('proc_type=1 ', 'proc_type=14 '),
                            first_value.replace('_0_'+detail, '_1_'+detail)):
             self.assertFalse(valid_pair_result(bad_detail))
