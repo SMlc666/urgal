@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "urgal-android-apk.yml"}
+CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "ethornell-core-ci.yml", "urgal-android-apk.yml"}
 APPROVED_ORIGINAL = {
     "manual-opening-draft.yml", "native-runtime-profile.yml",
     "seed-opening-original-cache.yml", "windows-original-opening.yml",

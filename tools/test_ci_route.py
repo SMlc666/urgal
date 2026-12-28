@@ -65,6 +65,7 @@ class CiRoutes(unittest.TestCase):
             "project.godot",
             "urgal.gdextension",
             "native/src/urgal_core_loader.cpp",
+            "tools/checkout_engine_ci_source.sh",
         )
         by_event = {}
         for event in ("pull_request", "push"):
@@ -79,6 +80,32 @@ class CiRoutes(unittest.TestCase):
                 with self.subTest(event=event, path=path):
                     self.assertTrue(selects(rule, event, "main", [path], "", "siglus"))
             self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "siglus"))
+        self.assertEqual(by_event["pull_request"], by_event["push"])
+
+    def test_ethornell_core_routes_only_public_source_contract_dependencies(self):
+        workflow = POLICY.parents[1] / ".github/workflows/ethornell-core-ci.yml"
+        header = workflow.read_text(encoding="utf-8").split("\npermissions:", 1)[0]
+        dependencies = (
+            "third_party/ethornell-rs",
+            ".gitmodules",
+            "tools/checkout_engine_ci_source.sh",
+            "tools/asset_free_ci_guard.sh",
+            "apps/entis/godot_port/tests/asset_free_checkout_guard.sh",
+            "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh",
+            ".github/workflows/ethornell-core-ci.yml",
+        )
+        by_event = {}
+        for event in ("pull_request", "push"):
+            match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
+            self.assertIsNotNone(match, event)
+            filters = [json.loads(line.removeprefix("      - "))
+                       for line in match.group(1).splitlines()]
+            self.assertEqual(len(filters), len(set(filters)), event)
+            by_event[event] = set(filters)
+            rule = {event: {"paths": filters}}
+            for path in dependencies:
+                self.assertTrue(selects(rule, event, "main", [path], "", "ethornell"))
+            self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "ethornell"))
         self.assertEqual(by_event["pull_request"], by_event["push"])
 
     def test_save_source_uses_the_windows_godot_contract(self):
