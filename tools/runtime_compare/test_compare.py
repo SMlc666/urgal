@@ -2662,62 +2662,73 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
     def test_named_modal_command_difference_survives_shared_explorer(self):
         from hashlib import sha256
         from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS,
-                                          _entis_named_modal_state, entis_modal_command_event)
+            _ENTIS_NAMED_GLYPH_EVENTS, ENTIS_GLYPH_DOMAINS,
+            _entis_named_modal_state, entis_modal_command_event, entis_glyph_rows)
         tree = "e" * 40
-        profile = load_profile(stream({
-            "schema": 1, "id": "entis_named_command_difference_generated",
-            "left": {"adapter": "generated_native_buttons", "fingerprint": "technical-buttons"},
-            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
-            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
-        }))
         digest = sha256("ID_GENERATED_TOGGLE".encode("utf-16le")).hexdigest()
         action = "b." + digest[:62]
         title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
         config = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"})
-        # The independent generated reference uses the fixture's authored
-        # page, then the native sender twice. Run both this exact value and
-        # a genuinely wrong full ID; the right consumes its own command.
+        # Actual native ancestry is not normalized. Preserve both the known
+        # exact value and deliberately wrong value; independent unknown glyph
+        # coverage cannot turn either a difference or uncertainty into pass.
         full = "ID_PAGE_CONFIG\\ID_GENERATED_TOGGLE\\ID_GENERATED_TOGGLE"
         exact_digest = sha256(full.encode("utf-16le")).hexdigest()
-        command = None
-
-        class Reference:
-            header = {"schema": 1, **profile["left"], "status": "ready"}
-
-            def __init__(self):
-                self.state = title
-                self.actions = {"config": self.enter}
-
-            def observe(self):
-                return {"state": self.state, "enabled": sorted(self.actions),
-                        "terminal": False, "catalog_complete": False}
-
-            @contextmanager
-            def enter(self):
-                self.state = config
-                self.actions = {action: self.button}
-                yield stream(self.header, _accepted_action("config"), config, {"end": True})
-
-            @contextmanager
-            def button(self):
-                yield stream(self.header, _accepted_action(action), command, config, {"end": True})
-
-        @contextmanager
-        def left():
-            yield Reference()
-
-        for full_digest, expected in ((exact_digest, "pass"), ("b" * 64, "diff")):
+        for glyph_domain, full_digest, expected in (
+                (False, exact_digest, "pass"), (False, "b" * 64, "diff"),
+                (True, exact_digest, "not_run"), (True, "b" * 64, "diff")):
             command = entis_modal_command_event({"id_sha256": digest,
                 "full_id_sha256": full_digest, "notification": 0, "parameter": 0}, action)
-            with self.subTest(expected=expected), _stage_entis_fixture(self, "named-modals-dynamic") as (project, game):
+            profile = load_profile(stream({
+                "schema": 1, "id": "entis_named_command_difference_generated",
+                "left": {"adapter": "generated_native_buttons", "fingerprint": "technical-buttons"},
+                "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+                "events": _ENTIS_NAMED_GLYPH_EVENTS if glyph_domain else _ENTIS_NAMED_MODAL_EVENTS,
+                "route": [{"expect": "scene.ready"}],
+            }))
+
+            class Reference:
+                header = {"schema": 1, **profile["left"], "status": "ready"}
+
+                def __init__(self):
+                    self.state = title
+                    self.actions = {"config": self.enter}
+
+                def observe(self):
+                    return {"state": self.state, "enabled": sorted(self.actions),
+                            "terminal": False, "catalog_complete": False}
+
+                @contextmanager
+                def enter(self):
+                    self.state = config
+                    self.actions = {action: self.button}
+                    rows = entis_glyph_rows(config) if glyph_domain else ()
+                    yield stream(self.header, _accepted_action("config"), *rows, config, {"end": True})
+
+                @contextmanager
+                def button(self):
+                    unknown = ({"event": "entis.glyph_coverage", "t_us": 0,
+                                "fields": {"status": "unverified"}},) if glyph_domain else ()
+                    yield stream(self.header, _accepted_action(action), *unknown, command, config, {"end": True})
+
+            @contextmanager
+            def left():
+                yield Reference()
+
+            with self.subTest(glyph_domain=glyph_domain, expected=expected), _stage_entis_fixture(self, "named-modals-dynamic") as (project, game):
                 report = explore(profile, left, lambda: start_entis_authored_input_port(
                     self.godot, profile, game, port_tree=tree, project=project, named_modal=True),
-                    max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True)
+                    max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True,
+                    optional_event_domains=ENTIS_GLYPH_DOMAINS if glyph_domain else None)
                 row = next(edge for edge in report["results"] if edge["path"] == ("config", action))
                 self.assertEqual(row["action_window_status"], expected, report)
                 if expected == "diff":
                     self.assertEqual(row["first"]["event"], "entis.command", report)
                     self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)
+                if glyph_domain:
+                    self.assertEqual(row["domain_coverage"]["entries"], [{"event": "entis.glyph_coverage",
+                        "left": "unverified", "right": "observed"}], report)
+
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_named_extra_real_scope_remains_a_depth_difference(self):
@@ -2962,6 +2973,129 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                     # unobserved successor; it is not an unclosed transport.
                     self.assertEqual(edge["first"], {"kind": "explore_settlement", "side": "right"}, report)
                     self.assertNotIn("action_window_status", edge)
+
+    def test_named_story_glyph_difference_does_not_block_real_ordinary_advances(self):
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_GLYPH_EVENTS,
+            ENTIS_GLYPH_DOMAINS, _entis_named_modal_state, entis_glyph_rows)
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        source = {"schema": 1, "id": "entis_named_story_glyph_generated",
+            "left": {"adapter": "generated_native_story_wait", "fingerprint": "generated-glyph-contract"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}]}
+        base = load_profile(stream(source))
+        # Test-only independent unknown audio domain: no audio has been
+        # measured in this test. It must not mask the actual glyph mismatch.
+        extra = {"fixture.audio_coverage": {"fields": {"status": "str"}},
+                 "fixture.audio": {"fields": {"cue": "bool"}}}
+        profile = load_profile(stream({**source, "events": {**source["events"], **extra}}))
+        domains = {**ENTIS_GLYPH_DOMAINS, "fixture.audio_coverage": ("fixture.audio",)}
+        title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+        story = _entis_named_modal_state({"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"})
+
+        def audio(action):
+            return {"event": "fixture.audio_coverage", "t_us": 0,
+                    "fields": {"status": "unverified" if action == "new_game" else "observed"}}
+
+        class Reference:
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+            state = title
+
+            def __init__(self):
+                self.actions = {"new_game": self.start}
+                self.advances = 0
+
+            def observe(self):
+                return {"state": self.state, "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def start(self):
+                self.state = story
+                self.actions = {"advance": self.advance}
+                # Generated native callback fixture independently established
+                # this same semantic wait with an empty glyph producer.
+                yield stream(self.header, _accepted_action("new_game"),
+                    *entis_glyph_rows(story, "absent"), audio("new_game"), story, {"end": True})
+
+            @contextmanager
+            def advance(self):
+                self.advances += 1
+                self.actions = {"advance": self.advance} if self.advances < 2 else {}
+                glyph = "unverified" if self.advances == 1 else "present"
+                yield stream(self.header, _accepted_action("advance"),
+                    *entis_glyph_rows(story, glyph), audio("advance"), story, {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        with _stage_entis_fixture(self, "story-advance") as (project, game):
+            children = []
+
+            @contextmanager
+            def right():
+                with start_entis_authored_input_port(self.godot, base, game,
+                        port_tree=tree, project=project, named_modal=True) as actual:
+                    children.append(actual)
+
+                    class AdditionalUnknownAudio:
+                        header = actual.header
+
+                        def __getattr__(self, name):
+                            return getattr(actual, name)
+
+                        def observe(self):
+                            view = actual.observe()
+                            self.actions = {name: partial(self.act, name, actual.actions[name]) for name in view["enabled"]}
+                            return view
+
+                        @contextmanager
+                        def act(self, name, invoke):
+                            with invoke() as real:
+                                rows = read_trace(base, "right", real)
+                                yield stream(self.header, *rows[:-1], audio(name), rows[-1], {"end": True})
+
+                    yield AdditionalUnknownAudio()
+
+            report = explore(profile, left, right, max_depth=3, max_edges=3,
+                prepare_right_first=True, report_extra_actions=True, optional_event_domains=domains)
+            self.assertEqual(report["status"], "diff", report)
+            rows = {tuple(edge["path"]): edge for edge in report["results"]}
+            missing = rows[("new_game",)]
+            self.assertEqual(missing["action_window_status"], "diff", report)
+            self.assertEqual(missing["first"]["event"], "entis.glyph_presence", report)
+            self.assertEqual(missing["first"]["fields"], ["present"], report)
+            self.assertEqual(missing["domain_coverage"]["entries"], [{"event": "fixture.audio_coverage",
+                "left": "unverified", "right": "unverified"}], report)
+            unknown = rows[("new_game", "advance")]
+            self.assertEqual(unknown["action_window_status"], "not_run", report)
+            self.assertEqual(unknown["domain_coverage"]["entries"], [{"event": "entis.glyph_coverage",
+                "left": "unverified", "right": "observed"}], report)
+            self.assertEqual(rows[("new_game", "advance", "advance")]["action_window_status"], "pass", report)
+            settled, = [child for child in children if child.history == ["new_game", "advance", "advance"]]
+            self.assertEqual(settled.proc.returncode, 0)
+            settled.verify_retained_close()
+
+    def test_named_story_transparent_projection_preserves_real_input_not_fake_text(self):
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_GLYPH_EVENTS,
+                                          _entis_named_modal_state, entis_glyph_rows)
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40
+        profile = load_profile(stream({"schema": 1, "id": "entis_named_story_glyph_transparent",
+            "left": {"adapter": "generated_native_story_wait", "fingerprint": "generated-glyph-contract"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_GLYPH_EVENTS, "route": [{"expect": "scene.ready"}]}))
+        story = _entis_named_modal_state({"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"})
+        with _stage_entis_fixture(self, "story-advance-glyph-transparent") as (project, game):
+            with start_entis_authored_input_port(self.godot, profile, game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                for action in ("new_game", "advance", "advance"):
+                    self.assertIn(action, port.observe()["enabled"])
+                    with port.actions[action]() as trace:
+                        rows = read_trace(profile, "right", trace)
+                    self.assertEqual(rows, [_accepted_action(action), *entis_glyph_rows(story, "absent"), story])
+            port.verify_retained_close()
 
     @staticmethod
     def _menu_ready(scene):

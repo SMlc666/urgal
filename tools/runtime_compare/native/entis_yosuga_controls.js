@@ -287,7 +287,7 @@
     }
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
-    let keyAttempt=null, modalAttempt=null, storyOutputObserverAvailable=false;
+    let keyAttempt=null, modalAttempt=null, storyOutputObserverAvailable=false, semanticGlyphEnabled=false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -363,6 +363,25 @@
     function fullyRevealedOutput(state,page) {
         return matchingStoryOutput(state,page) && visibleStoryGlyph(state,page.first);
     }
+    // A closed ordinary OutputMessage with an empty qualified font
+    // producer is positive evidence of a missing glyph projection, never
+    // visible text. It can support a *provisional* semantic wait only;
+    // the independent live InputFilter still has to offer its real key.
+    function matchingEmptyStoryOutput(state,empty) {
+        const story=state.story;
+        return Boolean(story&&empty&&empty.layout==='empty'&&empty.ctx===state.ctx&&empty.sprite===story.sprite&&
+            empty.scope===story.messageGeneration&&empty.first===0&&empty.total===0&&empty.units>0&&
+            story.shown&&story.total===0&&story.revealed===0&&dialogueInputUnits(story.sprite)===empty.units);
+    }
+    function semanticStoryOffer(s,target) {
+        return Boolean(s?.proof?.emptyOutput&&target?.emptyOutput===s.proof.emptyOutput&&
+            matchingEmptyStoryOutput(s,s.proof.emptyOutput)&&s.offers.some(o=>o.name==='advance'&&o.key));
+    }
+    function nextStoryFilterScope(a,scope) {
+        return Boolean(a?.name==='advance'&&!a.completed&&!a.failed&&a.waitRetired&&keyReceiptClosed(a)&&
+            a.successor&&!a.successor.retired&&scope.scene==='story_wait'&&scope.key===a.successor.key&&
+            scope.key!==a.scope.key&&scope.storyEpoch===a.nextEpoch);
+    }
     function storyUnreadyReason(state,target) {
         const story=state.story;
         // Only fixed distinctions of the already closed native wait.
@@ -387,8 +406,9 @@
         return 'successor_story_unready';
     }
     function discardStoryOutput(target) {
-        const page=target.page;
+        const page=target.page,empty=target.emptyOutput;
         target.output=null;target.page=null;target.emptyOutput=null;
+        if(empty&&lastPoll?.proof?.emptyOutput===empty){lastPoll=null;invalidate();}
         if(page && target.reveal?.page===page) {
             target.reveal.invalid=true;target.reveal.ready=false;
             if(lastPoll?.proof?.page===page){lastPoll=null;invalidate();}
@@ -409,28 +429,36 @@
                 // Require positive same-instance pending -> reveal, or a
                 // closed native output proved before the first ready poll.
                 const {shown,total,revealed}=state.story, prior=target.reveal;
-                if (!total || revealed>total || (prior && (prior.invalid || total!==prior.total || revealed<prior.last ||
-                    (shown && revealed!==total) || (prior.ready && !shown)))) {
-                    if (prior) {prior.invalid=true; prior.ready=false;}
-                    lastPoll=null; invalidate();
-                    target.successorProblem=!total&&shown?storyUnreadyReason(state,target):'successor_story_unready'; return;
+                if(semanticGlyphEnabled&&!prior&&matchingEmptyStoryOutput(state,target.emptyOutput)) {
+                    // Keep this closed owner only inside the adapter until
+                    // a later independently closed getter/predicate and
+                    // locked view admit an actual ordinary input offer.
+                    proof={target,emptyOutput:target.emptyOutput};
+                    target.successorProblem=storyUnreadyReason(state,target);
+                } else {
+                    if (!total || revealed>total || (prior && (prior.invalid || total!==prior.total || revealed<prior.last ||
+                        (shown && revealed!==total) || (prior.ready && !shown)))) {
+                        if (prior) {prior.invalid=true; prior.ready=false;}
+                        lastPoll=null; invalidate();
+                        target.successorProblem=!total&&shown?storyUnreadyReason(state,target):'successor_story_unready'; return;
+                    }
+                    if (!prior && !shown && revealed<total)
+                        target.reveal={total,last:revealed,ready:false};
+                    else if (!prior && fullyRevealedOutput(state,target.page))
+                        target.reveal={total,last:revealed,ready:true,page:target.page};
+                    else if (prior) {
+                        prior.last=revealed;
+                        prior.ready=shown && revealed===total &&
+                            (!prior.page || prior.page===target.page&&fullyRevealedOutput(state,prior.page));
+                    }
+                    if (!target.reveal?.ready) {
+                        lastPoll=null; invalidate();
+                        target.successorProblem=!prior?storyUnreadyReason(state,target):'successor_story_unready'; return;
+                    }
+                    if(target.reveal.page)proof={target,page:target.reveal.page};
                 }
-                if (!prior && !shown && revealed<total)
-                    target.reveal={total,last:revealed,ready:false};
-                else if (!prior && fullyRevealedOutput(state,target.page))
-                    target.reveal={total,last:revealed,ready:true,page:target.page};
-                else if (prior) {
-                    prior.last=revealed;
-                    prior.ready=shown && revealed===total &&
-                        (!prior.page || prior.page===target.page&&fullyRevealedOutput(state,prior.page));
-                }
-                if (!target.reveal?.ready) {
-                    lastPoll=null; invalidate();
-                    target.successorProblem=!prior?storyUnreadyReason(state,target):'successor_story_unready'; return;
-                }
-                if(target.reveal.page)proof={target,page:target.reveal.page};
             }
-            target.successorProblem=null;
+            if(!proof?.emptyOutput)target.successorProblem=null;
         }
         if (lastPoll && (state.q!==lastPoll.q || state.w!==lastPoll.w ||
             state.ctx!==lastPoll.ctx || state.key!==lastPoll.key ||
@@ -533,14 +561,18 @@
             const {story,ctx,q}=lastPoll;
             let fresh=null;
             try{fresh=dialogueWaitView(ctx,q,story.owner,story.scenario);}catch(_){}
-            if(proof.target.page!==proof.page || !fresh || fresh.key!==story.key ||
-                !fullyRevealedOutput({...lastPoll,story:{...story,...fresh}},proof.page)){
+            const live=fresh&&fresh.key===story.key?{...lastPoll,story:{...story,...fresh}}:null;
+            if(!live || (proof.emptyOutput?
+                proof.target.emptyOutput!==proof.emptyOutput||!matchingEmptyStoryOutput(live,proof.emptyOutput):
+                proof.target.page!==proof.page||!fullyRevealedOutput(live,proof.page))){
                 lastPoll=null;invalidate();return;
             }
         }
         const {offers,coverage} = tree(message.q,lastPoll.state,lastPoll.starter);
         const keyOffer=filterOffer({...lastPoll,hwnd:message.hwnd});
+        if(proof?.emptyOutput&&!keyOffer) {invalidate();return;}
         if (keyOffer) offers.push(keyOffer);
+        if(proof?.emptyOutput)proof.target.successorProblem=null;
         const signature = bindings(offers.filter(o=>!o.key)) + JSON.stringify(coverage) +
             JSON.stringify(keyOffer?keyOfferIdentity(keyOffer):[]);
         if (!snapshot || snapshot.key !== lastPoll.key || snapshot.q !== message.q ||
@@ -664,7 +696,12 @@
     }
     function storyInputScope(binding,s) {
         const st=s.story,ctx=binding.ctx,depth=u32(ctx+0x64),frames=u32(ctx+0x60),used=u32(ctx+0x34);
-        if(!st||!attempt?.completed||attempt.starterRetired||attempt.successor?.retired||
+        const advancing=activeStoryAdvance(),next=advancing?.waitRetired&&advancing.successor?.key===s.key;
+        const target=next?advancing:attempt;
+        const semantic=s.proof?.emptyOutput&&target?.emptyOutput===s.proof.emptyOutput&&
+            matchingEmptyStoryOutput(s,s.proof.emptyOutput);
+        if(!st||!attempt||(!attempt.completed&&!semantic)||attempt.starterRetired||target?.successor?.retired||
+            (next&&(!semantic||!keyReceiptClosed(advancing)))||
             depth<2||depth>128||!bounded(frames,depth*4)||used>4096)return null;
         const lineage=st.lineage,wait=lineage[lineage.length-1];
         let index=-1;
@@ -696,7 +733,10 @@
         // ready native wait, not to a guessed key/scene. The real flush
         // after a consumed predicate may legitimately have lowered the
         // prompt latch; the same typed owner still has to be live.
-        if(view.key!==st.key||(!a?.predicate&&(!view.shown||!view.total||view.revealed!==view.total)))return null;
+        if(view.key!==st.key||((!a?.predicate||next)&&
+            (!view.shown||(!view.total&&!semantic)||view.revealed!==view.total)))return null;
+        if(semantic&&!matchingEmptyStoryOutput({...s,story:{...st,...view}},s.proof.emptyOutput)&&
+            (!a?.predicate||next))return null;
         return {scene:'story_wait',key:s.key,titleKey:s.titleKey,ctx,top,boundary,frames:[...seen],
             waitFrame:st.waitFrame,starterFrame:st.starterFrame,loopFrame:st.loopFrame,storyEpoch:s.storyEpoch};
     }
@@ -947,7 +987,7 @@
                         if(!native(this.returnAddress.toUInt32(),0x5136e)||reg(this,'ecx')!==q.b.n)return;
                         const index=args[0].toUInt32(),bank=args[1].toUInt32(),a=keyAttempt;
                         const mapping=q.mappings.find(m=>m.index===index&&m.bank===bank&&
-                            (!a||a.completed||a.mapping.vk===m.vk));
+                            (!a||a.completed||a.mapping.vk===m.vk||nextStoryFilterScope(a,q.scope)));
                         if(!mapping||q.mapping)return;
                         q.mapping=mapping;this.q=q;this.cell=slot(q.b,bank,index);
                     }catch(_){}},
@@ -965,7 +1005,7 @@
                     }catch(_){}},
                 onLeave(result){try {const x=this.branch;if(!x)return;const {q,next}=x,ctx=q.b.ctx,scope=inputScope(q.b);
                     if(result.toInt32()!==0||contextPc(ctx)!==next||u32(ctx+0x34)!==q.used||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary)return;
-                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))recordFilterIdle(q);
+                    if(q.count===0&&(!keyAttempt||keyAttempt.completed||nextStoryFilterScope(keyAttempt,q.scope)))recordFilterIdle(q);
                     const a=keyAttempt;
                     if(q.count===1&&a&&!a.completed&&!a.failed&&a.downNative&&!a.predicate&&sameFilter(a.binding,q.b)&&
                         a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume)a.predicate=true;
@@ -1284,9 +1324,11 @@
                 if(!clean)throw Error();}
         }catch(_){if(hook)try{hook.detach();}catch(_){throw Error();}}
     }
-    function install(path) {
+    function install(path,glyphDomain=false) {
         installStage = 'module';
         try {
+            if(typeof glyphDomain!=='boolean')return 'refused:module';
+            semanticGlyphEnabled=glyphDomain;
             const mod = Process.mainModule;
             const norm = value => value.replace(/^\\\\\?\\/, '').toLowerCase();
             if (installed.length || Process.platform !== 'windows' || Process.arch !== 'ia32' ||
@@ -1579,8 +1621,11 @@
             const a=pointerAttempt();
             if (!s || !s.empty || a&&!a.failed ||
                 keyAttempt && !keyAttempt.failed && !keyAttempt.completed) return null;
-            return {generation:s.generation, hwnd:s.hwnd, state:s.state, coverage:s.coverage,
+            const row={generation:s.generation, hwnd:s.hwnd, state:s.state, coverage:s.coverage,
                 offers:s.offers.map(({name,x,y,key})=>key?{name,key}:{name,x,y})};
+            if(semanticGlyphEnabled&&s.state.scene==='story_wait')row.glyph_presence=s.proof?.emptyOutput&&semanticStoryOffer(s,attempt)?'absent':
+                visibleStoryGlyph(s,s.proof?.page?.first??0)?'present':'unverified';
+            return row;
         },
         controlsbegin(gen,name,hwnd) {
             const s=current(), o=s?.offers.find(o=>o.name===name);
@@ -1657,13 +1702,14 @@
                 const a=keyAttempt,s=current();if(a.failed)return 'refused';
                 if(a.name==='advance') {
                     const next=a.successor;
-                    if(keyReceiptClosed(a)&&a.waitRetired&&next&&!next.retired&&a.reveal?.ready&&s?.empty&&
+                    if(keyReceiptClosed(a)&&a.waitRetired&&next&&!next.retired&&(a.reveal?.ready||semanticStoryOffer(s,a))&&s?.empty&&
                         s.generation!==gen&&s.state.scene==='story_wait'&&s.storyEpoch===a.nextEpoch&&
                         s.key===next.key&&s.w===next.w&&s.q===next.q&&s.key!==a.scope.key) {
                         a.completed=true;
                         // Retain the independently verified replacement as
                         // the current wait for another ordinary lease.
                         attempt.successor=next;attempt.storyEpoch=a.nextEpoch;attempt.reveal=a.reveal;attempt.page=a.page;
+                        attempt.emptyOutput=a.emptyOutput;
                     }
                 } else if(keyReceiptClosed(a)&&a.modalRetired&&s?.empty&&s.generation!==gen&&s.state.scene==='title'&&
                     s.titleKey===a.scope.titleKey&&s.key!==a.scope.key&&
@@ -1691,7 +1737,7 @@
                 s.q===successor.q && s.w===successor.w && s.key===successor.key &&
                 s.titleKey===attempt.titleKey && ['front_modal','story_wait'].includes(s.state.scene) &&
                 (s.state.scene==='story_wait'
-                    ? attempt.titleFrameRetired && !attempt.starterRetired && attempt.reveal?.ready
+                    ? attempt.titleFrameRetired && !attempt.starterRetired && (attempt.reveal?.ready||semanticStoryOffer(s,attempt))
                     : !attempt.titleFrameRetired) &&
                 s.key!==attempt.titleViewKey && s.generation!==gen) attempt.completed=true;
             if (attempt.completed) return 'accepted';
@@ -1708,6 +1754,7 @@
                 if (lastPoll.state.scene==='title' && lastPoll.q===attempt.q &&
                     lastPoll.w===attempt.w && !attempt.ownerRetired) return 'successor_title_poll';
                 if (successor && lastPoll.q===successor.q && lastPoll.w===successor.w && lastPoll.key===successor.key) {
+                    if(!s&&lastPoll.proof?.emptyOutput&&attempt.successorProblem)return attempt.successorProblem;
                     if (!s) return 'successor_poll_only';
                     if (!s.empty) return 'successor_queue_busy';
                 }

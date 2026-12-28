@@ -8,8 +8,8 @@ from threading import Event
 from time import monotonic, sleep
 
 from compare import Refused, _stream, accepted_action
-from adapters.entis_port import (_entis_named_modal_state, entis_modal_button_name,
-                                 entis_modal_command_event)
+from adapters.entis_port import (_entis_named_modal_state, _ENTIS_NAMED_GLYPH_EVENTS,
+                                 entis_glyph_rows, entis_modal_button_name, entis_modal_command_event)
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
 from native.windows_game_input import _belongs, _user, foreground_owned_client, tap_owned_client
@@ -99,10 +99,14 @@ def _require(ok, reason="explore_action_receipt"):
 
 def _snapshot(row):
     """Read only the typed, bounded protocol. HWND and geometry stay local."""
-    _require(type(row) is dict and row.keys() == {"generation", "hwnd", "state", "offers", "coverage"}
+    fields = {"generation", "hwnd", "state", "offers", "coverage"}
+    _require(type(row) is dict and row.keys() in (fields, fields | {"glyph_presence"})
              and type(row["generation"]) is int and 0 < row["generation"] < 2**31
              and type(row["hwnd"]) is int and 0 < row["hwnd"] < 2**32)
     state = _entis_named_modal_state(row["state"])
+    if "glyph_presence" in row:
+        _require(row["glyph_presence"] is not None)
+        entis_glyph_rows(state, row["glyph_presence"])
     _require(type(row["offers"]) is list and len(row["offers"]) <= 96)
     offers = {}
     for offer in row["offers"]:
@@ -132,7 +136,8 @@ class NativeControls:
     def __init__(self, pid, rpc, failed, *, clock=monotonic, pause=sleep,
                  foreground=foreground_owned_client, owns=_owned_hwnd,
                  tap=tap_owned_client, escape=tap_owned_escape, story_key=tap_owned_story_key,
-                 navigation_key=tap_owned_navigation_key, waiter=None, progress=lambda _: None):
+                 navigation_key=tap_owned_navigation_key, waiter=None, progress=lambda _: None,
+                 glyph_domain=False):
         self.pid, self.rpc, self.failed = pid, rpc, failed
         self.clock, self.pause, self.foreground, self.tap = clock, pause, foreground, tap
         self.owns, self.progress, self.escape, self.story_key = owns, progress, escape, story_key
@@ -141,6 +146,7 @@ class NativeControls:
         self.header = {"schema": 1, **IDENTITY, "status": "ready"}
         self.actions, self.broken = {}, False
         self.catalog = {}
+        self.glyph_domain, self.glyph_presence = glyph_domain, None
 
     def _rpc(self, name, *args, seconds=RPC_SECONDS):
         if self.failed.is_set() or self.broken or seconds <= 0:
@@ -190,6 +196,7 @@ class NativeControls:
             # Read-only observations remain valid when the independently
             # executing port owns foreground. Still prove exact HWND ownership.
             _require(self.owns(self.pid, view[1]), "explore_view")
+            self.glyph_presence = row.get("glyph_presence")
             return view
         except Exception:
             self.progress("native_view_invalid")
@@ -263,7 +270,8 @@ class NativeControls:
             # this one child; subsequent branches start independently.
             self.broken = True
             raise
-        yield _stream(self.header, accepted_action(name), *events, state, {"end": True})
+        glyph = entis_glyph_rows(state, self.glyph_presence) if self.glyph_domain else ()
+        yield _stream(self.header, accepted_action(name), *glyph, *events, state, {"end": True})
 
 
 @contextmanager
@@ -320,7 +328,9 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
         _require(not failed.is_set(), "adapter_unavailable")
         progress("native_install_begin")
         try:
-            installed = waiter.request_call(script.exports_sync.controlsinstall, str(exe), seconds=10)
+            glyph_domain = profile.get("events") == _ENTIS_NAMED_GLYPH_EVENTS
+            installed = waiter.request_call(script.exports_sync.controlsinstall, str(exe),
+                *((True,) if glyph_domain else ()), seconds=10)
         except TitleOfferHostDeadline:
             progress("native_rpc_timeout")
             raise Refused("adapter_unavailable") from None
@@ -337,7 +347,8 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
         progress("native_resume_begin")
         device.resume(pid)
         progress("native_resumed")
-        original = NativeControls(pid, script.exports_sync, failed, waiter=waiter, progress=progress)
+        original = NativeControls(pid, script.exports_sync, failed, waiter=waiter, progress=progress,
+                                  glyph_domain=glyph_domain)
         progress("native_wait_view")
         original.initialize()
         progress("native_control_ready")
