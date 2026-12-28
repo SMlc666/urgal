@@ -221,7 +221,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         });
     }
     function clearMotion() {
-        motion?.invalidate(); motionRequest=motionPump=motionResult=null;
+        motion?.invalidate(); motionRequest=motionPump=motionResult=null; rhythm?.cancelNatural();
     }
     function finishMotion(r) {
         motionRequest=null;
@@ -856,8 +856,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
     }
     return {
-        enableMotion: installMotion,
+        enableMotion() {
+            const storyReady=installMotion();
+            rhythm?.enableNatural();
+            return storyReady; // The optional rhythm evidence has its own admission.
+        },
         requestMotion(generation) {
+            if(snapshot?.rhythm&&snapshot.generation===generation) {
+                if ((pump&&!sameRetainedPassivePump())||wanted||watched||advancing||audio||storyRevoked)return false;
+                return rhythm?.requestNatural(generation,snapshot.rhythm,context(snapshot.owner,snapshot.hyp,snapshot.thread))===true;
+            }
             if(!motion || motionRequest || motionPump || motionResult || pump || wanted || watched || advancing
                 || !snapshot?.story || snapshot.generation!==generation)return false;
             motionRequest={generation,view:snapshot,deadline:Date.now()+(motionCanvasReady?1200:1500),
@@ -865,6 +873,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             return true;
         },
         motionResult(generation) {
+            if(snapshot?.rhythm&&snapshot.generation===generation) {
+                if ((pump&&(!sameRetainedPassivePump()||pump.rhythmVisit.bad))
+                    || wanted||watched||advancing||audio||storyRevoked)return null;
+                return rhythm?.naturalResult(generation,snapshot.rhythm,context(snapshot.owner,snapshot.hyp,snapshot.thread))??null;
+            }
             // A closed valid logical update need not disappear just because
             // no further paint-producing pump arrives before the deadline.
             const pending=motionRequest;
@@ -913,6 +926,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             finishMotion(r);
         },
         cancelMotion(generation) {
+            rhythm?.cancelNatural(generation);
             if(motionRequest?.generation===generation || motionResult?.generation===generation)clearMotion();
         },
         install(expectedPath) {

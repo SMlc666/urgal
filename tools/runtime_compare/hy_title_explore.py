@@ -38,7 +38,7 @@ from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, H
                               _HY_AUDIO_START_EVENTS, _HY_CONTROL_DRAG_AUDIO_EVENTS, hy_audio_window_rows,
                               _HY_CONTROL_VALUE_COMPARE, _HY_AUDIO_COVERAGE_COMPARE, raw_control_events,
                               start_hy_authored_control_identity_port, start_hy_authored_pointer_port)
-from hy_motion_wire import MOTION_KEYS, MOTION_UNKNOWN, native_rows as native_motion_rows
+from hy_motion_wire import MOTION_KEYS, MOTION_UNKNOWN, native_rows as native_motion_rows, native_natural_rows
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 CONTROL_LEFT = {"adapter": "hy_original_control_catalog", "fingerprint": FINGERPRINT}
@@ -352,19 +352,21 @@ class OriginalControlCatalog:
         state = {"event": "scene.ready", "t_us": 0, "fields": dict(self.bound["state"])}
         return {"state": state, "enabled": sorted(self.names), "terminal": False, "catalog_complete": False}
 
-    def _motion_rows(self, generation):
-        # Single actual settled-WAIT observation, not another input. An
+    def _motion_rows(self, generation, scene="story_wait"):
+        # One bounded passive observation on this same closed successor,
+        # not an additional input or a predetermined story/song route. An
         # unavailable passive sample must not poison the semantic action.
         # An outstanding RPC or lost owner still refuses the entire session.
+        normalize = native_natural_rows if scene == "rhythm_ready" else native_motion_rows
         try:
             if not self._alive():
                 raise Refused("explore_view")
             admitted = self.waiter.request_call(self.api.request_control_motion, generation, seconds=.5)
             if admitted is False:
-                return native_motion_rows(None, generation)
+                return normalize(None, generation)
             if admitted is not True:
                 raise Refused("explore_view")
-            deadline = monotonic() + 1.5
+            deadline = monotonic() + (7.5 if scene == "rhythm_ready" else 1.5)
             while self._alive():
                 remaining = deadline-monotonic()
                 if remaining <= 0:
@@ -374,12 +376,12 @@ class OriginalControlCatalog:
                 if monotonic() >= deadline:
                     break  # A late positive does not close this observation window.
                 if value is not None:
-                    return native_motion_rows(value, generation)
+                    return normalize(value, generation)
                 sleep(min(.02, max(0., deadline-monotonic())))
             if not self._alive() or self.waiter.thread is not None:
                 raise Refused("explore_view")
             self.waiter.request_call(self.api.cancel_control_motion, generation, seconds=.5)
-            return native_motion_rows(None, generation)
+            return normalize(None, generation)
         except Refused:
             raise
         except Exception:
@@ -517,8 +519,8 @@ class OriginalControlCatalog:
             if s == "observed":
                 self.diagnostic["audio_start_max"] = max(self.diagnostic.get("audio_start_max", 0), len(audio) - 1)
         motion = ()
-        if self.logical_motion and reached["fields"]["scene"] == "story_wait":
-            motion = self._motion_rows(view["generation"])
+        if self.logical_motion and reached["fields"]["scene"] in ("story_wait", "rhythm_ready"):
+            motion = self._motion_rows(view["generation"], reached["fields"]["scene"])
             if self.observe()["state"] != reached:
                 raise Refused("explore_settlement")
         yield _stream(self.header, accepted_action(name), *before, *values, *audio, *after, *motion, reached, {"end": True})
@@ -1440,8 +1442,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                                     "semantic_state_and_nine_config_track_values_only" if control_drag else
                                     "semantic_and_audio_starts" if audio_starts else "semantic_state_only"),
                           "physical_host_attribution": "not_run",
-                          "media_comparison": ("audio_starts_and_clock_roi_change_only" if audio_starts and logical_motion else
-                                               "clock_roi_change_only" if logical_motion else
+                          "media_comparison": ("audio_starts_clock_roi_and_natural_judgment_only" if audio_starts and logical_motion else
+                                               "clock_roi_and_natural_judgment_only" if logical_motion else
                                                "audio_starts_only" if audio_starts else "not_run"),
                           "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
                           "native_click_observed": 0, "fresh_successor_observed": 0}
