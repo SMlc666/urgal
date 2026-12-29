@@ -6,6 +6,8 @@ extends UrgalEngine
 ## index tables via HySceneTable, and delegates title-specific rules to HyTitleProfile
 ## (e.g., SrTitleProfile for Symphonic Rain).
 
+const InstallationProbe := preload("res://engines/kogado_hy/installation_probe.gd")
+
 var codec: Object = null
 var profile: HyTitleProfile = null
 var scene_table: HySceneTable = HySceneTable.new()
@@ -159,42 +161,6 @@ func _registered_profiles() -> Array[HyTitleProfile]:
 	return [SrTitleProfile.new()]
 
 
-static func _is_hypack_file(full_path: String) -> bool:
-	var f := FileAccess.open(full_path, FileAccess.READ)
-	if f == null:
-		return false
-	var hdr := f.get_buffer(6)
-	f.close()
-	return hdr.size() == 6 and hdr.get_string_from_ascii() == "HyPack"
-
-
-static func _scan_hypack_files(dir_path: String) -> PackedStringArray:
-	var found := PackedStringArray()
-	if UrgalResourcePath.is_saf(dir_path):
-		# SAF providers need not support directory enumeration. Only inspect
-		# explicitly declared files, never the parent of a granted tree.
-		for pair in SrTitleProfile.new().get_archive_mounts():
-			if _is_hypack_file(UrgalResourcePath.child(dir_path, pair[1])):
-				found.append(pair[1])
-		return found
-	var da := DirAccess.open(dir_path)
-	if da == null:
-		return found
-	da.list_dir_begin()
-	while true:
-		var name := da.get_next()
-		if name.is_empty():
-			break
-		if da.current_is_dir():
-			continue
-		if name.to_lower().ends_with(".pak"):
-			if _is_hypack_file(dir_path.rstrip("/") + "/" + name):
-				found.append(name)
-	da.list_dir_end()
-	found.sort()
-	return found
-
-
 func _select_profile(dir_path: String, detected_paks: PackedStringArray) -> Dictionary:
 	var best_profile: HyTitleProfile = HyTitleProfile.new()
 	var best_conf := 0.0
@@ -210,21 +176,11 @@ func _select_profile(dir_path: String, detected_paks: PackedStringArray) -> Dict
 
 func probe_game_dir(dir_path: String) -> Dictionary:
 	var base := dir_path.rstrip("/")
-	var detected_paks := _scan_hypack_files(base)
+	var detected_paks := InstallationProbe.scan_hypack_files(base)
 	var sel := _select_profile(base, detected_paks)
 	var matched_profile: HyTitleProfile = sel["profile"]
 	var conf: float = float(sel["confidence"])
-	var matched := not detected_paks.is_empty() and conf > 0.0
-	return {
-		"matched": matched,
-		"confidence": conf,
-		"game_id": matched_profile.get_game_id(),
-		"title": matched_profile.get_title_name(),
-		"details": {
-			"hypack_count": detected_paks.size(),
-			"hypack_files": detected_paks,
-		},
-	}
+	return InstallationProbe.describe(detected_paks, matched_profile.get_game_id(), matched_profile.get_title_name(), conf)
 
 
 var startup_patches: Array[UrgalPatchManifest] = []
@@ -240,7 +196,7 @@ func boot(p_game_dir: String) -> Error:
 	if codec == null:
 		return ERR_CANT_CREATE
 
-	var detected_paks := _scan_hypack_files(game_dir)
+	var detected_paks := InstallationProbe.scan_hypack_files(game_dir)
 	var sel := _select_profile(game_dir, detected_paks)
 	profile = sel["profile"]
 

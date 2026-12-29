@@ -7,6 +7,7 @@ extends RefCounted
 ## entry scene aliases, unlock flag rules, voice/SE archive templates, and song mapping.
 
 
+const InstallationProbe := preload("res://engines/kogado_hy/installation_probe.gd")
 const WaitPage := preload("res://engines/kogado_hy/hy_wait_page.gd")
 const TraceControls := preload("res://engines/kogado_hy/hy_component_tree.gd")
 
@@ -63,11 +64,11 @@ func free_play_entry_rule() -> String:
 
 
 func get_game_id() -> String:
-	return "generic_kogado_hy"
+	return InstallationProbe.GENERIC_ID
 
 
 func get_title_name() -> String:
-	return "Generic Kogado Hy Title"
+	return InstallationProbe.GENERIC_TITLE
 
 
 func matches_game_dir(_game_dir: String, _detected_paks: PackedStringArray) -> float:
