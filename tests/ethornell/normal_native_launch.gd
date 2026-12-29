@@ -37,8 +37,8 @@ func _on_canvas(_sequence: int, _timestamp: int, image: Image) -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 2 and args.size() != 3:
-		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected]")
+	if args.size() < 2 or args.size() > 4:
+		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected] [core search directory]")
 		quit(2)
 		return
 	var launcher := load(ProjectSettings.get_setting("application/run/main_scene")).instantiate() as UrgalLauncher
@@ -47,7 +47,13 @@ func _run() -> void:
 	# step so generated native clock assertions are independent of wall time.
 	launcher.set_process(false)
 	launcher.save_root = args[1]
-	var mode := args[2] if args.size() == 3 else ""
+	var mode := args[2] if args.size() >= 3 else ""
+	if args.size() == 4:
+		var core_dir := args[3]
+		launcher.registry.register_engine("ethornell", func() -> UrgalEngine:
+			var candidate := UrgalEthornellEngine.new()
+			candidate.core_search_dirs = PackedStringArray([core_dir])
+			return candidate)
 	var patch_options := {"disabled_ids": ["blue_patch"]} if mode == "disabled" else {}
 	var result := launcher.boot_game_dir(args[0], "", patch_options)
 	_check(int(result.get("patch_count", -1)) == (1 if mode == "selected" else 0), "ordinary resolved patch count")

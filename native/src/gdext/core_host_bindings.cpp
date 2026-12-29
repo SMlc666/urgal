@@ -62,6 +62,21 @@ GDExtensionObjectPtr core_host_create(void*) noexcept {
     return create_refcounted<UrgalCoreHostInstance>("UrgalCoreHost", init_host_tables);
 }
 
+void complete_core_load(UrgalCoreHostInstance& host, const urgal::CoreLoadResult& loaded,
+                        GDExtensionVariantPtr result) {
+    if (!loaded.ok()) {
+        host.last_error = loaded.error;
+        set_return_bool(result, false);
+        return;
+    }
+    if (host.api != loaded.api) {
+        host.destroy_instance();
+        host.api = loaded.api;
+    }
+    host.last_error.clear();
+    set_return_bool(result, true);
+}
+
 void call_core_host_load_core(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
@@ -73,17 +88,7 @@ void call_core_host_load_core(void*, GDExtensionClassInstancePtr instance, const
         return;
     }
     auto res = urgal::UrgalCoreLoader::instance().load(path);
-    if (!res.ok()) {
-        inst->last_error = res.error;
-        set_return_bool(r_ret, false);
-        return;
-    }
-    if (inst->api != res.api) {
-        inst->destroy_instance();
-        inst->api = res.api;
-    }
-    inst->last_error.clear();
-    set_return_bool(r_ret, true);
+    complete_core_load(*inst, res, r_ret);
 }
 
 void call_core_host_load_core_from_dirs(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
@@ -111,17 +116,23 @@ void call_core_host_load_core_from_dirs(void*, GDExtensionClassInstancePtr insta
         pos = comma + 1;
     }
     auto res = urgal::UrgalCoreLoader::instance().load_from_search_paths(base_name, dirs);
-    if (!res.ok()) {
-        inst->last_error = res.error;
+    complete_core_load(*inst, res, r_ret);
+}
+
+void call_core_host_load_core_from_paths(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_change_core(*inst)) { set_return_bool(r_ret, false); return; }
+    const auto base_name = variant_to_std_string(args[0]);
+    // Validate the entire list before attempting any load. Empty lists
+    // retain the built-in Android packaged-library fallback.
+    auto dirs = variant_to_utf8_string_list(args[1], 64, 32768, 262144);
+    if (!dirs) {
+        inst->last_error = "load_core_from_paths: invalid search directory list";
         set_return_bool(r_ret, false);
         return;
     }
-    if (inst->api != res.api) {
-        inst->destroy_instance();
-        inst->api = res.api;
-    }
-    inst->last_error.clear();
-    set_return_bool(r_ret, true);
+    complete_core_load(*inst, urgal::UrgalCoreLoader::instance().load_from_search_paths(base_name, *dirs), r_ret);
 }
 
 void call_core_host_get_last_error(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -1026,6 +1037,8 @@ void register_core_host_bindings() {
             {{"path_or_soname", GDEXTENSION_VARIANT_TYPE_STRING}});
         register_method(cls, "load_core_from_dirs", call_core_host_load_core_from_dirs, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"base_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"search_dirs_csv", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "load_core_from_paths", call_core_host_load_core_from_paths, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"base_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"search_dirs", GDEXTENSION_VARIANT_TYPE_PACKED_STRING_ARRAY}});
         register_method(cls, "get_last_error", call_core_host_get_last_error, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "get_core_name", call_core_host_get_core_name, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "get_supported_render_modes", call_core_host_get_supported_render_modes, GDEXTENSION_VARIANT_TYPE_INT, {});

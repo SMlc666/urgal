@@ -167,7 +167,11 @@ def main() -> None:
         shutil.copy2(build / "Release/urgal_native.dll", binary_dir)
     profile = "debug" if args.debug else "release"
     core_name = "urgal_ethornell_core.dll" if WINDOWS else "liburgal_ethornell_core.so"
-    core = binary_dir / core_name
+    standard_core = binary_dir / core_name
+    if standard_core.exists():
+        raise RuntimeError("Use a checkout without a preinstalled Ethornell core for the native path test")
+    core = scratch / "reference-core" / core_name
+    core.parent.mkdir()
     shutil.copy2(target / profile / core_name, core)
     proof = build / ("Release/test_ethornell_core_bridge.exe" if WINDOWS else "test_ethornell_core_bridge")
     run([proof, core, TONE], env=env, timeout=60)
@@ -202,14 +206,20 @@ def main() -> None:
             "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in handoff
             or "SCRIPT ERROR" in handoff or "ObjectDB instance" in handoff):
         raise RuntimeError("Actual native affine admission failed")
+    # Standalone C++ fixture programs keep their ordinary argv paths.
+    # Only the actual Godot launcher consumes a Unicode directory.
+    launcher_core = scratch / "core,引擎" / core_name
+    launcher_core.parent.mkdir()
+    shutil.copy2(core, launcher_core)
     for mode in ("disabled", "selected"):
         receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                        "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
-                       game, scratch / mode, mode], env=env, capture=True, timeout=60)
+                       game, scratch / mode, mode, launcher_core.parent], env=env, capture=True, timeout=60)
         print(receipt, end="")
         if PASS not in receipt or "SAME_ROOT_RETAINED=PASS" not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
     if args.gpu_normal:
+        shutil.copy2(core, standard_core)
         # Reuse the already-built real core, actual launcher and same
         # authored native ARC20/BP fixture, not a separate projected path.
         xdg = scratch / "gpu-xdg"

@@ -671,12 +671,16 @@ jobs:
           python3 tools/prepare_entis_player.py
           "$GODOT_BIN" --headless --path . --editor --import --quit
           bash native/build_linux.sh
-          install -m 755 "$URGAL_PRODUCTION_TARGET/release/liburgal_siglus_core.so" native/bin/linux/
+          CORE_DIR="$TMP_DIR/core,引擎"
+          test ! -e native/bin/linux/liburgal_siglus_core.so
+          install -D -m 755 "$URGAL_PRODUCTION_TARGET/release/liburgal_siglus_core.so" "$CORE_DIR/liburgal_siglus_core.so"
           "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/game" --engine reallive
           "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/game" --out "$TMP_DIR/reference" --frames 6 --dt-ms 16
           timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
-            --game-dir="$TMP_DIR/game" --capture-dir="$TMP_DIR/candidate" --expect-family=reallive
+            --fixture-game-dir="$TMP_DIR/game" --core-search-dir="$CORE_DIR" \
+            --capture-dir="$TMP_DIR/candidate" --expect-family=reallive
+          install -m 755 "$CORE_DIR/liburgal_siglus_core.so" native/bin/linux/
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
           python3 - "$TMP_DIR" <<'PYEOF'

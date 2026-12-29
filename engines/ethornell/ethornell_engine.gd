@@ -144,10 +144,9 @@ func boot(path: String) -> Error:
 	if core_host == null:
 		last_error = "Could not create UrgalCoreHost"
 		return ERR_CANT_CREATE
-	var loaded := bool(core_host.call("load_core", core_library_override)) if not core_library_override.is_empty() else \
-		bool(core_host.call("load_core_from_dirs", CORE_NAME, ",".join(UrgalNativeCoreSupport.core_search_paths(core_search_dirs))))
-	if not loaded or String(core_host.call("get_core_name")) != CORE_NAME:
-		last_error = String(core_host.call("get_last_error"))
+	var loaded := UrgalNativeCoreSupport.load_core(core_host, CORE_NAME, core_library_override, core_search_dirs)
+	if not bool(loaded["ok"]) or String(core_host.call("get_core_name")) != CORE_NAME:
+		last_error = String(loaded["error"])
 		if last_error.is_empty():
 			last_error = "Unexpected native core identity"
 		core_host = null
