@@ -48,6 +48,22 @@ The standalone Android app keeps its picker and export. The separate
 without replacing the player’s authored input or lifecycle. Synthetic
 execution is not evidence of original-game playability or media parity.
 
+## Committed image source descriptors
+
+An ordinary Sprite.LoadImage or Resource.LoadImage only replaces its saved
+source name after decoding succeeds. A successful direct sprite load replaces
+any previous resource attachment; a lazy AttachImage replaces the descriptor
+and attachment only when that resource supplies an image. Rejected requests
+preserve the previous live bitmap, animation metadata and source identity, and
+do not change the existing native status conventions.
+
+The codec-enabled test uses ordinary generated CSX to load single- and
+two-frame ERI entries, attempt absent and malformed resources (including a
+lazy resource manager attachment), and execute real File.SaveObject and
+File.LoadObject. Direct and attached success controls remain restorable;
+rejected loads cannot corrupt the previously committed source. This tests
+generated resource descriptor consistency, not original-game parity.
+
 ## Projected button physical lifetime
 
 A projected native button accepts commands only from the current authored
