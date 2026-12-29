@@ -511,6 +511,18 @@ and have its decoded successor exactly five bytes later. An end match supports
 the return-address interpretation only. The receipt remains unavailable:
 it does not establish a move anchor, local order, reachability, or input admission.
 
+The same static lease independently checks the actual `416D68 → 4D82E4`
+Move caller and the fixed Move routine up to the next routine at `4D8408`.
+`HY_MOVE_RETURN_STATIC` contains only four three-character facts, for the
+held/idle recursive-child and held/idle leaf call returns. Each character
+answers whether AL at normal routine return is necessarily 0, necessarily 1,
+or unverified (`u`), given incoming AL at that call return of 0, 1, or
+unconstrained, respectively. A raw/decoded call mismatch, unsupported tail,
+ambiguous branch, or incomplete normal teardown stays unverified. This may
+separate a rejected Move return from the independent current hit-path/WAIT
+evidence; it establishes neither actual native execution nor any input grant.
+No code or executable bytes are emitted, and the old worker verdict is unchanged.
+
 ## Read-only compiler metadata and rhythm landmarks
 
 The existing owner/main `hy-sr-title-census` exact-cache workflow with
