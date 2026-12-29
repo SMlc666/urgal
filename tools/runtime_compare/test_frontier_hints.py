@@ -269,6 +269,36 @@ class FrontierHintsTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 from_log(report_log(report))
 
+    def test_role_hints_require_exact_owner_expanded_profile_scope_and_marker(self):
+        report = self.report()
+        expected = select_hints(report)
+        role = "hy_live_control_drag_audio_motion_roles"
+        report["comparison"]["profile"] = role
+        report["native"].update(
+            scope="semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
+            media_comparison="audio_starts_clock_roi_and_natural_judgment_only",
+            role_media_comparison="role_starts_only_source_identity_unverified")
+        self.assertEqual(from_log(report_log(report)), expected)
+        for field, values in (
+            ("profile", ("hy_live_control_audio_motion_roles", "hy_live_control_drag_audio_motion")),
+            ("scope", ("semantic_state_only", None)),
+            ("media_comparison", ("audio_starts_and_clock_roi_change_only", None)),
+            ("role_media_comparison", (None, "role_source_identity_verified", "not_run", True)),
+        ):
+            for value in values:
+                bad = deepcopy(report)
+                part = bad["comparison"] if field == "profile" else bad["native"]
+                if value is None:
+                    del part[field]
+                else:
+                    part[field] = value
+                with self.subTest(field=field, value=value), self.assertRaises(Refused):
+                    from_log(report_log(bad))
+        old = self.report()
+        old["native"]["role_media_comparison"] = None
+        with self.assertRaises(Refused):
+            from_log(report_log(old))
+
     def test_generated_restart_replays_freshly_instead_of_importing_prior_results(self):
         # Actual shared explorer first produces a bounded frontier. A new
         # independent pair is then given *only* parser-selected path hints.

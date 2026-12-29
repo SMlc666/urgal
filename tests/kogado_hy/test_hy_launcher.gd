@@ -57,6 +57,8 @@ func _initialize() -> void:
 		call_deferred("_run_shared_host_lifecycle")
 	elif args == PackedStringArray(["--test-owned-motion-delivery"]):
 		call_deferred("_run_owned_motion_delivery")
+	elif args == PackedStringArray(["--test-owned-role-coverage"]):
+		call_deferred("_run_owned_role_coverage")
 	elif args == PackedStringArray(["--test-owned-slider-fields"]):
 		call_deferred("_run_owned_slider_fields")
 	elif args == PackedStringArray(["--test-owned-ranking-fields"]):
@@ -151,8 +153,113 @@ func _run_owned_motion_delivery() -> void:
 		else:
 			_check(not reader.samples.has("rain5"),
 				"ambiguous regeneration, replacement, hidden layer, unclosed/lost/long scope remain unknown")
+	_run_calendar_motion_delivery()
 	print("HY_GENERATED_MOTION_DELIVERY=" + ("PASS" if failures == 0 else "FAIL"))
 	quit(0 if failures == 0 else 1)
+
+
+# Generated real player, normal AVG scheduler, actual TimeWin show and
+# ordinary CPU submissions. No fake observed ticks or generated verdict.
+func _run_calendar_motion_delivery() -> void:
+	const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+	const Reader := preload("res://tools/runtime_compare/drivers/hy_logical_motion.gd")
+	for variant in ["valid", "hidden", "reverse", "rebuilt", "teardown", "unclosed", "unsubmitted", "zero"]:
+		var p := KogadoHyMainPlayer.new()
+		if not Isolation.attach(root, p):
+			p.free()
+			_check(false, "calendar motion generated player must attach")
+			return
+		p.set_process(false)
+		var r := p.surface_renderer
+		r._surface_cache["EvBG/srbg100"] = UrgalSurface.new(640, 480, Color.BLUE)
+		r._surface_cache["SR/CalTimeNum"] = UrgalSurface.new(22, 260, Color.RED)
+		r._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
+		r.set_subwin_form({})
+		var v := SR01ScriptVM.new()
+		p.engine.vm = v
+		p._connect_vm_signals()
+		p.app_state = p.AppState.AVG
+		p.config_state.effect_mode = 1 # Keep stage facets independent; clock remains live.
+		p.avg_mes_visible = true
+		v.active_bg = 100
+		v.novel_mode = false
+		v.message_visible = true
+		v.waiting_click = true
+		v.message_buffer = "Generated WAIT."
+		v.click_wait_epoch = 1
+		v.time_hour = 18
+		v.time_minute = 30
+		v.screen_fx1 = false
+		v.screen_fx2 = false
+		p.avg_visible_chars = v.message_buffer.length()
+		p._render_current_state()
+		if variant != "hidden":
+			v.screen_fx2 = true
+			r.request_calendar("SCREEN_FX2", true, false, p.build_avg_render_state())
+			p._process(1.0/30.0)
+			var time := r.subwin_rect("TimeWin")
+			_check(r._subwin.tree.visible("TimeWin") and r._subwin._calendar_slides.has("TimeWin")
+				and time.position.x > 640-time.size.x and time.position.y < 0,
+				"real ordinary AVG delivery must leave typed clipped calendar in progress")
+		var lifetime := {"active":true}
+		var owned := func() -> bool: return lifetime.active and p.engine.vm == v \
+			and p.app_state == p.AppState.AVG and v.waiting_click and v.click_wait_epoch == 1
+		var reader := Reader.new(p, owned)
+		r.logical_motion_observer = reader.observe
+		r.logical_clock_paint_observer = reader.observe_clock_paint
+		p.framebuffer.canvas_submitted.connect(reader.submitted_canvas)
+		r.avg_cpu_submitted.connect(reader.submitted_avg)
+		p._process(1.0/30.0)
+		if variant == "reverse":
+			v.screen_fx2 = false
+			r.request_calendar("SCREEN_FX2", false, false, p.build_avg_render_state())
+		elif variant == "rebuilt":
+			r.set_subwin_form({})
+			r.request_calendar("SCREEN_FX2", true, false, p.build_avg_render_state())
+		elif variant == "teardown":
+			lifetime.active = false
+		elif variant in ["unsubmitted", "zero"]:
+			if variant == "zero":
+				p._process(0.0)
+			# An explicit adversarial source mutation, never a native
+			# observation: move the same typed panel without a following
+			# genuine closed delivery and CPU projection.
+			var slide: Dictionary = r._subwin._calendar_slides.TimeWin
+			var size := r.subwin_rect("TimeWin").size
+			slide.level = mini(3, slide.level+1)
+			r._subwin.tree.set_rect("TimeWin", Rect2i(Vector2i(640-int(size.x*slide.level/4),
+				-int(size.y*(4-slide.level)/4)), size))
+		elif variant == "unclosed":
+			# Mutate only this generated consumer: an actual ordinary
+			# delivery whose after callback is lost cannot seal a clock.
+			r.logical_motion_observer = func(phase, player, delivery):
+				if phase == "before":
+					reader.observe(phase, player, delivery)
+		p._process(1.0/30.0)
+		if variant == "unclosed":
+			r.logical_motion_observer = reader.observe
+		if variant == "reverse":
+			v.screen_fx2 = true
+			r.request_calendar("SCREEN_FX2", true, false, p.build_avg_render_state())
+		lifetime.active = true
+		for _i in 34:
+			p._process(1.0/30.0)
+		if variant == "valid":
+			_check(not r._subwin._calendar_slides.has("TimeWin") and reader.samples.has("clock")
+				and reader.paint == "changed" and reader.done and reader.delivery_closed,
+				"same bound calendar show must observe subsequent closed logical tick and actual opposite paint")
+		else:
+			_check(not reader.samples.has("clock") and reader.paint == "unverified",
+				"hidden/reversed/rebuilt/retired owner cannot borrow a later clock result: " + variant)
+			if variant == "hidden":
+				_check(reader.delivery_closed, "ordinary closed delivery without visible clock remains unqualified")
+			elif variant == "teardown":
+				_check(not reader.delivery_closed, "retired WAIT cannot retain earlier delivery receipt")
+		r.logical_motion_observer = Callable()
+		r.logical_clock_paint_observer = Callable()
+		p.framebuffer.canvas_submitted.disconnect(reader.submitted_canvas)
+		r.avg_cpu_submitted.disconnect(reader.submitted_avg)
+		p.free()
 
 
 func _check(ok: bool, message: String) -> void:
@@ -688,6 +795,13 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					chart = "88200,1,key1,d\n88280,1,key1,f\n238140,2.7,key1,i\n423360,4.8,key1,d"
 				"live_far":
 					chart = "1411200,16,key1,v"
+				"live_natural_none":
+					# Easy assists this generated row; no manual timeout can arise.
+					chart = "1411200,16,key1,a"
+				"live_natural_late":
+					# Its manual phase is beyond the existing 55-second settlement
+					# budget; an ordinary long track must not extend that bound.
+					chart = "5644800,64,key1,v"
 				"live_post_late_miss", "live_post_flat_clef":
 					# A later independently rendered row expires after the
 					# target's fifth bounce pose, but before the clef can seal.
@@ -711,7 +825,9 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(cue_samples))
 			if rhythm != "no_audio":
 				var audio := FileAccess.open(directory.path_join("song.adp"), FileAccess.WRITE)
-				var track_samples := 144000 if rhythm == "live_far" else (64000 if rhythm == "live_long" else 48000)
+				var track_samples := 144000 if rhythm in ["live_far", "live_natural_none"] else (64000 if rhythm == "live_long" else 48000)
+				if rhythm == "live_natural_late":
+					track_samples = 536000
 				if rhythm.begins_with("return_"):
 					track_samples = 4000 if rhythm == "return_truncated" else 30400
 				audio.store_buffer(_generated_rhythm_adp(track_samples))
@@ -734,7 +850,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_full_natural_batch", "--generated-system-identity_full_natural_far", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio", "--generated-system-identity_motion"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_full_natural_batch", "--generated-system-identity_full_natural_far", "--generated-system-identity_full_natural_none", "--generated-system-identity_full_natural_late", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio", "--generated-system-identity_story_roles", "--generated-system-identity_motion"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -749,13 +865,16 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var album := args[-1].trim_prefix("--generated-album-") if args.size() >= 2 and args[-1].begins_with("--generated-album-") else ""
 	var system_menus := args[1].trim_prefix("--generated-system-") if args.size() == 2 and args[1].begins_with("--generated-system-") else ""
 	var identity_story_audio := system_menus == "identity_story_audio"
-	var identity_story := system_menus == "identity_story" or identity_story_audio
+	var identity_story_roles := system_menus == "identity_story_roles"
+	var identity_story := system_menus == "identity_story" or identity_story_audio or identity_story_roles
 	var identity_motion := system_menus == "identity_motion"
 	if identity_story or identity_motion:
 		system_menus = "identity_open"
-	if system_menus in ["identity_full", "identity_full_natural_batch", "identity_full_natural_far"]:
-		rhythm = "live_natural_batch" if system_menus == "identity_full_natural_batch" \
-			else "live_far" if system_menus == "identity_full_natural_far" else "ready"
+	var identity_rhythm := {"identity_full": "ready", "identity_full_natural_batch": "live_natural_batch",
+		"identity_full_natural_far": "live_far", "identity_full_natural_none": "live_natural_none",
+		"identity_full_natural_late": "live_natural_late"}
+	if system_menus in identity_rhythm:
+		rhythm = identity_rhythm[system_menus]
 		system_menus = "identity_full"
 		album = "open"
 	var extra_art := {}
@@ -806,6 +925,24 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 			# non-musical PCM Track15 fixture separately or omits it.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0,
 				1,0,15,0,0,0, 0x8a,0, 0x42,0])
+		elif identity_story_roles:
+			# Generated ordinary first WAIT, then VM voice + numbered SE.
+			# Arbitrary alternating PCM test signal, not game audio or music.
+			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0,
+				1,0,0xed,3,0,0, 0x4b,0, 1,0,45,0,0,0, 0x54,0, 0x42,0])
+			var pcm := PackedByteArray()
+			pcm.resize(800 * 2)
+			for i in range(800):
+				pcm.encode_s16(i * 2, 1200 if i % 2 else -1200)
+			var wav := "524946460000000057415645666d742010000000010001000000000000000000020010006461746100000000".hex_decode()
+			wav.encode_u32(4, pcm.size() + 36)
+			wav.encode_u32(24, 8000)
+			wav.encode_u32(28, 16000)
+			wav.encode_u32(40, pcm.size())
+			wav.append_array(pcm)
+			DirAccess.make_dir_recursive_absolute(game.path_join("Voice"))
+			_write_pack(game.path_join("Voice/srev001.PAK"), "001005.wav", wav)
+			_write_pack(game.path_join("EvSE.pak"), "srse045", wav)
 		elif identity_story or args[1] == "--generated-story-repeat":
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
@@ -1604,6 +1741,94 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		"Different authored eligibility let the same walker discover different first successor edges")
 	if failures == before:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
+
+
+func _run_owned_role_coverage() -> void:
+	root.size = Vector2i(640, 480)
+	var temp := DirAccess.create_temp("urgal-generated-role-coverage")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, true, -1, false, true, "", "", -1, {}, "identity_open")
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	if not host.boot_game_dir(game).ok:
+		quit(2)
+		return
+	var p := host.active_player as KogadoHyMainPlayer
+	var audio := p.audio_mgr
+	var voice := audio.voice_player
+	var source := FileAccess.get_sha256(game.path_join("FixtureRuntime.exe"))
+	var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false,
+		true, Callable(), Callable(), true, false, false, source)
+	var observer_script := preload("res://tools/runtime_compare/drivers/hy_action_events.gd")
+	var offer := {}
+	var deadline := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < deadline and offer.is_empty():
+		offer = session.observe()
+		if offer.is_empty():
+			await process_frame
+	var title := true
+	var tested := 0
+	for variant: String in ["healthy", "attach_alias", "accept_alias", "finish_alias", "detach_aba", "manager", "legacy", "freed"]:
+		var role_enabled := variant != "legacy"
+		var observer := observer_script.new()
+		if variant == "attach_alias":
+			audio.voice_player = audio.se_player
+		observer.attach(p, func(): return host.active_player == p, true, role_enabled)
+		audio.voice_player = voice
+		if variant == "accept_alias":
+			audio.voice_player = audio.se_player
+		observer.accepted()
+		audio.voice_player = voice
+		var action := "ttitlemenu.btnconfig" if title else "tconfigmenu.btnexit"
+		var receipt := await session.submit(offer.get("ticket"), action)
+		_check(receipt.get("kind") == "action" and receipt.get("accepted") == action,
+			"Ordinary generated Config action closes before role coverage proof")
+		var replacement: HyAudioManager
+		if variant == "finish_alias":
+			audio.voice_player = audio.se_player
+		if variant == "detach_aba":
+			audio.remove_child(voice)
+			audio.add_child(voice)
+		if variant in ["manager", "legacy"]:
+			replacement = HyAudioManager.new()
+			p.audio_mgr = replacement
+		if variant == "freed":
+			voice.free()
+			voice = AudioStreamPlayer.new()
+			audio.add_child(voice)
+			audio.voice_player = voice
+		var packet: Dictionary = observer.finish(p.framebuffer.perf_submit_sequence)
+		p.audio_mgr = audio
+		audio.voice_player = voice
+		if replacement != null:
+			replacement.free()
+		observer.detach()
+		_check(packet.get("status") == ("unverified" if variant == "manager" else "observed"),
+			"Retain independent symbolic coverage except actual manager loss: " + variant)
+		if variant == "healthy":
+			_check(packet.get("roles") == {"status": "observed", "starts": []}, "Same empty role window is observed")
+		elif variant == "legacy":
+			_check(not packet.has("roles"), "The legacy symbolic-only receipt is unchanged")
+		else:
+			_check(packet.get("roles") == {"status": "unverified"}, "Unqualified role owner cannot certify silence: " + variant)
+		if receipt.get("kind") != "action":
+			break
+		offer = session.observe()
+		title = not title
+		tested += 1
+	_check(tested == 8, "All independent generated role ownership controls ran")
+	host.stop_game()
+	host.free()
+	await process_frame
+	temp = null
+	if failures == 0:
+		print("HY_OWNED_ROLE_SCOPE=PASS cases=8")
+	quit(0 if failures == 0 else 1)
 
 
 func _run_owned_slider_fields() -> void:

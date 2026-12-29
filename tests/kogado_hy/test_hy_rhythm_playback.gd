@@ -160,11 +160,23 @@ func _test_pending_manual_timeout_scope() -> void:
 	check(chart.pending_manual_timeout_scope(boundary - 1) == Scope.BEYOND \
 		and chart.pending_manual_timeout_scope(boundary) == Scope.WITHIN \
 		and commits.is_empty() and chart.current_pcm_pos == 0, "read-only scope shares exact grace threshold")
-	check(Observation._natural_absence_reason(chart, Scope.WITHIN, false) == "clock_stalled", "separate stalled clock")
+	check(Observation._natural_absence_reason(chart, Scope.WITHIN, false) == "clock_stalled" \
+		and Observation._natural_absence_reason(chart, Scope.BEYOND, false) == "clock_stalled", "separate stalled clock before/after eligibility")
+	check(Observation._natural_window_deadline(55000, 16000) == 23500 \
+		and Observation._natural_window_deadline(55000, 54999) == 62499 \
+		and Observation._natural_window_deadline(55000, 55001) == 62500, "ordinary settlement plus passive cap never extends")
 	chart.advance_clock(0.25)
 	check(Observation._natural_absence_reason(chart, Scope.BEYOND, true) == "manual_timeout_beyond_window" \
 		and Observation._natural_absence_reason(chart, Scope.WITHIN, true) == "manual_timeout_clock_short", \
 		"later nominal onset and actual short delivery remain distinct")
+	# The real manual phase is reached at normal PCM+grace, not a
+	# future wall-duration-sized forecast. Ordinary play crosses it without
+	# committing early. Neither query advances the clock or selects a row.
+	chart.advance_clock(float(position - 1 - chart.current_pcm_pos) / Unit)
+	check(chart.pending_manual_timeout_scope(chart.current_pcm_pos + Grace) == Scope.BEYOND, "before actual manual phase")
+	chart.advance_clock(float(position - chart.current_pcm_pos) / Unit)
+	check(chart.pending_manual_timeout_scope(chart.current_pcm_pos + Grace) == Scope.WITHIN and commits.is_empty(),
+		"ordinary PCM enters the actual grace phase without forcing a MISS")
 	# Same ordinary interval law as Wave. The current cursor reaches the
 	# miss boundary, but the scoring cursor still owns its previous crossing.
 	chart.advance_clock(float(boundary - chart.current_pcm_pos) / Unit)

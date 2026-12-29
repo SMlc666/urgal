@@ -714,10 +714,18 @@ nominally reachable but actual clock short, cursor crossing not yet settled,
 judgment cursor already due without an observed commit, or pending state
 changed. A clock that never advances remains separately unverified. These
 finite reasons carry no note identities, counts, coordinates, clock values,
-media or chart content, never extend the passive window, and never certify
-clock alignment or a product difference. The original's actual dirty SheetP
-closure and the port's initial CPU submission still do not imply coincident
-playback onsets.
+media or chart content, and never certify clock alignment or a product
+difference. The original's actual dirty SheetP closure and the port's initial
+CPU submission still do not imply coincident playback onsets. If the first
+right submission precedes an eligible natural timeout, the retained ordinary
+clock may enter the actual logical manual judgment phase (the pending expiry
+falls within the controller's own judgment grace) using only time remaining
+in the already accepted Play settlement budget. The fixed 7.5-second passive
+window then begins, capped by the original overall settlement + 7.5 seconds;
+there is no additional timeout, chart-row selection, new input or clock reset.
+Observe the actual natural commit and CPU paint throughout. A clock that
+stalls, changes its pending manual state, leaves the owner, or never reaches
+eligibility within that settlement budget stays unverified.
 
 A request queued in the current retained passive pump can
 only be satisfied by a later genuinely closed pump; an older occurrence

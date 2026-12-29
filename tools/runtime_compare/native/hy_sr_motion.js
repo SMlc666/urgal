@@ -74,7 +74,7 @@ function hySrMotionProfile(m, story) {
             ||u8(0x5e13d9)!==0||u32(s.hyp+0x388)!==0||(u32(s.avg+0xac)|0)<0)return null;
         const root=u32(s.hyp+0x4d8),avgPanel=u32(s.avg+0x50),stage=u32(s.avg+0x6c);
         const r=panel(root),a=panel(avgPanel,root,false,true);
-        if(!same(r.geom,[0,0,640,480])||!same(a.geom,[0,0,640,480])||!typed(stage,STAGE,0x8b8))return null;
+        if(!same(r.geom,[0,0,640,480])||!same(a.geom,[0,0,640,480]))return null;
         const cursor=[u32(SNAP+0xda4),u32(SNAP+0xda8),u32(SNAP+0xdac)];
         if(cursor[2]>=u32(s.vm+0x44))return null;
         return {...s,stage,avgPanel,avgShape:a,
@@ -91,8 +91,27 @@ function hySrMotionProfile(m, story) {
         if(ticks>=30||c.visible!==+(ticks<15))fail();
         return {id:[...w.witness,...c.witness],state:[ticks,c.visible]};
     }
+    // A currently bound, positively enabled and already visible TimeWin
+    // can be clipped during the documented normal diagonal show. This is
+    // only a private retention witness, not observed motion or a guessed
+    // transition-state enum. A later normal *settled* clock sample still
+    // has to pass the complete existing update relation.
+    function clockEnvelope(ctx) {
+        const s=scope(ctx);
+        if(!s||flag(0x5e13d4)!==0||flag(0x5e13d7)!==1)return null;
+        const win=u32(s.sub+0xcc),sep=u32(s.sub+0xd8);
+        const w=panel(win,s.avgPanel,true),c=panel(sep,win,true);
+        const [x,y,ww,wh]=w.geom,[sx,sy,sw,sh]=c.geom;
+        const settled=u8(s.sub+0x5d9)===1;
+        if(!w.visible||ww>640||wh>480||sx<0||sy<0||sx+sw>ww||sy+sh>wh
+            ||(settled?(x!==640-ww||y!==0):(x<=640-ww||x>640||y>=0||y< -wh)))return null;
+        return {id:[...s.id,...w.witness.slice(0,-4),ww,wh,...c.witness],position:[x,y],settled};
+    }
     function stagePanel(s) {
-        if(u8(0x5fd114)!==0||u8(s.stage+0xa1)!==1)fail();
+        // Stage owns only its weather/actors. Require its current type
+        // before any dependent field read, not before the independent
+        // SubWin clock delivery of the same stable AVG owner.
+        if(!typed(s.stage,STAGE,0x8b8)||u8(0x5fd114)!==0||u8(s.stage+0xa1)!==1)fail();
         const p=panel(u32(s.stage+0x50),s.avgPanel);
         clip(s.avgShape,p);
         return p;
@@ -117,8 +136,9 @@ function hySrMotionProfile(m, story) {
     function painters(s,off,method,off2,method2,bank) {
         // Only bank-zero logical effects in the stable primary/secondary
         // renderer; retained bank-one data remains explicitly unverified.
+        const p=stagePanel(s);
         if(u32(s.stage+bank)!==0)fail();
-        const p=stagePanel(s),seen=new Set(),witness=[];
+        const seen=new Set(),witness=[];
         for (const [o,code] of [[off,method],[off2,method2]]) {
             const node=u32(s.stage+o);
             if(!typed(node,PANEL,0x148)||seen.has(node))fail();
@@ -237,6 +257,7 @@ function hySrMotionProfile(m, story) {
             paint:'unverified'};
     }
     return {codeMatches:()=>pinned,beginPump,enterUpdate,leaveUpdate,closePump,paintScope:(token,ctx)=>guard(()=>paintScope(token,ctx)),
+        clockEnvelope:ctx=>guard(()=>clockEnvelope(ctx)),
         invalidate:()=>{pending=null;}};
 }
 

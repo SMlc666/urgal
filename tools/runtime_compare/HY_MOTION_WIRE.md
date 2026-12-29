@@ -37,6 +37,13 @@ AVGPanel `AVG+50`; `4348CF → 432510` similarly binds TimeWin `SubWin+CC`.
 Publish only on the existing owner/thread/window/root with a stable
 ordinary wait (mode 3, snapshot kind 1, current yielded VM, no input,
 skip/auto, or modal state). Do not project a known first-letter PC.
+The current AVG Stage pointer remains part of the stable root/lifetime
+witness, but its published type is required only for the dependent
+weather and actor reads. The separately scheduled typed SubWin clock
+can prove its own actual closed delivery even when the stage type is
+absent or unverified; stage-dependent facets then stay unknown, not
+missing. Replacing the AVG Stage field between the actual pump/update
+boundaries still retires the shared window.
 
 ## Source-driven logical fields
 
@@ -133,7 +140,21 @@ cannot hide a known Config or motion difference. The hook is `4359B8`, and the c
 request is bound to the current fresh manual story WAIT offer; a stale,
 abandoned or unsettled owner never authorizes a new click or produces a
 motion result. It checks short source anchors in the exact
-binary and returns one bounded `hy.motion.update` record at the closed
+binary. The existing optional installation's actual returned boolean is
+retained as bounded `motion_observer_install_outcomes` available/unavailable
+owned-child counts. An available observer is not an active effect,
+a closed delivery or a rendered frame; unavailable is not absent art.
+Neither outcome changes admission, timeout or comparison. The existing
+story motion request/result and the right ordinary before/after delivery
+also retain finite per-window counts: `observer_unavailable`,
+`admission_refused`, `window_unobserved`, `closed_unqualified` or
+`closed_observed`. The right count is recorded only after ordinary owned
+close; a legacy wire lacking the delivery marker is `unclassified`.
+These codes distinguish a closed ordinary update with no eligible facet
+from an unavailable observer or a window that never produced a qualified
+closed receipt. They are not comparison events, evidence of absent visual
+content, or authority to extend the original bounded deadline. The observer
+returns one bounded `hy.motion.update` record at the closed
 pump with a fresh ordinal, delivered ticks, independently observed clock,
 type-5 weather and per-slot eye/feather phase changes, and a separate
 qualified clock paint result (below). The ordinal is an observer pump occurrence
@@ -181,6 +202,39 @@ another. Each candidate keeps its first qualified closed observation
 within the same bounded WAIT. A later delivery cannot overwrite it or
 supply a replaced/missing owner, and unresolved candidates stay unknown.
 This does not require same-frame delivery or extend the deadline.
+
+A first completely unknown delivery can occur while a currently bound,
+already visible TimeWin is still clipped in its normal diagonal show.
+`4327A4` starts the show clipped at `(640,-height)`; the existing
+`432D57..432E08` positive ordinary delivery moves it toward the known
+settled `(640-width,0)` (`HY_ENGINE_EVIDENCE_DOSSIER.md`). The time enable
+flag `5E13D7` is independent of Novel/hidden gates. On the right the
+ordinary outer AVG callback samples the separator before `tick_calendar`
+and its following CPU submission. The old first-sample rule could close
+before that very same visible calendar became eligible on both sides.
+
+Only an entirely unknown first closed delivery may therefore retain this
+particular private calendar binding within the same existing deadline.
+The original rechecks the actual typed parent/child membership, stable
+owner, geometry and enable flag at each owned pump and only permits
+inward movement across a real closed delivery. No new native state enum
+or draw is inferred. The port rechecks its actual positive slide,
+presented state, tree/build revision and same child geometry from its
+normal renderer lifecycle. Only the existing actual new framebuffer
+sequence/input projection following a closed positive ordinary delivery
+can advance the retained pose; an unsubmitted or zero-delta drift is
+refused, and the next observer entry must agree with that closed pose.
+A reversed, disabled, hidden, rebuilt,
+foreign, unclosed or retired binding stays unknown. A later genuinely
+settled positive clock delivery may supply the clock only; no unrelated
+late facet or earlier positive counter is replaced, and no different
+elapsed-tick samples are merged. Paint still needs two independently
+owned opposite visible/hidden compositions. Generated native and real
+Godot ordinary AVG fixtures reproduce the previous premature close and
+the corrected same-owner observation, including negative lifetime and
+prior active-facet controls. This is not attribution of a stock run's
+unknown first WAIT to its calendar or proof of full show-animation
+timing.
 
 The same actual outer ordinary AVG callback independently supplies the
 positive finite process delta. For only already qualified stable active

@@ -3,7 +3,7 @@
 // Passive exact-build source for the existing owned Hy action window. The
 // caller supplies the independently scoped owner and bounded row sink. No
 // game calls, PCM access, resource loads, or process-wide audio hooks.
-function hySrAudioTransport(owned, emit, strictStarts = false) {
+function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false) {
     const FORM=0x58369c, SOUND=0x5c33a4, UI=0x419280, BGM=0x4173b4;
     const BP=0x4b1d6c, BS=0x4b1df8, SP=0x4b2d24, SS=0x4b2e80;
     const STATUS=0x4b1438, STATUS_RETURN=0x4b144e;
@@ -131,8 +131,15 @@ function hySrAudioTransport(owned, emit, strictStarts = false) {
         if (p.kind==='play'&&playing.get(this.threadId)===p) playing.delete(this.threadId);
         if (p.internal) return; // A restart is not a second semantic Stop.
         if (p.channel==='bgm') {tracks[p.index]=null;statuses[p.index]=null;}
-        if (p.bad||!same(p,binding(this.threadId,p.receiver,method))) {
-            emit({kind:'unverified',channel:p.channel,reason:'binding_changed'});return;
+        const current=(!p.bad || roleAware)?binding(this.threadId,p.receiver,method):null;
+        if (p.bad||!same(p,current)) {
+            // A return torn across independent role and symbolic channel
+            // ownership cannot certify either as observed empty. A stable
+            // same-domain tear still invalidates only that known domain.
+            const domain=channel=>['voice','se'].includes(channel)?'role':
+                ['ui_se','bgm'].includes(channel)?'symbol':channel;
+            const channel=roleAware&&(!current||domain(current.channel)!==domain(p.channel))?'unmapped':p.channel;
+            emit({kind:'unverified',channel,reason:'binding_changed'});return;
         }
         if ((retval.toUInt32()&255)!==1) {
             emit({kind:'unverified',channel:p.channel,reason:p.kind==='play'?'play_refused':'stop_refused'});return;
@@ -258,5 +265,22 @@ function hySrAudioTransport(owned, emit, strictStarts = false) {
         const current=ownerProof(thread);
         return !!prior && !!current && current.p===prior.p && current.sound===prior.sound;
     }
-    return {install,idle:()=>inFlight===0,ownerProof,ownerCurrent,revision:()=>serial,bgmSlot:(...args)=>{try{return bgmSlot(...args);}catch(_){return null;}}};
+    function rolesCurrent(thread,prior) {
+        if (!roleAware || !ownerCurrent(thread,prior)) return false;
+        try {
+            // A null role means no allocated buffer; a nonnull unknown
+            // class/owner/slot cannot certify complete wrapper coverage.
+            for (const offset of [0x3c8,0x3d8]) {
+                const p=u32(prior.p+offset);
+                if (!p) continue;
+                if (!object(p,0x68)) return false;
+                const type=types.get(u32(p)), active=u8(p+0x24);
+                if (!type||!object(p,type[0])||u32(p+0x38)!==prior.sound||![0,1].includes(active)
+                    ||(active===1&&!object(u32(p+0x3c),4))
+                    ||u32(prior.p+0x3a0)===p||slots.filter(([off])=>u32(prior.p+off)===p).length!==1) return false;
+            }
+            return true;
+        } catch (_) {return false;}
+    }
+    return {install,idle:()=>inFlight===0,ownerProof,ownerCurrent,rolesCurrent,revision:()=>serial,bgmSlot:(...args)=>{try{return bgmSlot(...args);}catch(_){return null;}}};
 }

@@ -237,6 +237,17 @@ class PairControls(unittest.TestCase):
         for bad_flow in (flow_value.replace('63a4be', '63a46f'), flow_value.replace('650010', '1'),
                          flow_value.replace('_1_call', '_1_title'), flow_value.replace('proc_type=1 ', 'proc_type=14 ')):
             self.assertFalse(valid_pair_result(bad_flow))
+        conflict = dict(load=0, branch=0, handler=0, site=0, target=0, reason='conflict', hit=False)
+        scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
+                                 'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': raw,
+                                 'native_proc1': conflict})
+        self.assertTrue(scalar.endswith('proc1_flow=0_0_0_0_0_0_conflict'))
+        conflicting = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
+        self.assertTrue(valid_pair_result(conflicting))
+        self.assertFalse(pair_observed(conflicting))
+        for bad in (conflicting.replace('_0_conflict', '_1_conflict'),
+                    conflicting.replace('proc1_flow=0_0_0_0_0_0_', 'proc1_flow=0_0_0_63a4b9_0_0_')):
+            self.assertFalse(valid_pair_result(bad))
         # The first actual unsupported x86 instruction has a bounded
         # category instead of a raw disassembly; it never authorizes input.
         detail = 'opcode_mov_m0000_om1wb0s_i40n0z'

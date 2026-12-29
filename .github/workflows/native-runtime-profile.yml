@@ -1302,7 +1302,7 @@ jobs:
                   $hyExploreOptions = @('--control-identities', '--dismiss-startup-opening')
                   if ($hyLiveExpanded) {
                     $hyExploreOptions[0] = '--control-identities-audio'
-                    $hyExploreOptions += @('--control-drags', '--expanded-exploration', '--logical-motion')
+                    $hyExploreOptions += @('--control-drags', '--expanded-exploration', '--logical-motion', '--control-audio-roles')
                   }
                   if (![string]::IsNullOrEmpty($env:HY_FRONTIER_HINTS)) {
                     if (!$hyLiveExpanded) { exit 2 }

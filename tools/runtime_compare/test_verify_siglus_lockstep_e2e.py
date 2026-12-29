@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import copy
 from pathlib import Path
 import sys
 import tempfile
@@ -157,6 +158,67 @@ class DispatchBatchEvidenceTests(unittest.TestCase):
                 e2e.verify_dispatch_batch_sequences(sync, batch)
 
 
+    def test_compute_only_fence_evidence_accepts_exact_zero_raster_counters(self) -> None:
+        # Actual shared RD batch now exposes a complete raster counter
+        # schema. Compute-only A/B cannot hide a raster list or permit
+        # arbitrary new fields, missing counters or mixed producer schemas.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync, batch = root / "sync", root / "batch"
+            manifests = []
+            for directory, mode in ((sync, "synchronous"), (batch, "batch")):
+                _write_sequence(directory, 2, 2, 2)
+                data = json.loads((directory / "manifest.json").read_text())
+                data.update(capture_origin="reference_plan_replay", execution_backend="rd_vulkan",
+                            rd_device_name="generated shared RD device", rd_dispatch_mode=mode)
+                data["rd_batch_frames"] = [dict(dispatches=2, copies=1,
+                    draw_lists=0, draw_calls=0, raster_commands=0,
+                    submits=3 if mode == "synchronous" else 1,
+                    syncs=3 if mode == "synchronous" else 1, readbacks=1,
+                    peak_upload_bytes=8, peak_retired_bytes=0, elapsed_us=50,
+                    pending=0, deferred=0, active=False) for _ in range(2)]
+                manifests.append(data)
+
+            def write() -> None:
+                for directory, data in zip((sync, batch), manifests):
+                    (directory / "manifest.json").write_text(json.dumps(data))
+            write()
+            report = e2e.verify_dispatch_batch_sequences(sync, batch)
+            self.assertEqual(report["explicit_syncs"], {"synchronous": 6, "batch": 2})
+            exact = copy.deepcopy(manifests)
+            for key in ("draw_lists", "draw_calls", "raster_commands"):
+                for invalid in (1, -1, False, 0.0, None):
+                    manifests[1]["rd_batch_frames"][1][key] = invalid
+                    write()
+                    with self.assertRaisesRegex(ValueError, "fence evidence"):
+                        e2e.verify_dispatch_batch_sequences(sync, batch)
+                    manifests[:] = copy.deepcopy(exact)
+                del manifests[1]["rd_batch_frames"][1][key]
+                write()
+                with self.assertRaisesRegex(ValueError, "fence evidence"):
+                    e2e.verify_dispatch_batch_sequences(sync, batch)
+                manifests[:] = copy.deepcopy(exact)
+            manifests[1]["rd_batch_frames"][1]["unexpected_counter"] = 0
+            write()
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+            manifests[:] = copy.deepcopy(exact)
+            for key in ("draw_lists", "draw_calls", "raster_commands"):
+                del manifests[1]["rd_batch_frames"][1][key]
+            write()
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                e2e.verify_dispatch_batch_sequences(sync, batch)
+            # Historical exact compute schema is still intentionally valid,
+            # but only when both repeats use that same complete producer.
+            manifests[:] = copy.deepcopy(exact)
+            for data in manifests:
+                for row in data["rd_batch_frames"]:
+                    for key in ("draw_lists", "draw_calls", "raster_commands"):
+                        del row[key]
+            write()
+            self.assertEqual(e2e.verify_dispatch_batch_sequences(sync,batch)["exact_frames"],2)
+
+
     def test_balanced_same_device_full_replay_order_and_warm_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -181,6 +243,18 @@ class DispatchBatchEvidenceTests(unittest.TestCase):
             report = e2e.verify_balanced_dispatch_sequences(cold, root)
             self.assertEqual(report["median_total_renderer_us"], {"synchronous": 50, "batch": 30})
             self.assertEqual(report["pooled_p95_renderer_us"], {"synchronous": 40, "batch": 22})
+            originals = {}
+            for name in ("sync-b", "batch-b"):
+                path = root / name / "manifest.json"
+                originals[path] = path.read_text()
+                changed = json.loads(originals[path])
+                for row in changed["rd_batch_frames"]:
+                    row.update(draw_lists=0, draw_calls=0, raster_commands=0)
+                path.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "different compute fence schema"):
+                e2e.verify_balanced_dispatch_sequences(cold, root)
+            for path, text in originals.items():
+                path.write_text(text)
             manifest = root / "batch-b" / "manifest.json"
             valid = manifest.read_text()
             for key, value in (("rd_dispatch_session", "different device instance"), ("rd_dispatch_replay_index", 3)):

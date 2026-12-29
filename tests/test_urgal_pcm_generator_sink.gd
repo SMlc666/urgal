@@ -85,23 +85,38 @@ func _run() -> void:
 	var audio := HyAudioManager.new()
 	root.add_child(audio)
 	audio.start_video_audio_stream(22050, 0.25)
-	await create_timer(0.05).timeout # Let the software mixer acquire the started playback.
 	var video := audio.video_player.stream as AudioStreamGenerator
 	_check(video != null and video.mix_rate_mode == AudioStreamGenerator.MIX_RATE_CUSTOM and video.mix_rate == 22050.0,
 		"Hy video retains its authored PCM sample rate")
-	audio.video_player.stream_paused = true
-	await create_timer(0.05).timeout
-	var old := audio.video_player.get_stream_playback() as AudioStreamGeneratorPlayback
+	var old := audio.video_player.get_stream_playback() as AudioStreamGeneratorPlayback if audio.video_player.has_stream_playback() else null
+	if old == null:
+		_check(false, "Hy video did not start a real generator playback")
+		quit(1)
+		return
 	var old_lease := audio._video_lease
+	var first_packet := _pcm(16)
+	var oversized_packet := _pcm(old.get_frames_available() + 1)
+	var retry_packet := _pcm(1)
+	audio.video_player.stream_paused = true
+	var requested_pause := not audio.video_player.playing
+	# Pausing schedules a mixer fade, not an immediate pause of its ring.
+	# Exclude the driver only for this synchronous admission check; no
+	# timer or production lock should be needed to fill and retry a ring.
+	AudioServer.lock()
 	var old_free := old.get_frames_available()
-	var first_push := audio.push_video_pcm_bytes(_pcm(16))
-	_check(first_push == 16 and audio._video_sink.accepted_frames() == 16
-		and old.get_frames_available() == old_free - 16, "Hy real video ring must receive the exact accepted stereo prefix: %s" % [[first_push, audio._video_sink.accepted_frames(), old_free, old.get_frames_available(), audio.video_player.playing, old.is_playing(), audio._video_lease]])
+	var first_push := audio.push_video_pcm_bytes(first_packet)
+	var accepted_first := audio._video_sink.accepted_frames()
 	var remaining := old.get_frames_available()
-	var prefix := audio.push_video_pcm_bytes(_pcm(remaining + 1))
-	var blocked := audio.push_video_pcm_bytes(_pcm(1))
-	_check(prefix == remaining and blocked == 0,
-		"Hy prefix backpressure reports only accepted frames: %s" % [[remaining, prefix, blocked]])
+	var prefix := audio.push_video_pcm_bytes(oversized_packet)
+	var blocked := audio.push_video_pcm_bytes(retry_packet)
+	var accepted_final := audio._video_sink.accepted_frames()
+	var free_final := old.get_frames_available()
+	AudioServer.unlock()
+	_check(requested_pause and first_push == 16 and accepted_first == 16 and remaining == old_free - 16,
+		"Hy paused video ring must receive the exact accepted stereo prefix: %s" % [[requested_pause, first_push, accepted_first, old_free, remaining, old_lease]])
+	_check(remaining > 0 and oversized_packet.size() > remaining * 4 and prefix == remaining and blocked == 0
+		and accepted_final == first_push + prefix and free_final == 0,
+		"Hy prefix backpressure reports only accepted frames: %s" % [[remaining, prefix, blocked, accepted_final, free_final]])
 	audio.stop_video_audio_stream()
 	_check(audio.video_player.stream == null and audio._video_sink.push_frames(old_lease, stereo) == -1
 		and audio.push_video_pcm_bytes(_pcm(1)) == 0,

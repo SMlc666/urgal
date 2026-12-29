@@ -40,7 +40,73 @@ func _check(ok: bool, reason: String) -> void:
 
 
 func _initialize() -> void:
-	call_deferred("_run")
+	if OS.get_cmdline_user_args() == PackedStringArray(["--test-session-compositor"]):
+		call_deferred("_run_session_compositor")
+	else:
+		call_deferred("_run")
+
+
+func _check_session_compositor() -> void:
+	var fixture := DirAccess.create_temp("urgal-owned-compositor")
+	_check(fixture != null, "create independent generated cross-engine compositor fixture")
+	if fixture == null:
+		return
+	var base := fixture.get_current_dir()
+	var hy := base.path_join("hy")
+	var entis := base.path_join("entis")
+	Hy._make_fixture(hy)
+	DirAccess.make_dir_recursive_absolute(entis.path_join("system"))
+	var entry := entis.path_join("system/yosuga.csx")
+	var f := FileAccess.open(entry, FileAccess.WRITE)
+	f.store_buffer(PackedByteArray([1, 2, 3]))
+	f.close()
+
+	var host := Launcher.instantiate() as UrgalLauncher
+	root.add_child(host)
+	host.save_root = base.path_join("saves")
+	var idle := host.compositor
+	idle.configure_resolution(321, 123)
+	_check(host.boot_game_dir(hy).ok, "launch a real generated Hy owner before cross-engine replacement")
+	var first := host.active_player as KogadoHyMainPlayer
+	var first_engine := host.active_engine
+	var first_layer := host.compositor
+	_check(first != null and first.engine.compositor == first_layer and first_layer != idle
+		and first_layer.logical_size == Vector2i(640, 480) and idle.logical_size == Vector2i(321, 123),
+		"the initial active compositor is owned by the committed Hy session, not the idle host")
+	var child_count := host.get_child_count()
+	# Entis detection and core boot configure 1280x800, then the corrupt
+	# actual CSX causes its player initialization to fail. The existing
+	# visible Hy owner's compositor must never have been touched.
+	var failed := host.boot_game_dir(entis)
+	print("SESSION_COMPOSITOR_FAILED_CANDIDATE_SIZE=", first_layer.logical_size)
+	_check(not failed.ok and failed.detection.engine_id == "entis_gls" and host.active_player == first
+		and host.active_engine == first_engine and first_engine.is_booted and host.compositor == first_layer
+		and first_layer.logical_size == Vector2i(640, 480) and host.get_child_count() == child_count
+		and first.is_title_boot_ready(), "a failed real Entis candidate cannot resize or detach the current Hy compositor")
+	Entis._write_fixture(entry)
+	_check(host.boot_game_dir(entis).ok, "the corrected generated Entis installation commits normally")
+	var second := host.active_player
+	var second_layer := host.compositor
+	_check(second != null and second != first and host.active_engine is UrgalEntisGlsEngine
+		and host.active_engine.compositor == second_layer and second_layer != first_layer and second_layer != idle
+		and second_layer.logical_size == Vector2i(1280, 800)
+		and first_layer.is_queued_for_deletion() and first_layer.get_parent() == null and first_engine.compositor == null,
+		"successful replacement commits only its own compositor and retires exactly the old owner")
+	host.stop_game()
+	_check(host.active_player == null and host.compositor == idle and idle.logical_size == Vector2i(321, 123)
+		and second_layer.is_queued_for_deletion() and second_layer.get_parent() == null,
+		"stopping retires the committed compositor and returns the separate idle placeholder")
+	await process_frame
+	_check(not is_instance_valid(first_layer) and not is_instance_valid(second_layer) and is_instance_valid(idle),
+		"deferred destruction releases both retired session compositors, never the idle owner")
+	host.queue_free()
+	await process_frame
+
+
+func _run_session_compositor() -> void:
+	await _check_session_compositor()
+	print("SESSION_COMPOSITOR_OWNERSHIP=%s" % ("PASS" if failures == 0 else "FAIL"))
+	quit(0 if failures == 0 else 1)
 
 
 func _wait_ready(view: Variant) -> void:
@@ -289,6 +355,7 @@ func _check_unlocked(host: UrgalLauncher, grants: Grants, hy: String, tree: Stri
 
 
 func _run() -> void:
+	await _check_session_compositor()
 	root.content_scale_size = Vector2i(400, 720)
 	var grants := Grants.new()
 	var host := Launcher.instantiate() as UrgalLauncher

@@ -1073,8 +1073,11 @@ void main() {
 
 const _CommandBatch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 const _ResidentTargets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
+const _TextureBindings := preload("res://addons/urgal_core/render/urgal_renderer_texture_bindings.gd")
+const _TextureCache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
 
 var _rd: RenderingDevice = null
+var _device_thread := 0
 var _global_graph := false
 var _resident: _ResidentTargets
 var _batch: _CommandBatch
@@ -1091,12 +1094,21 @@ var _mesh3d_pipeline: RID = RID()
 var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
-var _tex_rids: Dictionary[int, RID] = {} # backing entry id -> storage buffer
-var _sampled_tex_rids: Dictionary[int, RID] = {} # same backing entry id -> optional mipmapped sampled image
-var _sampled_sampler: RID = RID()
-var _sampled_dummy: RID = RID()
+var _logical_bindings: _TextureBindings
+var _texture_cache: _TextureCache
+# Borrow inspection views; actual allocations and lifetimes belong solely
+# to the shared device cache, not this engine's shader backend.
+var _tex_rids: Dictionary[int, RID]
+var _sampled_tex_rids: Dictionary[int, RID]
+var _dummy_rid: RID:
+	get: return _texture_cache.storage_dummy()
 
-var _dummy_rid: RID = RID()
+
+func _init(bindings: _TextureBindings = null) -> void:
+	_logical_bindings = bindings if bindings != null else _TextureBindings.new()
+	_texture_cache = _TextureCache.new(_logical_bindings)
+	_tex_rids = _texture_cache.storage_allocations()
+	_sampled_tex_rids = _texture_cache.sampled_allocations()
 
 
 func is_ready() -> bool:
@@ -1107,6 +1119,10 @@ func get_device_name() -> String:
 	return _device_name
 
 
+func on_device_owner_thread() -> bool:
+	return _rd == null or _device_thread == OS.get_thread_caller_id()
+
+
 func get_init_error() -> String:
 	return _init_error
 
@@ -1115,9 +1131,14 @@ func is_global_graph() -> bool:
 	return _global_graph and is_ready()
 
 
+func _resident_owner_ready() -> bool:
+	return is_global_graph() and on_device_owner_thread() \
+		and RenderingServer.is_on_render_thread() and _rd == RenderingServer.get_rendering_device()
+
+
 func initialize() -> Dictionary:
 	if is_ready():
-		return {"ok": not _global_graph, "device_name": _device_name}
+		return {"ok": not _global_graph and on_device_owner_thread(), "device_name": _device_name}
 	var local := RenderingServer.create_local_rendering_device()
 	if local == null:
 		_init_error = "RenderingServer.create_local_rendering_device() returned null (Vulkan driver not active)"
@@ -1129,7 +1150,7 @@ func initialize_main_graph() -> Dictionary:
 	if not RenderingServer.is_on_render_thread():
 		return {"ok": false, "error": "Resident renderer requires the main render thread"}
 	if is_ready():
-		return {"ok": _global_graph, "device_name": _device_name}
+		return {"ok": _resident_owner_ready(), "device_name": _device_name}
 	var global := RenderingServer.get_rendering_device()
 	if global == null:
 		return {"ok": false, "error": "Main RenderingDevice unavailable"}
@@ -1138,6 +1159,7 @@ func initialize_main_graph() -> Dictionary:
 
 func _initialize_device(device: RenderingDevice, global_graph: bool) -> Dictionary:
 	_rd = device
+	_device_thread = OS.get_thread_caller_id()
 	_global_graph = global_graph
 	_batch = _CommandBatch.new(_rd, _global_graph)
 	_device_name = _rd.get_device_name()
@@ -1178,10 +1200,8 @@ func _initialize_device(device: RenderingDevice, global_graph: bool) -> Dictiona
 		_emote_shader = s4["shader"]
 		_emote_pipeline = s4["pipeline"]
 
-	var dummy_bytes: PackedByteArray = PackedByteArray([0, 0, 0, 0])
-	_dummy_rid = _rd.storage_buffer_create(4, dummy_bytes)
-	if not _dummy_rid.is_valid():
-		_init_error = "Failed to create the Siglus default storage buffer"
+	if not _texture_cache.initialize(_rd, _batch):
+		_init_error = "Failed to initialize the shared texture device cache"
 		dispose()
 		return {"ok": false, "error": _init_error}
 	return {"ok": true, "device_name": _device_name}
@@ -1207,94 +1227,19 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 
 func clear_textures() -> void:
-	if _batch != null: _batch.flush()
-	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
-		if _rd != null:
-			for rid: RID in cache.values():
-				if rid.is_valid():
-					_rd.free_rid(rid)
-		cache.clear()
-
-
-func _create_sampled_texture(width: int, height: int, bytes: PackedByteArray) -> RID:
-	if width <= 0 or height <= 0 or bytes.size() != width * height * 4:
-		return RID()
-	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
-	if image == null or image.is_empty():
-		return RID()
-	if maxi(width, height) > 1 and image.generate_mipmaps() != OK:
-		return RID()
-	var format := RDTextureFormat.new()
-	format.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
-	format.width = width
-	format.height = height
-	format.mipmaps = image.get_mipmap_count() + 1
-	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	return _rd.texture_create(format, RDTextureView.new(), [image.get_data()])
-
-
-func _ensure_sampled_sampler() -> bool:
-	if _sampled_sampler.is_valid() and _sampled_dummy.is_valid():
-		return true
-	var state := RDSamplerState.new()
-	state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
-	state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
-	state.mip_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
-	state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
-	state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
-	state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
-	state.max_lod = 32.0
-	var sampler := _rd.sampler_create(state)
-	var dummy := _create_sampled_texture(1, 1, PackedByteArray([255, 255, 255, 255]))
-	if not sampler.is_valid() or not dummy.is_valid():
-		for rid: RID in [sampler, dummy]:
-			if rid.is_valid():
-				_rd.free_rid(rid)
-		return false
-	_sampled_sampler = sampler
-	_sampled_dummy = dummy
-	return true
+	_texture_cache.clear()
 
 
 func _ensure_sampled_rid(key: String, textures: Dictionary) -> RID:
-	if key.is_empty() or not textures.has(key):
-		return _sampled_dummy
-	var entry: Dictionary = textures[key]
-	var id := int(entry["id"])
-	if not _sampled_tex_rids.has(id):
-		var rid := _create_sampled_texture(int(entry["width"]), int(entry["height"]), entry["rgba8"])
-		if not rid.is_valid():
-			return RID()
-		_sampled_tex_rids[id] = rid
-	return _sampled_tex_rids[id]
+	return _texture_cache.sampled_mipmapped_rid(key, textures)
 
 
 func _sampled_uniform(binding: int, key: String, textures: Dictionary) -> RDUniform:
-	if not _ensure_sampled_sampler():
-		return null
-	var texture := _ensure_sampled_rid(key, textures)
-	if not texture.is_valid():
-		return null
-	var uniform := RDUniform.new()
-	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-	uniform.binding = binding
-	uniform.add_id(_sampled_sampler)
-	uniform.add_id(texture)
-	return uniform
+	return _texture_cache.sampled_mipmapped_uniform(binding, key, textures)
 
 
 func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
-	if key.is_empty() or not textures.has(key):
-		return _dummy_rid
-	var entry: Dictionary = textures[key]
-	var id := int(entry["id"])
-	if not _tex_rids.has(id):
-		var bytes: PackedByteArray = entry["rgba8"]
-		var rid := _rd.storage_buffer_create(bytes.size(), bytes)
-		if not rid.is_valid():
-			return RID()
-		_tex_rids[id] = rid
-	return _tex_rids[id]
+	return _texture_cache.storage_rid(key, textures)
 
 
 static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
@@ -1500,11 +1445,12 @@ func dispatch_mesh_3d(
 	])
 
 
+func texture_retirement_callback() -> Callable:
+	return _texture_cache.retirement_callback()
+
+
 func invalidate_texture(id: int) -> void:
-	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
-		if cache.has(id):
-			free_rt_buffer(cache[id])
-			cache.erase(id)
+	_texture_cache.invalidate(id)
 
 
 func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
@@ -1544,34 +1490,34 @@ func dispatch_emote_sprite(
 
 
 func allocate_resident_target(size: Vector2i) -> RID:
-	return _resident.allocate(size) if is_global_graph() else RID()
+	return _resident.allocate(size) if _resident_owner_ready() else RID()
 
 
 func accepts_resident_target(target: RID, size: Vector2i, generation: int) -> bool:
-	return is_global_graph() and _resident != null and _resident.accepts(target, size, generation)
+	return _resident_owner_ready() and _resident != null and _resident.accepts(target, size, generation)
 
 
 func resolve_resident_target(source: RID, target: RID, size: Vector2i, generation: int) -> bool:
-	return is_global_graph() and not _batch.is_retired(source) and _resident.resolve(
+	return _resident_owner_ready() and not _batch.is_retired(source) and _resident.resolve(
 		source, int(_rt_bytes.get(source, -1)), target, size, generation, _batch)
 
 
 func capture_resident_async(target: RID, generation: int, callback: Callable) -> bool:
-	return is_global_graph() and _resident.capture_async(target, generation, callback)
+	return _resident_owner_ready() and _resident.capture_async(target, generation, callback)
 
 
 func release_resident_target(target: RID) -> bool:
-	return is_global_graph() and _resident.release(target)
+	return _resident_owner_ready() and _resident.release(target)
 
 
 func dispose() -> void:
 	if _rd == null:
 		return
-	if _global_graph and not RenderingServer.is_on_render_thread():
-		push_error("Resident renderer disposal must run on its render thread")
+	if not on_device_owner_thread() or (_global_graph and not RenderingServer.is_on_render_thread()):
+		push_error("Renderer disposal must run on its device owner thread")
 		return
 	finish_frame_batch()
-	clear_textures()
+	_texture_cache.dispose()
 	# All normal frame temporaries have already been retired. A global
 	# owner also closes any exceptional remaining tracked target here.
 	if _global_graph:
@@ -1581,12 +1527,9 @@ func dispose() -> void:
 	if _resident != null:
 		_resident.dispose()
 		_resident = null
-	for rid in [_sampled_dummy, _sampled_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
+	for rid in [_sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
-	_sampled_dummy = RID()
-	_sampled_sampler = RID()
-	_dummy_rid = RID()
 	_sprite_pipeline = RID()
 	_sprite_shader = RID()
 	_wipe_pipeline = RID()
@@ -1600,6 +1543,7 @@ func dispose() -> void:
 	var rd_to_free := _rd
 	var local := not _global_graph
 	_rd = null
+	_device_thread = 0
 	_global_graph = false
 	if local: rd_to_free.free()
 
