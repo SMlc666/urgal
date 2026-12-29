@@ -1539,13 +1539,15 @@ fn translate_siglus_render_frame_with_memo(
             &mut total_cmds,
         )?;
         json.push(',');
-        // Upstream renders each independent wipe scene into an opaque
-        // black-cleared scene pair; an uncovered partition is not transparent.
-        // E-mote compose targets still have their own transparent clear.
+        // Match the upstream scene-pair load policy: a distinct stationary
+        // UNDER remains visible through the moving layers, whereas complete
+        // FRONT/NEXT scenes clear to opaque black. Do not use emitted draw
+        // count here; upstream chooses by the source partition's presence.
+        let affected_clear = Some([0.0, 0.0, 0.0, if wipe.under.is_empty() { 1.0 } else { 0.0 }]);
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeCurrent,
-            Some([0.0, 0.0, 0.0, 1.0]),
+            affected_clear,
             &wipe.current,
             &mut ctx,
             &mut total_cmds,
@@ -1554,7 +1556,7 @@ fn translate_siglus_render_frame_with_memo(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeNext,
-            Some([0.0, 0.0, 0.0, 1.0]),
+            affected_clear,
             &wipe.next,
             &mut ctx,
             &mut total_cmds,
@@ -2215,9 +2217,9 @@ mod tests {
     }
 
     #[test]
-    fn independent_wipe_partitions_clear_to_opaque_black() {
-        let images = ImageManager::new(std::env::temp_dir());
-        let frame = RenderFrame {
+    fn wipe_partitions_only_clear_transparent_with_a_stationary_under() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let mut frame = RenderFrame {
             sprites: vec![],
             wipe: Some(WipeRenderPlan {
                 under: vec![],
@@ -2237,6 +2239,29 @@ mod tests {
             assert!(
                 ir.contains(&format!(
                     r#"{{"clear_color":[0.0,0.0,0.0,1.0],"commands":[],"name":"{name}""#
+                )),
+                "{ir}"
+            );
+        }
+
+        frame.wipe.as_mut().unwrap().under.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                visible: true,
+                fit: SpriteFit::FullScreen,
+                image_id: Some(images.solid_rgba((255, 255, 255, 255))),
+                ..Sprite::default()
+            },
+        ));
+        let out = translate_siglus_render_frame(&frame, &images, 4, 4, 2).unwrap();
+        let ir = std::str::from_utf8(&out.ir_json).unwrap();
+        let under = ir.split_once(r#""name":"wipe_under""#).unwrap().0;
+        assert!(under.contains(r#""passes":[{"clear_color":[0.0,0.0,0.0,1.0],"commands":[{"#));
+        for name in ["wipe_current", "wipe_next"] {
+            assert!(
+                ir.contains(&format!(
+                    r#"{{"clear_color":[0.0,0.0,0.0,0.0],"commands":[],"name":"{name}""#
                 )),
                 "{ir}"
             );
