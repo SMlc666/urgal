@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import queue
@@ -19,6 +20,9 @@ TONE_SHA = "2fffea1406534113711883b13680a38218a3ee9d61d1ef34ebd42a3496914e99"
 WINDOWS_FONT_SHA = "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5"
 PASS = "ETHORNELL_NORMAL_LAUNCH=PASS"
 GPU_PASS = "ETHORNELL_NORMAL_GPU_LAUNCH=PASS"
+TIMED_ARC_SHA = "accd004b88ae2838505c5c8feb81e8287459676ef8dbcd47ea9602d324c1e620"
+TIMED_DIRTY = [1, 3, 4, 5, 6, 7, 8, 9, 10, 12]
+TIMED_FRAME_BYTES = 800 * 600 * 4
 WINDOWS = os.name == "nt"
 
 
@@ -105,6 +109,48 @@ def verify_writer_sessions(proof: Path, core: Path, game: Path, scratch: Path, e
     print("ETHORNELL_WRITER_SESSIONS=PASS SAME_ROOT=BUSY INDEPENDENT_ROOT=OPEN CLEAN_AND_ABRUPT_EXIT=REACQUIRED")
 
 
+def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: dict[str, str],
+                                debug: bool) -> Path:
+    """The independent upstream WGPU HostRuntime consumes the same authored ARC."""
+    arc = game / "system.arc"
+    if arc.is_symlink() or arc.stat().st_size != 262 or hashlib.sha256(arc.read_bytes()).hexdigest() != TIMED_ARC_SHA:
+        raise RuntimeError("Unexpected authored timed ARC identity")
+    output = scratch / "timed-wgpu-reference"
+    xdg = scratch / "timed-wgpu-xdg"
+    xdg.mkdir(mode=0o700)
+    ref_env = dict(env, ETHORNELL_TIMED_VM_INPUT=str(arc),
+                   ETHORNELL_TIMED_VM_OUTPUT=str(output),
+                   XDG_RUNTIME_DIR=str(xdg), WGPU_BACKEND="vulkan")
+    receipt = run(["cargo", "test", "--locked", "--manifest-path",
+                   ROOT / "third_party/ethornell-rs/Cargo.toml", "--target-dir", target,
+                   "-p", "ethornell-vm", "--no-default-features", "--features", "embedded",
+                   "--test", "embedded", *([] if debug else ["--release"]),
+                   "authored_runtime_wgpu_timed_fixture", "--", "--ignored", "--exact", "--nocapture"],
+                  env=ref_env, capture=True, timeout=1800)
+    print(receipt, end="")
+    if "ETHORNELL_TIMED_RUNTIME_WGPU=PASS VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA VULKAN" not in receipt:
+        raise RuntimeError("Missing independent upstream WGPU runtime receipt")
+    expected_names = {"manifest.json", *(f"frame-{tick}.rgba" for tick in TIMED_DIRTY)}
+    if output.is_symlink() or {p.name for p in output.iterdir()} != expected_names:
+        raise RuntimeError("Independent reference does not contain the exact expected frames")
+    if any(p.is_symlink() or not p.is_file() for p in output.iterdir()):
+        raise RuntimeError("Invalid independent reference files")
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    if manifest != {
+        "backend": "Vulkan", "source": "HostRuntime.render_to",
+        "archive_sha256": TIMED_ARC_SHA, "width": 800, "height": 600,
+        "step_ms": 16, "vm_steps": 13, "dirty_ticks": TIMED_DIRTY,
+    }:
+        raise RuntimeError("Independent WGPU provenance changed")
+    for tick in TIMED_DIRTY:
+        frame = (output / f"frame-{tick}.rgba").read_bytes()
+        green = 25 * (tick - 2) if 3 <= tick <= 10 else 0
+        analytical = bytes([200 - green, green, 0, 255]) * (800 * 600)
+        if len(frame) != TIMED_FRAME_BYTES or frame != analytical:
+            raise RuntimeError(f"Independent upstream WGPU full frame {tick} differs from analytic expectation")
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", type=Path, required=True)
@@ -179,6 +225,9 @@ def main() -> None:
     game = scratch / "game"
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
     verify_writer_sessions(proof, core, game, scratch, env)
+    timed_game, slow_game = scratch / "timed-game", scratch / "timed-slow"
+    run([proof, "--timed-fixture", timed_game, "128"], env=env, timeout=60)
+    run([proof, "--timed-fixture", slow_game, "160"], env=env, timeout=60)
     patch = game / "patches/blue"
     patch.mkdir(parents=True)
     run([proof, "--fixture", patch / "overlay", TONE, "blue"], env=env, timeout=60)
@@ -225,7 +274,41 @@ def main() -> None:
         print(receipt, end="")
         if PASS not in receipt or "SAME_ROOT_RETAINED=PASS" not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
+    timed_args = [godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                  "--script", "res://tests/ethornell/timed_native_transition.gd", "--"]
+    reference_dir = verify_timed_wgpu_reference(timed_game, scratch, target, env, args.debug) if args.gpu_normal else None
+    ref_args = [reference_dir] if reference_dir is not None else []
+    timed = run([*timed_args, timed_game, scratch / "timed-save", launcher_core.parent, "cpu", *ref_args],
+                env=env, capture=True, timeout=120)
+    print(timed,end="")
+    if ("ETHORNELL_TIMED_NORMAL=PASS BACKEND=cpu VM_STEPS=13 DIRTY_FRAMES=10" not in timed or
+            f"WGPU_REFERENCE={'PASS' if reference_dir is not None else 'NOT_RUN'}" not in timed or
+            "SCRIPT ERROR" in timed or "ObjectDB instance" in timed):
+        raise RuntimeError("Actual ordinary timed native CPU fixture failed")
+    negative = subprocess.run([str(x) for x in [*timed_args, slow_game, scratch / "timed-slow-save",
+                               launcher_core.parent, "cpu"]], env=env, cwd=ROOT, timeout=120,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if (negative.returncode != 1 or "ETHORNELL_TIMED_FIRST_DIVERGENCE=3" not in negative.stdout or
+            "SCRIPT ERROR" in negative.stdout):
+        raise RuntimeError("Actual native duration mutation was not rejected at the first changed frame:\n"+negative.stdout)
+    print("ETHORNELL_TIMED_DURATION_MUTATION=PASS FIRST=3")
     if args.gpu_normal:
+        # Deliberately corrupt one independent reference pixel, without
+        # changing the generated program or the production renderer.
+        assert reference_dir is not None
+        bad_reference = scratch / "timed-wgpu-mutated"
+        shutil.copytree(reference_dir, bad_reference)
+        bad_path = bad_reference / "frame-3.rgba"
+        data = bytearray(bad_path.read_bytes())
+        data[len(data)//2] ^= 1
+        bad_path.write_bytes(data)
+        bad = subprocess.run([str(x) for x in [*timed_args, timed_game, scratch / "timed-bad-ref-save",
+                             launcher_core.parent, "cpu", bad_reference]], env=env, cwd=ROOT, timeout=120,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if (bad.returncode != 1 or "ETHORNELL_TIMED_FIRST_DIVERGENCE=3 independent WGPU full RGBA differs" not in bad.stdout
+                or "SCRIPT ERROR" in bad.stdout):
+            raise RuntimeError("Independent WGPU pixel mutation did not produce the correct first divergence:\n"+bad.stdout)
+        print("ETHORNELL_TIMED_REFERENCE_MUTATION=PASS FIRST=3")
         shutil.copy2(core, standard_core)
         # Reuse the already-built real core, actual launcher and same
         # authored native ARC20/BP fixture, not a separate projected path.
@@ -244,6 +327,16 @@ def main() -> None:
                 raise RuntimeError(f"Native BGI {mode} hardware launcher acceptance failed")
             if "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
                 raise RuntimeError("Native BGI hardware launcher leaked or failed")
+        timed_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                       godot,"--rendering-method","mobile","--rendering-driver","vulkan",
+                       "--audio-driver","Dummy","--path",ROOT,"--script",
+                       "res://tests/ethornell/timed_native_transition.gd","--",
+                       timed_game,scratch/"timed-gpu-save",launcher_core.parent,"vulkan",*ref_args],
+                      env=env,capture=True,timeout=120)
+        print(timed_gpu,end="")
+        if ("ETHORNELL_TIMED_NORMAL=PASS BACKEND=vulkan VM_STEPS=13 DIRTY_FRAMES=10" not in timed_gpu or
+                "CPU_SUBMISSIONS=0" not in timed_gpu or "WGPU_REFERENCE=PASS" not in timed_gpu or "SCRIPT ERROR" in timed_gpu or "ObjectDB instance" in timed_gpu):
+            raise RuntimeError("Actual ordinary timed native hardware fixture failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 
