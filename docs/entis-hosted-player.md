@@ -69,3 +69,14 @@ for ordinary generated CSX app/WM, reavailability, authored focus, repeated
 same-button and canceled-release regression. The fixture checks native signal
 order and actual authored commands in the normal player; it is not a claim
 about commercial game media, original-game parity or Android hardware.
+
+## Authored InputFilter ownership
+
+Physical and sampled platform input belongs to the current effective
+InputFilter. A newly opened different filter retires its predecessor's
+pending input, including a directly polled loaded filter. Reopening the same
+effective filter does not discard its live press. LoadInputFilter and
+DeleteInputFilter retire the previous mapping's input even when the same
+filter object is reused. The asset-free `tests/test_entis_input_filter_lifecycle.gd`
+runner checks actual file-backed authored owner/mapping transitions and two
+ordinary new Story waits; no original game input behavior is inferred.

@@ -584,6 +584,10 @@ class HostInputFilter extends RefCounted:
 			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_input_filter(filename: String) -> int:
+		# The same InputFilter object can acquire a different XML mapping.
+		# Pending and sampled physical input belongs to its old mapping.
+		clear_platform_input()
+		joy_buttons.clear()
 		filter_file = filename
 		input_assignments.clear()
 		if host == null:
@@ -733,6 +737,8 @@ class HostInputFilter extends RefCounted:
 		_delivered_sources.clear()
 
 	func delete_input_filter() -> int:
+		clear_platform_input()
+		joy_buttons.clear()
 		filter_file = ""
 		input_assignments.clear()
 		return 0
@@ -741,7 +747,13 @@ class HostInputFilter extends RefCounted:
 		is_open = true
 		window_ref = win
 		if host != null:
+			var previous := host.platform_input_filter()
 			host.active_input_filter_ref = weakref(self)
+			# The effective owner can be a direct-polled filter. Opening
+			# another filter must not leave its old press ready to replay
+			# on a later return. Idempotent opens keep their live input.
+			if previous != null and previous != host.platform_input_filter():
+				previous.clear_platform_input()
 		return 0
 
 	func close_filter() -> int:
