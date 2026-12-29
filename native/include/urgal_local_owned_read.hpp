@@ -103,17 +103,33 @@ inline int32_t duplicate_borrowed_resource(int fd, uint64_t expected_size, Owned
 inline int32_t open_owned_directory(const fs::path& expected, OwnedNativeRead& out) {
     if (!out.empty() || !expected.is_absolute()) return -EINVAL;
     OwnedNativeRead directory;
-    directory.fd = ::open(expected.root_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    // Linux/Android app-private roots can have search-only ancestors (for
+    // example /data). Opening each ancestor O_RDONLY unnecessarily requires
+    // permission to list it. O_PATH retains a verified directory reference
+    // for openat without adding a read requirement. No symlink is followed.
+#if defined(__linux__) && defined(O_PATH)
+    constexpr int walk_flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#else
+    constexpr int walk_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#endif
+    directory.fd = ::open(expected.root_path().c_str(), walk_flags);
     if (directory.fd < 0) return last_errno();
     size_t depth = 0;
     for (const auto& part : expected.relative_path()) {
         if (part.empty()) continue;
         if (++depth > 2 * kMaxPathComponents || !safe_segment(to_utf8(part))) return -EINVAL;
-        const int next = ::openat(directory.fd, part.c_str(),
-                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int next = ::openat(directory.fd, part.c_str(), walk_flags);
         if (next < 0) return last_errno();
         ::close(std::exchange(directory.fd, next));
     }
+#if defined(__linux__) && defined(O_PATH)
+    // Callers include the exclusive save-writer flock, which needs an actual
+    // opened directory rather than an O_PATH handle. Reopen "." relative to
+    // the final verified descriptor, not through the original pathname.
+    const int final_fd = ::openat(directory.fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (final_fd < 0) return last_errno();
+    ::close(std::exchange(directory.fd, final_fd));
+#endif
     out.fd = std::exchange(directory.fd, -1);
     return 0;
 }

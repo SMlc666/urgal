@@ -15,6 +15,9 @@
 #else
 # include <fcntl.h>
 # include <unistd.h>
+# if defined(__linux__)
+#  include <sys/wait.h>
+# endif
 #endif
 
 namespace {
@@ -492,6 +495,83 @@ void test_save_writer_lease(const fs::path& root) {
 #endif
 }
 
+#if defined(__linux__) && defined(O_PATH)
+void test_search_only_save_ancestor(const fs::path& root) {
+    // Android's app-private files are reached through parents that the app
+    // may search but cannot list. Reproduce real Unix permissions with the
+    // unprivileged test process (no chmod of any external/user directory).
+    if (::geteuid() == 0) {
+        std::puts("SEARCH_ONLY_SAVE_ANCESTOR=NOT_RUN_ROOT");
+        return;
+    }
+    const auto ancestor = root / "search-only";
+    const auto save = ancestor / "private" / "saves";
+    const auto other = ancestor / "private" / "other";
+    fs::create_directories(save);
+    fs::create_directory(other);
+    struct RestoreMode {
+        fs::path path;
+        ~RestoreMode() { assert(::chmod(path.c_str(), S_IRWXU) == 0); }
+    } restore{ancestor};
+    assert(::chmod(ancestor.c_str(), S_IXUSR) == 0);
+    errno = 0;
+    const int cannot_list = ::open(ancestor.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    assert(cannot_list == -1 && errno == EACCES);
+    urgal::local_vfs::CheckedPath checked;
+    assert(urgal::local_vfs::checked_absolute(to_utf8(save), false, checked) == 0 &&
+           fs::is_directory(checked.status) && checked.path == save);
+    urgal::local_vfs::OwnedNativeRead directory;
+    const auto descriptor_rc = urgal::local_vfs::open_owned_directory(save, directory);
+    if (descriptor_rc != 0) {
+        std::fprintf(stderr, "Search-only ancestor directory descriptor returned %d\n", descriptor_rc);
+    }
+    assert(descriptor_rc == 0 && !directory.empty());
+    assert((::fcntl(directory.fd, F_GETFL) & O_PATH) == 0); // real final directory for flock
+    struct stat info{};
+    assert(::fstat(directory.fd, &info) == 0 && S_ISDIR(info.st_mode));
+    UrgalCoreHostInstance first, second, separate;
+    for (auto* host : {&first, &second, &separate}) init_host_tables(host);
+    first.save_dir = second.save_dir = to_utf8(save);
+    separate.save_dir = to_utf8(other);
+    uint64_t token = 0, refused = 999, unrelated = 0;
+    assert(first.vfs.acquire_save_writer(&first, &token) == 0 && token);
+    assert(second.vfs.acquire_save_writer(&second, &refused) == URGAL_VFS_SAVE_WRITER_BUSY && refused == 0);
+    assert(separate.vfs.acquire_save_writer(&separate, &unrelated) == 0 && unrelated);
+    // Independent process opens its own directory descriptor. The inherited
+    // parent lock stays alive while the competing process is denied.
+    const pid_t child = ::fork();
+    assert(child >= 0);
+    if (child == 0) {
+        UrgalCoreHostInstance competitor;
+        init_host_tables(&competitor);
+        competitor.save_dir = to_utf8(save);
+        uint64_t candidate = 123;
+        const auto rc = competitor.vfs.acquire_save_writer(&competitor, &candidate);
+        ::_exit(rc == URGAL_VFS_SAVE_WRITER_BUSY && candidate == 0 ? 0 : 1);
+    }
+    int status = 0;
+    assert(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    const uint8_t bytes[] = {'s', 'a', 'v', 'e'};
+    assert(first.vfs.owned_read.base.write_all(&first, "@save/slot", bytes, sizeof(bytes)) == 0);
+    assert(std::distance(fs::directory_iterator(save), fs::directory_iterator{}) == 1);
+    assert(first.vfs.release_save_writer(&first, token) == 0);
+    assert(second.vfs.acquire_save_writer(&second, &token) == 0 && token);
+    second.destroy_instance();
+    assert(first.vfs.acquire_save_writer(&first, &token) == 0 && token);
+    assert(first.vfs.release_save_writer(&first, token) == 0);
+    assert(separate.vfs.release_save_writer(&separate, unrelated) == 0);
+    // Reject a linked descendant rather than canonicalizing arbitrary
+    // aliases while walking through the search-only parent.
+    const auto link = ancestor / "private" / "link";
+    fs::create_directory_symlink(save, link);
+    first.save_dir = to_utf8(link);
+    assert(first.vfs.acquire_save_writer(&first, &refused) != 0 && refused == 0);
+    urgal::local_vfs::OwnedNativeRead rejected;
+    assert(urgal::local_vfs::open_owned_directory(link, rejected) != 0 && rejected.empty());
+    std::puts("SEARCH_ONLY_SAVE_ANCESTOR=PASS EXCLUSIVE_PROCESS_REACQUIRE NO_LINK NO_ARTIFACT");
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -504,5 +584,8 @@ int main() {
     test_symlinks_and_replacement(scratch.root);
     test_exact_base_projection(scratch.root);
     test_save_writer_lease(scratch.root);
+#if defined(__linux__) && defined(O_PATH)
+    test_search_only_save_ancestor(scratch.root);
+#endif
     std::puts("[PASS] Native owned-read descriptor lifetime, overlay, writer lease and legacy VFS contracts");
 }
