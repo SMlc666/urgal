@@ -790,7 +790,7 @@ jobs:
           export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
           timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tools/android_saf_probe/test_read_provider.gd | tee "$TMP_DIR/contract"
-          grep -Fx 'SAF read-provider contract: 72 checks; failures=0 (not Android)' "$TMP_DIR/contract"
+          grep -Fx 'SAF read-provider contract: 108 checks; failures=0 (not Android)' "$TMP_DIR/contract"
           python3 -B tools/android_saf_probe/stage_fixture.py \
             --fixture-generator "$CARGO_TARGET_DIR/release/siglus_fixture_gen" --out "$TMP_DIR/fixture"
           python3 -m zipfile -e "$TMP_DIR/fixture/urgal-saf-witness.zip" "$TMP_DIR/fixture"

@@ -22,8 +22,8 @@ struct FixtureProvider final : urgal::gdext::core_host::VfsReadProvider {
         const auto rc = urgal::local_vfs::checked_child(root, rel, false, false, found);
         if (rc != 0) return rc;
         const bool file = fs::is_regular_file(found.status);
-        out = {file ? URGAL_VFS_KIND_FILE : URGAL_VFS_KIND_DIR, URGAL_VFS_FLAG_READONLY,
-               file ? fs::file_size(found.path) : 0, 0};
+        out = {static_cast<uint32_t>(file ? URGAL_VFS_KIND_FILE : URGAL_VFS_KIND_DIR),
+               URGAL_VFS_FLAG_READONLY, file ? fs::file_size(found.path) : 0, 0};
         return 0;
     }
     int32_t read_dir(const std::string& rel, urgal::gdext::core_host::VfsEntries& out) override {
