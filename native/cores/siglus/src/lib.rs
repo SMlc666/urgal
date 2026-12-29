@@ -2655,6 +2655,203 @@ mod tests {
     }
 
     #[test]
+    fn siglus_ordinary_pending_input_keeps_ordered_release_and_motion_paths() {
+        use crate::abi::*;
+        use crate::engine_host::InputEvent;
+        let dir = TempDir::new("ordinary-input-burst");
+        crate::fixture::write_siglus_observe_inputs_fixture(&dir.0, false).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.viewport_width = 160;
+        desc.viewport_height = 120;
+        desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        let key = |kind, keycode| InputEvent::Key {
+            kind,
+            keycode,
+            scancode: 0,
+            unicode_cp: 0,
+            modifiers: 0,
+        };
+        let pointer = |kind, x| InputEvent::Pointer {
+            kind,
+            x,
+            y: 60.0,
+            button: URGAL_MOUSE_BUTTON_LEFT,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: 0.0,
+            modifiers: 0,
+        };
+        for is_pointer in [false, true] {
+            for moves in [0, 255, 256, 320, 4096] {
+                let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+                host.step(16_000).unwrap();
+                let before = host.observe_input().unwrap();
+                assert_eq!(before.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+                assert_eq!(
+                    before.offers,
+                    URGAL_INPUT_OFFER_ENTER | URGAL_INPUT_OFFER_PRIMARY_POINTER
+                );
+                host.push_input(if is_pointer {
+                    pointer(URGAL_POINTER_DOWN, 80.0)
+                } else {
+                    key(URGAL_KEY_DOWN, 0x0d)
+                })
+                .unwrap();
+                host.step(16_000).unwrap();
+                let held = host.observe_input().unwrap();
+                assert_eq!(
+                    (held.wait_sequence, held.consumed),
+                    (before.wait_sequence, 0)
+                );
+                host.push_input(if is_pointer {
+                    pointer(URGAL_POINTER_UP, 80.0)
+                } else {
+                    key(URGAL_KEY_UP, 0x0d)
+                })
+                .unwrap();
+                for i in 0..moves {
+                    // Interleave another ordinary physical key and actual
+                    // cursor motion; neither may replace the earlier release.
+                    if i == 16 {
+                        host.push_input(key(URGAL_KEY_DOWN, 0x41)).unwrap();
+                    }
+                    if i == 32 {
+                        host.push_input(key(URGAL_KEY_UP, 0x41)).unwrap();
+                    }
+                    host.push_input(pointer(URGAL_POINTER_MOVE, 80.0 + (i % 2) as f32))
+                        .unwrap();
+                }
+                assert!(matches!(
+                    host.observe_input(),
+                    Err(URGAL_CORE_ERR_NOT_FOUND)
+                ));
+                let step = host.step(16_000).unwrap();
+                assert_eq!(step.frame_index, held.frame_index + 1);
+                let after = host.observe_input().unwrap();
+                assert!(after.wait_sequence > before.wait_sequence);
+                assert_eq!(after.consumed_wait_sequence, before.wait_sequence);
+                assert_eq!(
+                    after.consumed,
+                    if is_pointer {
+                        URGAL_INPUT_OFFER_PRIMARY_POINTER
+                    } else {
+                        URGAL_INPUT_OFFER_ENTER
+                    }
+                );
+                host.step(16_000).unwrap();
+                assert_eq!(host.observe_input().unwrap().consumed, 0);
+                host.shutdown();
+            }
+        }
+        // A real excursion outside the mapped viewport invalidates the
+        // held pointer receipt even if it returns and gameplay advances.
+        // Dropping/coalescing the first move would fabricate a receipt.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        host.step(16_000).unwrap();
+        let before = host.observe_input().unwrap();
+        host.push_input(pointer(URGAL_POINTER_DOWN, 80.0)).unwrap();
+        host.step(16_000).unwrap();
+        host.push_input(pointer(URGAL_POINTER_MOVE, -0.25)).unwrap();
+        for _ in 0..320 {
+            host.push_input(pointer(URGAL_POINTER_MOVE, 80.0)).unwrap();
+        }
+        host.push_input(pointer(URGAL_POINTER_UP, 80.0)).unwrap();
+        host.step(16_000).unwrap();
+        let after = host.observe_input().unwrap();
+        assert!(after.wait_sequence > before.wait_sequence);
+        assert_eq!((after.consumed, after.consumed_wait_sequence), (0, 0));
+        host.shutdown();
+    }
+
+    #[test]
+    fn siglus_ordinary_pending_input_budget_refuses_entire_batch_before_step() {
+        use crate::abi::*;
+        use crate::engine_host::{InputEvent, MAX_INPUT_QUEUE_EVENTS};
+        let dir = TempDir::new("ordinary-input-budget");
+        crate::fixture::write_siglus_observe_inputs_fixture(&dir.0, false).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.viewport_width = 160;
+        desc.viewport_height = 120;
+        desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        let key = |kind| InputEvent::Key {
+            kind,
+            keycode: 0x0d,
+            scancode: 0,
+            unicode_cp: 0,
+            modifiers: 0,
+        };
+        let movement = InputEvent::Pointer {
+            kind: URGAL_POINTER_MOVE,
+            x: 80.0,
+            y: 60.0,
+            button: 0,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: 0.0,
+            modifiers: 0,
+        };
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        host.step(16_000).unwrap();
+        let before = host.observe_input().unwrap();
+        assert_eq!(before.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+        let (_, line, halted) = host.siglus_test_position();
+        host.push_input(key(URGAL_KEY_DOWN)).unwrap();
+        host.push_input(key(URGAL_KEY_UP)).unwrap();
+        for _ in 2..MAX_INPUT_QUEUE_EVENTS {
+            host.push_input(movement).unwrap();
+        }
+        assert!(matches!(
+            host.push_input(movement),
+            Err(URGAL_CORE_ERR_OUT_OF_MEM)
+        ));
+        assert!(matches!(
+            host.push_input(key(URGAL_KEY_UP)),
+            Err(URGAL_CORE_ERR_OUT_OF_MEM)
+        ));
+        assert!(matches!(
+            host.observe_input(),
+            Err(URGAL_CORE_ERR_NOT_FOUND)
+        ));
+        assert!(matches!(
+            host.observe_selbtn(),
+            Err(URGAL_CORE_ERR_NOT_FOUND)
+        ));
+        assert!(matches!(
+            host.observe_group(false),
+            Err(URGAL_CORE_ERR_NOT_FOUND)
+        ));
+        assert!(matches!(
+            host.observe_mwnd(false),
+            Err(URGAL_CORE_ERR_NOT_FOUND)
+        ));
+        for _ in 0..2 {
+            assert!(matches!(host.step(16_000), Err(URGAL_CORE_ERR_OUT_OF_MEM)));
+        }
+        let (_, after_line, after_halted) = host.siglus_test_position();
+        assert_eq!((after_line, after_halted), (line, halted));
+        assert!(
+            host.last_error()
+                .to_str()
+                .unwrap()
+                .contains("input queue resource budget exhausted")
+        );
+        host.shutdown();
+        drop(host);
+        let mut fresh = unsafe { EngineHost::create(&desc) }.unwrap();
+        fresh.step(16_000).unwrap();
+        let wait = fresh.observe_input().unwrap();
+        assert_eq!(wait.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+        fresh.push_input(key(URGAL_KEY_DOWN)).unwrap();
+        fresh.push_input(key(URGAL_KEY_UP)).unwrap();
+        fresh.step(16_000).unwrap();
+        assert_eq!(
+            fresh.observe_input().unwrap().consumed_wait_sequence,
+            wait.wait_sequence
+        );
+        fresh.shutdown();
+    }
+
+    #[test]
     fn siglus_ordinary_empty_reveal_waits_complete_in_the_same_script_pump() {
         use crate::abi::{
             URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED,
