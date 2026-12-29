@@ -727,9 +727,11 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     and with its bounded evidence reproduced on replay. No unbounded search.
 
     A trusted caller may opt into `continuous` for sessions that support
-    multiple closed actions without restarting. Only a sole BFS successor
-    can retain the same pair. This measures one contiguous execution, not
-    reproducibility across launches. If a fresh pair is needed, replay still
+    multiple closed actions without restarting. A sole freshly observed
+    successor can retain the pair only if it would be selected next by the
+    same frontier ordering. Older paths win ties. This measures one
+    contiguous execution, not reproducibility across launches. If a fresh
+    pair is needed, replay still
     checks every prefix. A missing/failed prefix proof preserves its typed
     first reason and the bounded `replay_at` prefix, not a fabricated change.
     Only a different observed checkpoint is `replay_changed`.
@@ -988,6 +990,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         retained_terminal = None
         completed = False
         stopped_replay = False
+        preview_order = None
         try:
             with ExitStack() as children:
                 sessions = {}
@@ -1007,7 +1010,19 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     if step == extra_edges or len(path) == max_depth or len(actions[0]) != 1 or expired():
                         break
                     action, = actions[0]
-                    path += (action,)
+                    child = (*path, action)
+                    if queue:
+                        # Simulate only the priority bookkeeping that a clean
+                        # close would publish. No other branch is touched.
+                        if preview_order is None:
+                            preview_order = order.fork()
+                        preview_order.record(path, checkpoint)
+                        count = len(results) + len(outcomes)
+                        child_rank = preview_order.rank(child, count)
+                        if (any(preview_order.rank(older, count) <= child_rank for older in queue)
+                                or expired()):
+                            break  # Ties go to the queue; never start after the deadline.
+                    path = child
                     event_counts = {} if report_event_counts else None
                     views = checkpoint[0]
                     changed = _recheck_views(observe, sessions, views)
@@ -1057,54 +1072,68 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             return [(start_path, None, "not_run", reason, None, ((), 0, ()))]
 
     queue, results, frontier, checkpoints = [()], [], [], {}
-    attempted_parents = Counter()
     stopped_for_time = False
-    # This ledger is only for queue priority. None of these counters, scope
-    # aliases, or missing units can enter a report or certify a checkpoint.
-    scope_ids, source_scopes, witnessed = {}, {}, {}
-    closed_windows = Counter()
     domains = optional_event_domains or {}
 
-    def offer_key(path):
-        source = source_scopes.get(path[:-1]) if path else None
-        if source is not None and path[-1] in source[1]:
-            return source[0], path[-1]
-        return None  # No unique paired offer: fall back to ordinary fair exploration.
+    class FrontierOrder:
+        # Only sealed windows can affect the live queue. A private fork can
+        # forecast the next rank, never attest proof or emit a checkpoint.
+        def __init__(self):
+            self.attempted_parents = Counter()
+            self.scope_ids, self.source_scopes, self.witnessed = {}, {}, {}
+            self.closed_windows = Counter()
 
-    def remember_scope(path, checkpoint):
-        views = tuple(checkpoint[0][side] for side in SIDES)
-        scope = scope_ids.setdefault(views, len(scope_ids))
-        counts = [Counter(view[1]) for view in views]
-        unique = frozenset(name for name, count in counts[0].items()
-                           if count == counts[1][name] == 1)
-        source_scopes[path] = scope, unique
+        def fork(self):
+            copy = FrontierOrder()
+            copy.attempted_parents = self.attempted_parents.copy()
+            copy.scope_ids = self.scope_ids.copy()
+            copy.source_scopes = self.source_scopes.copy()
+            copy.witnessed = {key: units.copy() for key, units in self.witnessed.items()}
+            copy.closed_windows = self.closed_windows.copy()
+            return copy
 
-    def note_closed_window(path, checkpoint):
-        key = offer_key(path)
-        if key is None or checkpoint is None:
-            return
-        closed_windows[key] += 1
-        units = witnessed.setdefault(key, {"action"})
-        _, _, _, _, payload, domain_gaps = checkpoint[1]
-        if unverified_payload_fields and payload == ():
-            units.add("payload")
-        unknown_domains = {marker for marker, _, _ in domain_gaps}
-        # A known-empty domain has a closure marker. An unaligned payload
-        # cannot identify which declared types were unknown, so keep those
-        # domains open conservatively; unrelated domains stay independent.
-        unknown_events = (set(unverified_payload_fields or ()) if payload is None else
-                          {event for _, event, _, _ in payload})
-        units.update(("domain", marker) for marker, members in domains.items()
-                     if marker not in unknown_domains and not unknown_events.intersection(members))
+        def offer_key(self, path):
+            source = self.source_scopes.get(path[:-1]) if path else None
+            if source is not None and path[-1] in source[1]:
+                return source[0], path[-1]
+            return None  # No unique paired offer: fall back to ordinary fair exploration.
 
-    def priority(path, breadth_turn):
-        preferred = any(hint[:len(path)] == path for hint in frontier_hints)
-        breadth = len(path), attempted_parents[path[:-1]] if fair_branches else 0
-        if not fair_branches or breadth_turn:
-            return not preferred, *breadth
-        key = offer_key(path)
-        return (not preferred, len(witnessed.get(key, ())),
-                closed_windows[key], *breadth)
+        def record(self, path, checkpoint):
+            self.attempted_parents[path[:-1]] += 1
+            if not fair_branches or checkpoint is None:
+                return
+            key = self.offer_key(path)
+            if key is not None:
+                self.closed_windows[key] += 1
+                units = self.witnessed.setdefault(key, {"action"})
+                _, _, _, _, payload, domain_gaps = checkpoint[1]
+                if unverified_payload_fields and payload == ():
+                    units.add("payload")
+                unknown_domains = {marker for marker, _, _ in domain_gaps}
+                # A known-empty domain has its own closure marker. If payload
+                # is unaligned, keep its declared domains open conservatively.
+                unknown_events = (set(unverified_payload_fields or ()) if payload is None else
+                                  {event for _, event, _, _ in payload})
+                units.update(("domain", marker) for marker, members in domains.items()
+                             if marker not in unknown_domains and not unknown_events.intersection(members))
+            views = tuple(checkpoint[0][side] for side in SIDES)
+            scope = self.scope_ids.setdefault(views, len(self.scope_ids))
+            counts = [Counter(view[1]) for view in views]
+            unique = frozenset(name for name, count in counts[0].items() if count == counts[1][name] == 1)
+            self.source_scopes[path] = scope, unique
+
+        def rank(self, path, result_count):
+            preferred = any(hint[:len(path)] == path for hint in frontier_hints)
+            breadth = len(path), self.attempted_parents[path[:-1]] if fair_branches else 0
+            # The first result is the root, so four existing results put
+            # the next real action into the periodic breadth slot.
+            if not fair_branches or result_count % 4 == 0:
+                return not preferred, *breadth
+            key = self.offer_key(path)
+            return (not preferred, len(self.witnessed.get(key, ())),
+                    self.closed_windows[key], *breadth)
+
+    order = FrontierOrder()
 
     segment = []
     while segment or (queue and len(results) <= max_edges):
@@ -1114,12 +1143,10 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                 break
             index = 0
             if fair_branches or frontier_hints:
-                # The first result is the root; the fourth real action
-                # slot is therefore selected when four results exist.
-                breadth_turn = len(results) % 4 == 0
-                index = min(range(len(queue)), key=lambda i: priority(queue[i], breadth_turn))
+                index = min(range(len(queue)), key=lambda i: order.rank(queue[i], len(results)))
             path = queue.pop(index)
-            extra_edges = max_edges - len(results) if continuous and not queue else 0
+            extra_edges = (max_edges - len(results)
+                           if continuous and (not queue or fair_branches or frontier_hints) else 0)
             segment = attempt_segment(path, extra_edges)
             if segment is None:
                 # We deliberately stopped replay, with no new action
@@ -1128,9 +1155,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                 stopped_for_time = True
                 break
         path, event_counts, status, reason, checkpoint, actions = segment.pop(0)
-        attempted_parents[path[:-1]] += 1
-        if fair_branches:
-            note_closed_window(path, checkpoint)
+        order.record(path, checkpoint)
         result = {"path": path, "status": status, "first": reason}
         # The owned context managers must also have closed successfully.
         if checkpoint is not None and event_counts:
@@ -1179,8 +1204,6 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             frontier.append({"at": path, "kind": "blocked_branch"})
             continue
         checkpoints[path] = checkpoint
-        if fair_branches:
-            remember_scope(path, checkpoint)
         admitted, unknown, unpaired = actions
         if unknown:
             frontier.append({"at": path, "kind": "unsupported_action", "count": unknown})
