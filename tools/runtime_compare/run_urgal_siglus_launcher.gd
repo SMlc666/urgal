@@ -38,9 +38,14 @@ func _run() -> void:
 	var family := _option("--expect-family=")
 	var frame_arg := _option("--frames=", "6")
 	var dt_arg := _option("--dt-ms=", "16")
-	if _option("--game-dir=").is_empty() or output.is_empty() or family not in ["siglus", "reallive"] \
+	var game_dir := _option("--game-dir=")
+	var search_dir := _option("--core-search-dir=")
+	var search_game := _option("--fixture-game-dir=")
+	var path_test := not search_dir.is_empty() and not search_game.is_empty() and game_dir.is_empty()
+	if (not path_test and (game_dir.is_empty() or not search_dir.is_empty() or not search_game.is_empty())) \
+			or output.is_empty() or family not in ["siglus", "reallive"] \
 			or not frame_arg.is_valid_int() or not dt_arg.is_valid_int():
-		_fail("Expected --game-dir=... --capture-dir=... --expect-family=siglus|reallive")
+		_fail("Expected --game-dir=... or --fixture-game-dir=... --core-search-dir=... plus --capture-dir=... --expect-family=siglus|reallive")
 		return
 	var frame_count := int(frame_arg)
 	var dt_ms := int(dt_arg)
@@ -52,6 +57,17 @@ func _run() -> void:
 
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(launcher)
+	if path_test:
+		# Only supply the fixture's native core location. The real launcher
+		# still owns normal detection, boot, stepping and capture.
+		launcher.registry.register_engine("siglus", func() -> UrgalEngine:
+			var candidate := UrgalSiglusEngine.new()
+			candidate.core_search_dirs = PackedStringArray([search_dir])
+			return candidate)
+		var opened := launcher.boot_game_dir(search_game)
+		if not bool(opened.get("ok", false)):
+			_fail(String(opened.get("message", "Native launcher failed")))
+			return
 	# The actual .tscn _ready() has already handled --game-dir. Turn off only
 	# automatic scheduling so exactly these selected ticks reach _process.
 	launcher.set_process(false)

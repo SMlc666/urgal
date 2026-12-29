@@ -721,6 +721,62 @@ func _test_siglus_engine_and_patch_vfs() -> void:
 	print("[PASS] UrgalSiglusEngine 4-family detection & UrgalVFS patch mount")
 
 
+class LegacySearchHost extends RefCounted:
+	var csv := ""
+	func load_core_from_dirs(_base_name: String, paths: String) -> bool:
+		csv = paths
+		return true
+	func get_last_error() -> String:
+		return "test refusal"
+
+
+class TypedRefusingSearchHost extends LegacySearchHost:
+	var seen := PackedStringArray()
+	func load_core_from_paths(_base_name: String, paths: PackedStringArray) -> bool:
+		seen = paths
+		return false
+
+
+func _test_native_search_paths() -> void:
+	var host: Object = ClassDB.instantiate("UrgalCoreHost")
+	assert(host != null and host.has_method("load_core_from_paths"), "Missing typed native core search")
+	var source := ProjectSettings.globalize_path("res://native/build/liburgal_mock_core.so")
+	var exact := _tmp_root.path_join("core,引擎")
+	var bad := _tmp_root.path_join("first_invalid_library")
+	var plain := _tmp_root.path_join("plain")
+	assert(DirAccess.make_dir_recursive_absolute(exact) == OK)
+	assert(DirAccess.copy_absolute(source, exact.path_join(source.get_file())) == OK)
+	_write_text(bad.path_join(source.get_file()), "not a native library")
+	assert(not bool(host.call("load_core_from_paths", "urgal_mock_core", PackedStringArray([bad, exact]))),
+		"Must not skip an invalid first existing library")
+	assert(String(host.call("get_last_error")).contains(bad), "Diagnostic identifies the first selected directory")
+	assert(bool(host.call("load_core_from_paths", "urgal_mock_core", PackedStringArray([plain, exact]))),
+		"Typed search preserves the full comma/Unicode directory after a missing entry")
+	assert(String(host.call("get_core_name")) == "urgal_mock_core")
+	var overflow := PackedStringArray()
+	for _index in range(65):
+		overflow.append(exact)
+	for invalid in [PackedStringArray([exact, ""]), overflow]:
+		assert(not bool(host.call("load_core_from_paths", "urgal_mock_core", invalid)),
+			"The whole list must be validated before any candidate is accepted")
+		assert(String(host.call("get_last_error")).contains("invalid search directory list"))
+		assert(String(host.call("get_core_name")) == "urgal_mock_core", "Bad input must preserve the loaded module")
+
+	var legacy := LegacySearchHost.new()
+	var safe := UrgalNativeCoreSupport.load_core(legacy, "urgal_mock_core", "", PackedStringArray([plain]))
+	assert(bool(safe.ok) and legacy.csv.begins_with(plain + ","), "Lossless old-bridge lookup still works")
+	var saved_csv := legacy.csv
+	for path in [exact, plain + " "]:
+		var refused := UrgalNativeCoreSupport.load_core(legacy, "urgal_mock_core", "", PackedStringArray([path]))
+		assert(not bool(refused.ok) and legacy.csv == saved_csv, "Never reinterpret a path on an older bridge")
+	var typed := TypedRefusingSearchHost.new()
+	var rejected := UrgalNativeCoreSupport.load_core(typed, "urgal_mock_core", "", PackedStringArray([plain, exact]))
+	assert(not bool(rejected.ok) and rejected.error == "test refusal" and typed.csv.is_empty()
+		and typed.seen[0] == plain and typed.seen[1] == exact, "A typed refusal must not call CSV or change order")
+	_passed_sections += 1
+	print("[PASS] Native ordered core search preserves comma/Unicode and rejects lossy legacy fallback")
+
+
 func _initialize() -> void:
 	print("=== Urgal Core Host & Siglus Renderer E2E Test ===")
 	_tmp_root = OS.get_cache_dir().path_join("urgal_core_host_e2e_%d" % OS.get_process_id())
@@ -728,12 +784,13 @@ func _initialize() -> void:
 
 	_test_urgal_core_host()
 	_test_native_read_provider()
+	_test_native_search_paths()
 	_test_ir_step_has_no_fallback()
 	_test_renderer_2d_blends_clip_wipe_and_fail_closed()
 	_test_siglus_engine_and_patch_vfs()
 
 	_remove_dir_recursive(_tmp_root)
-	if _passed_sections != 5:
+	if _passed_sections != 6:
 		printerr("Core host regression stopped before all assertions completed")
 		quit(1)
 		return

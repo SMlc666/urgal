@@ -346,14 +346,9 @@ func boot(p_game_dir: String) -> Error:
 	var overlay_dir: String = String(patch_res.get("overlay_dir", ""))
 	if not overlay_dir.is_empty():
 		core_host.call("set_overlay_dir", overlay_dir)
-	var loaded: bool
-	if not core_library_override.is_empty():
-		loaded = bool(core_host.call("load_core", core_library_override))
-	else:
-		var dirs: PackedStringArray = _resolve_core_search_dirs()
-		loaded = bool(core_host.call("load_core_from_dirs", DEFAULT_CORE_BASE_NAME, ",".join(dirs)))
-	if not loaded:
-		last_error = String(core_host.call("get_last_error"))
+	var loaded := UrgalNativeCoreSupport.load_core(core_host, DEFAULT_CORE_BASE_NAME, core_library_override, core_search_dirs)
+	if not bool(loaded["ok"]):
+		last_error = String(loaded["error"])
 		core_host = null
 		return ERR_CANT_OPEN
 
@@ -616,7 +611,3 @@ func shutdown() -> void:
 		core_host = null
 	active_patches.clear()
 	super.shutdown()
-
-
-func _resolve_core_search_dirs() -> PackedStringArray:
-	return UrgalNativeCoreSupport.core_search_paths(core_search_dirs)

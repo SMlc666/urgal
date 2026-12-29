@@ -35,6 +35,19 @@ contract for all table/instance/view and callback users, plus module-thread
 and TLS quiescence the core can guarantee. Do not unload the native library
 on instance destroy as a substitute.
 
+## Core search directories
+
+Siglus and Ethornell use one host loader with an ordered `PackedStringArray`
+of physical library directories. Commas and whitespace are path characters
+rather than separators; Windows probes and loads the same UTF-8 path. The
+native binding validates the entire list before loading a module (64 entries,
+32 KiB per entry, 256 KiB total; no empty entry). Normal packaged Android
+linker fallback and explicit library paths retain their existing behavior.
+
+The old CSV binding still supports an older native extension where the
+serialization preserves every path. New code refuses a lossy CSV fallback
+or a retry after a typed rejection.
+
 ## Read-only provider sessions
 
 The explicit native host entry `create_instance_with_read_provider` takes an

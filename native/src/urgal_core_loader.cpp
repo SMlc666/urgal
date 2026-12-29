@@ -62,7 +62,26 @@ bool is_valid_base_name(std::string_view base_name) noexcept {
     return true;
 }
 
-std::string normalize_cache_key(const std::string& raw_path) {
+// The Godot bridge and LoadLibraryExW use UTF-8 at this boundary.
+// Keep Windows filesystem probing out of the current ANSI code page.
+std::filesystem::path path_from_utf8(std::string_view value) {
+#if defined(_WIN32)
+    return std::filesystem::path(std::u8string(value.begin(), value.end()));
+#else
+    return std::filesystem::path(value);
+#endif
+}
+
+std::string path_to_utf8(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const auto text = path.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+#else
+    return path.string();
+#endif
+}
+
+std::string normalize_cache_key(const std::string& raw_path) try {
     // Preserve bare sonames / DLL names (no path separators or drive colons)
     // so the OS dynamic linker performs its standard search without prepending CWD.
     if (is_bare_library_name(raw_path)) {
@@ -70,17 +89,19 @@ std::string normalize_cache_key(const std::string& raw_path) {
     }
 
     std::error_code ec;
-    std::filesystem::path p(raw_path);
-    std::filesystem::path canon = std::filesystem::canonical(p, ec);
+    auto p = path_from_utf8(raw_path);
+    auto canon = std::filesystem::canonical(p, ec);
     if (!ec && !canon.empty()) {
-        return canon.string();
+        return path_to_utf8(canon);
     }
     ec.clear();
-    std::filesystem::path weak = std::filesystem::weakly_canonical(p, ec);
+    auto weak = std::filesystem::weakly_canonical(p, ec);
     if (!ec && !weak.empty()) {
-        return weak.string();
+        return path_to_utf8(weak);
     }
-    return p.lexically_normal().string();
+    return path_to_utf8(p.lexically_normal());
+} catch (const std::filesystem::filesystem_error&) {
+    return {};
 }
 
 #if defined(_WIN32)
@@ -424,13 +445,19 @@ CoreLoadResult UrgalCoreLoader::load_from_search_paths(
             result.error = "cannot load Urgal core: search_dirs entry contains embedded NUL";
             return result;
         }
-        std::filesystem::path candidate = std::filesystem::path(dir) / filename;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(candidate, ec)) {
-            return load(candidate.string());
+        try {
+            const auto candidate = path_from_utf8(dir) / path_from_utf8(filename);
+            const auto candidate_utf8 = path_to_utf8(candidate);
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                return load(candidate_utf8);
+            }
+            if (!first) tried << ", ";
+            tried << candidate_utf8;
+        } catch (const std::filesystem::filesystem_error&) {
+            result.error = "cannot load Urgal core: invalid search path encoding";
+            return result;
         }
-        if (!first) tried << ", ";
-        tried << candidate.string();
         first = false;
     }
 

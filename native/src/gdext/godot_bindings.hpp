@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +19,8 @@ namespace urgal::gdext {
 // Centralized owned Variant marshaling. All registered methods are invoked
 // through the common shallow type/arity gate, including static methods.
 std::string variant_to_std_string(GDExtensionConstVariantPtr value);
+std::optional<std::vector<std::string>> variant_to_utf8_string_list(
+    GDExtensionConstVariantPtr value, size_t max_entries, size_t max_entry_bytes, size_t max_total_bytes);
 int64_t variant_to_int64(GDExtensionConstVariantPtr value);
 double variant_to_float(GDExtensionConstVariantPtr value);
 std::vector<uint8_t> variant_to_bytes(GDExtensionConstVariantPtr value,

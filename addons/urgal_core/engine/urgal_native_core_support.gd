@@ -31,6 +31,27 @@ static func apply_root_patches(vfs: UrgalVFS, ordered: Array, target_engine: Str
 	return {"ok": true, "applied_count": total, "overlay_dir": overlay_dir}
 
 
+## One loader for the native engines. An older extension can still accept
+## directories whose CSV representation is lossless, but a typed rejection
+## must never be retried as a differently interpreted directory list.
+static func load_core(core_host: Object, base_name: String, library_override: String, overrides: PackedStringArray) -> Dictionary:
+	var loaded := false
+	if not library_override.is_empty():
+		loaded = bool(core_host.call("load_core", library_override))
+	else:
+		var paths := core_search_paths(overrides)
+		if core_host.has_method("load_core_from_paths"):
+			loaded = bool(core_host.call("load_core_from_paths", base_name, paths))
+		elif core_host.has_method("load_core_from_dirs"):
+			for path in paths:
+				if path.contains(",") or path.strip_edges() != path:
+					return {"ok": false, "error": "Update the Urgal native extension to use this core search directory"}
+			loaded = bool(core_host.call("load_core_from_dirs", base_name, ",".join(paths)))
+		else:
+			return {"ok": false, "error": "The Urgal native extension does not provide a core search method"}
+	return {"ok": loaded, "error": "" if loaded else String(core_host.call("get_last_error"))}
+
+
 static func core_search_paths(overrides: PackedStringArray) -> PackedStringArray:
 	var out := PackedStringArray()
 	for folder: String in overrides:
