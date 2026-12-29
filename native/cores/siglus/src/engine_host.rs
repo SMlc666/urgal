@@ -1784,14 +1784,15 @@ impl EngineHost {
         }
         if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
             let ctx = &mut rt.vm.ctx;
-            let movie_audio_work = ctx.movie.has_audio_work();
-            if ctx.audio.is_enabled()
-                && (ctx.bgm.is_playing()
-                    || ctx.se.is_playing_any()
-                    || ctx.pcm.is_playing_any()
-                    || ctx.koe.is_playing_any()
-                    || movie_audio_work)
-            {
+            // Retain actual mixer work (including pending commands and fades),
+            // independently of script-visible CHECK/WAIT playback state. Every
+            // category reaps its previous owner even if a sibling is active.
+            let audio_work = ctx.bgm.has_audio_work()
+                | ctx.se.has_audio_work()
+                | ctx.pcm.has_audio_work()
+                | ctx.koe.has_audio_work()
+                | ctx.movie.has_audio_work();
+            if ctx.audio.is_enabled() && audio_work {
                 flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
             }
         }

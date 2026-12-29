@@ -697,6 +697,13 @@ jobs:
           install -m 755 "$CORE_DIR/liburgal_siglus_core.so" native/bin/linux/
           # Ordinary MOV playback uses the existing host VFS and PCM mixer.
           bash tools/run_siglus_mpeg_fixture.sh "$RELEASE_DIR/siglus_fixture_gen" "$GODOT_BIN" "$TMP_DIR/mpeg"
+          # The ordinary audio sink must keep consuming fades and never leak READY into playback.
+          for mode in se-fade silent pcm-ready bgm-ready; do
+            "$RELEASE_DIR/siglus_fixture_gen" --engine "siglus-audio-$mode" --out "$TMP_DIR/audio-transition/$mode"
+          done
+          timeout --kill-after=5s 90s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_audio_transition.gd -- \
+            "$TMP_DIR/audio-transition" "$TMP_DIR/audio-saves"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
           python3 - "$TMP_DIR" <<'PYEOF'

@@ -43,6 +43,12 @@ configuration are still required.
   last-error call on that thread.
 - Siglus uses native script-driven upstream PCM. AVG32 and RealLive explicitly
   return silence until their upstream mixers are exposed to the host.
+  Siglus `AUDIO_ACTIVE` is mixer work, not script CHECK/WAIT or proof of
+  audible output. The same native owners remain alive for their actual
+  queued commands and fade tails even after the VM's logical deadline.
+  Prepared BGM and PCM voices start silent, including while unrelated SE
+  audio is being pulled; explicit RESUME restores their script gain.
+  Completed BGM/PCM/SE/KOE pause or retirement needs no further PCM.
 - Host VFS instances route game and overlay reads through the game capability,
   and save reads/writes through the distinct @save namespace. Supported
   callbacks stream range reads/seeks; the whole-file operation is separately

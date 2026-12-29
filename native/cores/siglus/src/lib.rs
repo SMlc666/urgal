@@ -1650,6 +1650,150 @@ mod tests {
         assert_eq!(engine.system_mut().mouse.state(201), (24, 35, -1));
     }
 
+    // The real file-backed VM and actual mixer advance independently. These
+    // controls deliberately move script time beyond its fade deadline before
+    // draining PCM, and compare whole generated overlap blocks to SE alone.
+    #[test]
+    fn authored_audio_mixer_work_preserves_fades_and_ready_silence() {
+        use crate::abi::{
+            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_KEY_DOWN, URGAL_KEY_UP,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_STEP_FLAG_AUDIO_ACTIVE,
+        };
+        use crate::engine_host::InputEvent;
+        let make_host = |mode: &str| {
+            let dir = TempDir::new(mode);
+            crate::fixture::write_siglus_audio_transition_fixture(&dir.0, mode).unwrap();
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+            desc.viewport_width = 160;
+            desc.viewport_height = 120;
+            let host = unsafe { EngineHost::create(&desc) }.unwrap();
+            (dir, host)
+        };
+        let active = |step: UrgalStepResultV1| step.flags & URGAL_STEP_FLAG_AUDIO_ACTIVE != 0;
+        let pull = |host: &EngineHost, frames: usize| {
+            let mut pcm = vec![0.0; frames * 2];
+            assert_eq!(host.audio_output().unwrap().pull_f32(&mut pcm, 2), frames);
+            pcm
+        };
+        let peak = |pcm: &[f32]| pcm.iter().fold(0.0_f32, |p, &v| p.max(v.abs()));
+        let advance = |host: &mut EngineHost| {
+            let first = host.observe_input().unwrap();
+            assert_eq!(first.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+            for kind in [URGAL_KEY_DOWN, URGAL_KEY_UP] {
+                host.push_input(InputEvent::Key {
+                    kind,
+                    keycode: 13,
+                    scancode: 0,
+                    unicode_cp: 0,
+                    modifiers: 0,
+                })
+                .unwrap();
+            }
+            let step = host.step(16_000).unwrap();
+            let next = host.observe_input().unwrap();
+            assert_eq!(next.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+            assert!(next.wait_sequence > first.wait_sequence);
+            step
+        };
+        let drain_fade = |host: &mut EngineHost| {
+            // Script timing alone must not discard the actual remaining tail.
+            assert!(active(host.step(600_000).unwrap()));
+            assert!(peak(&pull(host, 4_800)) > 0.025);
+            pull(host, 30_000);
+            assert_eq!(peak(&pull(host, 1024)), 0.0);
+            assert!(!active(host.step(16_000).unwrap()));
+        };
+
+        let (_se_root, mut se) = make_host("se-fade");
+        assert!(active(se.step(16_000).unwrap()));
+        let reference = pull(&se, 960);
+        assert!(peak(&reference) > 0.1);
+        pull(&se, 9_600);
+        assert!(active(advance(&mut se)));
+        drain_fade(&mut se);
+        for mode in ["ready-overlap", "bgm-ready-overlap"] {
+            let (_root, mut overlap) = make_host(mode);
+            assert!(active(overlap.step(16_000).unwrap()));
+            // Allow the async decoder to become ready while no PCM is pulled.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let pcm = pull(&overlap, reference.len() / 2);
+            assert_eq!(
+                pcm, reference,
+                "{mode}: READY leaked into another playing owner"
+            );
+        }
+        for mode in ["pcm-ready", "bgm-ready"] {
+            let (_root, mut ready) = make_host(mode);
+            assert!(
+                active(ready.step(16_000).unwrap()),
+                "{mode}: pending READY pause"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(
+                peak(&pull(&ready, 960)),
+                0.0,
+                "{mode}: READY leaked before resume"
+            );
+            assert!(
+                !active(ready.step(16_000).unwrap()),
+                "{mode}: established READY should not pump"
+            );
+            let play_tone = |host: &mut EngineHost| {
+                assert!(active(advance(host)));
+                let mut heard = false;
+                for _ in 0..10 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    heard |= peak(&pull(host, 1024)) > 0.1;
+                    if heard {
+                        break;
+                    }
+                }
+                assert!(heard, "{mode}: explicit RESUME never became audible");
+            };
+            play_tone(&mut ready);
+            assert!(active(advance(&mut ready)), "{mode}: PAUSE lost mixer work");
+            drain_fade(&mut ready);
+            play_tone(&mut ready);
+            assert!(active(advance(&mut ready)), "{mode}: STOP lost mixer work");
+            drain_fade(&mut ready);
+            let output = ready.audio_output().unwrap();
+            drop(ready);
+            let mut pcm = [1.0; 256];
+            assert_eq!(output.pull_f32(&mut pcm, 2), 128);
+            assert!(pcm.iter().all(|&v| v == 0.0));
+        }
+        for mode in ["pcm-ready", "bgm-ready"] {
+            let (_root, mut mixer_ahead) = make_host(mode);
+            assert!(active(mixer_ahead.step(16_000).unwrap()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(peak(&pull(&mixer_ahead, 960)), 0.0);
+            assert!(active(advance(&mut mixer_ahead)));
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if peak(&pull(&mixer_ahead, 1024)) > 0.1 {
+                    break;
+                }
+            }
+            assert!(active(advance(&mut mixer_ahead)));
+            assert!(peak(&pull(&mixer_ahead, 4_800)) > 0.025);
+            pull(&mixer_ahead, 30_000);
+            assert_eq!(peak(&pull(&mixer_ahead, 1024)), 0.0);
+            // The actual mixer pause completes long before this independent
+            // VM clock reaches the authored 500 ms script fade deadline.
+            assert!(
+                !active(mixer_ahead.step(16_000).unwrap()),
+                "{mode}: silent completed pause falsely kept work active"
+            );
+            assert!(!active(mixer_ahead.step(600_000).unwrap()));
+        }
+        let (_root, mut silent) = make_host("silent");
+        assert!(!active(silent.step(16_000).unwrap()));
+        assert!(!active(advance(&mut silent)));
+        assert_eq!(peak(&pull(&silent, 1024)), 0.0);
+    }
+
     #[test]
     fn authored_siglus_audio_isolated_from_silent_instance_and_owner_step() {
         let audible = TempDir::new("authored-audio");
