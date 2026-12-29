@@ -11,7 +11,30 @@ var knob_rect := Rect2()
 var vertical := false
 var _transparent_grabber: ImageTexture
 var _transparent_grabber_size := Vector2i.ZERO
+var _input_rail := Rect2()
 var _touch_pointer_offset := 0.0
+
+
+# Keep native Range, keyboard, and drag behavior. Only replace the Godot
+# theme's hit rectangle, which does not describe the authored rail and thumb.
+class HorizontalInput extends HSlider:
+	var pick: Callable
+
+	func _init(pick_point: Callable) -> void:
+		pick = pick_point
+
+	func _has_point(point: Vector2) -> bool:
+		return pick.is_valid() and bool(pick.call(point + position))
+
+
+class VerticalInput extends VSlider:
+	var pick: Callable
+
+	func _init(pick_point: Callable) -> void:
+		pick = pick_point
+
+	func _has_point(point: Vector2) -> bool:
+		return pick.is_valid() and bool(pick.call(point + position))
 
 
 static func form_size(sprite: Host.HostSprite) -> Vector2:
@@ -29,10 +52,29 @@ static func form_size(sprite: Host.HostSprite) -> Vector2:
 	)
 
 
-func apply_input_skin(slider: Slider) -> void:
+func create_input(is_vertical: bool) -> Slider:
+	var slider: Slider = VerticalInput.new(_has_authored_point) if is_vertical else HorizontalInput.new(_has_authored_point)
 	var empty := StyleBoxEmpty.new()
 	for name in ["slider", "grabber_area", "grabber_area_highlight", "grabber_area_disabled"]:
 		slider.add_theme_stylebox_override(name, empty)
+	return slider
+
+
+func _has_authored_point(point: Vector2) -> bool:
+	return track_rect.has_point(point) or knob_rect.has_point(point)
+
+
+static func _thumb_center(rail: Rect2, diameter: Vector2i, is_vertical: bool, ratio: float) -> Vector2:
+	var center := rail.get_center()
+	if is_vertical:
+		center.y = rail.position.y + diameter.y * 0.5 + maxf(0.0, rail.size.y - diameter.y) * ratio
+	else:
+		center.x = rail.position.x + diameter.x * 0.5 + maxf(0.0, rail.size.x - diameter.x) * ratio
+	return center
+
+
+static func _thumb_rect(center: Vector2, dimensions: Vector2) -> Rect2:
+	return Rect2((center - dimensions * 0.5).round(), dimensions)
 
 
 ## Entis vertical positions grow down the rail; VSlider values grow up.
@@ -71,23 +113,16 @@ func handle_touch_input(event: InputEvent, slider: Slider) -> void:
 			return
 		slider.set_meta("native_drag_active", true)
 		slider.set_meta("native_touch_drag_active", true)
-		var center := slider.size * 0.5
-		var ratio := slider.ratio
-		if vertical:
-			center.y = _transparent_grabber_size.y * 0.5 + maxf(0.0, slider.size.y - _transparent_grabber_size.y) * (1.0 - ratio)
-		else:
-			center.x = _transparent_grabber_size.x * 0.5 + maxf(0.0, slider.size.x - _transparent_grabber_size.x) * ratio
 		# The view may keep its last published bitmap during a cooperative
-		# batch. Compute the current grasp point from the shared Range
-		# and travel, not last frame's rounded physical thumb center.
+		# batch. Use the same authored travel but the current Range value.
+		var ratio := 1.0 - slider.ratio if vertical else slider.ratio
+		var center := _thumb_center(_input_rail, _transparent_grabber_size, vertical, ratio)
 		_touch_pointer_offset = 0.0
-		var thumb_size := knob_rect.size
-		var thumb := Rect2((slider.position + center - thumb_size * 0.5).round() - slider.position, thumb_size)
-		var at: Vector2 = event.position
-		if thumb.has_point(at):
+		var at: Vector2 = event.position + slider.position
+		if _thumb_rect(center, knob_rect.size).has_point(at):
 			_touch_pointer_offset = at.y - center.y if vertical else at.x - center.x
 			return
-		_set_touch_position(slider, at)
+		_set_touch_position(slider, event.position)
 	elif event is InputEventMouseMotion:
 		slider.accept_event()
 		if slider.editable and slider.get_meta("native_touch_drag_active", false):
@@ -96,7 +131,7 @@ func handle_touch_input(event: InputEvent, slider: Slider) -> void:
 
 func _set_touch_position(slider: Slider, local: Vector2) -> void:
 	var diameter := _transparent_grabber_size.y if vertical else _transparent_grabber_size.x
-	var track_length := slider.size.y if vertical else slider.size.x
+	var track_length := _input_rail.size.y if vertical else _input_rail.size.x
 	var travel := track_length - diameter
 	if travel <= 0.0 or not local.is_finite():
 		return
@@ -118,9 +153,18 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	# Texture dimensions describe the painted rail. A fixed source stays
 	# at authored size, centered in the viewport-independent form rectangle.
 	var column_size := Vector2(base_column.get_size()).min(local_size) if base_column != null else local_size
-	var input_rect := Rect2((local_size - column_size) * 0.5, column_size)
-	slider.position = input_rect.position
-	slider.size = input_rect.size
+	_input_rail = Rect2((local_size - column_size) * 0.5, column_size)
+	var input_knob_size: Vector2i = base_knob.get_size() if base_knob != null else Vector2i.ONE
+	# Only the axis diameter affects travel. A taller/wider thumb must
+	# not inflate the native theme's cross-axis minimum and shift input.
+	var proxy := input_knob_size
+	if vertical:
+		proxy.x = mini(proxy.x, maxi(1, floori(column_size.x)))
+	else:
+		proxy.y = mini(proxy.y, maxi(1, floori(column_size.y)))
+	_set_transparent_grabber(slider, proxy)
+	slider.position = _input_rail.position
+	slider.size = _input_rail.size
 	slider.min_value = 0.0
 	slider.max_value = float(axis_max)
 	slider.set_value_no_signal(float(flip_vertical_value(axis_pos, axis_max, vertical)))
@@ -130,30 +174,30 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	slider.editable = eligible
 	slider.mouse_filter = Control.MOUSE_FILTER_STOP if eligible else Control.MOUSE_FILTER_IGNORE
 	slider.focus_mode = Control.FOCUS_ALL if eligible else Control.FOCUS_NONE
+	var ratio := float(axis_pos) / float(axis_max) if axis_max > 0 else 0.0
+	var center := _thumb_center(_input_rail, input_knob_size, vertical, ratio)
 	var state := "normal"
 	if not retiring and not sprite.is_enabled:
 		state = "disabled"
 	elif eligible:
 		if bool(slider.get_meta("native_drag_active", false)):
 			state = "tracking"
-		elif (pointer_input and Rect2(Vector2.ZERO, slider.size).has_point(slider.get_local_mouse_position())) or (not pointer_input and sprite.has_window_focus):
+		elif pointer_input:
+			# The normal art defines a stable hover region even if a
+			# state-specific texture has a different painted size.
+			var point := slider.get_local_mouse_position() + slider.position
+			if _input_rail.has_point(point) or (base_knob != null and _thumb_rect(center, Vector2(input_knob_size)).has_point(point)):
+				state = "focus"
+		elif sprite.has_window_focus:
 			state = "focus"
 	var next_column := sprite.fields.get("scroll_%s_column" % state) as Texture2D
 	var next_knob := sprite.fields.get("scroll_%s_bar" % state) as Texture2D
 	if next_column == null: next_column = base_column
 	if next_knob == null: next_knob = base_knob
-	var input_knob_size: Vector2i = base_knob.get_size() if base_knob != null else Vector2i.ONE
-	_set_transparent_grabber(slider, input_knob_size)
 	var painted_column_size := Vector2(next_column.get_size()).min(local_size) if next_column != null else column_size
 	var next_track := Rect2((local_size - painted_column_size) * 0.5, painted_column_size)
 	var painted_knob_size := Vector2(next_knob.get_size()) if next_knob != null else Vector2.ZERO
-	var ratio := float(axis_pos) / float(axis_max) if axis_max > 0 else 0.0
-	var center := input_rect.get_center()
-	if vertical:
-		center.y = input_rect.position.y + input_knob_size.y * 0.5 + maxf(0.0, input_rect.size.y - input_knob_size.y) * ratio
-	else:
-		center.x = input_rect.position.x + input_knob_size.x * 0.5 + maxf(0.0, input_rect.size.x - input_knob_size.x) * ratio
-	var next_thumb := Rect2((center - painted_knob_size * 0.5).round(), painted_knob_size)
+	var next_thumb := _thumb_rect(center, painted_knob_size)
 	if visual_state != state or column_texture != next_column or knob_texture != next_knob or track_rect != next_track or knob_rect != next_thumb:
 		visual_state = state
 		column_texture = next_column
@@ -183,5 +227,8 @@ func _draw() -> void:
 func release_art() -> void:
 	column_texture = null
 	knob_texture = null
+	knob_rect = Rect2()
+	track_rect = Rect2()
+	_input_rail = Rect2()
 	_transparent_grabber = null
 	queue_redraw()

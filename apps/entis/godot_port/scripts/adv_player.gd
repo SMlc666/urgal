@@ -4592,7 +4592,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			button.focus_entered.connect(_on_host_sprite_focus_ref_entered.bind(button.sprite_ref))
 			surface = button
 		&"scroll_horz", &"scroll_vert":
-			var scroll: Slider = VSlider.new() if kind == &"scroll_vert" else HSlider.new()
+			var scroll_art := NativeScrollView.new()
+			var scroll := scroll_art.create_input(kind == &"scroll_vert")
 			scroll.name = "NativeScroll"
 			# The authored rail direction is not localized by Android.
 			scroll.layout_direction = Control.LAYOUT_DIRECTION_LTR
@@ -4604,10 +4605,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			scroll.focus_entered.connect(_on_host_sprite_focus_ref_entered.bind(sprite_ref))
 			scroll.drag_started.connect(func(): scroll.set_meta("native_drag_active", true))
 			scroll.drag_ended.connect(func(_changed: bool): scroll.set_meta("native_drag_active", false))
-			var scroll_art := NativeScrollView.new()
 			scroll_art.name = "NativeScrollArt"
 			scroll_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			scroll_art.apply_input_skin(scroll)
 			scroll.gui_input.connect(scroll_art.handle_touch_input.bind(scroll))
 			wrapper.add_child(scroll_art)
 			wrapper.move_child(scroll_art, 1)
