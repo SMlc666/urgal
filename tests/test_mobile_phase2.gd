@@ -227,6 +227,52 @@ func _test_save_archive_roundtrip_limits_and_rollback(tmp: String) -> bool:
 	return true
 
 
+func _test_self_backup_inventory(tmp: String) -> bool:
+	var sb := UrgalSaveSandbox.new()
+	_check(sb.configure_installation("kogado_hy", "inventory_fixture", "content://synthetic/tree/storage%3Ainventory", tmp.path_join("inventory")) == OK,
+		"Configure isolated backup-in-own-sandbox fixture")
+	_check(sb.write_bytes_atomic("slot.sav", "GENUINE-SAVE".to_utf8_buffer()) == OK, "Write actual save")
+	var nested := sb.get_game_dir().path_join("nested")
+	DirAccess.make_dir_recursive_absolute(nested)
+	# A ZIP may itself be a legitimate game save. Exclude only the exact
+	# current destination, never other files by extension or directory.
+	var legitimate := nested.path_join("legitimate.zip")
+	var packer := ZIPPacker.new()
+	_check(packer.open(legitimate) == OK, "Create legitimate nested ZIP save")
+	packer.start_file("native-save")
+	packer.write_file("ZIP-SAVE".to_utf8_buffer())
+	packer.close_file()
+	packer.close()
+	var zip_save := FileAccess.get_file_as_bytes(legitimate)
+	var dest := nested.path_join("current.zip")
+	var limits := {"max_files": 2, "max_total_bytes": 4096}
+	var first := SaveArchive.export_sandbox(sb, dest, {}, limits)
+	_check(first.ok and first.file_count == 2, "First in-sandbox backup includes both genuine saves")
+	var alias := sb.get_game_dir().path_join("nested/../nested/current.zip")
+	var second := SaveArchive.export_sandbox(sb, alias, {}, limits)
+	_check(second.ok and second.get("file_count", 0) == 2,
+		"Repeated nested export excludes only the same canonical destination before count limit")
+	var reader := ZIPReader.new()
+	_check(reader.open(dest) == OK, "Read repeated actual ZIP")
+	_check(reader.file_exists("slot.sav") and reader.read_file("slot.sav") == "GENUINE-SAVE".to_utf8_buffer()
+		and reader.file_exists("nested/legitimate.zip") and reader.read_file("nested/legitimate.zip") == zip_save
+		and not reader.file_exists("nested/current.zip"),
+		"Repeated backup contains legitimate ZIP and actual save, not its own previous output")
+	reader.close()
+	# Destination alone must not exhaust the raw-size budget either.
+	var oversized := FileAccess.open(dest, FileAccess.WRITE)
+	oversized.resize(8192)
+	oversized.close()
+	var third := SaveArchive.export_sandbox(sb, dest, {}, {"max_files": 3, "max_total_bytes": 4096})
+	_check(third.ok and third.get("file_count", 0) == 2 and third.get("total_bytes", 0) == zip_save.size() + 12,
+		"Prior destination bytes excluded from inventory and budget, not other save bytes")
+	_check(FileAccess.get_file_as_bytes(legitimate) == zip_save and sb.read_bytes("slot.sav") == "GENUINE-SAVE".to_utf8_buffer(),
+		"Repeated exports preserve unrelated ZIP and genuine save")
+	_check(SaveArchive.summarize_sandbox(sb).file_count == 3,
+		"Ordinary shelf inventory still reports every save file when not exporting")
+	return true
+
+
 func _test_patch_layers_auxiliary_grants_and_rollback(tmp: String) -> bool:
 	# P1-2: UrgalAndroidTreeGrant.store_tree(patch_uri, false) must NOT overwrite selected_root()
 	var gcfg := tmp.path_join("aux-grants.cfg")
@@ -440,6 +486,12 @@ priority = 150
 	var imp_res: Dictionary = panel.import_saves_from_path(exported)
 	_check(bool(imp_res["ok"]) and sb_check.read_bytes("save01.dat").get_string_from_utf8() == "MY-HY-PROGRESS",
 		"Panel restores Hy save from exported ZIP")
+	var inside := sb_check.get_game_dir().path_join("panel.zip")
+	var inside_first: Dictionary = panel.export_saves_to_path(inside)
+	var inside_second: Dictionary = panel.export_saves_to_path(inside)
+	_check(inside_first.ok and inside_second.ok and inside_first.file_count == 1 and inside_second.file_count == 1,
+		"Normal manage panel repeatedly exports to its own selected sandbox without recursive ZIP growth")
+	DirAccess.remove_absolute(inside)
 
 	# P1-2 + P2-5: Add external SAF patch dir; active game root must stay tree_hy, and Hy must NOT show unsupported notice
 	var add_res: Dictionary = panel.add_external_patch_dir(tree_patch)
@@ -758,7 +810,7 @@ func _run() -> void:
 	# Godot can resume a caller after a script error in a dependency. Merely
 	# checking failures would pass an aborted test as long as it never reached
 	# its failing assertion. Require each test to reach its successful return.
-	for suite: Callable in [_test_save_archive_roundtrip_limits_and_rollback,
+	for suite: Callable in [_test_save_archive_roundtrip_limits_and_rollback, _test_self_backup_inventory,
 			_test_patch_layers_auxiliary_grants_and_rollback, _test_order_ignores_foreign_patch_ids,
 			_test_mobile_manage_panel_end_to_end, _test_manager_matches_runtime_patch_target, _test_native_picker_ownership]:
 		var finished: Variant = await suite.call(tmp)
