@@ -48,6 +48,12 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
                                        paths=["native/cores/siglus/build_android.sh"]), set())
 
+    def test_android_java_grant_boundary_reaches_all_consumers(self):
+        for path in ("addons/urgal_core/platform/android_java_value.gd",
+                     "addons/urgal_core/platform/android_tree_grant.gd"):
+            self.assertEqual(self.selected("android", "pull_request", paths=[path]),
+                             {"urgal", "ethornell_preview", "entis"})
+
     def test_ethornell_preview_selects_both_ordinary_and_preview_when_needed(self):
         self.assertEqual(self.selected("android", "workflow_dispatch", manual="ethornell_preview"),
                          {"ethornell_preview"})

@@ -58,6 +58,7 @@
           "addons/urgal_core/platform/urgal_android_documents.gd",
           "addons/urgal_core/platform/urgal_document_read_provider.gd",
           "addons/urgal_core/platform/android_tree_grant.gd",
+          "addons/urgal_core/platform/android_java_value.gd",
           "native/src/gdext/core_host_vfs.cpp",
           "native/src/gdext/core_host_bindings.cpp",
           "tools/android_saf_probe/stage_export.py",
@@ -72,6 +73,9 @@
         "paths": [
           ".github/workflows/urgal-android-apk.yml",
           "apps/entis/godot_port/tests/check_android_apk.py",
+          "addons/urgal_core/platform/android_java_value.gd",
+          "addons/urgal_core/platform/android_tree_grant.gd",
+          "tools/prepare_entis.py",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
           "tools/test_ci_route.py"

@@ -5,6 +5,7 @@ extends RefCounted
 ## grants intact when switching games and releasing only when explicitly removed.
 # The standalone asset-free entry points run without an editor class cache.
 const ResourcePath := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
+const JavaValue := preload("android_java_value.gd")
 const READ_GRANT := 1 # Android Intent.FLAG_GRANT_READ_URI_PERMISSION
 const MAX_GRANTS := 1024
 const GRANT_UNKNOWN := -1
@@ -117,43 +118,47 @@ static func _java_uri(uri: String) -> Variant:
 	return uri_class.parse(uri) if uri_class != null else null
 
 
+static func _java_bridge() -> Variant:
+	return Engine.get_singleton("JavaClassWrapper") if Engine.has_singleton("JavaClassWrapper") else null
+
+
 static func _java_failed() -> bool:
-	return not Engine.has_singleton("JavaClassWrapper") \
-		or Engine.get_singleton("JavaClassWrapper").get_exception() != null
+	var java: Variant = _java_bridge()
+	return java == null or java.get_exception() != null
 
 
 ## Unknown permission state is not proof that no prior grant existed.
-static func _query_persisted_read_grants(resolver: Variant) -> Variant:
+static func _query_persisted_read_grants(resolver: Variant, java: Variant) -> Variant:
 	var result := {}
-	if resolver == null:
+	if resolver == null or java == null:
 		return null
 	var permissions: Variant = resolver.getPersistedUriPermissions()
-	if permissions == null or _java_failed():
+	if permissions == null or java.get_exception() != null:
 		return null
 	var cursor: Variant = permissions.iterator()
-	if cursor == null or _java_failed():
+	if cursor == null or java.get_exception() != null:
 		return null
 	for i in range(MAX_GRANTS + 1):
-		var more: Variant = cursor.hasNext()
-		if _java_failed() or not more is bool:
+		var more: Variant = JavaValue.boolean(cursor.hasNext())
+		if java.get_exception() != null or not more is bool:
 			return null
 		if not more:
 			return result
 		if i == MAX_GRANTS:
 			return null
 		var permission: Variant = cursor.next()
-		if permission == null or _java_failed():
+		if permission == null or java.get_exception() != null:
 			return null
-		var readable: Variant = permission.isReadPermission()
-		if _java_failed() or not readable is bool:
+		var readable: Variant = JavaValue.boolean(permission.isReadPermission())
+		if java.get_exception() != null or not readable is bool:
 			return null
 		if not readable:
 			continue
 		var granted: Variant = permission.getUri()
-		if granted == null or _java_failed():
+		if granted == null or java.get_exception() != null:
 			return null
 		var uri: Variant = granted.toString()
-		if _java_failed() or not uri is String:
+		if java.get_exception() != null or not uri is String:
 			return null
 		if ResourcePath.is_tree(uri):
 			result[uri] = true
@@ -161,7 +166,7 @@ static func _query_persisted_read_grants(resolver: Variant) -> Variant:
 
 
 static func _collect_persisted_read_grants(resolver: Variant) -> Dictionary:
-	var grants: Variant = _query_persisted_read_grants(resolver)
+	var grants: Variant = _query_persisted_read_grants(resolver, _java_bridge())
 	return grants if grants is Dictionary else {}
 
 
@@ -174,7 +179,7 @@ func persisted_read_grants() -> Dictionary:
 
 
 func _permission_state(uri: String) -> int:
-	var grants: Variant = _query_persisted_read_grants(_resolver())
+	var grants: Variant = _query_persisted_read_grants(_resolver(), _java_bridge())
 	if not grants is Dictionary:
 		return GRANT_UNKNOWN
 	return GRANT_PRESENT if grants.has(uri) else GRANT_ABSENT

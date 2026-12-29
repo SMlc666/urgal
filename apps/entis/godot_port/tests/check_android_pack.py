@@ -16,6 +16,7 @@ def inspect(path):
             TABLE, "project.binary", ".godot/extension_list.cfg", "tools/yzk_codec.gdextension",
             "addons/urgal_core/platform/android_safe_area.gdc",
             "addons/urgal_core/platform/android_tree_grant.gdc",
+            "addons/urgal_core/platform/android_java_value.gdc",
             "addons/urgal_core/vfs/urgal_resource_path.gdc",
             "scenes/adv_player.tscn.remap", "scripts/adv_player.gdc",
             "scripts/android_game_import.gdc", "scripts/android_import_screen.gdc",

@@ -4,6 +4,7 @@ extends SceneTree
 ## permission, provider, JNI, or native Siglus acceptance is claimed here.
 const Provider = preload("read_provider.gd")
 const Android = preload("android_documents.gd")
+const TreeGrant = preload("res://addons/urgal_core/platform/android_tree_grant.gd")
 const EthornellProbe = preload("res://engines/ethornell/installation_probe.gd")
 const ROOT := "opaque:some/root+%"
 const FOLDER := "unrelated%id:37"
@@ -67,11 +68,11 @@ class FakeSecurityException extends RefCounted:
 		return "java.lang.SecurityException"
 
 class FakeExtras extends RefCounted:
-	var loading := false
-	var error := false
-	func getBoolean(_key: String, _default: bool) -> bool:
+	var loading: Variant = false
+	var error: Variant = false
+	func getBoolean(_key: String, _default: bool) -> Variant:
 		return loading
-	func containsKey(_key: String) -> bool:
+	func containsKey(_key: String) -> Variant:
 		return error
 
 class FakeCursor extends RefCounted:
@@ -80,18 +81,28 @@ class FakeCursor extends RefCounted:
 	var index := -1
 	var closes := 0
 	var mode := ""
+	var jni_int := false
 	var extras := FakeExtras.new()
 	func getColumnIndex(name: String) -> int:
 		return Android.PROJECTION.find(name)
-	func moveToNext() -> bool:
+	func moveToNext() -> Variant:
 		index += 1
 		if mode == "denied":
 			java.problem = FakeSecurityException.new()
 			return false
-		return index == 0 and mode != "empty"
+		if mode == "bad_move":
+			return 2
+		var more := index == 0 and mode != "empty"
+		return int(more) if jni_int else more
 	func getExtras() -> RefCounted:
-		extras.loading = mode == "loading" or (mode == "late_loading" and index > 0)
-		extras.error = mode == "error"
+		var loading := mode == "loading" or (mode == "late_loading" and index > 0)
+		var error := mode == "error"
+		extras.loading = int(loading) if jni_int else loading
+		extras.error = int(error) if jni_int else error
+		if mode == "bad_loading":
+			extras.loading = 2
+		if mode == "bad_error":
+			extras.error = "0"
 		return extras
 	func getType(col: int) -> int:
 		match typeof(row[col]):
@@ -170,15 +181,22 @@ class FakeUri extends RefCounted:
 
 class FakePermission extends RefCounted:
 	var uri: FakeUri
-	var readable := true
-	func isReadPermission() -> bool: return readable
+	var readable: Variant = true
+	func isReadPermission() -> Variant: return readable
 	func getUri() -> RefCounted: return uri
 
 class FakeIterator extends RefCounted:
 	var values: Array
 	var pos := 0
-	func _init(items: Array) -> void: values = items
-	func hasNext() -> bool: return pos < values.size()
+	var jni_int := false
+	var malformed := false
+	func _init(items: Array, as_int: bool, bad: bool) -> void:
+		values = items
+		jni_int = as_int
+		malformed = bad
+	func hasNext() -> Variant:
+		if malformed: return 2
+		return int(pos < values.size()) if jni_int else pos < values.size()
 	func next() -> Variant:
 		var result: Variant = values[pos]
 		pos += 1
@@ -186,7 +204,9 @@ class FakeIterator extends RefCounted:
 
 class FakePermissions extends RefCounted:
 	var values: Array
-	func iterator() -> RefCounted: return FakeIterator.new(values)
+	var jni_int := false
+	var malformed := false
+	func iterator() -> RefCounted: return FakeIterator.new(values, jni_int, malformed)
 
 class FakeDocumentClass extends RefCounted:
 	var tree: FakeUri
@@ -325,9 +345,71 @@ func _test_owned_descriptor() -> void:
 	_check(backend.check_grant() == "EIO", "incomplete grant list beyond cap fails closed")
 
 
+# Godot 4.7 returns JNI jboolean (uint8_t) through Variant's integer
+# overload. Exercise the actual production stage and provider classifiers
+# with those values, including an empty permission list on first use.
+func _test_jni_boolean_transport() -> void:
+	var java := FakeJava.new()
+	var backend := Android.new()
+	var resolver := OwnedResolver.new()
+	resolver.java = java
+	resolver.permission_list.jni_int = true
+	var root := FakeUri.new("content://provider/tree/exact")
+	var permission := FakePermission.new()
+	permission.uri = root
+	backend._java = java
+	backend._resolver = resolver
+	backend._tree = root
+	backend._uri_string = root.text
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {}, "JNI empty permission list is qualified absence")
+	_check(backend.check_grant() == "EACCES", "JNI empty permission list cannot grant access")
+	resolver.permission_list.values = [permission]
+	permission.readable = 0
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {}, "JNI unreadable exact grant is absence")
+	_check(backend.check_grant() == "EACCES", "JNI unreadable grant denies provider")
+	permission.readable = 1
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {root.text: true}, "JNI readable exact grant is present")
+	_check(backend.check_grant() == "", "JNI readable exact grant admits provider")
+	permission.uri = FakeUri.new("content://provider/tree/unrelated")
+	_check(backend.check_grant() == "EACCES", "JNI unrelated grant cannot admit selected tree")
+	permission.uri = root
+	for malformed: Variant in [null, -1, 2, 0.0, "1", [], {}]:
+		permission.readable = malformed
+		_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "malformed Java read flag cannot establish absence")
+		_check(backend.check_grant() == "EIO", "malformed Java read flag cannot grant")
+	permission.readable = 1
+	resolver.permission_list.malformed = true
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "malformed iterator flag cannot establish absence")
+	_check(backend.check_grant() == "EIO", "malformed iterator flag cannot grant")
+	resolver.permission_list.malformed = false
+	java.problem = FakeSecurityException.new()
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "permission query exception remains unknown")
+	_check(backend.check_grant() == "EACCES", "permission query exception remains denied")
+	java.problem = null
+	var query := FakeResolver.new()
+	query.java = java
+	backend._resolver = query
+	for mode: String in ["", "empty", "loading", "late_loading", "error", "bad_loading", "bad_error", "bad_move"]:
+		var cursor := FakeCursor.new()
+		cursor.java = java
+		cursor.jni_int = true
+		cursor.mode = mode
+		query.cursor = cursor
+		var rows: Variant = backend._query(root)
+		match mode:
+			"":
+				_check(rows is Array and rows == [{"id": "opaque:file", "name": "file.txt", "kind": 1, "size": 4, "mtime": 0}], "JNI integer cursor and extras complete")
+			"empty":
+				_check(rows is Array and rows == [], "JNI cursor false ends complete empty query")
+			_:
+				_check(rows is String and rows == "EIO", "JNI loading/error/malformed bool refuses partial rows: " + mode)
+		_check(cursor.closes == 1, "JNI shape closes cursor: " + mode)
+
+
 func _initialize() -> void:
 	_test_cursor()
 	_test_owned_descriptor()
+	_test_jni_boolean_transport()
 	_check(Android._direct_document_uri("content://provider/tree/root%3Aid/document/opaque%2F%2B%25"), "direct tree-bound encoded document")
 	for bad_uri in ["content://provider/tree/root/document/..", "content://provider/document/opaque",
 			"content://provider/tree/root/document/opaque#x", "content://provider/tree/root/document/opaque?x",

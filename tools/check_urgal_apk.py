@@ -87,6 +87,7 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=Non
                                         "assets/engines/builtin_launcher.gdc", "assets/engines/kogado_hy/mobile/overlay.gdc",
                     "assets/engines/kogado_hy/mobile/rhythm_recovery.gdc",
                     "assets/addons/urgal_core/platform/android_tree_grant.gdc",
+                    "assets/addons/urgal_core/platform/android_java_value.gdc",
                     "assets/addons/urgal_core/platform/android_safe_area.gdc",
                     "assets/engines/kogado_hy/hy_pe_forms.gdc",
                     "assets/engines/kogado_hy/main_player.gdc",

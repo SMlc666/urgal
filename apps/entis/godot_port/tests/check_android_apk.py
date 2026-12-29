@@ -24,6 +24,7 @@ def inspect(path, extension):
                     "assets/.godot/extension_list.cfg", "assets/tools/yzk_codec.gdextension",
                     "assets/addons/urgal_core/platform/android_safe_area.gdc",
                     "assets/addons/urgal_core/platform/android_tree_grant.gdc",
+                    "assets/addons/urgal_core/platform/android_java_value.gdc",
                     "assets/addons/urgal_core/vfs/urgal_resource_path.gdc",
                     "assets/scripts/android_game_import.gdc", "assets/scripts/adv_player.gdc",
                     "assets/scripts/cp932_decoder.gdc", "assets/scripts/custom_font_profile.gdc",

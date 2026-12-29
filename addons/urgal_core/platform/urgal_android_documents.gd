@@ -7,6 +7,7 @@ extends RefCounted
 ## API 26's four-argument query permits
 ## two Java object nulls; Godot 4.7's Java bridge refuses null String/String[].
 const PathPolicy := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
+const JavaValue := preload("android_java_value.gd")
 const PROJECTION := ["document_id", "_display_name", "mime_type", "_size", "last_modified"]
 const DIRECTORY := "vnd.android.document/directory"
 const MAX_ENTRIES := 4096
@@ -55,7 +56,7 @@ func setup(uri: String) -> String:
 	_tree = uri_class.parse(uri)
 	if _tree == null or not _exception().is_empty():
 		return "EIO"
-	var is_tree: Variant = _documents.isTreeUri(_tree)
+	var is_tree: Variant = JavaValue.boolean(_documents.isTreeUri(_tree))
 	if not _exception().is_empty() or is_tree != true:
 		return "EACCES"
 	var opaque: Variant = _documents.getTreeDocumentId(_tree)
@@ -79,7 +80,7 @@ func check_grant() -> String:
 	if iterator == null or not error.is_empty():
 		return error if not error.is_empty() else "EIO"
 	for i in range(MAX_GRANTS + 1):
-		var more: Variant = iterator.hasNext()
+		var more: Variant = JavaValue.boolean(iterator.hasNext())
 		error = _exception()
 		if not error.is_empty() or not more is bool:
 			return error if not error.is_empty() else "EIO"
@@ -91,7 +92,7 @@ func check_grant() -> String:
 		error = _exception()
 		if permission == null or not error.is_empty():
 			return error if not error.is_empty() else "EIO"
-		var readable: Variant = permission.isReadPermission()
+		var readable: Variant = JavaValue.boolean(permission.isReadPermission())
 		error = _exception()
 		if not error.is_empty() or not readable is bool:
 			return error if not error.is_empty() else "EIO"
@@ -129,11 +130,11 @@ func _extras_status(cursor: Variant) -> String:
 	var error := _exception()
 	if not error.is_empty() or extras == null:
 		return error if not error.is_empty() else "EIO"
-	var loading: Variant = extras.getBoolean("loading", false)
+	var loading: Variant = JavaValue.boolean(extras.getBoolean("loading", false))
 	error = _exception()
 	if not error.is_empty() or not loading is bool or loading:
 		return error if not error.is_empty() else "EIO"
-	var has_error: Variant = extras.containsKey("error")
+	var has_error: Variant = JavaValue.boolean(extras.containsKey("error"))
 	error = _exception()
 	if not error.is_empty() or not has_error is bool or has_error:
 		return error if not error.is_empty() else "EIO"
@@ -154,7 +155,7 @@ func _read_rows(cursor: Variant) -> Variant:
 		return initial
 	var rows := []
 	for i in range(MAX_ENTRIES + 1):
-		var more: Variant = cursor.moveToNext()
+		var more: Variant = JavaValue.boolean(cursor.moveToNext())
 		var error := _exception()
 		if not error.is_empty():
 			return error
