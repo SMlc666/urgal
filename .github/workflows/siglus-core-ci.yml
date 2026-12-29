@@ -520,6 +520,8 @@ jobs:
             -p siglus_scene_vm --no-default-features --features embedded --test embedded
           xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             vulkaninfo --summary || true
+          timeout 45 "$GODOT_BIN" --headless --path . \
+            --script res://tests/siglus/wipe_option_vector_contract.gd
           timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
             "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
           cat "$TMP_DIR/wgpu_oracle/manifest.json"

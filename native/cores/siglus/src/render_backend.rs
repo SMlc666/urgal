@@ -22,7 +22,7 @@ pub use crate::render_texture::{FrameTexture, hash_rgba_image};
 use siglus_scene_vm::emote::{
     EmoteDraw, EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
 };
-use siglus_scene_vm::{GeneratedWipeMaskCache, build_page_wipe_draws};
+use siglus_scene_vm::{GeneratedWipeMaskCache, WipeEffectState, build_page_wipe_draws};
 use std::sync::{Arc, OnceLock};
 
 use siglus_scene_vm::assets::RgbaImage;
@@ -526,6 +526,7 @@ fn append_wipe_composite_command(
     json: &mut String,
     wipe: &WipeRenderPlan,
     generated_mask: Option<&Arc<RgbaImage>>,
+    effect_option3: Option<[f32; 4]>,
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let mask_key = if let Some((_, hash)) = ctx.sprite(wipe.mask_image_id.as_ref()) {
@@ -567,6 +568,16 @@ fn append_wipe_composite_command(
     // progress. Preserve its shortest round-trip JSON value instead of
     // snapping it to six decimals as for ordinary transform diagnostics.
     let _ = write!(json, "{:?}", wipe.progress);
+    if let Some(effect) = effect_option3 {
+        if !effect.iter().all(|value| value.is_finite()) {
+            return Err("non-finite native WIPE effect constants".to_owned());
+        }
+        let _ = write!(
+            json,
+            ",\"effect_option3\":[{:?},{:?},{:?},{:?}]",
+            effect[0], effect[1], effect[2], effect[3]
+        );
+    }
     if page {
         json.push_str(",\"page_draws\":[");
         for (di, draw) in build_page_wipe_draws(wipe, w as f32, h as f32)
@@ -1387,15 +1398,22 @@ pub fn translate_siglus_render_frame(
     .map(|output| output.map_framebuffer(CpuPreparation::into_eager))
 }
 
-/// Owner-scoped translation cache: ordinary texture hashes remain weak,
-/// and only the current generated wipe's immutable pixels are retained.
+/// Owner-scoped translation state. Ordinary texture hashes remain weak,
+/// only the active mask retains its pixels, and quake jitter is isolated
+/// from both sibling render sessions and the script VM.
 #[derive(Default)]
 pub struct RenderFrameCache {
     image_hashes: ImageHashMemo,
     wipe_mask: GeneratedWipeMaskCache,
+    wipe_effects: WipeEffectState,
 }
 
 impl RenderFrameCache {
+    pub(crate) fn clear_texture_history(&mut self) {
+        self.image_hashes = ImageHashMemo::default();
+        self.wipe_mask = GeneratedWipeMaskCache::default();
+    }
+
     pub fn translate(
         &mut self,
         frame: &RenderFrame,
@@ -1457,19 +1475,30 @@ fn translate_siglus_render_frame_with_memo(
     validate_logical_dimensions(logical_width, logical_height)?;
     let cpu_emote = matches!(cpu_policy, CpuRenderPolicy::Eager { emote: true });
 
-    let (generated_mask, image_hashes) = if let Some(memo) = memo {
+    let (generated_mask, image_hashes, owned_effects) = if let Some(memo) = memo {
         let mask = memo
             .wipe_mask
             .resolve(frame.wipe.as_ref(), logical_width, logical_height);
-        (mask, Some(&mut memo.image_hashes))
+        (
+            mask,
+            Some(&mut memo.image_hashes),
+            Some(&mut memo.wipe_effects),
+        )
     } else {
         let mask = GeneratedWipeMaskCache::default().resolve(
             frame.wipe.as_ref(),
             logical_width,
             logical_height,
         );
-        (mask, None)
+        (mask, None, None)
     };
+    // The finished frame owns its frozen values. A failed admission must not
+    // spend the visual RNG, and replaying a lease does not call this planner.
+    let mut effects = owned_effects.as_deref().copied().unwrap_or_default();
+    let effect_option3 = frame
+        .wipe
+        .as_ref()
+        .and_then(|wipe| effects.parameters(wipe, logical_width as f32, logical_height as f32));
     let mut ctx = TranslateCtx {
         images,
         logical_width,
@@ -1510,13 +1539,15 @@ fn translate_siglus_render_frame_with_memo(
             &mut total_cmds,
         )?;
         json.push(',');
-        // Upstream renders each independent wipe scene into an opaque
-        // black-cleared scene pair; an uncovered partition is not transparent.
-        // E-mote compose targets still have their own transparent clear.
+        // Match the upstream scene-pair load policy: a distinct stationary
+        // UNDER remains visible through the moving layers, whereas complete
+        // FRONT/NEXT scenes clear to opaque black. Do not use emitted draw
+        // count here; upstream chooses by the source partition's presence.
+        let affected_clear = Some([0.0, 0.0, 0.0, if wipe.under.is_empty() { 1.0 } else { 0.0 }]);
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeCurrent,
-            Some([0.0, 0.0, 0.0, 1.0]),
+            affected_clear,
             &wipe.current,
             &mut ctx,
             &mut total_cmds,
@@ -1525,14 +1556,20 @@ fn translate_siglus_render_frame_with_memo(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeNext,
-            Some([0.0, 0.0, 0.0, 1.0]),
+            affected_clear,
             &wipe.next,
             &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
-        append_wipe_composite_command(&mut json, wipe, generated_mask.as_ref(), &mut ctx)?;
+        append_wipe_composite_command(
+            &mut json,
+            wipe,
+            generated_mask.as_ref(),
+            effect_option3,
+            &mut ctx,
+        )?;
         total_cmds = total_cmds.saturating_add(1);
         json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
         if !wipe.over.is_empty() {
@@ -1575,6 +1612,9 @@ fn translate_siglus_render_frame_with_memo(
 
     let finish = |framebuffer_rgba, cpu_frame_omits_emote| {
         let referenced_images = ctx.textures.into_lease()?;
+        if let Some(state) = owned_effects {
+            *state = effects;
+        }
         Ok(TranslatedRenderOutput {
             logical_width,
             logical_height,
@@ -1840,6 +1880,56 @@ mod tests {
                 .unwrap();
             assert_eq!(value.to_bits(), progress.to_bits());
         }
+    }
+
+    #[test]
+    fn native_wipe_constants_freeze_and_do_not_share_owner_state() {
+        fn option3(frame: &TranslatedRenderOutput) -> Vec<f32> {
+            std::str::from_utf8(&frame.ir_json)
+                .unwrap()
+                .split_once("\"effect_option3\":[")
+                .unwrap()
+                .1
+                .split_once(']')
+                .unwrap()
+                .0
+                .split(',')
+                .map(|s| s.parse().unwrap())
+                .collect()
+        }
+        let images = ImageManager::new(std::env::temp_dir());
+        let mut frame = RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(WipeRenderPlan {
+                under: vec![],
+                current: vec![],
+                next: vec![],
+                over: vec![],
+                wipe_type: 242,
+                option: vec![0, 0, 10, 0, 12],
+                progress: 0.25,
+                mask_image_id: None,
+                random_seed: 123456,
+            }),
+        };
+        let mut first_owner = RenderFrameCache::default();
+        let mut second_owner = RenderFrameCache::default();
+        let first = first_owner.translate(&frame, &images, 64, 48, 1).unwrap();
+        let initial = [41.0 / 64.0, 35.0 / 48.0, 3.0 / 64.0, 191.0 / 255.0];
+        assert_eq!(option3(&first), initial);
+        frame.wipe.as_mut().unwrap().progress = f32::NAN;
+        assert!(first_owner.translate(&frame, &images, 64, 48, 2).is_err());
+        frame.wipe.as_mut().unwrap().progress = 0.25;
+        first_owner.clear_texture_history();
+        let later = first_owner.translate(&frame, &images, 64, 48, 2).unwrap();
+        assert_ne!(option3(&later)[..2], initial[..2]);
+        let first_again = second_owner.translate(&frame, &images, 64, 48, 1).unwrap();
+        assert_eq!(option3(&first_again), initial);
+        assert_eq!(option3(&first), initial);
+        assert_eq!(
+            option3(&later),
+            option3(&second_owner.translate(&frame, &images, 64, 48, 2).unwrap())
+        );
     }
 
     #[test]
@@ -2127,9 +2217,9 @@ mod tests {
     }
 
     #[test]
-    fn independent_wipe_partitions_clear_to_opaque_black() {
-        let images = ImageManager::new(std::env::temp_dir());
-        let frame = RenderFrame {
+    fn wipe_partitions_only_clear_transparent_with_a_stationary_under() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let mut frame = RenderFrame {
             sprites: vec![],
             wipe: Some(WipeRenderPlan {
                 under: vec![],
@@ -2149,6 +2239,29 @@ mod tests {
             assert!(
                 ir.contains(&format!(
                     r#"{{"clear_color":[0.0,0.0,0.0,1.0],"commands":[],"name":"{name}""#
+                )),
+                "{ir}"
+            );
+        }
+
+        frame.wipe.as_mut().unwrap().under.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                visible: true,
+                fit: SpriteFit::FullScreen,
+                image_id: Some(images.solid_rgba((255, 255, 255, 255))),
+                ..Sprite::default()
+            },
+        ));
+        let out = translate_siglus_render_frame(&frame, &images, 4, 4, 2).unwrap();
+        let ir = std::str::from_utf8(&out.ir_json).unwrap();
+        let under = ir.split_once(r#""name":"wipe_under""#).unwrap().0;
+        assert!(under.contains(r#""passes":[{"clear_color":[0.0,0.0,0.0,1.0],"commands":[{"#));
+        for name in ["wipe_current", "wipe_next"] {
+            assert!(
+                ir.contains(&format!(
+                    r#"{{"clear_color":[0.0,0.0,0.0,0.0],"commands":[],"name":"{name}""#
                 )),
                 "{ir}"
             );

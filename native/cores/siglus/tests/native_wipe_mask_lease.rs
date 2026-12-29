@@ -13,6 +13,10 @@ use urgal_siglus_core::{
     render_backend::hash_rgba_image,
 };
 
+#[path = "support/wipe_clock.rs"]
+mod wipe_clock;
+use wipe_clock::linear_wipe_progress_bits;
+
 #[test]
 fn generated_mask_vm_leases_one_texture_until_wipe_completion() {
     let dir = std::env::temp_dir().join(format!("urgal-wipe-mask-lease-{}", std::process::id()));
@@ -301,12 +305,18 @@ fn authored_wipe_interrupt_restart_and_resize_retain_only_live_leases() {
                 let hash = hash_rgba_image(w, h, slice::from_raw_parts(mask.pixels, mask.byte_len));
                 let seed: u32 = number(plan, "random_seed").parse().unwrap();
                 let progress: f32 = number(plan, "progress").parse().unwrap();
-                let expected_progress = match frame {
-                    0 | 1 | 3 | 4 | 9 | 10 => 0.0,
-                    2 | 5 => 1.0 / 12.0,
-                    _ => (frame - 10) as f32 / 6.0,
+                // Initial and restarted 192-ms wipes advance at 16 ms;
+                // the natural final wipe lasts 96 ms using the same host step.
+                let (elapsed_steps, duration_steps) = match frame {
+                    0 | 1 | 3 | 4 | 9 | 10 => (0, 1),
+                    2 | 5 => (1, 12),
+                    _ => (frame - 10, 6),
                 };
-                assert_eq!(progress, expected_progress);
+                assert_eq!(
+                    progress.to_bits(),
+                    linear_wipe_progress_bits(elapsed_steps, duration_steps),
+                    "frame {frame}: exact authored lifetime and independent Q16 clock"
+                );
                 assert!(plan.contains(r#""wipe_type":40"#));
                 assert!(plan.contains(&format!(r#""mask":"img_{hash:016x}""#)));
                 if matches!(frame, 0 | 3 | 9) {

@@ -1130,6 +1130,40 @@ static func _clip_page_polygon(poly: Array) -> Array:
 	return poly
 
 
+static func _pack_wipe_option_vectors(wipe_type: int, uniforms: Dictionary) -> Dictionary:
+	var options_var: Variant = uniforms.get("option", [])
+	if not options_var is Array:
+		return _fail("Invalid global WIPE options")
+	var options: Array = options_var
+	var packed := PackedFloat32Array()
+	packed.resize(16)
+	for i in mini(16, options.size()):
+		var value: Variant = options[i]
+		if not value is int and not value is float:
+			return _fail("Invalid global WIPE option %d" % i)
+		packed[i] = float(value)
+		if not is_finite(packed[i]):
+			return _fail("Non-finite global WIPE option %d" % i)
+	var needs_effect := wipe_type in [220, 221, 230, 231, 240, 241, 242, 243, 901]
+	if not needs_effect:
+		if uniforms.has("effect_option3"):
+			return _fail("Unexpected native WIPE effect constants for type %d" % wipe_type)
+		return {"ok": true, "values": packed}
+	var effect_var: Variant = uniforms.get("effect_option3", null)
+	if not effect_var is Array or effect_var.size() != 4:
+		return _fail("Missing native WIPE effect constants for type %d" % wipe_type)
+	for i in 4:
+		var value: Variant = effect_var[i]
+		if not value is int and not value is float:
+			return _fail("Invalid native WIPE effect constant %d" % i)
+		packed[12 + i] = float(value)
+		if not is_finite(packed[12 + i]):
+			return _fail("Non-finite native WIPE effect constant %d" % i)
+	if (wipe_type == 230 or wipe_type == 231) and packed[12] <= 0.0:
+		return _fail("Invalid native mosaic cell size")
+	return {"ok": true, "values": packed}
+
+
 static func _pack_page_wipe_geometry(raw: Variant, wipe_type: int) -> Dictionary:
 	if not raw is Array or raw.size() != (2 if wipe_type == 300 else 4):
 		return _fail("Invalid native page wipe draw count")
@@ -1286,8 +1320,6 @@ func _execute_draw_plan_rd_vulkan(
 					mask_w = maxi(1, int(me["width"]))
 					mask_h = maxi(1, int(me["height"]))
 					has_mask = 1.0
-				var opt_var: Variant = uniforms.get("option", [])
-				var opt: Array = opt_var if typeof(opt_var) == TYPE_ARRAY else []
 				var wt: int = int(uniforms.get("wipe_type", 0))
 				if pass_kind == "page_wipe_300":
 					wt = 300
@@ -1297,11 +1329,11 @@ func _execute_draw_plan_rd_vulkan(
 					float(lw), float(lh), float(wt), clampf(float(uniforms.get("progress", 0.0)), 0.0, 1.0),
 					has_mask, float(mask_w), float(mask_h), 0.0,
 				])
-				# Upstream wipe_uniform fills sixteen slots and reserves slot
-				# fifteen for the stable random center seed of types 242/243.
-				for i in 15:
-					w_params.append(float(opt[i]) if i < opt.size() else 0.0)
-				w_params.append(float(uniforms.get("random_seed", 0)))
+				var options := _pack_wipe_option_vectors(wt, uniforms)
+				if not options.ok:
+					err_out = String(options.error)
+					break
+				w_params.append_array(options.values)
 				if wt == 300 or wt == 301:
 					if uniforms.has("page_draws"):
 						var page := _pack_page_wipe_geometry(uniforms.page_draws, wt)

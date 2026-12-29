@@ -375,7 +375,7 @@ impl SiglusRuntime {
             self.vm.ctx.globals.msgbk_forms = msgbk;
         }
         self.vm.ctx.globals.finish_wipe();
-        self.render_cache = RenderFrameCache::default();
+        self.render_cache.clear_texture_history();
         self.booted_menu = true;
         Ok(())
     }

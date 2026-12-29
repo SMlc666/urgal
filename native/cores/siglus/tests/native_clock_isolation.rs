@@ -17,6 +17,12 @@ use urgal_siglus_core::{
     fixture::{Code, gameexe_with_size, scene_chunk, scene_pack, write_siglus_emote_fixture},
 };
 
+#[path = "support/wipe_clock.rs"]
+mod wipe_clock;
+use wipe_clock::linear_wipe_progress_bits;
+
+const AUTHORED_WIPE_DURATION_MS: i32 = 96;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -49,7 +55,11 @@ impl Fixture {
                 &[0, 0, 64, 48, red, 50, 110, 255, 1, 0, 0],
             );
         }
-        code.command_with_int_list(&[ELM_GLOBAL_WIPE_ALL], &[40, 96, 0], &[0, 5, 7]);
+        code.command_with_int_list(
+            &[ELM_GLOBAL_WIPE_ALL],
+            &[40, AUTHORED_WIPE_DURATION_MS, 0],
+            &[0, 5, 7],
+        );
         code.command(&[ELM_GLOBAL_TIMEWAIT], &[48]);
         code.command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
         fs::write(
@@ -217,38 +227,44 @@ fn generated_native_clocks_do_not_advance_each_other() {
     let b_steps = [48_000, 0, 11_500, 93_000, 16_000, 8_000, 16_000, 16_000];
     let a_alone = baseline(&wipe.0, &a_steps);
     let b_alone = baseline(&emote.0, &b_steps);
+    let expected_progress = [
+        Some(0),
+        Some(0),
+        Some(16),
+        Some(16),
+        Some(32),
+        Some(48),
+        Some(64),
+        Some(80),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    .map(|elapsed| {
+        elapsed.map(|milliseconds| {
+            linear_wipe_progress_bits(milliseconds, AUTHORED_WIPE_DURATION_MS as u64)
+        })
+    });
     assert_eq!(
         a_alone
             .iter()
             .take(3)
-            .map(|f| f.progress_bits.map(f32::from_bits))
+            .map(|f| f.progress_bits)
             .collect::<Vec<_>>(),
-        [Some(0.0), Some(0.0), Some(1.0 / 6.0)]
+        expected_progress[..3],
+        "the ordinary three-step witness carries exact independent Q16 ticks"
     );
     assert_eq!(
         a_alone
             .iter()
             .map(|frame| frame.progress_bits)
             .collect::<Vec<_>>(),
-        [
-            Some(0.0_f32),
-            Some(0.0),
-            Some(1.0 / 6.0),
-            Some(1.0 / 6.0),
-            Some(1.0 / 3.0),
-            Some(0.5),
-            Some(2.0 / 3.0),
-            Some(5.0 / 6.0),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None
-        ]
-        .map(|value| value.map(f32::to_bits)),
+        expected_progress,
         "unchanged independent 96-ms wipe, including a zero step"
     );
     assert_eq!(

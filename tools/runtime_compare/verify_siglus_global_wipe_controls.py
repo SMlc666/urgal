@@ -26,8 +26,9 @@ def f32(x: float) -> float:
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def mix32(a: float, b: float, p: float) -> float:
-    return f32(f32(a * f32(1 - p)) + f32(b * p))
+def wipe_clock_ticks(elapsed: Fraction) -> float:
+    """Linear live VM samples are exact 16.16 ticks, not arbitrary f32 ratios."""
+    return (elapsed.numerator * 65536 // elapsed.denominator) / 65536
 
 
 def wipe_command(ir: dict) -> dict:
@@ -91,9 +92,25 @@ def fallback_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> bytes:
         else:
             current = min(Fraction(1), p / fade)
     elif kind == 901:
-        current = Fraction(int(p == 1))  # white rotating mask keeps NEXT until completion
+        if u["option"] != [0, 16000, 0, 0, 0]:
+            raise ValueError("unknown white rotating-mask analytic control")
+        old = rect_scene(ir, False, textures, w, h)
+        front = rect_scene(ir, True, textures, w, h)
+        if p == 0 or p == 1:
+            return b"".join(old if p == 0 else front)
+        # A one-pixel opaque white fallback covers only the logical pixels
+        # whose quantized source position lands in its single texel. This
+        # authored control deliberately has no rotation and one tile.
+        scale = f32(f32(16 * float(p)) * float(p))
+        return b"".join(
+            front[y * w + x]
+            if math.floor(f32(f32((x - (w // 2 - 1)) / scale) + 0.5)) == 1
+            and math.floor(f32(f32((y - (h // 2 - 1)) / scale) + 0.5)) == 1
+            else old[y * w + x]
+            for y in range(h) for x in range(w)
+        )
     elif kind == 3:
-        current = 1 - p  # generic fallback outside the mask family has the opposite direction
+        current = p  # generic unsupported family has the same NEXT→FRONT polarity
     else:
         raise ValueError("unexpected fallback control type")
     curr, nxt = rect_scene(ir, True, textures, w, h), rect_scene(ir, False, textures, w, h)
@@ -106,35 +123,44 @@ def mosaic_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tuple[by
         if p["name"] not in ("wipe_current", "wipe_next", "wipe_composite") and p["commands"]:
             raise ValueError("mosaic analytic fixture has additional draws")
     p = f32(u["progress"])
-    limit = max(u["option"][0], 1)
+    level = max(0, min(9, u["option"][0]))
+    minimum = 10 * (level + 1)
+    maximum = [250, 400, 600, 800, 1000, 1500, 2000, 3000, 4000, 5000][level]
     if u["wipe_type"] == 230:
-        current = p < 0.5
-        phase = f32(p * 2) if current else f32(1 - f32((p - 0.5) * 2))
-        cell, alpha = mix32(1, limit, phase), 1.0
+        # Independent integer 16.16 ramp admission and discrete square grid.
+        t = Fraction.from_float(f32(math.floor(f32(p * 50)) / 50))
+        t = Fraction(int(t * 65536), 65536) if t < Fraction(95, 100) else Fraction.from_float(p)
+        ramp = f32(2 * min(t, 1 - t))
+        span = math.floor(f32(minimum + f32(f32(ramp * ramp) * (maximum - minimum))))
+        old, opacity = p < 0.5, 255
     else:
-        current = not bool(u["option"][1])
-        cell, alpha = mix32(limit, 1, p), f32(1 - p) if current else p
-    scene = rect_scene(ir, current, textures, w, h)
+        old = u["option"][1] == 0
+        step = f32(math.floor(f32(p * 25)) / 25)
+        t = step if old else f32(1 - (step if step < 0.95 else p))
+        span = f32(minimum + f32(t * (maximum - minimum)))
+        opacity = math.floor(f32(f32(1 - p if old else p) * 255))
+    cut = f32(span / 10000)
+    shared = u.get("effect_option3", [])
+    if [f32(v) for v in shared] != [cut, float(old), f32(opacity / 255), 0.0]:
+        raise ValueError("derived native mosaic constants differ from independent model")
+    cell = f32(cut * w)
+    scene = rect_scene(ir, not old, textures, w, h)
+    base = rect_scene(ir, old, textures, w, h)
 
-    def pixel(x: int, y: int) -> bytes:
-        return scene[min(h - 1, max(0, y)) * w + min(w - 1, max(0, x))]
-
-    def sample_coord(i: int, extent: int) -> tuple[int, float]:
-        # Python's wider arithmetic compares the represented f32 size with the
-        # exact half-integer pixel center, independently of GPU bin arithmetic.
-        center = (math.floor((i + 0.5) / cell) + 0.5) * cell
-        at = min(extent, max(0, center)) - 0.5
-        lo = math.floor(at)
-        return lo, at - lo
+    def sample_coord(i: int, extent: int) -> int:
+        # Compare exactly representable pixel centers with the actual f32
+        # cell edges in wider arithmetic, then read its first aligned texel.
+        grid = f32(math.floor((i + 0.5) / cell) * cell)
+        return min(extent - 1, max(0, math.floor(grid)))
 
     output = bytearray()
     for y in range(h):
-        sy, fy = sample_coord(y, h)
+        sy = sample_coord(y, h)
         for x in range(w):
-            sx, fx = sample_coord(x, w)
-            a, b, c, d = pixel(sx, sy), pixel(sx + 1, sy), pixel(sx, sy + 1), pixel(sx + 1, sy + 1)
-            output.extend(round(alpha * ((1 - fy) * ((1 - fx) * a[k] + fx * b[k])
-                                        + fy * ((1 - fx) * c[k] + fx * d[k]))) for k in range(3))
+            sx = sample_coord(x, w)
+            src, dst = scene[sy * w + sx], base[y * w + x]
+            output.extend(round((opacity * src[k] + (255 - opacity) * dst[k]) / 255)
+                          for k in range(3))
             output.append(255)
     return bytes(output), cell
 
@@ -178,8 +204,8 @@ def move_rect(direction: int, mode: int, p: Fraction, incoming: bool, w: int, h:
         return (0, sign * t * h, w, h) if direction <= 1 else (sign * t * w, 0, w, h)
     scale = p if incoming else 1 - p
     if direction <= 1:
-        return 0, (1 - scale) * h if direction == 1 else 0, w, scale * h
-    return (1 - scale) * w if direction == 3 else 0, 0, scale * w, h
+        return 0, (1 - scale) * h if (direction == 1) == incoming else 0, w, scale * h
+    return (1 - scale) * w if (direction == 3) == incoming else 0, 0, scale * w, h
 
 
 def scale_rect(mode: int, scale: Fraction, opt: list, w: int, h: int) -> tuple:
@@ -187,7 +213,7 @@ def scale_rect(mode: int, scale: Fraction, opt: list, w: int, h: int) -> tuple:
     ax, ay = {
         1: (0, 0), 2: (w, 0), 3: (0, h), 4: (w, h),
         7: (0, 0), 8: (0, h), 9: (0, 0), 10: (w, 0),
-        11: (opt[2], opt[3]) if len(opt) > 3 else (0, 0),
+        11: (min(w, max(0, opt[2])), min(h, max(0, opt[3]))) if len(opt) > 3 else (0, 0),
     }.get(mode, (Fraction(w, 2), Fraction(h, 2)))
     sx = 1 if mode in (5, 7, 8) else scale
     sy = 1 if mode in (6, 9, 10) else scale
@@ -200,15 +226,15 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
     opt = u["option"]
     curr, nxt = rect_scene(ir, True, textures, w, h), rect_scene(ir, False, textures, w, h)
     if kind == 200:
-        cr = move_rect(opt[0], opt[1], p, False, w, h)
-        nr = move_rect(opt[0], opt[2], p, True, w, h)
+        cr = move_rect(opt[0] % 4, opt[1], p, True, w, h)
+        nr = move_rect(opt[0] % 4, opt[2], p, False, w, h)
         edges = (cr, nr)
     else:
         incoming = kind == 210
         amount = p if incoming else 1 - p
         mr = scale_rect(opt[0], amount, opt, w, h)
         edges = (mr,)
-        base = nxt if incoming else curr
+        base, moving = (nxt, curr) if incoming else (curr, nxt)
     output = bytearray()
     for yi in range(h):
         y = Fraction(2 * yi + 1, 2)
@@ -218,7 +244,7 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
                 c, n = rect_pixel(curr, x, y, cr, Fraction(1), w, h), rect_pixel(nxt, x, y, nr, Fraction(1), w, h)
                 v = over(c, n) if opt[1] == 0 else over(n, c)
             else:
-                v = over(base[yi * w + xi], rect_pixel(base, x, y, mr, amount if opt[1] == 1 else Fraction(1), w, h))
+                v = over(base[yi * w + xi], rect_pixel(moving, x, y, mr, amount if opt[1] == 1 else Fraction(1), w, h))
             output.extend(round(c) for c in over([0, 0, 0, 255], v))
     return bytes(output), edges
 
@@ -242,7 +268,9 @@ def page_midpoint_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> b
                 out.extend(b"\0\0\0\xff")
                 continue
             left = x + 0.5 < w / 2 - 0.5
-            scene = curr if left != bool(u["option"][0]) else nxt
+            # The ordinary direction keeps OLD's left stationary and
+            # FRONT's right stationary; the reverse direction swaps them.
+            scene = curr if left == bool(u["option"][0]) else nxt
             src = [scene[sy * w + sx] for sy in (y, min(y + 1, h - 1))
                    for sx in (x, min(x + 1, w - 1))]
             out.extend(round(sum(p[k] for p in src) / 4) for k in range(4))
@@ -341,6 +369,16 @@ def verify(ref: Path, cand: Path) -> None:
                     if kind == 300 and expected != actual:
                         raise ValueError(f"frame {i}: edge-on page altered under scene")
                 page_analytic += 1
+        if kind == 220 and f32(u["progress"]) == 0.5:
+            # The cross-raster envelope has two zero weights at its exact
+            # midpoint. This authored control has an empty opaque-black
+            # UNDER pass; it cannot be mistaken for the old blended output.
+            under = next(p for p in r["passes"] if p["name"] == "wipe_under")
+            if under["commands"] or under["clear_color"] != [0.0, 0.0, 0.0, 1.0]:
+                raise ValueError(f"frame {i}: unexpected cross-raster midpoint control")
+            expected_black = bytes([0, 0, 0, 255]) * (w * h)
+            if rp != expected_black or cp != expected_black:
+                raise ValueError(f"frame {i}: cross-raster midpoint did not expose UNDER")
         if kind in (230, 231):
             expected, cell = mosaic_pixels(r, u, textures, w, h)
             if expected != cp:
@@ -392,7 +430,7 @@ def verify(ref: Path, cand: Path) -> None:
     for (kind, options, seed), series in sequences.items():
         endpoint_control = (kind, options) in FALLBACK_CASES or (kind, options) == MASK_ENDPOINT_CONTROL
         steps = range(6) if endpoint_control else range(1, 6)
-        if [f32(p) for _, p, _ in series] != [f32(i / 6) for i in steps]:
+        if [f32(p) for _, p, _ in series] != [wipe_clock_ticks(Fraction(i, 6)) for i in steps]:
             raise ValueError(f"missing/reordered actual VM progress for type {kind} {options}")
         if [i for i, _, _ in series] != list(range(series[0][0], series[0][0] + len(steps))):
             raise ValueError("noncontiguous wipe input")
@@ -438,9 +476,9 @@ def verify_lifecycle(ref: Path, cand: Path) -> None:
         if rm[key] != cm[key]:
             raise ValueError(f"lifecycle manifest mismatch: {key}")
     w, h = rm["width"], rm["height"]
-    expected = [(0, 0), (0, 0), (0, 1/12), (1, 0), (1, 0), (1, 1/12),
+    expected = [(0, 0), (0, 0), (0, Fraction(1, 12)), (1, 0), (1, 0), (1, Fraction(1, 12)),
                 (None, 0), (None, 0), (None, 0), (2, 0), (2, 0)]
-    expected += [(2, n/6) for n in range(1, 6)] + [(None, 0)]
+    expected += [(2, Fraction(n, 6)) for n in range(1, 6)] + [(None, 0)]
     if rm["frame_count"] != len(expected):
         raise ValueError("incomplete actual wipe lifecycle")
     textures = {t["key"]: (ref / t["file"]).read_bytes()
@@ -486,7 +524,8 @@ def verify_lifecycle(ref: Path, cand: Path) -> None:
         if group not in identities and any(r != g or r != b or a != 255 for r,g,b,a in zip(*[iter(textures[key])]*4)):
             raise ValueError(f"lifecycle frame {i}: mask is not opaque grayscale")
         if (u["wipe_type"] != 40 or tuple(u["option"]) != (0, 5, 7)
-                or f32(u["progress"]) != f32(progress) or identities.setdefault(group, identity) != identity):
+                or f32(u["progress"]) != wipe_clock_ticks(Fraction(progress))
+                or identities.setdefault(group, identity) != identity):
             raise ValueError(f"lifecycle frame {i}: wrong actual wipe identity/progress")
         before, after = map(color, ((41, 167), (167, 95), (95, 211))[group])
         if {textures[k] for k in keys - {key}} != {bytes(before), bytes(after)}:

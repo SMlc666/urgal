@@ -892,9 +892,9 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         ]));
     }
 
-    // Frames 23–24: partially covered wipe partitions retain opaque black
-    // outside their sprites. Crossfade must not write transparent holes;
-    // masked wipe must not accidentally reveal the white under-scene.
+    // Frames 23–24: a separate stationary UNDER makes the moving
+    // partitions transparent outside their sprites. Basic crossfade mixes
+    // those partitions alone; the masked wipe composites over white UNDER.
     let under_image = images.solid_rgba((255, 255, 255, 255));
     let current_image = images.solid_rgba((102, 204, 0, 255));
     let next_image = images.solid_rgba((0, 102, 204, 255));
