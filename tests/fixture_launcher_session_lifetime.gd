@@ -56,6 +56,7 @@ func _boot_when_old_player_is_hidden(id: String, filtered := false) -> Dictionar
 
 func _external_stop_then_boot() -> void:
 	_check(_boot("a").ok, "A boots through the native ABI")
+	var old_compositor := _host.compositor
 	var observed := _boot_when_old_player_is_hidden("c", true)
 	_host.stop_game()
 	_check(bool(observed.get("ok")), "A separate stop can launch C from its retiring player's signal")
@@ -64,6 +65,9 @@ func _external_stop_then_boot() -> void:
 	var filter := _host.post_filter_host
 	var alive := is_instance_valid(p) and p.is_inside_tree() and filter != null and not filter.is_bypassed()
 	_check(alive, "Retiring A cannot remove C's player or filter")
+	_check(c != null and _host.compositor == c.compositor and _host.compositor != old_compositor
+		and old_compositor.is_queued_for_deletion() and old_compositor.get_parent() == null,
+		"Retiring A cannot clear C's separately committed compositor")
 	if not alive:
 		_host.stop_game() # Tidy the legacy red run before its detached player is freed.
 	await _tree.process_frame
@@ -81,23 +85,31 @@ func _failed_candidate() -> void:
 	var c := _host.active_engine
 	var p := _host.active_player
 	var filter := _host.post_filter_host
+	var compositor := _host.compositor
+	var compositor_count := _host.get_children().filter(func(child): return child is UrgalLayerCompositor).size()
 	_host.registry.register_engine("siglus", func() -> UrgalEngine:
 		var missing := _ordinary() as UrgalSiglusEngine
 		missing.core_library_override += ".missing"
 		return missing)
 	_check(not _boot("b", true).ok and _host.active_engine == c and p.is_inside_tree()
 		and _host.post_filter_host == filter and not filter.is_bypassed(), "Failed candidate retires only its own filter")
+	_check(_host.compositor == compositor and c.compositor == compositor and not compositor.is_queued_for_deletion()
+		and _host.get_children().filter(func(child): return child is UrgalLayerCompositor).size() == compositor_count,
+		"Failed candidate cannot retire the current compositor or leak its own")
 	_host.registry.register_engine("siglus", _ordinary)
 	_host.stop_game()
 
 func _overlapping_launch() -> void:
 	_check(_boot("a").ok, "Start A for candidate replacement")
+	var old_compositor := _host.compositor
 	var nested := _boot_when_old_player_is_hidden("c")
 	_check(_boot("b").ok and not bool(nested.get("ok", true)) and nested.get("error") == ERR_BUSY,
 		"Only the outer launch commits; overlapping launch returns busy")
 	_check(_host.active_engine != null and _host.active_engine.game_dir == _dir.path_join("b")
 		and _host.active_player.is_inside_tree() and _host.vfs == _host.active_engine.vfs
-		and _host.save_sandbox == _host.active_engine.save_sandbox, "All live services and the player belong to B")
+		and _host.save_sandbox == _host.active_engine.save_sandbox and _host.compositor == _host.active_engine.compositor
+		and _host.compositor != old_compositor and old_compositor.is_queued_for_deletion(),
+		"All live services and the player belong to B")
 	if nested.get("engine") != null:
 		nested.engine.shutdown() # Tidy the orphan in a legacy red run.
 	_host.stop_game()
@@ -134,18 +146,22 @@ func _late_results() -> void:
 func _host_lifetime() -> void:
 	_check(_boot("c", true).ok, "Start a filtered session before host retirement")
 	var retained := _host.active_engine as UrgalSiglusEngine
+	var old_compositor := _host.compositor
 	_tree.root.remove_child(_host)
-	_check(_host.active_engine == null and not retained.is_booted and retained.core_host == null,
-		"Leaving the tree retires the native core even while an outside reference exists")
+	_check(_host.active_engine == null and not retained.is_booted and retained.core_host == null
+		and retained.compositor == null and old_compositor.is_queued_for_deletion() and old_compositor.get_parent() == null,
+		"Leaving the tree retires the native core and its compositor even while an outside reference exists")
 	if _host.active_engine != null:
 		_host.stop_game() # Tidy a legacy red run before freeing its player.
 	_tree.root.add_child(_host)
 	_check(_boot("b").ok and _host.active_player.is_inside_tree(), "A reattached idle host can start fresh")
 	retained = _host.active_engine as UrgalSiglusEngine
+	var final_compositor := _host.compositor
 	_host.queue_free()
 	await _tree.process_frame
 	await _tree.process_frame
-	_check(not retained.is_booted and retained.core_host == null, "Freeing the host never leaves a live native instance")
+	_check(not retained.is_booted and retained.core_host == null and retained.compositor == null
+		and not is_instance_valid(final_compositor), "Freeing the host never leaves a live native instance or compositor")
 
 func run(tree: SceneTree, tmp: String, audio: RefCounted) -> bool:
 	_tree = tree
