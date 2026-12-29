@@ -23,6 +23,98 @@ func _write(path: String, value: String) -> bool:
 	return ok
 
 
+func _stage_dirs(folder: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	for name: String in DirAccess.get_directories_at(folder):
+		if name.begins_with(".urgal-save-"):
+			out.append(name)
+	out.sort()
+	return out
+
+
+func _test_save_archive(scope: String) -> void:
+	var src := UrgalSaveSandbox.new()
+	var dst := UrgalSaveSandbox.new()
+	_check(src.configure("source", scope) == OK and dst.configure("restored", scope) == OK, "archive fixture profiles")
+	_check(src.write_bytes_atomic("a_slot.sav", "source slot".to_utf8_buffer()) == OK,
+		"archive source slot")
+	var nested := src.get_game_dir().path_join("sub/settings.dat")
+	_check(DirAccess.make_dir_recursive_absolute(nested.get_base_dir()) == OK and _write(nested, "source options"),
+		"archive source nested entry")
+
+	var target := scope.path_join("backup.zip")
+	var export_sibling := target + ".new"
+	var external_stage := scope.path_join(".urgal-save-existing/payload.tmp")
+	_check(_write(target, "old archive") and _write(export_sibling, "independent draft")
+		and DirAccess.make_dir_recursive_absolute(external_stage.get_base_dir()) == OK
+		and _write(external_stage, "existing stage"), "seed prior files outside this export")
+	var before_stages := _stage_dirs(scope)
+	var result := UrgalSaveArchive.export_sandbox(src, target)
+	_check(result.ok and result.file_count == 2, "replace existing local ZIP with ordinary export")
+	_check(FileAccess.get_file_as_string(export_sibling) == "independent draft"
+		and FileAccess.get_file_as_string(external_stage) == "existing stage"
+		and _stage_dirs(scope) == before_stages, "export preserves unrelated sibling and stage files")
+
+	var blocked := scope.path_join("blocked.zip")
+	var blocked_sibling := blocked + ".new"
+	_check(DirAccess.make_dir_absolute(blocked) == OK and _write(blocked.path_join("keep"), "directory content")
+		and _write(blocked_sibling, "independent draft"), "seed actual blocked export destination")
+	result = UrgalSaveArchive.export_sandbox(src, blocked)
+	_check(not result.ok and FileAccess.get_file_as_string(blocked.path_join("keep")) == "directory content"
+		and FileAccess.get_file_as_string(blocked_sibling) == "independent draft"
+		and _stage_dirs(scope) == before_stages, "failed export retains destination, sibling and other stage")
+
+	nested = dst.get_game_dir().path_join("sub/settings.dat")
+	var restore_sibling := nested + ".urgal-restore.tmp"
+	_check(DirAccess.make_dir_recursive_absolute(nested.get_base_dir()) == OK
+		and _write(nested, "old options") and _write(restore_sibling, "independent recovery work"),
+		"seed existing nested save and unrelated sibling")
+	result = UrgalSaveArchive.import_to_sandbox(dst, target)
+	_check(result.ok and result.file_count == 2 and dst.read_bytes("a_slot.sav").get_string_from_utf8() == "source slot"
+		and FileAccess.get_file_as_string(nested) == "source options", "ordinary restore replaces root and nested saves")
+	_check(FileAccess.get_file_as_string(restore_sibling) == "independent recovery work"
+		and _stage_dirs(nested.get_base_dir()).is_empty(), "nested restore preserves unrelated sibling and cleans owned stage")
+
+	# Real rename refusal after a prior slot has been replaced; exercise the
+	# existing rollback through the same shared commit, not a stub writer.
+	_check(dst.write_bytes_atomic("a_slot.sav", "prior slot".to_utf8_buffer()) == OK
+		and DirAccess.remove_absolute(nested) == OK and DirAccess.make_dir_absolute(nested) == OK
+		and _write(nested.path_join("keep"), "directory content"), "block second restore entry")
+	result = UrgalSaveArchive.import_to_sandbox(dst, target)
+	_check(not result.ok and result.get("rolled_back", false)
+		and dst.read_bytes("a_slot.sav").get_string_from_utf8() == "prior slot"
+		and FileAccess.get_file_as_string(nested.path_join("keep")) == "directory content"
+		and FileAccess.get_file_as_string(restore_sibling) == "independent recovery work"
+		and _stage_dirs(dst.get_game_dir()).is_empty() and _stage_dirs(nested.get_base_dir()).is_empty(),
+		"failed nested restore rolls back real earlier slot without clobbering sibling or directory")
+	UrgalSaveArchive._remove_tree(scope)
+
+
+## Windows runner withholds Delete sharing on the actual old backup before
+## entering the first mode; the same file must be replaceable after release.
+func _test_locked_archive(mode: String, target: String) -> void:
+	var src := UrgalSaveSandbox.new()
+	_check(src.configure("archive", "user://locked-archive-%d" % OS.get_process_id()) == OK
+		and src.write_bytes_atomic("slot.sav", "actual new archive".to_utf8_buffer()) == OK,
+		"seed ordinary archive source")
+	var before := FileAccess.get_file_as_bytes(target)
+	var stages := _stage_dirs(target.get_base_dir())
+	var result := UrgalSaveArchive.export_sandbox(src, target)
+	if mode == "locked-archive":
+		_check(not before.is_empty() and not result.ok and FileAccess.get_file_as_bytes(target) == before,
+			"locked existing backup remains byte-identical after refused export")
+	else:
+		var reader := ZIPReader.new()
+		_check(result.ok and reader.open(target) == OK and reader.read_file("slot.sav").get_string_from_utf8() == "actual new archive",
+			"same destination exports ordinary ZIP after releasing the file lease")
+		reader.close()
+	_check(_stage_dirs(target.get_base_dir()) == stages, "archive releases only its own stage")
+	UrgalSaveArchive._remove_tree(src.root_dir)
+	if failures == 0:
+		print("PASS urgal_archive_", mode)
+	quit(1 if failures else 0)
+
+
 func _initialize() -> void:
 	var has_methods := ClassDB.class_exists("UrgalCoreHost") 		and ClassDB.class_has_method("UrgalCoreHost", "validate_local_child") 		and ClassDB.class_has_method("UrgalCoreHost", "replace_file_same_fs")
 	_check(has_methods, "native filesystem methods are missing")
@@ -30,6 +122,10 @@ func _initialize() -> void:
 		quit(1)
 		return
 
+	var args := OS.get_cmdline_user_args()
+	if args.size() == 2 and args[0] in ["locked-archive", "unlocked-archive"]:
+		_test_locked_archive(args[0], args[1].replace("\\", "/") if OS.get_name() == "Windows" else args[1])
+		return
 	var sandbox := ProjectSettings.globalize_path("user://local-vfs-%d" % OS.get_process_id())
 	var scope := sandbox.path_join("root")
 	_check(DirAccess.make_dir_recursive_absolute(scope) == OK, "create disposable root")
@@ -86,6 +182,7 @@ func _initialize() -> void:
 	_check(int(ClassDB.class_call_static("UrgalCoreHost", "replace_file_same_fs", stage_payload, untouched))
 		== OK and FileAccess.get_file_as_string(untouched) == "new numbered slot",
 		"actual SaveSandbox stage layout can publish a first save")
+	_test_save_archive(sandbox.path_join("archive_contract"))
 	DirAccess.remove_absolute(stage_payload)
 	DirAccess.remove_absolute(stage_folder)
 	DirAccess.remove_absolute(sibling_payload)

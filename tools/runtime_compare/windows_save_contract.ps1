@@ -131,6 +131,20 @@ try {
     }
 
     Run-Suite 'res://tests/test_urgal_native_local_files.gd' 'PASS urgal_native_local_files:'
+    $archiveTarget = Join-Path $Scratch 'protected-backup.zip'
+    [System.IO.File]::WriteAllBytes($archiveTarget, [byte[]](3, 17, 117, 243, 8, 21))
+    $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archiveTarget).Hash
+    $archiveHeld = [System.IO.File]::Open($archiveTarget, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        Run-Suite 'res://tests/test_urgal_native_local_files.gd' 'PASS urgal_archive_locked-archive' @('--', 'locked-archive', $archiveTarget)
+    } finally {
+        $archiveHeld.Dispose()
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archiveTarget).Hash -cne $archiveHash) {
+            throw 'Windows protected backup did not keep its original bytes'
+        }
+    }
+    Run-Suite 'res://tests/test_urgal_native_local_files.gd' 'PASS urgal_archive_unlocked-archive' @('--', 'unlocked-archive', $archiveTarget)
     $saveRoot = Join-Path $Scratch 'save'
     $dir = Join-Path $saveRoot 'locked'
     New-Item -ItemType Directory -Path $dir | Out-Null

@@ -286,26 +286,7 @@ static func _write_raw_file(full_path: String, data: PackedByteArray) -> Error:
 static func _write_sandbox_entry(sandbox: UrgalSaveSandbox, rel_path: String, data: PackedByteArray) -> Error:
 	if not rel_path.contains("/"):
 		return sandbox.write_bytes_atomic(rel_path, data)
-	var full := sandbox.get_game_dir().path_join(rel_path)
-	var parent := full.get_base_dir()
-	var err := DirAccess.make_dir_recursive_absolute(parent)
-	if err != OK:
-		return err
-	var tmp := full + ".urgal-restore.tmp"
-	var f := FileAccess.open(tmp, FileAccess.WRITE)
-	if f == null:
-		return FileAccess.get_open_error() if FileAccess.get_open_error() != OK else ERR_CANT_OPEN
-	var stored := f.store_buffer(data)
-	f.flush()
-	err = f.get_error()
-	f.close()
-	if err == OK and (not stored or FileAccess.get_size(tmp) != data.size()):
-		err = ERR_FILE_CANT_WRITE
-	if err == OK:
-		err = UrgalSaveSandbox.replace_prepared_file(tmp, full)
-	if FileAccess.file_exists(tmp):
-		DirAccess.remove_absolute(tmp)
-	return err
+	return UrgalSaveSandbox.write_local_bytes_atomic(sandbox.get_game_dir().path_join(rel_path), data)
 
 
 static func _rollback_sandbox(
@@ -401,26 +382,7 @@ static func _write_destination_bytes(dest_path: String, data: PackedByteArray) -
 		var err := f.get_error()
 		f.close()
 		return err if ok else ERR_FILE_CANT_WRITE
-	var parent := dest_path.get_base_dir()
-	if not parent.is_empty() and not DirAccess.dir_exists_absolute(parent):
-		var mk := DirAccess.make_dir_recursive_absolute(parent)
-		if mk != OK:
-			return mk
-	var tmp := dest_path + ".new"
-	var f := FileAccess.open(tmp, FileAccess.WRITE)
-	if f == null:
-		return FileAccess.get_open_error() if FileAccess.get_open_error() != OK else ERR_CANT_OPEN
-	var ok := f.store_buffer(data)
-	f.flush()
-	var err := f.get_error()
-	f.close()
-	if err != OK or not ok or FileAccess.get_size(tmp) != data.size():
-		_remove_if_exists(tmp)
-		return err if err != OK else ERR_FILE_CANT_WRITE
-	var ren := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(dest_path))
-	if ren != OK:
-		_remove_if_exists(tmp)
-	return ren
+	return UrgalSaveSandbox.write_local_bytes_atomic(dest_path, data)
 
 
 static func _read_source_bytes(src_path: String, max_bytes := MAX_TOTAL_BYTES) -> PackedByteArray:

@@ -65,7 +65,19 @@ func write_bytes_atomic(filename: String, data: PackedByteArray) -> Error:
 	if filename.is_empty() or filename != filename.get_file() or filename in [".", ".."] \
 			or filename.contains("\\"):
 		return ERR_INVALID_PARAMETER
-	var folder := get_game_dir()
+	return write_local_bytes_atomic(get_file_path(filename), data)
+
+
+## Shared local commit for numbered saves, nested restore entries and exported
+## backups. Only SAF document targets need a separate provider write.
+static func write_local_bytes_atomic(target: String, data: PackedByteArray) -> Error:
+	if target.is_empty() or _ResourcePath.is_saf(target) or target.get_file() in ["", ".", ".."]:
+		return ERR_INVALID_PARAMETER
+	var folder := target.get_base_dir()
+	if folder.is_empty():
+		return ERR_INVALID_PARAMETER
+	if not prepared_file_replacement_available():
+		return ERR_UNAVAILABLE
 	var err := DirAccess.make_dir_recursive_absolute(folder)
 	if err != OK:
 		return err
@@ -74,8 +86,8 @@ func write_bytes_atomic(filename: String, data: PackedByteArray) -> Error:
 	# Opening a predictable .tmp with WRITE could truncate another writer.
 	var staging := ""
 	for attempt in range(8):
-		var candidate := folder.path_join(".urgal-save-%d-%d-%d-%d" % [
-			OS.get_process_id(), get_instance_id(), Time.get_ticks_usec(), attempt])
+		var candidate := folder.path_join(".urgal-save-%d-%d-%d" % [
+			OS.get_process_id(), Time.get_ticks_usec(), attempt])
 		err = DirAccess.make_dir_absolute(candidate)
 		if err == OK:
 			staging = candidate
@@ -100,7 +112,7 @@ func write_bytes_atomic(filename: String, data: PackedByteArray) -> Error:
 		if err == OK and (not stored or FileAccess.get_size(tmp) != data.size()):
 			err = ERR_FILE_CANT_WRITE
 	if err == OK:
-		err = replace_prepared_file(tmp, get_file_path(filename))
+		err = replace_prepared_file(tmp, target)
 	if FileAccess.file_exists(tmp) and DirAccess.remove_absolute(tmp) != OK:
 		push_warning("Could not remove an uncommitted save payload")
 	if DirAccess.remove_absolute(staging) != OK:
