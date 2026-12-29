@@ -193,9 +193,13 @@ contiguous action window.
 
 
 Trusted harness code can opt into `continuous=True` for a pair supporting
-multiple closed actions per session. It retains a pair only for the sole
-queued successor, without identifying states by their public fields.
-Actual restarts still verify each prefix with the same proof. Every
+multiple closed actions per session. The current pair may continue only
+through its sole freshly verified successor and only when the existing
+frontier order would pick that action next. Even a higher-priority hint
+cannot supply an action; FIFO ties intentionally require a restart.
+Coverage and periodic breadth still participate, and different contexts
+with identical public fields are never merged. Actual restarts still
+verify each prefix with the same proof. Every
 window is independently accepted and settled; nothing from a retained
 segment is reported before both contexts close cleanly. If its teardown
 fails, only its entry is reported as blocked. Before publishing new retained

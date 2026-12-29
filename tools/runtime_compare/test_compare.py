@@ -428,6 +428,8 @@ class ExplorationTests(unittest.TestCase):
             self.run_explorer(fair_branches=1)
 
     def test_time_budget_during_replay_preserves_frontier_and_closed_prefix(self):
+        # Two real successors require a fresh pair, even with the film hint.
+        self.graph["workshop"]["read_manual"] = "screen"
         now, acknowledged = [0], []
         source = self.factory("right")
 
@@ -454,7 +456,8 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(result["results"][-1]["status"], "pass")
         self.assertEqual(result["status"], "not_run")
         self.assertEqual(set((row["path"], row["kind"]) for row in result["frontier"]),
-                         {(("enter_attic",), "time_limit"), (("enter_shop", "show_film"), "time_limit")})
+                         {(("enter_attic",), "time_limit"), (("enter_shop", "show_film"), "time_limit"),
+                          (("enter_shop", "read_manual"), "time_limit")})
         self.assertEqual(self.closed, ["right", "left"] * 3)
         self.assertEqual(acknowledged, [4, 6])
         self.assertFalse(any(act == "show_film" for _, _, act in self.calls))
@@ -1838,7 +1841,6 @@ class ExplorationTests(unittest.TestCase):
         self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
 
     def test_continuous_stale_right_view_blocks_input_on_both_sides(self):
-        self.graph["shelf"].pop("enter_attic")
         create = self.factory("right")
 
         @contextmanager
@@ -1859,9 +1861,18 @@ class ExplorationTests(unittest.TestCase):
                 session.observe = observe
                 yield session
 
-        result = explore(self.p, self.factory("left"), drifting, continuous=True)
-        self.assertEqual(result["results"][-1]["first"], {"kind": "action_view_changed", "side": "right"})
-        self.assertEqual([action for _, _, action in self.calls], ["enter_shop", "enter_shop"])
+        path = ("enter_shop", "show_film")
+        for queued in (True, False):
+            with self.subTest(queued=queued):
+                if not queued:
+                    self.graph["shelf"].pop("enter_attic")
+                self.calls.clear()
+                result = explore(self.p, self.factory("left"), drifting, continuous=True,
+                                 fair_branches=queued, frontier_hints=(path,) if queued else ())
+                result_by_path = {row["path"]: row for row in result["results"]}
+                self.assertEqual(result_by_path[path]["first"], {"kind": "action_view_changed", "side": "right"})
+                expected = ["enter_shop"] * 2 + (["enter_attic"] * 2 if queued else [])
+                self.assertEqual([action for _, _, action in self.calls], expected)
 
     def test_continuous_branch_restart_keeps_hidden_siblings_and_strict_replay(self):
         self.graph["shelf"].pop("enter_attic")
@@ -2193,6 +2204,92 @@ class CoveragePriorityTests(unittest.TestCase):
         ])
         self.assertEqual(self.executed[-2:], [("left", fresh), ("right", fresh)])
         self.assertEqual(self.teardown[-2:], [("right", fresh), ("left", fresh)])
+
+    def test_continuous_retains_only_the_next_hinted_single_successor(self):
+        graph = {"shelf": {"open_a": "a", "open_b": "b"}, "a": {"inspect": "done_a"},
+                 "b": {"inspect": "done_b"}, "done_a": {}, "done_b": {}}
+        a, b = ("open_a", "inspect"), ("open_b", "inspect")
+        options = {"aliases": {"a": "one_panel", "b": "one_panel", "done_a": "end", "done_b": "end"},
+                   "extra": {("right", "done_b"): {"port_only": "done_b"}},
+                   "fair_branches": True, "frontier_hints": (a,)}
+        isolated = self.run_graph(graph, **options)
+        self.assertEqual([r["path"] for r in isolated["results"]], [(), a[:-1], a, b[:-1], b])
+        self.assertEqual(self.executed.count(("left", a[:-1])), 2)
+        isolated_launches = len(self.teardown)
+        retained = self.run_graph(graph, continuous=True, **options)
+        self.assertEqual(retained, isolated)
+        self.assertEqual(retained["status"], "diff")  # The other context still has its own evidence.
+        self.assertEqual(self.executed.count(("left", a[:-1])), 1)
+        self.assertEqual(self.executed.count(("left", a)), 1)
+        self.assertEqual(self.executed.count(("left", b)), 1)
+        self.assertEqual(len(self.teardown), isolated_launches - 4)
+        self.assertFalse(any("port_only" in path for _, path in self.executed))
+
+        # Neither a failed retained close nor its tentative priority counts
+        # can publish either unsealed path or hide the unrelated sibling.
+        refused = self.run_graph(graph, continuous=True, no_close=(a,), **options)
+        self.assertEqual([r["path"] for r in refused["results"]], [(), a[:-1], b[:-1], b])
+        self.assertEqual(refused["results"][1]["first"], {"kind": "explore_action_receipt"})
+        self.assertEqual(refused["results"][-1], isolated["results"][-1])
+        self.assertEqual(refused["frontier"], [{"at": a[:-1], "kind": "blocked_branch"}, *isolated["frontier"]])
+        self.assertEqual(self.executed.count(("left", a)), 1)
+        self.assertEqual(self.executed.count(("left", b)), 1)
+
+    def test_continuous_never_retains_behind_older_equal_priority(self):
+        graph = {"shelf": {"open_a": "a", "open_b": "b"},
+                 "a": {"inspect": "done"}, "b": {"inspect": "done"}, "done": {}}
+        a, b = ("open_a", "inspect"), ("open_b", "inspect")
+        options = {"fair_branches": True}
+        isolated = self.run_graph(graph, **options)
+        self.assertEqual([r["path"] for r in isolated["results"]], [(), a[:-1], b[:-1], a, b])
+        retained = self.run_graph(graph, continuous=True, **options)
+        self.assertEqual(retained, isolated)
+        self.assertEqual(self.executed.count(("left", b[:-1])), 2)
+        self.assertEqual(len(self.teardown), 10)
+
+    def test_continuous_keeps_fair_coverage_and_periodic_breadth_choices(self):
+        graph = {"shelf": {"enter_loop": "loop", "open_branch": "branch"},
+                 "loop": {"back": "shelf"}, "branch": {"first": "one"},
+                 "one": {"second": "two"}, "two": {"third": "three"},
+                 "three": {"fourth": "four"}, "four": {"fifth": "done"}, "done": {}}
+        options = {"max_edges": 8, "fair_branches": True}
+        isolated = self.run_graph(graph, **options)
+        isolated_executions = len(self.executed)
+        isolated_launches = len(self.teardown)
+        retained = self.run_graph(graph, continuous=True, **options)
+        self.assertEqual(retained, isolated)
+        self.assertLess(len(self.executed), isolated_executions)
+        self.assertLess(len(self.teardown), isolated_launches)
+        self.assertEqual(retained["results"][-1]["path"], ("enter_loop", "back", "enter_loop"))
+
+    def test_continuous_frontier_matches_isolated_over_bounded_graph_family(self):
+        from random import Random
+
+        nodes = ("shelf", "one", "two", "three", "four", "five", "done")
+        aliases = {"one": "same", "two": "same"}
+        for case in range(24):
+            rng = Random(case)
+            graph = {node: {name: rng.choice(nodes) for name in
+                            rng.sample(("open", "view", "next", "back"), rng.randrange(1, 4))}
+                     for node in nodes[:-1]}
+            graph["done"] = {}
+            hints = []
+            for _ in range(2):
+                node, path = "shelf", []
+                for _ in range(4):
+                    if not graph[node]:
+                        break
+                    name = rng.choice(tuple(graph[node]))
+                    path.append(name)
+                    node = graph[node][name]
+                if tuple(path) not in hints:
+                    hints.append(tuple(path))
+            for fair, preferred in ((False, ()), (False, tuple(hints)), (True, ()), (True, tuple(hints))):
+                with self.subTest(case=case, fair=fair, hints=bool(preferred)):
+                    options = {"aliases": aliases, "fair_branches": fair, "frontier_hints": preferred,
+                               "max_edges": 12, "max_depth": 4}
+                    isolated = self.run_graph(graph, **options)
+                    self.assertEqual(self.run_graph(graph, continuous=True, **options), isolated)
 
     def test_forty_five_control_catalog_covers_more_distinct_positive_offers(self):
         # Independently reached copies of a settings view have the full same
@@ -4161,6 +4258,20 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             fresh_budget=hy._control_explore_budget(True,parse_hints(encode_hints(hints)))
             old_original,old_port=len(original_sessions),len(port_sessions)
             resumed=explore(profile,left,right,**{**fresh_budget,**options})
+            exit_target = (free_play, free_exit)
+            self.assertIn(exit_target, hints)
+            exact = {**options, "max_edges": 2, "frontier_hints": (exit_target,)}
+            before = len(port_sessions)
+            isolated = explore(profile, left, right, **{**exact, "continuous": False})
+            self.assertEqual(len(port_sessions) - before, 3)
+            before = len(port_sessions)
+            retained = explore(profile, left, right, **exact)
+            self.assertEqual(len(port_sessions) - before, 2)
+            self.assertEqual(retained, isolated)
+            self.assertEqual([row["path"] for row in retained["results"]], [(), exit_target[:-1], exit_target])
+            self.assertEqual(retained["results"][-1]["action_window_status"], "pass")
+            self.assertIn({"path": (album,), "kind": "edge_limit"}, retained["frontier"])
+            self.assertEqual(port_sessions[-1].history, list(exit_target))
         new_edges=[r for r in resumed["results"] if r["path"] not in old_paths]
         self.assertTrue(new_edges,resumed)
         self.assertIn(new_edges[0]["path"],hints)
