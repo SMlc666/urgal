@@ -58,6 +58,25 @@ func _test_save_archive(scope: String) -> void:
 		_check(false, "read repeated nested ZIP")
 	_check(DirAccess.remove_absolute(inside) == OK, "retire only generated repeated archive")
 
+	# Also exercise the ordinary importer on the actual Windows save gate:
+	# two raw archive names must not silently target the same local file.
+	var duplicate_dst := UrgalSaveSandbox.new()
+	_check(duplicate_dst.configure("duplicate-restored", scope) == OK, "duplicate import fixture")
+	var prior_nested := duplicate_dst.get_game_dir().path_join("sub/slot.sav")
+	_check(UrgalSaveSandbox.write_local_bytes_atomic(prior_nested, "prior nested".to_utf8_buffer()) == OK,
+		"seed independent prior nested save")
+	var duplicate_zip := scope.path_join("duplicate.zip")
+	var packer := ZIPPacker.new()
+	_check(packer.open(duplicate_zip) == OK, "create generated ambiguous ZIP")
+	for row: Array in [["sub/slot.sav","FIRST"], ["sub\\slot.sav","SECOND"], ["new.sav","NEW"]]:
+		_check(packer.start_file(String(row[0])) == OK and packer.write_file(String(row[1]).to_utf8_buffer()) == OK
+			and packer.close_file() == OK, "write generated ambiguous ZIP member")
+	_check(packer.close() == OK, "close generated ambiguous ZIP")
+	var ambiguous := UrgalSaveArchive.import_to_sandbox(duplicate_dst, duplicate_zip)
+	_check(not ambiguous.ok and FileAccess.get_file_as_string(prior_nested) == "prior nested"
+		and not FileAccess.file_exists(duplicate_dst.get_file_path("new.sav")),
+		"ambiguous normalized ZIP fails before changing any previous or new saves")
+
 	var target := scope.path_join("backup.zip")
 	var export_sibling := target + ".new"
 	var external_stage := scope.path_join(".urgal-save-existing/payload.tmp")

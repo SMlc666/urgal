@@ -273,6 +273,68 @@ func _test_self_backup_inventory(tmp: String) -> bool:
 	return true
 
 
+func _write_generated_archive(path: String, rows: Array) -> bool:
+	var zip := ZIPPacker.new()
+	if zip.open(path) != OK:
+		return false
+	for row: Array in rows:
+		if zip.start_file(String(row[0])) != OK:
+			zip.close()
+			return false
+		var err := zip.write_file(String(row[1]).to_utf8_buffer())
+		var closed := zip.close_file()
+		if err != OK or closed != OK:
+			zip.close()
+			return false
+	return zip.close() == OK
+
+
+func _test_duplicate_archive_entries(tmp: String) -> bool:
+	var sb := UrgalSaveSandbox.new()
+	_check(sb.configure("duplicate-entry-fixture", tmp.path_join("duplicate-saves")) == OK,
+		"Configure disposable archive ambiguity fixture")
+	var nested := sb.get_game_dir().path_join("sub/slot.sav")
+	var expected := {"engine_id":"kogado_hy", "game_id":"duplicate_fixture"}
+	var matching := JSON.stringify({"schema_version":1, "engine_id":"kogado_hy", "game_id":"duplicate_fixture"})
+	var conflicting := JSON.stringify({"schema_version":1, "engine_id":"entis_gls", "game_id":"other"})
+	var cases := [
+		["exact", [["sub/slot.sav","FIRST"], ["sub/slot.sav","SECOND"]]],
+		["slash_alias", [["sub/slot.sav","FIRST"], ["sub\\slot.sav","SECOND"]]],
+		["manifest", [[SaveArchive.MANIFEST_NAME,matching], [SaveArchive.MANIFEST_NAME,conflicting], ["sub/slot.sav","NEW"]]],
+	]
+	for spec: Array in cases:
+		_check(UrgalSaveSandbox.write_local_bytes_atomic(nested, "PRIOR".to_utf8_buffer()) == OK
+			and sb.write_bytes_atomic("other.sav", "PRIOR-OTHER".to_utf8_buffer()) == OK,
+			"Prepare independent prior saves before ambiguity " + String(spec[0]))
+		if FileAccess.file_exists(sb.get_file_path("new.sav")):
+			DirAccess.remove_absolute(sb.get_file_path("new.sav"))
+		var rows: Array = spec[1].duplicate()
+		rows.append_array([["other.sav","OTHER"], ["new.sav","NEW"]])
+		var path := tmp.path_join("duplicate-%s.zip" % spec[0])
+		_check(_write_generated_archive(path, rows), "Author real ambiguous ZIP: " + String(spec[0]))
+		var before_dirs := DirAccess.get_directories_at(sb.get_game_dir())
+		var result := SaveArchive.import_to_sandbox(sb, path, expected)
+		_check(not result.ok and String(result.get("error", "")).contains("重复"),
+			"Refuse ambiguous normalized ZIP before writes: " + String(spec[0]))
+		_check(FileAccess.get_file_as_string(nested) == "PRIOR"
+			and sb.read_bytes("other.sav").get_string_from_utf8() == "PRIOR-OTHER"
+			and not FileAccess.file_exists(sb.get_file_path("new.sav"))
+			and DirAccess.get_directories_at(sb.get_game_dir()) == before_dirs,
+			"Repeated file name leaves every previous save and unrelated path intact: " + String(spec[0]))
+
+	# Repeated harmless directory markers and a single backslash spelling
+	# remain compatible with ordinary raw PC ZIPs; only duplicate logical
+	# file names are ambiguous.
+	var unique := tmp.path_join("unambiguous.zip")
+	_check(_write_generated_archive(unique, [["sub/",""], ["sub/",""], ["sub\\slot.sav","UNIQUE"], ["other.sav","OTHER"]]),
+		"Author unambiguous raw ZIP using existing normalized path convention")
+	var result := SaveArchive.import_to_sandbox(sb, unique, expected)
+	_check(result.ok and result.get("file_count", 0) == 2 and FileAccess.get_file_as_string(nested) == "UNIQUE"
+		and sb.read_bytes("other.sav").get_string_from_utf8() == "OTHER",
+		"Unambiguous raw ZIP with repeated directory markers still restores byte-for-byte")
+	return true
+
+
 func _test_patch_layers_auxiliary_grants_and_rollback(tmp: String) -> bool:
 	# P1-2: UrgalAndroidTreeGrant.store_tree(patch_uri, false) must NOT overwrite selected_root()
 	var gcfg := tmp.path_join("aux-grants.cfg")
@@ -811,7 +873,7 @@ func _run() -> void:
 	# checking failures would pass an aborted test as long as it never reached
 	# its failing assertion. Require each test to reach its successful return.
 	for suite: Callable in [_test_save_archive_roundtrip_limits_and_rollback, _test_self_backup_inventory,
-			_test_patch_layers_auxiliary_grants_and_rollback, _test_order_ignores_foreign_patch_ids,
+			_test_duplicate_archive_entries, _test_patch_layers_auxiliary_grants_and_rollback, _test_order_ignores_foreign_patch_ids,
 			_test_mobile_manage_panel_end_to_end, _test_manager_matches_runtime_patch_target, _test_native_picker_ownership]:
 		var finished: Variant = await suite.call(tmp)
 		if finished != true:
