@@ -91,8 +91,14 @@ Play receipt as one. Stop or a new Play invalidates the old slot witness.
 The optional raw-control `--control-bgm-current` domain uses only this
 current-slot playing bit, not track identity. It requires the same actual
 front menu's typed owner, thread, root membership and selection before the
-ordinary action arm; a fresh naturally returned HRESULT/status and current
-slot/manager/COM association must close in that arm. A query rejected for
+ordinary action arm. The most recent actual closed menu snapshot establishes
+a private bounded revision/identity. It can be parked before the host asks
+for the action: a naturally returned HRESULT/status during that exact
+same closed view (including its revalidated action arm) may qualify the
+current slot/manager/COM association. A refresh establishes a new private
+boundary even if the public observed generation is unchanged. A query
+that entered before a refresh cannot close through the new boundary;
+a discarded view cannot contribute a new status. A query rejected for
 the same receiver supersedes any earlier retained status, as does Play or
 Stop. If a new original query never occurs, the slot is unknown, except
 for a verified unallocated current slot with zero track. The independent
