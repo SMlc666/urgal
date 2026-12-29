@@ -631,6 +631,35 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
     )
 }
 
+/// A normal MOV.PLAY_WAIT followed by a forced key wait. The test runner
+/// creates its own mathematical color video (with or without a test tone).
+pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_fixture(dir, 320, 240)?;
+    let start = Code::default()
+        .line(1)
+        .typed_command(
+            &[codes::ELM_GLOBAL_MOV, codes::ELM_MOV_PLAY_WAIT],
+            &[
+                (codes::FM_STR, 0),
+                (codes::FM_INT, 0),
+                (codes::FM_INT, 0),
+                (codes::FM_INT, 160),
+                (codes::FM_INT, 120),
+            ],
+        )
+        .command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[])
+        .eof();
+    let menu = Code::default().line(7).eof();
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[
+            ("start", scene_chunk(&start, &["generated-cue"])),
+            ("menu", scene_chunk(&menu, &[])),
+        ]),
+    )?;
+    fs::create_dir_all(dir.join("mov"))
+}
+
 /// Generate a small file-backed Siglus frontier, using ordinary front-stage
 /// rectangle, SE and forced key-wait commands. No observation code runs in
 /// the fixture; the host receives exactly the normal authored formats.
