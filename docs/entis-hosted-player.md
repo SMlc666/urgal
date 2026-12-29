@@ -47,3 +47,25 @@ The standalone Android app keeps its picker and export. The separate
 [unified host](android-host.md) owns its grant and prevents a second picker
 without replacing the player’s authored input or lifecycle. Synthetic
 execution is not evidence of original-game playability or media parity.
+
+## Projected button physical lifetime
+
+A projected native button accepts commands only from the current authored
+button and a real matching release when a physical hold is active. Independent
+unheld programmatic/accessibility-style activation is unchanged. Godot's
+engine-internal window-focus release can bypass script GUI handling; it
+cannot complete an authored command. Existing BaseButton/Control focus and
+visibility lifecycle retires the raw touch when application focus, authored
+focus, eligibility or visibility changes. This preserves authored focus on
+application cancellation, never re-grabs a losing authored Control, and does
+not erase a previously completed command.
+
+A matched ordinary GUI release retires the entire gesture at the genuine
+native `button_up` event. Late raw, emulated mouse or keyboard components must
+not consume a newer touch, even on the same retained button. No synthetic
+press or release is introduced. Run
+`godot --headless --path . --script tests/test_entis_native_button_lifecycle.gd`
+for ordinary generated CSX app/WM, reavailability, authored focus, repeated
+same-button and canceled-release regression. The fixture checks native signal
+order and actual authored commands in the normal player; it is not a claim
+about commercial game media, original-game parity or Android hardware.

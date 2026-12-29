@@ -513,7 +513,7 @@ static func _tiny_generated_music(chunk_count := 16, rate := 22050) -> PackedByt
 
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
-		staged := false, story_control := "", cue_episode := false) -> void:
+		staged := false, story_control := "", cue_episode := false, retire_button := "") -> void:
 	var story := not story_control.is_empty()
 	var menu := story_control.begins_with("story-config")
 	var bgm := story_control.begins_with("story-config-bgm")
@@ -554,6 +554,31 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 			# The same screen may be reentered without reopening the player.
 			code += _csx_data("form") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 		code += _csx_create_form()
+	if not retire_button.is_empty():
+		# Expose the ordinary Title form, then retire it from the actual
+		# authored continuation while a physical press can be held.
+		code += _csx_poll("receipt") + PackedByteArray([1])
+		if retire_button == "focus_return":
+			code += _csx_data("window") + _csx_string("ID_CONFIG") + _csx_call("SetFocus", 2, true) + PackedByteArray([1]) + _csx_redraw_window()
+		code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		if retire_button in ["disable", "disable_reenable"]:
+			code += _csx_data("form") + _csx_int(0) + _csx_string("ID_CONFIG") + _csx_call("Enable", 3, true) + PackedByteArray([1])
+		elif retire_button == "hide_reshow":
+			code += _csx_data("form") + _csx_int(0) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+		elif retire_button == "focus_return":
+			code += _csx_data("window") + _csx_string("ID_CONTINUE") + _csx_call("SetFocus", 2, true) + PackedByteArray([1])
+		else:
+			code += _csx_detach_root("form") + _csx_create_form("popup", "generated_form") + _csx_attach_root("popup")
+		code += _csx_redraw_window()
+		if retire_button in ["disable_reenable", "hide_reshow", "focus_return"]:
+			code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+			if retire_button == "disable_reenable":
+				code += _csx_data("form") + _csx_int(1) + _csx_string("ID_CONFIG") + _csx_call("Enable", 3, true) + PackedByteArray([1])
+			elif retire_button == "focus_return":
+				code += _csx_data("window") + _csx_string("ID_CONFIG") + _csx_call("SetFocus", 2, true) + PackedByteArray([1])
+			else:
+				code += _csx_data("form") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+			code += _csx_redraw_window()
 	var poll := code.size()
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)
