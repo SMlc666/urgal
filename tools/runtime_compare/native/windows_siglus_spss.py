@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 
-from compare import Refused, _stream, accepted_action, scene_state
+from compare import MAX_ENABLED, Refused, _stream, accepted_action, scene_state
 from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 from native.normal_launch_bridge import _ENV, _already_owned_job, _physical, _read_only_image, _image_identity
 from native.siglus_normal_launch import WindowsMetadata, _image
@@ -93,7 +93,8 @@ def _snapshot(packet):
         slot = selector["actual_hit_slot"]
         _require(slot is None or (_int(slot, 0, 15) and bool(selector["hit_checked_mask"] & (1 << slot))))
         candidates = selector["candidates"]
-        _require(type(candidates) is list and len(candidates) <= 16)
+        _require(type(candidates) is list and len(candidates) <= 16 and
+                 len(candidates) + selector["unmapped_slot_count"] <= 256)
         mask, prior = 0, -1
         for candidate in candidates:
             _require(_keys(candidate, "slot", "rect", "hit_mode") and _int(candidate["slot"], 0, 15)
@@ -322,13 +323,22 @@ class SiglusOriginal:
     def observe(self):
         _require(self.expected is not None and not self.broken, "adapter_unavailable")
         v, gate = self._current()
-        # The selector candidates are genuinely native and useful local
-        # evidence; no click/receipt is certified yet. Partial catalog
-        # never means the original has no such actions.
         self.actions = {}
         if v["native_enter_ready"] and self._owned_gate(gate) is not None:
             self.actions["advance_key"] = partial(self.act, self.expected)
-        return {"state": scene_state(v["scope"]), "enabled": sorted(self.actions),
+        enabled = list(self.actions)
+        selection = v["native_selection"]
+        if selection is not None:
+            # Keep closed native candidates visible to the shared explorer
+            # as unsupported, never in the callable registry. Only current
+            # validated slots identify a candidate. Beyond those slots the
+            # native wire attests a bounded count, not an identity.
+            enabled.extend(f"siglus_unbound_selector_slot_{row['slot']}"
+                           for row in selection["candidates"])
+            remaining = MAX_ENABLED - len(enabled)
+            enabled.extend(f"siglus_unbound_selector_overflow_{i}"
+                           for i in range(min(remaining, selection["unmapped_slot_count"])))
+        return {"state": scene_state(v["scope"]), "enabled": sorted(enabled),
                 "terminal": False, "catalog_complete": False}
 
     def _owned_gate(self, gate):

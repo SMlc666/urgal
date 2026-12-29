@@ -227,6 +227,7 @@ class SourceWireTests(unittest.TestCase):
             lambda s: s.update(hit_checked_mask=2),
             lambda s: s.update(actual_hit_slot=0),
             lambda s: s.update(unmapped_slot_count=257),
+            lambda s: s.update(unmapped_slot_count=256),  # one listed + 256 overflow cannot fit the native vector
             lambda s: s["candidates"].append(deepcopy(s["candidates"][0])),
             lambda s: s["candidates"][0].update(rect=[1, 2, 8193, 4]),
         )
@@ -418,7 +419,7 @@ class OwnedWaitTests(unittest.TestCase):
                 self.fail("unsettled successor accepted")
             self.assertEqual(owner.summary["host_actions"], 0)
 
-    def test_absent_focus_tag_api_disabled_or_partial_selector_does_not_offer(self):
+    def test_absent_focus_tag_api_disabled_or_partial_selector_never_dispatches(self):
         selector = {"generation": 1, "candidate_mask": 1, "hit_checked_mask": 1,
                     "actual_hit_slot": 0, "unmapped_slot_count": 0, "catalog_complete": False,
                     "candidates": [{"slot": 0, "rect": [0, 0, 20, 20], "hit_mode": "rect"}]}
@@ -433,7 +434,9 @@ class OwnedWaitTests(unittest.TestCase):
             owner = src.session(foreground=foreground)
             owner.initialize()
             view = owner.observe()
-            self.assertEqual(view["enabled"], [])
+            self.assertEqual(view["enabled"],
+                             ["siglus_unbound_selector_slot_0"] if initial["view"]["native_selection"] else [])
+            self.assertEqual(owner.actions, {})
             self.assertFalse(view["catalog_complete"])
             self.assertFalse(view["terminal"])
             self.assertEqual((src.arm_calls, src.host_calls), ([], []))
@@ -441,6 +444,65 @@ class OwnedWaitTests(unittest.TestCase):
                 self.assertEqual(owner.summary["candidate_count"], 1)
                 self.assertTrue(owner.summary["hover_observed"])
                 self.assertEqual(view["state"], scene_state("native_selbtn"))
+
+    def test_verified_unbound_selector_slots_remain_bounded_fresh_and_unsupported(self):
+        class Peer:
+            header = {"schema": 1, "status": "ready",
+                      "adapter": "generated_siglus_peer", "fingerprint": "authored"}
+            actions = {}
+
+            def observe(self):
+                return {"state": scene_state("native_selbtn"), "enabled": [],
+                        "terminal": False, "catalog_complete": False}
+
+        profile = load_profile(io.BytesIO(json.dumps({"schema": 1, "id": "siglus_generated_catalog",
+            "left": original.SIGLUS_ORIGINAL_IDENTITY,
+            "right": {k: Peer.header[k] for k in ("adapter", "fingerprint")},
+            "events": original.SIGLUS_ORIGINAL_EVENTS, "route": [{"expect": "scene.ready"}]}).encode()))
+
+        def catalog(slots, beyond):
+            return {"generation": 1, "candidate_mask": sum(1 << slot for slot in slots),
+                    "hit_checked_mask": 0, "actual_hit_slot": None, "unmapped_slot_count": beyond,
+                    "catalog_complete": False, "candidates": [
+                        {"slot": slot, "rect": None, "hit_mode": "unavailable"} for slot in slots]}
+
+        src = GeneratedNative(sample("native_selbtn", selector=catalog((2, 8), 1)))
+        owner = src.session()
+        owner.initialize()
+        initial = owner.observe()
+        self.assertEqual(initial["enabled"], ["siglus_unbound_selector_overflow_0",
+                                             "siglus_unbound_selector_slot_2",
+                                             "siglus_unbound_selector_slot_8"])
+        self.assertEqual(owner.actions, {})
+        src.queue = [sample("native_selbtn", visit=4, selector=catalog((3, 8), 1))]
+        changed = owner.observe()
+        self.assertNotEqual(initial["enabled"], changed["enabled"])
+        self.assertIn("siglus_unbound_selector_slot_3", changed["enabled"])
+        src.queue = [sample("native_selbtn", visit=5)]
+        self.assertEqual(owner.observe()["enabled"], [])
+        self.assertEqual((src.arm_calls, src.host_calls), ([], []))
+
+        @contextmanager
+        def right():
+            yield Peer()
+
+        for beyond, expected in ((1, 3), (254, 96)):
+            src = GeneratedNative(sample("native_selbtn", selector=catalog((2, 8), beyond)))
+            @contextmanager
+            def left():
+                owner = src.session()
+                owner.initialize()
+                try:
+                    yield owner
+                finally:
+                    owner.closed = True
+            result = explore(profile, left, right, max_edges=2, max_depth=2,
+                             report_extra_actions=True, prune_unpaired_actions=True)
+            self.assertEqual(result["status"], "not_run", result)
+            self.assertEqual(result["frontier"], [{"at": (), "kind": "unsupported_action",
+                                                   "count": expected}], result)
+            self.assertEqual((src.arm_calls, src.host_calls), ([], []))
+            self.assertNotIn("siglus_unbound_selector", repr(result))
 
     def test_partial_os_result_foreign_arm_and_stale_scope_stop_without_retry(self):
         for arm in (None, {"attempt": 1, "hwnd": HWND, "thread": THREAD + 1}):
