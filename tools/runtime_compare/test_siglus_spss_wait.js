@@ -266,6 +266,62 @@ function fixture(options={}) {
                 add(loop+21,1,'ret');add(loop+22,1,'ret');
             }
         }
+        if(options.type20Helper){
+            // Generated scheduler where the isolated type-20 handler has a
+            // real direct prelude CALL before its ordinary input consumer.
+            // All addresses are fixture-only; no original instructions.
+            map.clear();
+            const start=0x63a470,creator=0x63a495,loop=0x63a4b9;
+            add(start,6,'nop');add(start+6,5,'jmp',imm(creator));
+            add(creator,5,'call',imm(0x689ef0));add(creator+5,1,'ret');
+            const root=(at,pollTarget=0x64e820,branchTarget=null)=>{
+                const dst={...reg('eax'),access:'w'},src={...mem(0,'esi'),access:'r'};
+                add(at,2,'mov',dst,src);
+                Object.assign(map.get(at),{regsAccessed:{read:['esi'],written:['eax']},groups:[]});
+                add(at+2,3,'cmp',reg('eax'),imm(20));
+                add(at+5,2,'jne',imm(branchTarget??at+18));
+                add(at+7,5,'call',imm(0x650010));
+                add(at+12,5,'call',imm(pollTarget));
+                add(at+17,1,'ret');add(at+18,1,'ret');
+            };
+            // A second entry into the same candidate call is foreign; a
+            // skipped call is unreachable; two type roots are ambiguous.
+            if(options.type20Helper==='ambiguous'){
+                add(loop,2,'test',reg('ecx'),reg('ecx'));
+                add(loop+2,2,'je',imm(loop+0x30));
+                root(loop+4);root(loop+0x30);
+            }else{
+                root(loop,options.type20Helper==='wrongTarget'?0x650020:0x64e820,
+                    options.type20Helper==='foreign'?loop+12:null);
+                if(options.type20Helper==='unreachable'){
+                    add(loop+12,2,'jmp',imm(loop+24));
+                    add(loop+14,5,'call',imm(0x64e820));add(loop+19,1,'ret');
+                    add(loop+24,1,'ret');
+                }
+                if(options.type20Helper==='indirect'){
+                    add(loop+12,2,'jmp',reg('eax'));
+                    add(loop+14,5,'call',imm(0x64e820));add(loop+19,1,'ret');
+                }
+                if(options.type20Helper==='bounds'){
+                    // Another possible route leaves the admitted scheduler.
+                    add(loop+18,5,'jmp',imm(0x650020));
+                }
+                if(options.type20Helper==='localCall'){
+                    // A foreign local CALL can enter the same native site.
+                    // The bounded walk does not follow or model such calls.
+                    add(loop+18,5,'call',imm(loop+12));add(loop+23,1,'ret');
+                }
+                if(options.type20Helper==='foreignIndirect'){
+                    add(loop+18,2,'call',reg('eax'));add(loop+20,1,'ret');
+                }
+                if(options.type20Helper==='interior'){
+                    add(loop+18,2,'jmp',imm(loop+13));
+                    add(loop+13,1,'ret'); // interior alternate decoder entry
+                }
+            }
+            for(const i of map.values())if(!i.regsAccessed&&!['jmp','call','je','jne','ret'].includes(i.mnemonic))
+                Object.assign(i,{regsAccessed:{read:[],written:i.mnemonic==='cmp'||i.mnemonic==='test'?['eflags']:[]},groups:[]});
+        }
         if(options.effectPrelude){
             map.clear();
             const at=0x63a4b9, written=options.badEffectMetadata?[]:['edx'];
@@ -347,7 +403,18 @@ function fixture(options={}) {
                 Buffer.from('0f280500005000 a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
                     .forEach((b,j)=>code[at-originalBase+j]=b);
             }
-            const relatives=options.type20?
+            const relatives=options.type20Helper?
+                [...map.values()].flatMap(i=>{
+                    const at=i.address.toUInt32(),len=i.next.toUInt32()-at, op=i.operands[0];
+                    if(op&&op.type==='imm'&&['jmp','call','je','jne'].includes(i.mnemonic))
+                        return [[at,({jmp:len===2?0xeb:0xe9,call:0xe8,je:0x74,jne:0x75})[i.mnemonic],
+                            op.value.toNumber(),len]];
+                    if(['jmp','call'].includes(i.mnemonic)&&op&&op.type==='reg'){
+                        code[at-originalBase]=0xff;code[at-originalBase+1]=i.mnemonic==='jmp'?0xe0:0xd0;
+                    }
+                    return [];
+                }):
+                options.type20?
                 [[0x63a476,0xe9,0x63a495,5],
                  [0x63a495,0xe8,options.wrongType20Creator?0x650010:0x689ef0,5],
                  ...(options.type20Preamble?[[at+7,0x74,at+0x30,2],[at+14,0x75,at+22,2],
@@ -1649,6 +1716,37 @@ test('type20 only reports an actual ordinary idle input consumer after the exact
         const result=run(f);
         assert.equal(result,undefined,JSON.stringify([opts,at]));
     }
+});
+
+test('type20 admits the actual ordinary consumer after a verified isolated prelude, not foreign paths',()=>{
+    const at=0x63a4b9,creator=0x63a49a;
+    const use=(mode,site,options={})=>{
+        const f=fixture({type20:true,type20Helper:mode,procOne:true,diskSource:true,noSourceDecode:true});
+        assert(f.install());f.nativePush(20,creator);
+        const done=f.scheduler();f.poll({site,low:true,...options});done();
+        const row=f.live();
+        assert.deepEqual(row.view,unknown);
+        assert.equal(row.native_proc.type,20);
+        assert.equal(row.native_proc.origin,'unmapped');
+        assert.equal(row.native_proc.generation,0);
+        assert.equal(f.arm(1,HWND,3,6),null);
+        return row.native_proc.type20_poll;
+    };
+    assert.equal(use('valid',at+17),'ordinary_decide_poll');
+    assert.equal(use('valid',at+12),undefined); // first helper return, not POLL
+    assert.equal(use('valid',at+17,{low:false}),undefined);
+    assert.equal(use('valid',at+17,{wrongOwner:true}),undefined);
+    assert.equal(use('valid',at+17,{ok:1}),undefined);
+    assert.equal(use('foreign',at+17),undefined);
+    assert.equal(use('unreachable',at+19),undefined);
+    assert.equal(use('indirect',at+19),undefined);
+    assert.equal(use('wrongTarget',at+17),undefined);
+    assert.equal(use('bounds',at+17),undefined);
+    assert.equal(use('localCall',at+17),undefined);
+    assert.equal(use('foreignIndirect',at+17),undefined);
+    assert.equal(use('interior',at+17),undefined);
+    assert.equal(use('ambiguous',at+4+17),undefined);
+    assert.equal(use('ambiguous',at+0x30+17),undefined);
 });
 
 test('type20 creator can validate only one witnessed external same-image instruction in place',()=>{
