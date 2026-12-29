@@ -41,15 +41,6 @@ const MEI_MAX_ADVANCES_PER_TICK := 8
 const MEI_SOFT_TICK_BUDGET_USEC := 6_000
 const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 
-# Participate in GUI picking, not just the pressed handler, so a miss on
-# a transparent pixel allows an underlying control to receive the pointer.
-class NativeSpriteButton extends TextureButton:
-	var sprite_ref: WeakRef
-	func _has_point(point: Vector2) -> bool:
-		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
-		return sprite != null and sprite.accepts_projected_button_pointer(point, size)
-
-
 var game_dir: String = ""
 var save_dir_override: String = ""
 var use_cotomi_game_saves := false
@@ -1263,6 +1254,14 @@ func _abort_native_touch_capture() -> void:
 
 
 func _clear_native_physical_input() -> void:
+	# Cancel Godot's button-native grab before an old release can emit a
+	# pressed signal. Authored focus, queued commands and enabled state
+	# remain owned by the CSX window.
+	for wrapper: Control in host_sprite_controls.values():
+		if is_instance_valid(wrapper):
+			var button := wrapper.get_node_or_null("NativeButton") as NativeButtonView.ProjectedInput
+			if button != null:
+				button.cancel_pending_press()
 	_abort_native_touch_capture()
 	if host != null:
 		host.clear_platform_input()
@@ -4583,14 +4582,14 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 	var surface: Control
 	match kind:
 		&"button":
-			var button := NativeSpriteButton.new()
+			var button := NativeButtonView.ProjectedInput.new()
 			button.sprite_ref = weakref(sprite)
 			button.name = "NativeButton"
 			button.ignore_texture_size = true
 			button.stretch_mode = TextureButton.STRETCH_SCALE
 			button.focus_mode = Control.FOCUS_ALL
 			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			button.pressed.connect(_on_host_sprite_button_ref_pressed.bind(button.sprite_ref))
+			button.pressed.connect(_on_host_sprite_button_ref_pressed.bind(weakref(button)))
 			button.focus_entered.connect(_on_host_sprite_focus_ref_entered.bind(button.sprite_ref))
 			surface = button
 		&"scroll_horz", &"scroll_vert":
@@ -4748,9 +4747,13 @@ func _on_host_sprite_focus_ref_entered(sprite_ref: WeakRef) -> void:
 		_on_host_sprite_focus_entered(sprite)
 
 
-func _on_host_sprite_button_ref_pressed(sprite_ref: WeakRef) -> void:
-	var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite
-	if sprite != null:
+func _on_host_sprite_button_ref_pressed(button_ref: WeakRef) -> void:
+	var button := button_ref.get_ref() as NativeButtonView.ProjectedInput
+	if button == null or button.sprite_ref == null:
+		return
+	var sprite := button.sprite_ref.get_ref() as CsxHostClass.HostSprite
+	var wrapper: Control = host_sprite_controls.get(sprite.get_instance_id()) if sprite != null else null
+	if wrapper != null and wrapper.get_node_or_null("NativeButton") == button and button.admits_activation():
 		_on_host_sprite_button_pressed(sprite)
 
 
