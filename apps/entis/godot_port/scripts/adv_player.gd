@@ -1240,7 +1240,9 @@ func _unhandled_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		_dispatch_native_system_back()
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+	# Application focus may be revoked before a window focus or pause event,
+	# and the OS may never return the key or pointer release to this player.
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_clear_native_physical_input()
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		_suspend_runtime_application()
