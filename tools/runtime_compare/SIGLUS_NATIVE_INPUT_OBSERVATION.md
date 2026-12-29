@@ -562,6 +562,16 @@ independent ordinary native/script-context evidence; protected
 script or media contents are not needed or read in this source work.
 
 
+The ordinary original adapter preserves current validated selector slots
+in the shared explorer as unsupported, with no callable action binding.
+Registered slots without a usable hit shape are not silently filtered.
+The existing overflow count contributes anonymous unsupported entries up
+to the shared view cap; the full native bounded count remains separate.
+A fresh view without a selector has no stale entries. The generic frontier
+reports counts, not slot names, geometry, pointers, or synthetic dispatch.
+This does not identify an unobserved procedure as a selector or establish
+any stock choice-window coverage.
+
 ### Owned ordinary Enter semantic adapter (generated controls; stock unverified)
 
 The independent original factory in `native/windows_siglus_spss.py`
