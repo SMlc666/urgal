@@ -46,8 +46,12 @@ configuration are still required.
 - Host VFS instances route game and overlay reads through the game capability,
   and save reads/writes through the distinct @save namespace. Supported
   callbacks stream range reads/seeks; the whole-file operation is separately
-  bounded. Native movie streaming, native-only OVK/OWP path readers, and
-  multi-file save slot swaps are explicitly unsupported in this VFS mode
-  rather than falling back to undeclared disk paths. These restrictions do not
-  change the standalone native players. No authored commercial media or audio
-  device output is covered by the generated acceptance fixtures.
+  bounded. Native MPEG program-stream playback and preview use the optional
+  owner-opened, seekable regular-resource capability. Header, audio and video
+  probes and decoder-worker seeks retain that same descriptor, with independent
+  logical cursors. Legacy/non-detaching providers refuse MPEG explicitly;
+  native WMV/AVI, native-only OVK/OWP path readers, and multi-file save slot
+  swaps remain unsupported rather than reopening undeclared disk paths.
+  These restrictions do not change the standalone native players. No authored
+  commercial media or audio device output is covered by the generated acceptance
+  fixtures.
