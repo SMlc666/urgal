@@ -89,3 +89,21 @@ mutation of an unrelated filter leaves the current modal's request intact.
 `tests/test_entis_scoped_filter_lifecycle.gd` enters the normal generated
 Story and Config, queues actual Escape, runs the authored reload/close and
 verifies that a fresh matching Escape still returns to the actual Story.
+
+## Decoded bitmap ownership
+
+Shared ERI decode cache entries and batched form decodes are read-only sources.
+Ordinary sprite loads share their CPU images and published textures until a
+sprite paints into its own bitmap. FillRect and DrawImage detach at the
+first paint, updating only that sprite's frame references and texture; later
+writes reuse its owned image. A fully transparent DrawImage remains a no-op.
+The ownership marker remains attached to live images even after cache eviction. Explicit Resource.LoadImage
+still creates private images, preserving its existing AttachImage semantics.
+
+The codec co-load gate runs generated file-backed CSX Title sessions with
+independent sprite loads, actual FillRect and opaque/blended/rotated DrawImage,
+transparent no-op, cache eviction, regular-cache-disabled page-local form
+decodes, and a real File.SaveObject/LoadObject cycle of an authored
+two-frame animation. The test checks both logical pixel
+readback and projected texture identity; it does not assert display capture,
+mutable pixel persistence across saves or original-game parity.

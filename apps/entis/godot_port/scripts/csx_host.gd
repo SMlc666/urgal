@@ -6,6 +6,7 @@ const NativeMessageRun = preload("res://scripts/native_message_run.gd")
 const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
 const NativeBitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
+const NativeDecodedBitmap = preload("res://scripts/native_decoded_bitmap.gd")
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
@@ -287,11 +288,11 @@ class HostResource extends RefCounted:
 		if host != null:
 			var res := host.load_image(filename, archive_name)
 			if res.get("ok", false):
-				image = (res["image"] as Image).duplicate()
+				image = NativeDecodedBitmap.owned_copy(res["image"])
 				texture = ImageTexture.create_from_image(image)
 				image_frames.clear()
 				for frame in res.get("frames", [image]):
-					image_frames.append((frame as Image).duplicate())
+					image_frames.append(NativeDecodedBitmap.owned_copy(frame))
 				# The decode cache shares its frame sequence across callers.
 				# Releasing this resource must not clear that shared Array.
 				var owned_sequence: Array[int] = []
@@ -2809,6 +2810,12 @@ class HostSprite extends RefCounted:
 			alpha_texture = ImageTexture.create_from_image(mask)
 		return 0
 
+	func _commit_bitmap_paint(destination: Image) -> void:
+		if destination != image:
+			animation_frames = NativeDecodedBitmap.replace_frame_refs(animation_frames, image, destination)
+			image = destination
+		texture = ImageTexture.create_from_image(image)
+
 	func fill_rect(rect: Variant = null, color: int = 0, trans: int = 0, _flags: int = 0) -> int:
 		if image != null:
 			var r := Rect2i(Vector2i.ZERO, size)
@@ -2822,8 +2829,9 @@ class HostSprite extends RefCounted:
 			var a := 1.0 - (float(trans) / 256.0) if trans > 0 else 1.0
 			var c := NativeBitmapCompositor.packed_rgb(color)
 			c.a = a
-			image.fill_rect(r, c)
-			texture = ImageTexture.create_from_image(image)
+			var destination := NativeDecodedBitmap.writable(image)
+			destination.fill_rect(r, c)
+			_commit_bitmap_paint(destination)
 		return 0
 
 	func draw_image(src: Variant, param: Variant = null, frame: int = 0, clip: Variant = null) -> int:
@@ -2912,11 +2920,12 @@ class HostSprite extends RefCounted:
 				var placement := NativeRenderGeometry.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees, geometry_flags)
 				if not placement.is_finite() or not is_finite(placement.determinant()):
 					return 0
-				var status := NativeBitmapCompositor.draw_affine_bitmap(image, src_img.get_region(src_rect), placement, draw_transparency)
+				var destination := NativeDecodedBitmap.writable(image)
+				var status := NativeBitmapCompositor.draw_affine_bitmap(destination, src_img.get_region(src_rect), placement, draw_transparency)
 				if status != NativeBitmapCompositor.Status.OK:
 					return 0
 				window_readback_omissions = readback_omissions
-				texture = ImageTexture.create_from_image(image)
+				_commit_bitmap_paint(destination)
 				return 1
 			if is_zero_approx(scale.x) or is_zero_approx(scale.y):
 				window_readback_omissions = readback_omissions
@@ -2946,11 +2955,12 @@ class HostSprite extends RefCounted:
 					pixels[offset] = (int(pixels[offset]) * (256 - draw_transparency) + 128) >> 8
 				source_view.set_data(scaled_size.x, scaled_size.y, false, Image.FORMAT_RGBA8, pixels)
 			var source_extent := Rect2i(Vector2i.ZERO, scaled_size)
+			var destination := NativeDecodedBitmap.writable(image)
 			if draw_transparency == 0 and source_view.get_format() == image.get_format() and source_view.detect_alpha() == Image.ALPHA_NONE:
-				image.blit_rect(source_view, source_extent, draw_origin)
+				destination.blit_rect(source_view, source_extent, draw_origin)
 			else:
-				image.blend_rect(source_view, source_extent, draw_origin)
-			texture = ImageTexture.create_from_image(image)
+				destination.blend_rect(source_view, source_extent, draw_origin)
+			_commit_bitmap_paint(destination)
 			return 1
 		return 0
 
@@ -4556,6 +4566,8 @@ func _load_image_internal(filename: String, archive_hint: String, prepared: Dict
 		var total_time_ms := int(dec_res.get("total_time_ms", 0))
 		var estimated_bytes := img.get_data().size() * maxi(2, frames.size())
 		var image_result := {"ok": true, "image": img, "texture": tex, "frames": frames, "frame_sequence": frame_sequence, "total_time_ms": total_time_ms}
+		if prepared.has(cache_key) or estimated_bytes <= image_cache_budget_bytes:
+			NativeDecodedBitmap.mark_shared(img, frames)
 		if estimated_bytes <= image_cache_budget_bytes:
 			image_cache[cache_key] = image_result.merged({"bytes": estimated_bytes})
 			image_cache_lru.append(cache_key)
