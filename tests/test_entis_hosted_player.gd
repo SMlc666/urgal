@@ -453,13 +453,31 @@ static func _story_config_modal(control: String) -> PackedByteArray:
 			code += _csx_data("config") + _csx_int(0) + _csx_string("ID_VOL_BGM")
 			code += _csx_call("Enable", 3, true) + PackedByteArray([1])
 	code += _csx_attach_root("config", -1) + _csx_redraw_window()
+	if control.begins_with("story-config-filter-reload-"):
+		# The actual current modal first publishes its command and input
+		# scope, then sleeps long enough for an ordinary Escape to arrive.
+		# Its own continuation changes the filter before the next poll.
+		code += _csx_poll("next_command") + PackedByteArray([1])
+		code += _csx_data("config_filter") + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true) + PackedByteArray([1])
+		code += _csx_int(60_000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		if control.ends_with("-delete"):
+			code += _csx_data("config_filter") + _csx_call("DeleteInputFilter", 1, true) + PackedByteArray([1])
+		if control.ends_with("-close"):
+			code += _csx_data("config_filter") + _csx_call("CloseFilter", 1, true) + PackedByteArray([1])
+			code += _csx_data("config_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
+		elif control.ends_with("-other"):
+			code += _csx_data("continue_filter") + _csx_string("continue_replacement.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
+		else:
+			code += _csx_data("config_filter") + _csx_string("config_replacement.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
 	var poll := code.size()
 	code += _story_bgm_poll(control) if bgm else _csx_poll("next_command") + PackedByteArray([1])
 	var filter := "continue_filter" if control == "story-config-no-cancel" else "config_filter"
 	code += _csx_data(filter) + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true)
 	var close := PackedByteArray()
+	if control == "story-config-filter-reload-close":
+		close += _csx_data("config_filter") + _csx_call("CloseFilter", 1, true) + PackedByteArray([1])
 	if control != "story-config-residual":
-		close = _csx_data("window") + _csx_data("config") + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+		close += _csx_data("window") + _csx_data("config") + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
 	close += _csx_redraw_window() + _csx_int(0) + PackedByteArray([9, 1])
 	if control == "story-config-still-open":
 		close = _csx_redraw_window()

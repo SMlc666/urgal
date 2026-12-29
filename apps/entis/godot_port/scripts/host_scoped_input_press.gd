@@ -33,6 +33,12 @@ func clear() -> void:
 	_index = -1
 
 
+# A persistent object is not a persistent authored mapping/device lease.
+func clear_for_filter(filter: RefCounted) -> void:
+	if filter != null and _filter != null and _filter.get_ref() == filter:
+		clear()
+
+
 func peek_exact(window_id: int, frame: RefCounted, index: int, filter: RefCounted) -> int:
 	if filter == null or _filter == null or not owns(window_id, frame):
 		return 0
