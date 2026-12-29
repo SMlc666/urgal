@@ -236,6 +236,7 @@ direct_tests=(\
     tests/test_entis_hosted_player.gd \
     tests/test_entis_native_button_lifecycle.gd \
     tests/test_entis_input_filter_lifecycle.gd \
+    tests/test_entis_scoped_filter_lifecycle.gd \
     tests/test_runtime_trace.gd \
     tests/kogado_hy/test_hy_profile_letter_trace.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
@@ -318,6 +319,10 @@ run_direct_case() {
     fi
     if [[ "$test" == tests/test_entis_input_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_input_filter_lifecycle:' "$log"; then
         echo 'Entis input filter lifecycle test exited before final teardown.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/test_entis_scoped_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_scoped_filter_lifecycle:' "$log"; then
+        echo 'Entis scoped filter lifecycle test exited before final teardown.' >&2
         return 1
     fi
     if [[ "$test" == tests/test_urgal_native_local_files.gd ]] && ! grep -q '^PASS urgal_native_local_files:' "$log"; then

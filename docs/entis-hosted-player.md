@@ -80,3 +80,11 @@ DeleteInputFilter retire the previous mapping's input even when the same
 filter object is reused. The asset-free `tests/test_entis_input_filter_lifecycle.gd`
 runner checks actual file-backed authored owner/mapping transitions and two
 ordinary new Story waits; no original game input behavior is inferred.
+
+The scoped modal input lease also belongs to an exact live mapping. Loading,
+deleting, or closing that filter retires its queued scoped request before
+another authored poll, even when the same InputFilter object is reused. A
+mutation of an unrelated filter leaves the current modal's request intact.
+`tests/test_entis_scoped_filter_lifecycle.gd` enters the normal generated
+Story and Config, queues actual Escape, runs the authored reload/close and
+verifies that a fresh matching Escape still returns to the actual Story.

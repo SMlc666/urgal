@@ -588,6 +588,8 @@ class HostInputFilter extends RefCounted:
 		# Pending and sampled physical input belongs to its old mapping.
 		clear_platform_input()
 		joy_buttons.clear()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		filter_file = filename
 		input_assignments.clear()
 		if host == null:
@@ -739,6 +741,8 @@ class HostInputFilter extends RefCounted:
 	func delete_input_filter() -> int:
 		clear_platform_input()
 		joy_buttons.clear()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		filter_file = ""
 		input_assignments.clear()
 		return 0
@@ -759,6 +763,8 @@ class HostInputFilter extends RefCounted:
 	func close_filter() -> int:
 		is_open = false
 		clear_platform_input()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		if (host != null and host.active_input_filter_ref != null
 			and host.active_input_filter_ref.get_ref() == self):
 			host.active_input_filter_ref = null
@@ -3813,6 +3819,10 @@ func has_pending_scoped_input_press_for(window_id: int, frame: RefCounted) -> bo
 
 func clear_scoped_input_press() -> void:
 	_scoped_input_press.clear()
+
+
+func retire_scoped_input_press_for_filter(filter: HostInputFilter) -> void:
+	_scoped_input_press.clear_for_filter(filter)
 
 
 # Match a live exact device lease without expiring or draining anything.
