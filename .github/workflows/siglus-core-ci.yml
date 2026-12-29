@@ -66,6 +66,7 @@ on:
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
       - "tests/test_urgal_siglus_audio_input_loop.gd"
+      - "tests/test_native_pointer_viewport.gd"
       - ".github/workflows/siglus-core-ci.yml"
   push:
     paths:
@@ -132,6 +133,7 @@ on:
       - "addons/urgal_core/audio/**"
       - "addons/urgal_core/input/**"
       - "tests/test_urgal_siglus_audio_input_loop.gd"
+      - "tests/test_native_pointer_viewport.gd"
       - ".github/workflows/siglus-core-ci.yml"
 
 permissions:
@@ -867,6 +869,13 @@ jobs:
           timeout --kill-after=10s 60s "$URGAL_SIGLUS_EXPLORE_GODOT" --headless --audio-driver Dummy --path . \
             --script res://tools/runtime_compare/drivers/siglus_native_input_probe.gd -- \
             --generated-siglus-observation --game-dir="$TMP_DIR/native-waits"
+          for pointer_kind in mouse touch; do
+            timeout --kill-after=10s 60s "$URGAL_SIGLUS_EXPLORE_GODOT" --headless --audio-driver Dummy --path . \
+              --script res://tests/test_native_pointer_viewport.gd -- \
+              "$TMP_DIR/native-waits" "$TMP_DIR/pointer-$pointer_kind" "$pointer_kind" \
+              | tee "$TMP_DIR/pointer-$pointer_kind.log"
+            grep -Fx "NATIVE_POINTER_VIEWPORT=PASS $pointer_kind" "$TMP_DIR/pointer-$pointer_kind.log"
+          done
 
       - name: Verify generated ordinary Siglus message continuation
         run: |
