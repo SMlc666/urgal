@@ -774,10 +774,10 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
         # provide a route, a synthetic paint, or an action binding.
         with patch.object(_GeneratedHyReturnPort, "_next", measure):
             report = explore(profile, partial(start, "left", 2), partial(start, "right", variant),
-                             max_edges=7, max_depth=2, report_extra_actions=True, report_event_counts=True)
+                             max_edges=8, max_depth=2, report_extra_actions=True, report_event_counts=True)
 
         return_path = ("album", "album_exit")
-        siblings = {("album",), ("album", "album_page_two"), ("free_play",),
+        siblings = {("album",), ("album", "album_page_one"), ("album", "album_page_two"), ("free_play",),
                     *(("free_play", action) for action in ("back", "exit", "next"))}
         outcomes = {edge["path"]: edge for edge in report["results"]}
         self.assertEqual(set(outcomes), {(), return_path} | siblings, report)

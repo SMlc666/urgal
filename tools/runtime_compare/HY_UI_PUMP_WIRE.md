@@ -694,10 +694,15 @@ determine which explains the two residual title failures.
 
 The selected Album page's own button is a native semantic no-op:
 `452F50` (PageBtn1) returns without calling `452D28` when `+6c8=0`;
-`452F64` (PageBtn2) does so when `+6c8=1`. The port's selected-page
-release similarly returns no page action. These discovered same-page
-offers are not evidence of a missing navigation feature; press/hover
-visual equivalence remains unverified.
+`452F64` (PageBtn2) does so when `+6c8=1`. The port's ordinary selected-page
+release dispatches the existing same-page command without forcing a repaint.
+When no fresh canvas is submitted, an owned semantic no-op can close only
+on the same independently rebound current input projection at its matched
+release and subsequent settlement; unbound repaint, stale ownership and
+duplicate release are refused. The START-only audio window may close
+against that retained projection, but full fresh-frame media profiles
+still require a fresh frame. These offers do not establish native
+press/hover visual equivalence or a stock parity result.
 
 ### Pending ordinary input is not a changed native capture
 

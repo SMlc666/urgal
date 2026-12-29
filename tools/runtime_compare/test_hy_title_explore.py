@@ -2375,6 +2375,50 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         self.assertFalse(any(d.get("audio_windows_incomplete") for d in diagnostics),(report,diagnostics))
 
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_explorer_discovers_real_selected_album_callbacks(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title = ("title", "none")
+        page_one, page_two = ("album", "page_1"), ("album", "page_2")
+        entry, one, two = "ttitlemenu.btnalbum", "talbummenu.pagebtn1", "talbummenu.pagebtn2"
+        # Independent generated native contract: 452F50/452F64 selected
+        # callbacks return without changing the page, but the real pump
+        # still produces a new generation/closed click. No route is fed.
+        offers = {title: {entry: page_one}, page_one: {one: page_one, two: page_two},
+                  page_two: {two: page_two}}
+        native, live = [], []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, system="identity_full") as (project, game):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_control_identity_port(self.godot, self.profile, game,
+                        port_tree=self.profile["right"]["fingerprint"], dfm_source_sha=source, project=project) as port:
+                    live.append(port)
+                    yield port
+            report = explore(self.profile, left, right, max_depth=3, max_edges=6,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True,
+                             prune_unpaired_actions=True)
+        expected = {(entry,), (entry, one), (entry, two),
+                    (entry, one, one), (entry, one, two), (entry, two, two)}
+        passed = {edge["path"] for edge in report["results"]
+                  if edge.get("action_window_status") == "pass"}
+        self.assertEqual(passed, expected, report)
+        self.assertEqual(report["status"], "not_run", report) # Still a partial catalog.
+        self.assertIn([entry, one, one], [rpc.clicks for rpc in native], report)
+        self.assertIn([entry, two, two], [rpc.clicks for rpc in native], report)
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_shared_explorer_native_contract_all_local_config_controls(self):
         from hashlib import sha256
         from test_compare import _stage_hy_fixture

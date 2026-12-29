@@ -217,6 +217,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_media_resume.gd \
     tests/kogado_hy/test_hy_srsys_flags.gd \
     tests/kogado_hy/test_hy_album_unlocks.gd \
+    tests/kogado_hy/test_hy_album_noop.gd \
     tests/kogado_hy/test_hy_desktop_mode.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_stage_layers.gd \
