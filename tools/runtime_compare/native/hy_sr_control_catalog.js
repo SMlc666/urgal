@@ -644,15 +644,30 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
             && u32(s.panel+0x58)===0
             && chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1]) ? s : null;
     }
+    function freshStoryWatch(w,thread) {
+        const {owner,hyp,root,vector}=w.view;
+        if (w.view.thread!==thread || !scope(owner,hyp,thread)) return false;
+        if (u32(hyp+0x388)!==0) return retainedStoryWait(w,thread)!==null;
+        const ctx=context(owner,hyp,thread);
+        const matches=s=>!!s && sameFields(s.witness,w.target.story.witness)
+            && sameFields(s.point,w.target.point);
+        // This is already the exact manually armed WAIT, not another
+        // public catalog read. The two strict native samples retain the
+        // whole live binding, membership and clipped point without walking
+        // optional read-only HUD callbacks between idle observations.
+        return matches(story?.readWait(ctx)) && u32(hyp+0x4d8)===root
+            && sameFields(membership(root),vector)
+            && matches(story?.readWait(ctx)) && u32(hyp+0x4d8)===root
+            && sameFields(membership(root),vector);
+    }
     function freshWatch(w,thread) {
-        if (w.target.story && u32(w.view.hyp+0x388)!==0) return retainedStoryWait(w,thread)!==null;
+        if (w.target.story) return freshStoryWatch(w,thread);
         // On the same owned worker, a pending normal GUI record does
         // not change this privately rechecked menu catalog/binding.
         // No public view or initial move certificate is obtained here.
-        const current=fresh(w.view,thread,!w.target.story,!w.target.story), selected=current?.candidates.get(w.id);
+        const current=fresh(w.view,thread,true), selected=current?.candidates.get(w.id);
         // Only the selected pointer must keep its exact clipped point;
-        // other controls can move. Story still requires its full private
-        // VM/marker witness via fresh(), not this menu projection.
+        // other controls can move.
         return !!selected && sameFields(selected.point,w.target.point)
             && (!w.target.slider || sameFields(selected.finish,w.target.finish));
     }
