@@ -1127,6 +1127,94 @@ func _script_rain_rgba() -> void:
 				"painting never advances particles or time")
 
 
+# Author both Stage Type1 (RainOn) and Type6 (wet perspective) through
+# ordinary SR01 opcodes. Compare an untouched Normal run with the same
+# deliveries interrupted by an actual Esc/Option/Simple/Return transaction.
+func _rain_mode_snapshot(p: KogadoHyMainPlayer, pane: Rect2i) -> Array:
+	var r := p.surface_renderer
+	var rain := r.rain_effect
+	return [p.avg_rain_time, r._last_rain_time, rain.tick_counter, rain._time_accum,
+		rain._rng.state, rain.x.duplicate(), rain.y.duplicate(),
+		p.framebuffer.surface.image.get_region(pane).get_data()]
+
+
+func _rain_mode_story(perspective: bool, use_simple: bool) -> Array:
+	var p := _new_player()
+	if p == null:
+		return []
+	var art := Fixture.new()
+	art.entries["srbg360"] = UrgalSurface.new(640, 480, Color8(71, 74, 99)).image.save_png_to_buffer()
+	p.vfs.mount_provider("EvBG", art)
+	var body := "0100260700007200".hex_decode()
+	if perspective:
+		body.append_array("0100020000007600".hex_decode())
+	body.append_array(("010038090000" if perspective else "010068010000").hex_decode())
+	body.append_array("0100ffffffff62000100040000006900".hex_decode())
+	if not perspective:
+		body.append_array("6a00".hex_decode())
+	body.append_array("49000f00".hex_decode())
+	var scripts := Fixture.new()
+	scripts.entries["rain-mode"] = ChoiceFixture._script_image(body, [])
+	p.vfs.mount_provider("Script", scripts)
+	var label := "perspective rain" if perspective else "script rain"
+	var vm := p.engine.vm
+	if not p.start_new_game("rain-mode") or not vm.waiting_click:
+		_need(false, label + " ordinary authored Stage enters WAIT")
+		p.free()
+		return []
+	var pc := vm.pc
+	_need(vm.active_bg == (2360 if perspective else 360) and vm.rain_active != perspective
+		and p._last_committed_stage_state.get("perspective_rain") == perspective,
+		label + " actual source selects exactly one rain family")
+	var pane := Rect2i(40, 100, 560, 205)
+	var first := _rain_mode_snapshot(p, pane)
+	var from_submission: int = p.framebuffer.submitted
+	for dt: float in [1.0 / 30.0, 1.0 / 120.0]:
+		p._process(dt)
+	var before := _rain_mode_snapshot(p, pane)
+	_need(before[7] != first[7] and before[4] != first[4] and p.framebuffer.submitted > from_submission,
+		label + " Normal has genuine moving rain pixels, RNG delivery and texture submission")
+	var result := [before]
+	if use_simple:
+		_need(_select_weather_mode(p, "fx_simple", 1), label + " actual settings enters Simple")
+		var frozen := _rain_mode_snapshot(p, pane)
+		_need(frozen.slice(0, 7) == before.slice(0, 7), label + " settings preserve particle clock")
+		var visible := false
+		var dry := false
+		for i in range(0, frozen[7].size(), 4):
+			visible = visible or frozen[7][i] > 71
+			dry = dry or frozen[7][i] == 71
+			if visible and dry:
+				break
+		_need(visible and dry, label + " Simple retains visible rain over unmodified background")
+		for dt: float in [0.0, 1.0 / 30.0, 1.0 / 120.0, 2.0 / 30.0, 1.0 / 30.0]:
+			p._process(dt)
+			var sample := _rain_mode_snapshot(p, pane)
+			_need(sample.slice(0, 7) == frozen.slice(0, 7),
+				label + " Simple freezes clock, fraction and particle field, dt=" + str(dt))
+			_need(sample[7] == frozen[7],
+				label + " Simple freezes visible pixels, dt=" + str(dt))
+		_need(_select_weather_mode(p, "fx_normal", 0), label + " actual settings restores Normal")
+		_need(_rain_mode_snapshot(p, pane) == before, label + " Normal restores its own pre-pause frame and fraction")
+	from_submission = p.framebuffer.submitted
+	for dt: float in [0.0, 1.0 / 120.0, 1.0 / 30.0, 1.0 / 30.0]:
+		p._process(dt)
+		result.append(_rain_mode_snapshot(p, pane))
+	_need(result[-1][7] != before[7] and p.framebuffer.submitted > from_submission,
+		label + " Normal resumes actual visible motion in freshly submitted canvas")
+	_need(p.engine.vm == vm and vm.pc == pc and vm.waiting_click, label + " settings and ticks preserve exact Story WAIT")
+	p.free()
+	return result
+
+
+func _rain_mode_delivery() -> void:
+	for perspective in [false, true]:
+		var normal := _rain_mode_story(perspective, false)
+		var interrupted := _rain_mode_story(perspective, true)
+		_need(not normal.is_empty() and interrupted == normal,
+			"Normal/Simple/Normal matches uninterrupted ordinary delivery exactly, perspective=" + str(perspective))
+
+
 func _window_weather_delivery() -> void:
 	var p := _new_player()
 	if p == null:
@@ -1300,6 +1388,7 @@ func _run() -> void:
 	_actor_edge_deliveries(Vector2i(-309, 4), Vector2i(5, 252)) # Left edge column; bottom clipped.
 	_actor_edge_deliveries(Vector2i(4, -228), Vector2i(5, 251)) # Top/bottom visible edge rows.
 	_window_weather_delivery()
+	_rain_mode_delivery()
 	_script_rain_rgba()
 	_transitions()
 	var args := OS.get_cmdline_user_args()

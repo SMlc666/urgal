@@ -54,6 +54,30 @@ These are port observations, not a measurement of original display
 cadence. Script-driven rain, other kernels, actor-only commits, and old
 actor motion remain out of scope.
 
+## Simple Display and the other rain families
+
+The shared scheduler gate at `42CA4B..42CA59` loads byte
+`005FD114` and branches to `42CADF` when nonzero, before
+the call to `42C57C`. That gate is outside the Type 5 dispatch.
+Type 1 script rain uses the shared particle updater and the layers
+at `42D9D8` / `42E0A0`; the perspective Type 6 stage uses
+the background painter at `42DDD7..42DEEC`.
+
+The port retains the existing drawing policy, but no longer charges
+script/Type 6 rain time during Simple Display. An authored, asset-free
+SR01 regression selects each family independently and reaches the
+ordinary Story WAIT. It uses Esc → Option → Simple → Return, delivers
+several different frame intervals, then returns to Normal through the
+same UI. It compares the clock, fractional time, RNG and particles
+against an uninterrupted Normal control, and compares the visible
+canvas region independently. Normal resumes from its previous state,
+without replaying elapsed time spent in Simple. The existing Type 5
+and independent clock-separator delivery checks still apply.
+
+This is a source-gate correction and generated canvas observation.
+It is not a claim of measured original Type 1/6 cadence, exact
+original Simple layer composition or Android display parity.
+
 ## Unmasked current WeatherBack (bank 0)
 
 In Type 5, the native current panel checks its cover's allocation

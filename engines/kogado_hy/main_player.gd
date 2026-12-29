@@ -1494,7 +1494,10 @@ func _process(delta: float) -> void:
 
 	var script_rain: bool = engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false)
 	if script_rain:
-		avg_rain_time += delta
+		# 42CA4B jumps over 42C57C in Simple Display. Retain the current
+		# particles and fraction without charging time for a later Normal tick.
+		if config_state.effect_mode == 0:
+			avg_rain_time += delta
 		avg_dirty = avg_dirty or (manual_mes and not _manual_mes.has_hidden_canvas(_presented_avg)) or skipping \
 			or (avg_auto_mode and not (visible_mes and surface_renderer.has_submitted_auto_mes(_presented_avg))) \
 			or draw_stage_terminal or _budget_resume_id != 0 or not surface_renderer.can_step_unpainted_rain(
