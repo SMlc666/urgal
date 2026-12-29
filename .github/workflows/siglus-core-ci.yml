@@ -429,7 +429,7 @@ jobs:
                     libxkbcommon-x11-0 libxkbcommon0
                     libvulkan1 mesa-vulkan-drivers vulkan-tools
                     libegl1 libgles2 libgl1-mesa-dri libglx-mesa0
-                    unzip curl fonts-dejavu-core)
+                    unzip curl fonts-dejavu-core ffmpeg)
           echo "Refreshing signed Ubuntu package indexes."
           sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
           echo "Installing signed Ubuntu oracle packages."
@@ -520,6 +520,14 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
             cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
             -p siglus_scene_vm --no-default-features --features embedded --test embedded
+          # Exercise detached resource ownership and real movie teardown
+          # independently of the host's ordinary launcher/mixer acceptance.
+          cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
+            -p game_fs --lib
+          env -u DISPLAY -u WAYLAND_DISPLAY CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
+            -p siglus_scene_vm --no-default-features --features virtual-clock,pull-audio \
+            --lib movie:: -- --test-threads=1
           xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             vulkaninfo --summary || true
           timeout 45 "$GODOT_BIN" --headless --path . \
@@ -685,6 +693,8 @@ jobs:
             --fixture-game-dir="$TMP_DIR/game" --core-search-dir="$CORE_DIR" \
             --capture-dir="$TMP_DIR/candidate" --expect-family=reallive
           install -m 755 "$CORE_DIR/liburgal_siglus_core.so" native/bin/linux/
+          # Ordinary MOV playback uses the existing host VFS and PCM mixer.
+          bash tools/run_siglus_mpeg_fixture.sh "$RELEASE_DIR/siglus_fixture_gen" "$GODOT_BIN" "$TMP_DIR/mpeg"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
           python3 - "$TMP_DIR" <<'PYEOF'

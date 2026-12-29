@@ -76,6 +76,8 @@ fn run() -> Result<(), String> {
     match engine.as_str() {
         "siglus" => write_siglus_fixture(&dir, width, height)
             .map_err(|err| format!("failed to write Siglus fixture: {err}"))?,
+        "siglus_mpeg_movie" => urgal_siglus_core::fixture::write_siglus_mpeg_movie_fixture(&dir)
+            .map_err(|err| format!("failed to write Siglus MPEG movie fixture: {err}"))?,
         "siglus_boot_menu" => {
             let ini = format!(
                 "#SCREEN_SIZE={width},{height}\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",1\n"
