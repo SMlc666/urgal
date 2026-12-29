@@ -2893,7 +2893,8 @@ func _exercise_first_dialogue_trace(player: Variant, path: String) -> void:
 # its normal Window.GetJoyButtonPushed and FlushJoyButtonPushed. No driver
 # injects a command or a logical edge. Code 4 is the native middle button,
 # not Godot's enumeration value 4 (wheel up).
-func _exercise_native_input_code(device: String, code: String, positive: int, negatives: Array[int]) -> void:
+func _exercise_native_input_code(device: String, code: String, positive: int, negatives: Array[int],
+		focus_loss := 0) -> void:
 	var temp := DirAccess.create_temp("urgal-entis-input-code")
 	if temp == null:
 		_check(false, "A generated input fixture needs a temporary directory")
@@ -2958,6 +2959,16 @@ func _exercise_native_input_code(device: String, code: String, positive: int, ne
 		player.run_runtime_frame(0.0, now)
 		_check(source.positive == 0 and sprite.message_pending and sprite.message_paint_revision == revision,
 			"Native %s code %s must not consume Godot input %d" % [device, code, button])
+	if focus_loss != 0:
+		# An OS may revoke focus without delivering a matching key-up, or
+		# report application focus before a Window/paused notification.
+		physical.call(positive, true)
+		_check(player.host.has_pending_platform_input(), "Authored wait has a physical edge before focus is lost")
+		player.notification(focus_loss)
+		player.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+		player.run_runtime_frame(0.0, now)
+		_check(source.positive == 0 and sprite.message_pending and sprite.message_paint_revision == revision,
+			"Focus loss %d must not replay a stale press into the waiting line" % focus_loss)
 	if positive > 0:
 		physical.call(positive, true)
 		physical.call(positive, false)
@@ -3002,6 +3013,8 @@ func _exercise_native_keyboard_codes() -> void:
 	await _exercise_native_input_code("keyboard", "0x20", 0, [KEY_SPACE, KEY_ENTER])
 	await _exercise_native_input_code("keyboard", "100H", 0, [KEY_SPACE, KEY_ENTER])
 	await _exercise_native_input_code("keyboard", "0", 0, [KEY_SPACE, KEY_ENTER])
+	await _exercise_native_input_code("keyboard", "81", KEY_Q, [KEY_W], Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	await _exercise_native_input_code("keyboard", "81", KEY_Q, [KEY_W], Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 
 
 func _run_native_keyboard_code_smoke() -> void:
