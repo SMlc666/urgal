@@ -189,6 +189,20 @@ accepted source. The actual original and port were both live, GPU
 composite and right proc progress remained observed, and no scope or
 edge was established. This does not prove either successor was
 executed, that the loop was entered, or a particular native wait.
+Actual #29 (52326281416) on the accepted independent type-dispatch
+source again reported that condition, with both owned processes,
+original GPU composite and right proc progress, but no admitted scope
+or edge. The original failed during `live_sample` in initial scope
+admission (`siglus_native_rpc_timeout`), after earlier closed proc/GPU
+samples had been received. A bounded initial observation can end at
+its own deadline; this result does not identify the exact point in
+the native procedure, prove a full individual RPC stall, or identify
+a particular game wait. It also cannot establish that no actual
+source marker occurred: the former observer overwrote an unsampled
+closed source visit with the next static visit, and the host could
+overwrite a sampled actual hit with a later different static route.
+Both losses are independently reproduced by generated native/host
+controls. No stock hit is inferred from those controls.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
@@ -285,6 +299,32 @@ marker attachment; a synchronous optional attachment/flush refusal
 does not retire the ordinary adapter. Static source survives a missed
 inner-loop/native-type change, with hit=false. Only actual same-owner
 and thread execution of a marker in the closed native visit sets hit=true.
+
+The native source receipt preserves at most one actual source witness
+from a genuinely closed scheduler visit while its observed owner,
+proc core/vector end, creation identity and source generation remain
+the same. A subsequent unobserved static route does not replace an
+undelivered actual receipt. The first next eligible live RPC carries
+that original visit and immutable source, not a fabricated hit on
+the newer current visit; independent current portable scope/offer
+remain unchanged. A separately delivered newer closed visit is still
+required to settle the raw proc observation on the host. The type-1
+private RPC proc shape includes a positive monotonic local
+`source_epoch` only to distinguish observed source lifecycles even
+when numeric proc type/origin/generation are identical and generation
+is unwitnessed zero. Actual push/copy/pop, owner retirement or a
+changed closed core/creation invalidates the retained source; the
+next eligible closed type-1 visit begins a new epoch. This epoch is
+not a game generation, public scalar, portable scene or action.
+Same-visit source replay is immutable; a backward epoch or visit
+refuses the wire. The host retains an actual source witnessed in
+this same epoch even if the later static sample is unknown or the
+first of two distinct visits carried the hit. Distinct actual
+source routes within an unretired lifecycle produce `conflict` with
+zero source addresses and hit=false; later unknown cannot choose
+one. Foreign, unclosed, unexecuted or retired marker receipts do
+not qualify. This is a historical technical witness only, not the
+current native wait, permission to dispatch, or stock parity.
 
 The existing bounded `proc1_flow` carries load, discriminating branch,
 isolated handler, stopping instruction, direct callee, actual marker

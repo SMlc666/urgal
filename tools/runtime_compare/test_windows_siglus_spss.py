@@ -148,7 +148,7 @@ class SourceWireTests(unittest.TestCase):
                 original._snapshot(malformed)
 
     def test_type_one_source_only_joins_actual_closed_unobserved_proc(self):
-        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0}
+        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0, "source_epoch": 1}
         row = sample("unobserved", proc=proc, proc1=proc1_source())
         v, visit, gate, raw, source = original._snapshot(row)
         self.assertEqual((v["scope"], visit, gate, raw, source),
@@ -162,11 +162,18 @@ class SourceWireTests(unittest.TestCase):
                 original._snapshot(sample("unobserved", proc=proc, proc1=bad))
         with self.assertRaisesRegex(Refused, "^explore_view$"):
             original._snapshot(sample(proc1=proc1_source()))
+        for changed in (
+            {k: v for k, v in proc.items() if k != "source_epoch"},
+            {**proc, "source_epoch": 0}, {**proc, "source_epoch": True},
+            {**proc, "source_epoch": 2**53}, {**proc, "type": 2},
+        ):
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(sample("unobserved", proc=changed, proc1=proc1_source()))
 
     def test_type_one_source_unavailability_is_zero_address_and_never_an_offer(self):
-        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0}
+        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0, "source_epoch": 1}
         for reason in ("source_api", "source_header", "source_image", "source_section",
-                       "source_raw", "source_pin", "source_decode"):
+                       "source_raw", "source_pin", "source_decode", "conflict"):
             source = dict(load=0, branch=0, handler=0, site=0, target=0, reason=reason, hit=False)
             v, _, gate, raw, flow = original._snapshot(sample("unobserved", proc=proc, proc1=source))
             self.assertEqual((v["scope"], gate, raw, flow), ("unobserved", None, proc, source))
@@ -255,7 +262,7 @@ class OwnedWaitTests(unittest.TestCase):
 
     def test_type_one_source_marker_never_admits_unknown_actions(self):
         def row(visit, hit):
-            return sample("unobserved", proc={"type": 1, "visit": visit, "origin": "unwitnessed", "generation": 0},
+            return sample("unobserved", proc={"type": 1, "visit": visit, "origin": "unwitnessed", "generation": 0, "source_epoch": 1},
                           proc1=proc1_source(hit))
         src = GeneratedNative(row(1, False))
         src.queue = [row(1, False), row(2, True), row(3, False)]
@@ -270,12 +277,48 @@ class OwnedWaitTests(unittest.TestCase):
         self.assertEqual(src.arm_calls, [])
         self.assertEqual(src.host_calls, [])
 
+    def test_type_one_historical_receipts_survive_static_samples_but_not_conflict_or_lifecycle(self):
+        unknown = {"load": 0, "branch": 0, "handler": 0, "site": 0x63a4c7,
+                   "target": 0, "reason": "condition", "hit": False}
+        hit = proc1_source()
+        other = {**hit, "target": 0x650020}
+        conflict = {"load": 0, "branch": 0, "handler": 0, "site": 0,
+                    "target": 0, "reason": "conflict", "hit": False}
+        def row(visit, source, epoch=1):
+            return sample("unobserved", proc={"type": 1, "visit": visit,
+                "origin": "unwitnessed", "generation": 0, "source_epoch": epoch}, proc1=source)
+        cases = (
+            ([row(1, hit), row(2, unknown)], hit),
+            ([row(1, unknown), row(2, hit), row(3, unknown)], hit),
+            ([row(1, unknown), row(2, hit), row(3, None)], hit),
+            ([row(1, hit), row(2, other), row(3, unknown)], conflict),
+            ([row(1, hit), row(2, conflict), row(3, unknown)], conflict),
+            ([row(1, hit), row(2, unknown), row(3, unknown, 2), row(4, unknown, 2)], unknown),
+        )
+        for rows, expected in cases:
+            src = GeneratedNative(rows[0]); src.queue = rows
+            owner = src.session()
+            with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                owner.initialize(.8)
+            self.assertEqual(owner.summary["native_proc1"], expected)
+            self.assertEqual(owner.summary["scope"], "unobserved")
+            self.assertEqual(owner.actions, {})
+            self.assertEqual(src.arm_calls, [])
+            self.assertEqual(src.host_calls, [])
+        for rows in (
+            [row(1, hit), row(1, unknown)],  # same visit cannot change receipt
+            [row(1, hit, 2), row(2, unknown, 1)],  # stale source epoch
+        ):
+            src = GeneratedNative(rows[0]);src.queue = rows;owner = src.session()
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                owner.initialize(.5)
+
     def test_first_source_instruction_category_remains_an_unobserved_scope(self):
         source = {"load": 0, "branch": 0, "handler": 0, "site": 0x63a4b9, "target": 0,
                   "reason": "opcode_rep_movsd_m1134_om4wfsz_m4re0s", "hit": False}
         def row(visit):
             return sample("unobserved", proc={"type": 1, "visit": visit,
-                          "origin": "unwitnessed", "generation": 0}, proc1=source)
+                          "origin": "unwitnessed", "generation": 0, "source_epoch": 1}, proc1=source)
         for site in (0x63a4b9, 0x63a4c0):
             source["site"] = site
             src = GeneratedNative(row(1))

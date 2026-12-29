@@ -1336,6 +1336,8 @@ test('actual pre-type branch successor requires fresh loop owner, thread and ind
             done=f.scheduler();f.call(at,0)();f.call(base,0)();f.call(base+12,0)();done();
             assert.deepEqual(f.live().native_proc1,expected(base,true));
             assert.deepEqual(f.live().view,unknown);
+            // Independent route controls use a fresh actual owner lifecycle.
+            f.call(0x64eed0,0x6b1730,{ecx:BASE})();
         }
         // A second real LOOP invalidates even a previously hit marker.
         done=f.scheduler();f.call(at,0)();f.call(fall,0)();f.call(fall+12,0)();
@@ -1442,13 +1444,16 @@ test('independent actual type load and callee bypass unrelated source preamble, 
             assert.deepEqual(f.live().view,unknown);
             done=f.scheduler();f.call(mark,0)();done(); // no retired visit borrow
             assert.deepEqual(f.live().native_proc1,condition);
+            f.call(0x64eed0,0x6b1730,{ecx:BASE})();
         }
         done=f.scheduler();f.call(first,0,{esi:PROC})();f.nativePush(1,0x554168);
         f.nativePop(0,{inline:true});f.call(mark1,0)();done();
         assert.deepEqual(f.live().native_proc1,condition);
         done=f.scheduler();f.call(first,0,{esi:PROC})();f.call(mark1,0)();
         f.call(second,0,{ecx:BASE})();f.call(mark2,0)();done();
-        assert.deepEqual(f.live().native_proc1,condition); // two actual distinct candidates
+        const conflict={load:0,branch:0,handler:0,site:0,target:0,reason:'conflict',hit:false};
+        assert.deepEqual(f.live().native_proc1,conflict); // two actual distinct candidates
+        assert.deepEqual(f.live().native_proc1,conflict); // same closed visit is immutable
         const partial=fixture({procOne:true,directPrelude:true,failAttach:mark1,diskSource,
             noSourceDecode:diskSource});
         assert(partial.install());assert(!partial.hooks.has(first));assert(partial.hooks.has(second));
@@ -1476,5 +1481,64 @@ test('independent type markers require exact read metadata and disjoint relocati
         assert(f.hooks.has(0x63a495)); // independent valid source still available
         f.proc(1);f.scheduler()();
         assert.equal(f.live().native_proc1.hit,false);assert.deepEqual(f.live().view,unknown);
+    }
+});
+
+test('a closed actual type source witness must survive a newer unrelated static visit before the first live read',()=>{
+    const at=0x63a4b9,first=at+10,mark=first+7;
+    const f=fixture({procOne:true,directPrelude:true});assert(f.install());f.proc(1);
+    f.scheduler()();const initial=f.live();
+    let done=f.scheduler();f.call(first,0,{esi:PROC})();f.call(mark,0)();done();
+    f.scheduler()(); // no RPC between the actual witness and the later unknown
+    const observed=f.live();
+    assert.deepEqual(observed.native_proc1,{load:first,branch:first+5,handler:mark,site:mark,
+        target:0x650010,reason:'call',hit:true});
+    assert.equal(observed.native_proc.visit,initial.native_proc.visit+1);
+    assert.deepEqual(observed.view,unknown);
+});
+
+test('actual historical source is delivered at its own visit, conflicts and lifecycle changes do not borrow it',()=>{
+    const first=0x63a4c3,mark1=first+7,second=0x63a495,mark2=second+11;
+    const actual={load:first,branch:first+5,handler:mark1,site:mark1,target:0x650010,reason:'call',hit:true};
+    const conflict={load:0,branch:0,handler:0,site:0,target:0,reason:'conflict',hit:false};
+    for(const diskSource of [false,true]){
+        const make=()=>{const f=fixture({procOne:true,directPrelude:true,diskSource,noSourceDecode:diskSource});
+            assert(f.install());f.proc(1);return f;};
+        const hit=(f,other=false)=>{const done=f.scheduler();
+            f.call(other?second:first,0,other?{ecx:BASE}:{esi:PROC})();
+            f.call(other?mark2:mark1,0)();done();};
+        let f=make();f.scheduler()();const initial=f.live().native_proc;
+        hit(f);hit(f);f.scheduler()();
+        let row=f.live();
+        assert.deepEqual(row.native_proc1,actual);
+        assert.equal(row.native_proc.visit,initial.visit+1);
+        assert.equal(row.native_proc.source_epoch,initial.source_epoch);
+        assert.deepEqual(row.view,unknown);
+        row=f.live();
+        assert.equal(row.native_proc.visit,initial.visit+3); // latest closed visit
+        assert.equal(row.native_proc1.hit,false);assert.deepEqual(row.view,unknown);
+
+        f=make();f.scheduler()();const base=f.live().native_proc;
+        hit(f);hit(f,true);f.scheduler()();
+        row=f.live();assert.deepEqual(row.native_proc1,conflict);
+        assert.equal(row.native_proc.visit,base.visit+2);
+        assert.equal(row.native_proc.source_epoch,base.source_epoch);
+        row=f.live();assert.equal(row.native_proc.visit,base.visit+3);
+        assert.equal(row.native_proc1.hit,false);
+
+        f=make();f.scheduler()();const life=f.live().native_proc;
+        hit(f);let done=f.scheduler();
+        f.nativePush(1,0x554168);f.nativePop(0,{inline:true});done();
+        row=f.live();assert.equal(row.native_proc.type,1);
+        assert(row.native_proc.source_epoch>life.source_epoch);
+        assert.equal(row.native_proc1.hit,false);assert.deepEqual(row.view,unknown);
+        hit(f);f.call(0x64eed0,0x6b1730,{ecx:BASE})();f.scheduler()();
+        row=f.live();assert(row.native_proc.source_epoch>life.source_epoch);
+        assert.equal(row.native_proc1.hit,false);
+
+        f=make();f.scheduler()();f.live();
+        done=f.scheduler();f.call(first,0,{esi:PROC})();f.call(mark1,0)();
+        assert.equal(f.live().native_proc,null); // not a closed visit
+        done();assert.deepEqual(f.live().native_proc1,actual);
     }
 });
