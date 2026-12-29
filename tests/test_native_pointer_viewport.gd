@@ -102,6 +102,10 @@ func _check_game(engine: UrgalSiglusEngine, touch: bool) -> bool:
 			"held pointer advanced the native wait before its release"):
 		return false
 	_press(point, false, touch)
+	# Real viewport input after the release can arrive in one stalled frame.
+	# The native bridge must not report success then evict that earlier UP.
+	for i in range(320):
+		_move(point + Vector2(float(i % 2), 0.0))
 	_launcher._process(0.016)
 	var next := _row(engine)
 	return _require(int(next.get("consumed", 0)) == 2 and int(next.get("consumed_wait_sequence", 0)) == wait_id
