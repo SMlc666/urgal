@@ -24,7 +24,9 @@ var _tone_input := PackedByteArray()
 var _tone_result: Image
 var _tone_generation := 0
 var _cached_tone := -1
-# One settled text result shared by MesWin and NovelWin. No inferred alpha ink.
+# One retained text result shared by MesWin and NovelWin. No inferred alpha ink.
+# Novel live promotion remains monotonic within an existing exact tone/font key.
+const NOVEL_LIVE_PREFIX_STRIDE := 4
 var _mes_text_key := []
 var _mes_text_font: HyBitmapFont
 var _mes_text_base := PackedByteArray()
@@ -679,14 +681,28 @@ func _draw_novel_text(dst: UrgalSurface, font: HyBitmapFont, visible: String, bo
 			var cell := Vector2i(kept.length() - kept.rfind("\n") - 1, kept.count("\n"))
 			font.draw_text_cells(dst, visible.substr(kept.length()), bounds, NOVEL_CELL,
 				Color.WHITE, Color(0, 0, 0, 0.85), cell)
-	if not waiting or kept == visible:
+	if kept == visible:
 		return
-	if font.glyph_revision() == revision and font.has_stable_glyphs(visible):
+	# A positive exact settled prefix can grow during the same reveal. Repaint
+	# at most one short suffix between checkpoints, instead of repeatedly
+	# painting the entire appended paragraph. Copy only the existing bounded
+	# text ROI, and amortize that copy across several newly authored cells.
+	# A cold/changed-tone entry must still wait for its ordinary settled proof.
+	var checkpoint := visible
+	if not waiting:
+		# Layout keeps row separators even for not-yet-revealed later cells.
+		# Trailing newlines paint no pixels; retaining them in the ink key
+		# would make the next filled row look like a non-prefix replacement.
+		checkpoint = visible.rstrip("\n")
+		if kept.is_empty() or not checkpoint.begins_with(kept) \
+				or checkpoint.length() - kept.length() < NOVEL_LIVE_PREFIX_STRIDE:
+			return
+	if font.glyph_revision() == revision and font.has_stable_glyphs(checkpoint):
 		_mes_text_font = font
-		_mes_text_key = [visible] + identity
+		_mes_text_key = [checkpoint] + identity
 		_mes_text_base = PackedByteArray()
 		_mes_text_result = dst.image.get_region(bounds)
-	else:
+	elif waiting:
 		_clear_mes_text_cache()
 
 
