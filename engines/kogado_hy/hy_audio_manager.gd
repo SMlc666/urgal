@@ -70,7 +70,9 @@ const MAX_RAIN_CACHE_BYTES := 12 * 1024 * 1024
 var _rain_cache := {}
 var _rain_cache_bytes := 0
 var video_player: AudioStreamPlayer = null
-var _video_playback: AudioStreamGeneratorPlayback = null
+const PcmSink = preload("res://addons/urgal_core/audio/urgal_pcm_generator_sink.gd")
+var _video_sink := PcmSink.new()
+var _video_lease := 0
 var keysound_pool: Array[AudioStreamPlayer] = []
 var _pool_cursor: int = 0
 var _keysound_ids := PackedStringArray() # Canonical names, indexed by player slot.
@@ -1051,41 +1053,45 @@ func start_video_audio_stream(mix_rate: int = 44100, buffer_length: float = 0.25
 	_ensure_players()
 	if video_player == null:
 		return
-	var gen := AudioStreamGenerator.new()
-	gen.mix_rate = float(maxi(8000, mix_rate))
-	gen.buffer_length = buffer_length
+	stop_video_audio_stream()
+	_video_sink.reset()
+	var gen := PcmSink.create_stream(maxi(8000, mix_rate), buffer_length)
+	if gen == null:
+		return
 	video_player.stream = gen
 	if video_player.is_inside_tree():
 		video_player.play()
-		_video_playback = video_player.get_stream_playback() as AudioStreamGeneratorPlayback
-	else:
-		_video_playback = null
+		if video_player.has_stream_playback():
+			_video_lease = _video_sink.bind_fresh(video_player.get_stream_playback() as AudioStreamGeneratorPlayback)
 
 
 func push_video_pcm_bytes(pcm_s16le: PackedByteArray) -> int:
 	var total_frames := pcm_s16le.size() >> 2
-	if total_frames <= 0:
+	if total_frames <= 0 or not is_instance_valid(video_player) or not video_player.has_stream_playback():
 		return 0
-	if _video_playback == null and video_player != null and video_player.playing:
-		_video_playback = video_player.get_stream_playback() as AudioStreamGeneratorPlayback
-	if _video_playback == null:
+	var playback := video_player.get_stream_playback() as AudioStreamGeneratorPlayback
+	if playback == null:
 		return 0
-	var avail := _video_playback.get_frames_available()
-	var to_push := mini(total_frames, avail)
+	if _video_sink.get_playback(_video_lease) != playback:
+		if not video_player.playing:
+			return 0
+		_video_lease = _video_sink.bind_fresh(playback)
+	# Already-owned paused playback still accepts bounded refills. Godot's
+	# AudioStreamPlayer.playing becomes false while stream_paused is true.
+	var to_push := mini(total_frames, _video_sink.available_frames(_video_lease))
 	if to_push <= 0:
 		return 0
-	var buf := PackedVector2Array()
-	buf.resize(to_push)
-	for i in range(to_push):
-		var off := i * 4
-		var l_val := float(pcm_s16le.decode_s16(off)) / 32768.0
-		var r_val := float(pcm_s16le.decode_s16(off + 2)) / 32768.0
-		buf[i] = Vector2(l_val, r_val)
-	return to_push if _video_playback.push_buffer(buf) else 0
+	# Hy's caller advances by the returned prefix only. The shared ring
+	# still commits a single complete prefix or none on backpressure.
+	var frames := PcmSink.s16le_to_stereo_frames(pcm_s16le, 2, to_push)
+	if frames.size() != to_push:
+		return 0
+	return maxi(0, _video_sink.push_frames(_video_lease, frames))
 
 
 func stop_video_audio_stream() -> void:
-	_video_playback = null
+	_video_sink.detach()
+	_video_lease = 0
 	if video_player != null:
 		video_player.stop()
 		video_player.stream = null

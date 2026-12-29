@@ -14,6 +14,7 @@ SOURCE = ROOT / "addons/urgal_core"
 TARGET = ROOT / "apps/entis/godot_port/addons/urgal_core"
 MARKER = ".urgal-generated.json"
 STANDALONE_CORE = (
+    "audio/urgal_pcm_generator_sink.gd",
     "platform/android_safe_area.gd",
     "platform/android_tree_grant.gd",
     "save/save_sandbox.gd",

@@ -6,15 +6,14 @@ extends RefCounted
 ## not the number queued by the producer or a physical speaker timestamp.
 
 const MAX_PULL_FRAMES := 8192
+const Sink = preload("res://addons/urgal_core/audio/urgal_pcm_generator_sink.gd")
 
 var sample_rate: int = 48000
 var buffer_length_sec: float = 0.25
 var stream: AudioStreamGenerator
 
-var _playback: WeakRef
-var _capacity: int = 0
-var _total_frames_pushed: int = 0
-var _played_frames: int = 0
+var _sink := Sink.new()
+var _lease := 0
 var _last_peak: float = 0.0
 var _last_rms: float = 0.0
 var _underrun_count: int = 0
@@ -23,33 +22,32 @@ var _underrun_count: int = 0
 func configure(p_sample_rate: int = 48000, p_buffer_length_sec: float = 0.25) -> void:
 	sample_rate = maxi(8000, p_sample_rate)
 	buffer_length_sec = maxf(0.05, p_buffer_length_sec)
-	stream = AudioStreamGenerator.new()
-	stream.mix_rate_mode = AudioStreamGenerator.MIX_RATE_CUSTOM
-	stream.mix_rate = float(sample_rate)
-	stream.buffer_length = buffer_length_sec
-	_playback = null
-	_capacity = 0
-	_total_frames_pushed = 0
-	_played_frames = 0
+	stream = Sink.create_stream(sample_rate, buffer_length_sec)
+	_sink.reset()
+	_lease = 0
 	_last_peak = 0.0
 	_last_rms = 0.0
 	_underrun_count = 0
 
 
 func detach_player(player: AudioStreamPlayer) -> void:
-	# Capture the last consumed counter before removing the real transport.
-	# Stopping alone can leave a generator playback retained by the AudioServer.
-	get_sample_position()
+	# A stale or unrelated player must never retire an active transport.
+	if is_instance_valid(player):
+		if player.stream != stream:
+			return
+		var current := _sink.get_playback(_lease)
+		if current != null and (not player.has_stream_playback() or player.get_stream_playback() != current):
+			return
+	_sink.detach()
+	_lease = 0
 	if is_instance_valid(player):
 		player.stop()
 		player.stream = null
-	_playback = null
 	stream = null
-	_capacity = 0
 
 
 func get_total_frames_pushed() -> int:
-	return _total_frames_pushed
+	return _sink.accepted_frames()
 
 
 func get_last_peak() -> float:
@@ -65,26 +63,11 @@ func get_underrun_count() -> int:
 
 
 func get_sample_position() -> int:
-	if _playback != null:
-		var playing := _playback.get_ref() as AudioStreamGeneratorPlayback
-		if playing != null and playing.is_playing():
-			var queued := clampi(_capacity - playing.get_frames_available(), 0, _total_frames_pushed)
-			_played_frames = maxi(_played_frames, _total_frames_pushed - queued)
-	return _played_frames
+	return _sink.consumed_frames()
 
 
 static func interleaved_f32_to_stereo_frames(pcm: PackedFloat32Array) -> PackedVector2Array:
-	var frame_count: int = pcm.size() / 2
-	var out: PackedVector2Array = []
-	out.resize(frame_count)
-	for i in range(frame_count):
-		var left := pcm[2 * i]
-		var right := pcm[2 * i + 1]
-		out[i] = Vector2(
-			clampf(left, -1.0, 1.0) if is_finite(left) else 0.0,
-			clampf(right, -1.0, 1.0) if is_finite(right) else 0.0
-		)
-	return out
+	return Sink.interleaved_f32_to_stereo_frames(pcm)
 
 
 func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStreamGeneratorPlayback) -> Dictionary:
@@ -92,13 +75,12 @@ func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStr
 		return {"ok": false, "error": "Core is missing pull_audio_f32_bytes"}
 	if playback == null or stream == null:
 		return {"ok": false, "error": "No configured native audio playback"}
-	if _playback == null or _playback.get_ref() != playback:
-		# Only this bridge writes to the new, empty playback ring.
-		_playback = weakref(playback)
-		_capacity = playback.get_frames_available()
-		_total_frames_pushed = 0
-		_played_frames = 0
-	var requested := mini(clampi(frame_count, 0, MAX_PULL_FRAMES), playback.get_frames_available())
+	# The host has supplied its current, exclusively owned playback.
+	var lease := _sink.bind_fresh(playback)
+	if lease == 0:
+		return {"ok": false, "error": "No fresh native audio ring"}
+	_lease = lease
+	var requested := mini(clampi(frame_count, 0, MAX_PULL_FRAMES), _sink.available_frames(lease))
 	if requested == 0:
 		return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
 
@@ -107,10 +89,12 @@ func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStr
 		return {"ok": false, "error": "Core did not return interleaved stereo float32 audio"}
 
 	var frames := interleaved_f32_to_stereo_frames((raw as PackedByteArray).to_float32_array())
+	if frames.size() * 8 != raw.size():
+		return {"ok": false, "error": "Could not allocate complete native PCM frame packet"}
 	if frames.is_empty():
 		_underrun_count += 1
 		return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
-	if not playback.push_buffer(frames):
+	if _sink.push_frames(lease, frames) != frames.size():
 		return {"ok": false, "error": "Godot audio generator refused PCM frames"}
 
 	var peak := 0.0
@@ -120,7 +104,6 @@ func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStr
 		energy += sample.length_squared()
 	_last_peak = peak
 	_last_rms = sqrt(energy / float(frames.size() * 2))
-	_total_frames_pushed += frames.size()
 	return {
 		"ok": true,
 		"frames_pushed": frames.size(),

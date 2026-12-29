@@ -7,6 +7,8 @@ extends RefCounted
 enum State { CLOSED, PRIMING, PLAYING, PAUSED, STARVED, ENDED, FAILED }
 enum Submit { ACCEPTED, BACK_PRESSURE, STALE, FAILED }
 
+const PcmSink = preload("res://addons/urgal_core/audio/urgal_pcm_generator_sink.gd")
+
 class PrimedStream extends AudioStream:
 	var factory: AudioStreamGenerator
 	var playback: AudioStreamGeneratorPlayback
@@ -113,7 +115,8 @@ var consumed_until := 0
 var underruns := 0
 # Engine ring offsets never wrap. Authored positions wrap only when
 # the mixer has actually dequeued samples belonging to a later iteration.
-var transport_submitted := 0
+var transport_submitted: int:
+	get: return _ring.accepted_frames()
 var transport_consumed := 0
 var audible_loop_index := 0
 var queued_loop_index := 0
@@ -123,8 +126,12 @@ var _short_loop_tiled := PackedVector2Array()
 var _short_loop_period := 0
 var _player: AudioStreamPlayer
 var _stream: PrimedStream
-var _playback: AudioStreamGeneratorPlayback
-var _capacity := 0
+var _ring := PcmSink.new()
+var _ring_lease := 0
+var _playback: AudioStreamGeneratorPlayback:
+	get: return _ring.get_playback(_ring_lease)
+var _capacity: int:
+	get: return _ring.capacity(_ring_lease)
 var _seen_skips := 0
 var _begun := false
 var _watermarks := RefillWatermarks.new()
@@ -158,7 +165,7 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	submitted_until = start_frame
 	consumed_until = start_frame
 	underruns = 0
-	transport_submitted = 0
+	_ring.reset()
 	transport_consumed = 0
 	audible_loop_index = 0
 	queued_loop_index = 0
@@ -167,19 +174,19 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	_seen_skips = 0
 	_begun = false
 	_stream = PrimedStream.new()
-	_stream.factory = AudioStreamGenerator.new()
-	_stream.factory.mix_rate_mode = AudioStreamGenerator.MIX_RATE_CUSTOM
-	_stream.factory.mix_rate = float(rate)
 	# Godot reserves one slot in a power-of-two ring. A low-rate
 	# stream must still admit a whole normal 2048-frame reader packet.
-	_stream.factory.buffer_length = maxf(ring_seconds, float(MAX_TRANSFER_FRAMES + 1) / float(rate))
-	_playback = _stream.factory.instantiate_playback() as AudioStreamGeneratorPlayback
-	if _playback == null:
+	_stream.factory = PcmSink.create_stream(rate, maxf(ring_seconds, float(MAX_TRANSFER_FRAMES + 1) / float(rate)))
+	if _stream.factory == null:
+		_set_failure("Generator did not create its expected stream")
+		return false
+	var prepared := _stream.factory.instantiate_playback() as AudioStreamGeneratorPlayback
+	_ring_lease = _ring.bind_fresh(prepared)
+	if _ring_lease == 0:
 		_set_failure("Generator did not create its expected playback")
 		return false
-	_stream.playback = _playback
+	_stream.playback = prepared
 	_stream.seconds = float(final_frame - start_frame) / float(rate)
-	_capacity = _playback.get_frames_available()
 	if _capacity < MAX_TRANSFER_FRAMES or _capacity > 131_072:
 		_set_failure("Generator ring capacity is outside the supported bounds")
 		return false
@@ -207,7 +214,7 @@ func can_submit_loop_batch(count: int) -> bool:
 			or state in [State.CLOSED, State.ENDED, State.FAILED] \
 			or transport_submitted > MAX_TRANSPORT_FRAMES - count:
 		return false
-	var available := _playback.get_frames_available()
+	var available := _ring.available_frames(_ring_lease)
 	var buffered := _capacity - available
 	# It is safe for the last packet to end exactly at the high watermark.
 	return count <= available and buffered + count <= _watermarks.high and _watermarks.refill_open(buffered)
@@ -243,7 +250,7 @@ func _submit_pcm(epoch: int, start_frame: int, pcm: PackedByteArray, pack: Calla
 	if not can_append_transport(transport_submitted, count) or count > end_exclusive - start_frame:
 		_set_failure("PCM delivery exceeds the packet or remaining sample bounds")
 		return Submit.FAILED
-	var available := _playback.get_frames_available()
+	var available := _ring.available_frames(_ring_lease)
 	var buffered := _capacity - available
 	# Reader packets stay atomic (including IMA/LOT/PCM8 progress and the
 	# exact final tail). A single indivisible packet may overshoot the soft
@@ -259,20 +266,19 @@ func _submit_pcm(epoch: int, start_frame: int, pcm: PackedByteArray, pack: Calla
 			_set_failure("Native pack could not stage a complete audio upload")
 			return Submit.FAILED
 	else:
-		if numbers.resize(count) != OK:
+		numbers = PcmSink.s16le_to_stereo_frames(pcm, channels, count)
+		if numbers.size() != count:
 			_set_failure("Could not allocate a bounded audio upload")
 			return Submit.FAILED
-		for i in range(count):
-			var left := float(pcm.decode_s16(i * stride)) / 32768.0
-			var right := float(pcm.decode_s16(i * stride + 2)) / 32768.0 if channels == 2 else left
-			numbers[i] = Vector2(left, right)
-	if not _playback.push_buffer(numbers):
+	var accepted := _ring.push_frames(_ring_lease, numbers)
+	if accepted < 0:
+		return Submit.STALE
+	if accepted != count:
 		return Submit.BACK_PRESSURE
 	if successor:
 		generation = epoch
 		queued_loop_index += 1
 	submitted_until = start_frame + count
-	transport_submitted += count
 	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
 
@@ -293,12 +299,7 @@ func _pack_short_period(pcm: PackedByteArray, period: int, pack: Callable) -> Pa
 			vectors.append_array(block)
 			offset = next
 	else:
-		if vectors.resize(period) != OK:
-			return PackedVector2Array()
-		for i in range(period):
-			var left := float(pcm.decode_s16(i * stride)) / 32768.0
-			var right := float(pcm.decode_s16(i * stride + 2)) / 32768.0 if channels == 2 else left
-			vectors[i] = Vector2(left, right)
+		vectors = PcmSink.s16le_to_stereo_frames(pcm, channels, period)
 	if vectors.size() != period:
 		return PackedVector2Array()
 	# A one-sample loop is still a single producer and one bounded upload
@@ -337,7 +338,10 @@ func begin_cached_loop_s16le(epoch: int, first: int, pcm: PackedByteArray,
 	var tiled := _pack_short_period(pcm, period, pack)
 	if tiled.size() != period + MAX_TRANSFER_FRAMES - 1:
 		return Submit.FAILED
-	if not _playback.push_buffer(tiled.slice(0, count)):
+	var accepted := _ring.push_frames(_ring_lease, tiled.slice(0, count))
+	if accepted < 0:
+		return Submit.STALE
+	if accepted != count:
 		return Submit.BACK_PRESSURE
 	# One commit. No native reader/callback can write this epoch once
 	# the engine accepted the first cached sample.
@@ -345,7 +349,7 @@ func begin_cached_loop_s16le(epoch: int, first: int, pcm: PackedByteArray,
 	_short_loop_period = period
 	loop_first_sample = first
 	generation = epoch
-	_advance_cached_writer(count)
+	_advance_cached_writer()
 	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
 
@@ -363,23 +367,25 @@ func fill_cached_loop(epoch: int, max_frames := MAX_TRANSFER_FRAMES) -> int:
 		return Submit.FAILED
 	var relative := transport_submitted - (end_exclusive - first_sample)
 	var offset := relative % _short_loop_period
-	if not _playback.push_buffer(_short_loop_tiled.slice(offset, offset + count)):
+	var accepted := _ring.push_frames(_ring_lease, _short_loop_tiled.slice(offset, offset + count))
+	if accepted < 0:
+		return Submit.STALE
+	if accepted != count:
 		return Submit.BACK_PRESSURE
-	_advance_cached_writer(count)
+	_advance_cached_writer()
 	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
 
 
 func _cached_upload_count(max_frames: int) -> int:
-	var available := _playback.get_frames_available()
+	var available := _ring.available_frames(_ring_lease)
 	var buffered := _capacity - available
 	if not _watermarks.refill_open(buffered):
 		return 0
 	return mini(max_frames, mini(available, _watermarks.high - buffered))
 
 
-func _advance_cached_writer(count: int) -> void:
-	transport_submitted += count
+func _advance_cached_writer() -> void:
 	var relative := transport_submitted - (end_exclusive - first_sample)
 	# At a packet ending exactly on a seam, the next writer iteration
 	# doesn't yet own any real buffered audio.
@@ -390,7 +396,7 @@ func _advance_cached_writer(count: int) -> void:
 
 
 func buffered_frames() -> int:
-	return maxi(0, _capacity - _playback.get_frames_available()) if _playback != null else 0
+	return _ring.buffered_frames(_ring_lease)
 
 
 func accounted_ring_bytes() -> int:
@@ -482,9 +488,9 @@ func close() -> void:
 		_player.stop()
 		_player.stream = null
 	_player = null
-	_playback = null
+	_ring.detach()
+	_ring_lease = 0
 	_stream = null
-	_capacity = 0
 	_watermarks = RefillWatermarks.new()
 	_short_loop_tiled = PackedVector2Array()
 	_short_loop_period = 0

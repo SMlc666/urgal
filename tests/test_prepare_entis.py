@@ -17,6 +17,7 @@ class PrepareEntis(unittest.TestCase):
         "platform/android_tree_grant.gd",
         "save/save_sandbox.gd",
         "vfs/urgal_resource_path.gd",
+        "audio/urgal_pcm_generator_sink.gd",
     )
 
     def setUp(self):
