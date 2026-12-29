@@ -196,15 +196,18 @@ func _button_deliveries(p: KogadoHyMainPlayer) -> void:
 	_settle(p)
 	var fb := p.framebuffer
 	var targets := ui.album_release_targets(fb, 0)
-	check(targets.has("album_exit") and targets.has("album_page_two") and targets.size() == 2,
-		"Fresh submitted page offers only its actual Page 2 and Exit release targets")
+	check(targets.has("album_exit") and targets.has("album_page_one") and targets.has("album_page_two")
+		and targets.size() == 3,
+		"Fresh submitted page offers both ordinary page callbacks and Exit")
 	fb.present()
 	check(ui.album_release_targets(fb, 0).is_empty(), "An unrelated CPU submission cannot inherit Album ownership")
 	p._render_current_state()
 	ui._album.set_state("PageBtn2", {"enabled": false})
 	check(ui.album_release_targets(fb, 0).is_empty(), "Input-layout changes retire the old Album projection")
 	p._render_current_state()
-	check(ui.album_release_targets(fb, 0).keys() == ["album_exit"], "Disabled Page 2 is absent after actual repaint")
+	var disabled_targets := ui.album_release_targets(fb, 0)
+	check(disabled_targets.has("album_exit") and disabled_targets.has("album_page_one")
+		and disabled_targets.size() == 2, "Disabled Page 2 is absent after actual repaint")
 	ui._album.set_state("PageBtn2", {"enabled": true})
 	p._render_current_state()
 	check(ui.album_release_targets(fb, 0) == targets, "A fresh matching repaint can demonstrate the same targets")
@@ -279,13 +282,15 @@ func _check_owned_hover_feedback() -> void:
 	var flattened := await _owned_hover_fixture("open", true)
 	var disabled := await _owned_hover_fixture("disabled")
 	var missed := await _owned_hover_fixture("disabled", false, true)
-	var left := {"page_1": {"album_exit": "focus", "album_page_two": "focus"},
-		"page_2": {"album_exit": "focus", "album_page_one": "focus"}}
+	var left := {"page_1": {"album_exit": "focus", "album_page_one": "capture_gap", "album_page_two": "focus"},
+		"page_2": {"album_exit": "focus", "album_page_one": "focus", "album_page_two": "capture_gap"}}
 	var fault := left.duplicate(true)
 	fault.page_1.album_page_two = "missing_focus"
 	check(healthy == left and flattened == fault, "Independent live Album owners distinguish a missing hover with the same final frame: %s / %s" % [healthy, flattened])
-	check(disabled == {"page_1": {"album_exit": "focus"}}, "Disabled Page is not probed; the independently located Exit still is")
-	check(missed == {"page_1": {"album_exit": "capture_gap"}}, "Omitted actual hover submission is unknown, not a missing effect")
+	check(disabled == {"page_1": {"album_exit": "focus", "album_page_one": "capture_gap"}},
+		"Disabled Page is not probed; the independently located Exit still is; selected no-op motion without paint stays unknown")
+	check(missed == {"page_1": {"album_exit": "capture_gap", "album_page_one": "capture_gap"}},
+		"Omitted actual hover submission is unknown, not a missing effect")
 	print("Album authored hover: healthy=", healthy, " flattened=", flattened, " disabled=", disabled, " dropped=", missed)
 
 
@@ -346,8 +351,8 @@ func _owned_hover_fixture(layout: String, flat := false, drop := false) -> Dicti
 				if live.get("targets", {}) != offers:
 					break
 				page_results[candidate] = _probe_hover(owner, live, candidate, trace, drop)
-				if candidate.begins_with("album_page_"):
-					action = candidate # Follow the live page offer at most once.
+				if candidate.begins_with("album_page_") and not live.get("retained_noops", {}).has(candidate):
+					action = candidate # Follow a distinct live page successor at most once.
 			result[step.state.selection] = page_results
 			step = owner.observe()
 		var retired := owner._album_offer()

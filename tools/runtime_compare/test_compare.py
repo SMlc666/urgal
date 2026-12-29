@@ -4589,11 +4589,13 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 self.assertNotIn("album", legacy.actions)
             with launch(diagnostic=True, album_entry=True) as port:
                 with port.actions["album"]():
-                    self.assertEqual(port.observe()["enabled"], ["album_exit"])
-                    for name in ("album", "album_page_one", "album_page_two"):
+                    self.assertEqual(port.observe()["enabled"], ["album_exit", "album_page_one"])
+                    for name in ("album", "album_page_two"):
                         with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions[name]():
-                            self.fail("did not refuse a foreign, selected or disabled control")
-                self.assertEqual(port.history, ["album"])
+                            self.fail("did not refuse a foreign or disabled control")
+                with port.actions["album_page_one"]():
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "album", "selection": "page_1"})
+                self.assertEqual(port.history, ["album", "album_page_one"])
                 with port.actions["album_exit"]():
                     self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
             self.assertEqual(port.proc.returncode, 0)
@@ -4670,14 +4672,16 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
 
                 refuse("album_page_two", "play")
                 with port.actions["album"]():
-                    self.assertEqual(port.observe()["enabled"], ["album_exit"])
-                refuse("album_page_one", "album_page_two", "free_play", "play")
+                    self.assertEqual(port.observe()["enabled"], ["album_exit", "album_page_one"])
+                refuse("album_page_two", "free_play", "play")
+                with port.actions["album_page_one"]():
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "album", "selection": "page_1"})
                 with port.actions["album_exit"]():
                     self.assertEqual(port.observe()["enabled"], ["album", "free_play", "start"])
                 with port.actions["free_play"]():
                     self.assertEqual(port.observe()["enabled"], ["back", "exit", "next"])
                 refuse("album", "album_exit", "play")
-                self.assertEqual(port.history, ["album", "album_exit", "free_play"])
+                self.assertEqual(port.history, ["album", "album_page_one", "album_exit", "free_play"])
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
 

@@ -546,13 +546,14 @@ func has_submitted_album_projection(fb: UrgalFramebuffer, page: int) -> bool:
 static func album_release_action(hit: Dictionary, page: int) -> String:
 	if hit.get("type") == "exit":
 		return "album_exit"
-	if hit.get("type") == "page" and hit.page != page:
+	if hit.get("type") == "page" and page in [0, 1] and hit.page in [0, 1]:
 		return ALBUM_PAGES[hit.page]
 	return ""
 
 
 # Only positively demonstrated Page/Exit release targets. Thumbnails use
-# OnMouseDown, and a picked selected tab does not issue a command.
+# OnMouseDown. The selected tab has a real matched OnClick no-op;
+# it issues no page change and need not submit a new frame.
 func album_release_targets(fb: UrgalFramebuffer, page: int) -> Dictionary:
 	if not has_submitted_album_projection(fb, page):
 		return {}
