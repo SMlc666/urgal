@@ -523,22 +523,26 @@ const SiglusProcOneSource=(()=>{
     // than making every unrelated preamble condition part of the type
     // proof. A candidate's pointer role is still only proven when its
     // actual instruction executes with the current owned native pointer.
+    function directTypeRoot(i) {
+        if(!['mov','movzx','movsx'].includes(i.mnemonic)||i.operands.length!==2)return null;
+        const [dst,src]=i.operands,e=i.effects,v=src&&src.value;
+        if(!dst||dst.type!=='reg'||dst.size!==4||!REGS.includes(dst.value)||dst.access!=='w'||
+                !src||src.type!=='mem'||src.access!=='r'||
+                !(i.mnemonic==='mov'?src.size===4:[1,2].includes(src.size))||
+                !v||!REGS.includes(v.base)||v.index||
+                (v.segment!==undefined&&v.segment!=='ds')||
+                !e||!Array.isArray(e.groups)||e.groups.some(g=>!['mode32','not64bitmode'].includes(g))||
+                !Array.isArray(e.written)||e.written.length!==1||e.written[0]!==dst.value)return null;
+        const off=num(v.disp),role=off===0?'proc':off===OFFSET?'owner':null;
+        return role?{reg:v.base,role}:null;
+    }
     function directTypeCandidates(map,targetInText,type=1,wantedTarget=0) {
         const result=[],occupied=[{start:START,end:START+16}];
         for(const [at,i] of map){
             if(result.length>=6)break;
-            if(!['mov','movzx','movsx'].includes(i.mnemonic)||i.operands.length!==2)continue;
-            const [dst,src]=i.operands,e=i.effects,v=src&&src.value;
-            if(!dst||dst.type!=='reg'||dst.size!==4||!REGS.includes(dst.value)||dst.access!=='w'||
-                    !src||src.type!=='mem'||src.access!=='r'||
-                    !(i.mnemonic==='mov'?src.size===4:[1,2].includes(src.size))||
-                    !v||!REGS.includes(v.base)||v.index||
-                    (v.segment!==undefined&&v.segment!=='ds')||
-                    !e||!Array.isArray(e.groups)||e.groups.some(g=>!['mode32','not64bitmode'].includes(g))||
-                    !Array.isArray(e.written)||e.written.length!==1||e.written[0]!==dst.value)continue;
-            const off=num(v.disp),role=off===0?'proc':off===OFFSET?'owner':null;
-            if(!role)continue;
-            const flow=resolve(map,{[v.base]:role},targetInText,null,null,at,type);
+            const root=directTypeRoot(i);
+            if(!root)continue;
+            const flow=resolve(map,{[root.reg]:root.role},targetInText,null,null,at,type);
             if(flow.load!==at||!flow.branch||!flow.handler||!flow.target||flow.reason!=='call'||
                     wantedTarget&&flow.target!==wantedTarget)continue;
             const load=checkedMarkerSpan(map,at,occupied);
@@ -546,9 +550,81 @@ const SiglusProcOneSource=(()=>{
             const marker=checkedMarkerSpan(map,flow.site,[...occupied,load]);
             if(!marker)continue;
             occupied.push(load,marker);
-            result.push({reg:v.base,role,flow,load,marker});
+            result.push({...root,flow,load,marker});
         }
         return result;
+    }
+    // A candidate input call need not be the first direct call of an
+    // isolated handler. Walk only the existing bounded scheduler CFG.
+    // A return edge following a call is a possible local continuation, not
+    // a proof that the helper returned or that a particular path executed.
+    function pollAfterPrelude(map,targetInText,staticFlow,poll) {
+        const roots=[staticFlow];
+        for(const [at,i] of map){
+            const root=directTypeRoot(i);
+            if(!root)continue;
+            const f=resolve(map,{[root.reg]:root.role},targetInText,null,null,at,20);
+            if(f.load===at)roots.push(f);
+        }
+        const qualified=roots.filter(f=>f.load&&f.branch&&f.handler&&map.has(f.handler));
+        const handlers=new Set(qualified.map(f=>f.handler));
+        // No patch-span selection can hide a second possible type root:
+        // unlike the marker installer, inspect all independently proven roots.
+        if(handlers.size!==1)return [];
+        const handler=qualified[0].handler;
+        if(handler===START||handler===LOOP||!qualified.some(f=>
+                f.reason==='call'&&f.target!==poll&&f.target&&targetInText(f.target)))return [];
+
+        function walk(seeds,stop,admit) {
+            const pending=seeds.slice(),seen=new Set(),sites=new Set();
+            const enqueue=at=>{if(inCode(at)&&!seen.has(at)&&!stop.has(at))pending.push(at);};
+            while(pending.length){
+                const at=pending.pop();
+                if(seen.has(at)||stop.has(at)||!inCode(at))continue;
+                const i=map.get(at);
+                if(!i||i.address!==at||i.next<=at||i.next>END||i.next-at>15)return null;
+                seen.add(at);
+                const n=i.mnemonic,dest=direct(i);
+                if(!n.startsWith('ret')&&n!=='jmp'&&!inCode(i.next))return null;
+                if(n==='call'){
+                    // Do not follow a callee or invent its register/flag
+                    // effects. Both local and indirect/unqualified calls
+                    // can create a new unknown entry into this scheduler.
+                    if(inCode(dest)||!dest||!targetInText(dest)||i.next!==at+5)return null;
+                    if(admit&&dest===poll){
+                        sites.add(i.next);
+                        if(sites.size>4)return null;
+                    }
+                    enqueue(i.next);
+                }else if(conditional(n)){
+                    if(!inCode(dest)||!inCode(i.next))return null;
+                    enqueue(i.next);enqueue(dest);
+                }else if(n==='jmp'){
+                    if(!inCode(dest))return null;
+                    enqueue(dest);
+                }else if(n.startsWith('ret')){
+                    continue;
+                }else{
+                    const e=i.effects;
+                    if(/^(iret|int|sys|ud2|hlt|loop|j|xbegin|xabort)/.test(n)||
+                            !e||!Array.isArray(e.groups)||!Array.isArray(e.written)||
+                            e.groups.some(g=>['jump','call','ret','int','iret','privilege','branch_relative'].includes(g))||
+                            e.written.some(r=>r==='eip'||r==='ip'))return null;
+                    enqueue(i.next);
+                }
+            }
+            return {seen,sites};
+        }
+        // A local call also reachable without entering the isolated handler
+        // is shared/foreign source and cannot borrow its type-20 proof.
+        // An incomplete/indirect CFG stays unknown, not a guessed dominator.
+        const outside=walk([START,LOOP],new Set([handler]),false);
+        if(!outside)return [];
+        const inside=walk([handler],outside.seen,true);
+        if(!inside)return [];
+        const visited=[...outside.seen,...inside.seen].sort((a,b)=>a-b);
+        for(let i=1;i<visited.length;i++)if(map.get(visited[i-1]).next>visited[i])return [];
+        return [...inside.sites];
     }
     // Bounded exact structural proof, not a guess by original enum or
     // an action name. The runtime still has to join the actual caller.
@@ -566,6 +642,9 @@ const SiglusProcOneSource=(()=>{
             if(flow.handler&&flow.reason==='call'&&flow.target===poll&&site&&
                     site.address===flow.site&&site.next===site.address+5)returnSites.add(site.next);
         }
+        if(!returnSites.size)
+            for(const site of pollAfterPrelude(plan.map,disk.targetInText,staticFlow,poll))
+                returnSites.add(site);
         if(!returnSites.size)return null;
         const layout=disk.callerLayout;
         let external=null;
