@@ -1924,6 +1924,144 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                             self.fail("Wrong role closure became observed silence")
                         self.assertTrue(left.spent)
 
+    def test_current_bgm_profile_requires_independent_explicit_scope_and_same_generation(self):
+        for flags in ({"control_identity":True,"audio_bgm_current":True},
+                      {"control_catalog":True,"audio_starts":True,"audio_bgm_current":True},
+                      {"control_identity":True,"audio_starts":True,"audio_bgm_current":1}):
+            with self.subTest(flags=flags), self.assertRaises(Refused):
+                adapter.title_profile("1"*40,**flags)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True,audio_bgm_current=True)
+        old=adapter.title_profile("1"*40,control_identity=True,audio_starts=True)
+        self.assertTrue(self.profile["id"].endswith("_bgm_slot"))
+        for drag in (False,True):
+            for motion in (False,True):
+                for roles in (False,True):
+                    selected=adapter.title_profile("1"*40,control_identity=True,control_drag=drag,
+                            audio_starts=True,logical_motion=motion,audio_roles=roles,audio_bgm_current=True)
+                    self.assertTrue(selected["id"].endswith("_bgm_slot"))
+                    self.assertLessEqual(len(selected["id"]),64)
+        for profile,mode in ((self.profile,False),(old,True)):
+            with patch.object(adapter,"verified_runtime") as native, self.assertRaises(Refused):
+                with adapter.start_hy_original_control("generated",profile,lambda _:None,
+                        control_identity=True,audio_starts=True,audio_bgm_current=mode): self.fail("wrong BGM admission")
+            native.assert_not_called()
+            with patch.object(hy_port,"_prepared_authored_port") as port, self.assertRaises(Refused):
+                hy_port.start_hy_authored_control_identity_port(None,profile,None,port_tree="1"*40,
+                    dfm_source_sha="a"*64,audio_starts=True,audio_bgm_current=mode)
+            port.assert_not_called()
+        base={"generation":1,"successor_generation":2,"status":"observed","starts":[]}
+        for packet,expected in (({**base,"bgm_current":{"status":"observed","playing":True}},"playing"),
+                                ({**base,"bgm_current":{"status":"unverified"}},None),
+                                ({**base,"generation":9,"bgm_current":{"status":"observed","playing":True}},"refused"),
+                                (base,"refused"),({**base,"bgm_current":{"status":"not_applicable"}},"refused")):
+            rpc=GeneratedControlRPC(self.offers);rpc.audio_packet=packet;diag={}
+            with self.session(rpc,diag) as left:
+                if expected=="refused":
+                    with self.assertRaisesRegex(Refused,"^explore_media_coverage$"), left.actions["ttitlemenu.btnalbum"]():
+                        self.fail("Unclosed current slot became observed")
+                else:
+                    with left.actions["ttitlemenu.btnalbum"]() as stream:
+                        rows=read_trace(self.profile,"left",stream)
+                    self.assertEqual([r["fields"]["state"] for r in rows if r["event"]=="hy.audio.bgm_current"],
+                                     [] if expected is None else [expected])
+                    self.assertFalse(left.spent)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_current_menu_bgm_actual_ordinary_launcher_detects_missing_retained_loop(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        from test_hy_sr_ui_pump import HyStoryCatalogTests, _ctl_rpc, _ctl_pump, HYP, u32
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True,audio_bgm_current=True)
+        entry="ttitlemenu.btnstart";state=("story_wait","none")
+        offers={("title","none"):{entry:state},state:{"tsubwinunit.meswinmousedown":state}}
+        starts=[{"channel":"ui_se","source":"sysserain02","phase":"before"},
+                {"channel":"ui_se","source":"sysserain03","phase":"after"}]
+        actual_native={}
+        fixture=HyStoryCatalogTests()
+        for mode in ("playing","stopped","unknown"):
+            steps=list(fixture.title_to_story())
+            if mode!="unknown":
+                steps[4]=dict(steps[4],audioBefore=[{"currentStatus":{"bits":1 if mode=="playing" else 0,
+                                                                   "retval":1 if mode=="playing" else 0}}])
+            trace=fixture.run_catalog(*steps,_ctl_rpc('controlAudioResult',1,2),
+                *fixture.watch_story(),fixture.release_dispatch(),_ctl_pump(),_ctl_rpc('controlClickResult'),
+                _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                _ctl_rpc('controlAudioResult',2,3),audio_starts=True,audioBgmCurrent=True,
+                rows=((HYP+0x3bc,u32(0)),(HYP+0x3b4,u32(14))))
+            title_packet=next(r for r in trace['returns'] if type(r) is dict and r.get('successor_generation')==2)
+            self.assertEqual(title_packet['starts'],[])
+            self.assertEqual(trace['returns'][-1]['bgm_current'],{"status":"not_applicable"})
+            actual_native[mode]=title_packet['bgm_current']
+        self.assertEqual(actual_native,{"playing":{"status":"observed","playing":True},
+            "stopped":{"status":"observed","playing":False},"unknown":{"status":"unverified"}})
+        compare={"optional_event_domains":{**hy_port._HY_AUDIO_COVERAGE_COMPARE["optional_event_domains"],**hy_port._HY_BGM_CURRENT_DOMAIN},
+                 "ordered_event_domains":(*hy_port._HY_AUDIO_COVERAGE_COMPARE["ordered_event_domains"],*hy_port._HY_BGM_CURRENT_DOMAIN)}
+        for mode,missing_bgm,missing_cue in (("playing",False,False),("playing",True,False),
+                ("stopped",True,False),("unknown",False,False),("unknown",False,True)):
+            with self.subTest(mode=mode,missing_bgm=missing_bgm,missing_cue=missing_cue), \
+                    _stage_hy_fixture(self,system="identity_story") as (project,game):
+                HyGeneratedPortChannelTests._generated_action_cues(game)
+                if missing_bgm: (game/"BGM/Track14.bgm").unlink()
+                if missing_cue: (game/"SR/SysSERain03.adp").unlink()
+                sha=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest();living=[]
+                class NativeFixture(GeneratedControlRPC):
+                    def control_audio_result(self,generation,successor):
+                        return {"generation":generation,"successor_generation":successor,"status":"observed",
+                            "starts":starts if generation==1 else [],"bgm_current":actual_native[mode] if generation==1
+                            else {"status":"not_applicable"}}
+                @contextmanager
+                def left():
+                    with self.session(NativeFixture(offers)) as session: yield session
+                @contextmanager
+                def right():
+                    with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                        port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=sha,project=project,
+                        audio_starts=True,audio_bgm_current=True) as port:
+                        living.append(port);yield port
+                report=explore(self.profile,left,right,max_depth=2,max_edges=2,continuous=True,
+                               report_extra_actions=True,prepare_right_first=True,report_event_counts=True,
+                               prune_unpaired_actions=True,**compare)
+                edge=next(r for r in report["results"] if r["path"]==(entry,))
+                if mode=="playing" and missing_bgm:
+                    self.assertEqual(edge["status"],"diff",report)
+                    self.assertEqual(edge["first"]["event"],"hy.audio.bgm_current",report)
+                elif missing_cue:
+                    self.assertEqual(edge["status"],"diff",report)
+                    self.assertEqual(edge["first"]["event"],"hy.audio.started",report)
+                elif mode=="unknown":
+                    self.assertIn({"event":"hy.audio.bgm_current_coverage","left":"unverified","right":"observed"},
+                                  edge["domain_coverage"]["entries"],report)
+                else:
+                    self.assertEqual(edge.get("action_window_status"),"pass",report)
+                if mode!="unknown" and not (mode=="playing" and missing_bgm):
+                    advance=next(r for r in report["results"] if r["path"]==(entry,"advance"))
+                    self.assertEqual(advance.get("action_window_status"),"pass",report)
+                for port in living: port.verify_retained_close()
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_current_bgm_survives_real_retained_album_noop_and_ordinary_page_change(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True,audio_roles=True,audio_bgm_current=True)
+        with _stage_hy_fixture(self,system="identity_full") as (project,game):
+            HyGeneratedPortChannelTests._generated_action_cues(game)
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                    port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project,
+                    audio_starts=True,audio_roles=True,audio_bgm_current=True) as port:
+                for action,page in (("ttitlemenu.btnalbum","page_1"),("talbummenu.pagebtn1","page_1"),
+                                    ("talbummenu.pagebtn2","page_2"),("talbummenu.pagebtn2","page_2")):
+                    self.assertIn(action,port.observe()["enabled"])
+                    with port.actions[action]() as stream:
+                        rows=read_trace(self.profile,"right",stream)
+                    self.assertEqual([r["fields"] for r in rows if r["event"]=="hy.audio.bgm_current"],[{"state":"playing"}])
+                    self.assertEqual([r["fields"] for r in rows if r["event"]=="hy.audio.bgm_current_coverage"],[{"status":"observed"}])
+                    self.assertFalse(any(r["event"]=="hy.audio.started" and r["fields"]["channel"]=="bgm" for r in rows))
+                    self.assertEqual(rows[-1]["fields"],{"scene":"album","selection":page})
+            port.verify_retained_close()
+
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues(self):
         from hashlib import sha256

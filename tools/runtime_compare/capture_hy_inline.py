@@ -212,12 +212,12 @@ class ColdReplayIni:
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                    pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None,
-                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False, logical_motion=False, audio_roles=False):
+                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False, logical_motion=False, audio_roles=False, audio_bgm_current=False):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
     if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
         raise NativeLaunchRefused("inline_site_unavailable")
-    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts, logical_motion, audio_roles))
-            or audio_roles and not audio_starts
+    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts, logical_motion, audio_roles, audio_bgm_current))
+            or (audio_roles or audio_bgm_current) and not audio_starts
             or (opening_skip or control_drag or audio_starts or logical_motion) and not control_catalog):
         raise NativeLaunchRefused("inline_site_unavailable")
     if control_catalog:
@@ -277,7 +277,9 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             script.load()
             progress("install_" + name)
             if control_catalog:
-                if audio_starts:
+                if audio_bgm_current:
+                    installed = script.exports_sync.install_controls(str(exe), control_drag, True, audio_roles, True)
+                elif audio_starts:
                     installed = (script.exports_sync.install_controls(str(exe), control_drag, True, True) if audio_roles
                                  else script.exports_sync.install_controls(str(exe), control_drag, True))
                 else:

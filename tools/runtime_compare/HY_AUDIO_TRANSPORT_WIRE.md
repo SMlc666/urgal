@@ -88,6 +88,32 @@ source/scope replacement or stale revision returns null (not_run).
 A window cannot invent a status by invoking GetStatus or use a stale
 Play receipt as one. Stop or a new Play invalidates the old slot witness.
 
+The optional raw-control `--control-bgm-current` domain uses only this
+current-slot playing bit, not track identity. It requires the same actual
+front menu's typed owner, thread, root membership and selection before the
+ordinary action arm; a fresh naturally returned HRESULT/status and current
+slot/manager/COM association must close in that arm. A query rejected for
+the same receiver supersedes any earlier retained status, as does Play or
+Stop. If a new original query never occurs, the slot is unknown, except
+for a verified unallocated current slot with zero track. The independent
+START and role domains remain unaffected by unavailable status hooks.
+
+The ordinary port independently samples its owned `AudioStreamPlayer`
+current slot before the actual viewport gesture, not the outgoing fade
+player. No pending publishable decode, ownership change, detached/paused
+player or inconsistent active playback can supply an observed stopped or
+playing value. The common fresh action/successor seal retains only this
+boolean; non-menu prior states are explicitly not applicable. The wire
+uses one untimed `hy.audio.bgm_current` value and independent
+`hy.audio.bgm_current_coverage`: `playing`/`stopped`/`not_applicable`, or
+unverified coverage with no value. This is not whole-game audio, source
+identity, waveform, mixer output, or audible playback parity, and is not
+enabled in historical START-only profiles. Only the existing owner-expanded
+private-Release raw-control invocation enables this extra slot witness;
+there is no new workflow input or runtime route. Generated ordinary launcher
+controls detect a missing retained synthetic loop even with the same START
+cues, while unknown BGM cannot mask an independent known missing cue.
+
 The module emits bounded, symbolic transport rows to the caller's
 existing code-owned sink (`play`, `stop`, or `unverified`). No raw target
 addresses, strings, paths, PCM, file contents or stream identifiers are

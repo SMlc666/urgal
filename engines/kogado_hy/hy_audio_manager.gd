@@ -187,6 +187,25 @@ func _cache_put(key: String, wav: AudioStreamWAV) -> void:
 	_stream_cache_order.append(key)
 
 
+# A read-only current-slot playback witness, not stream identity, PCM or
+# the audibility of the outgoing fade slot. A pending publishable decode,
+# detached player, paused or internally unsettled playback stays unknown.
+func current_bgm_presence() -> Variant:
+	if not is_inside_tree() or is_queued_for_deletion() or not is_instance_valid(bgm_player) \
+			or bgm_player == _fading_bgm or bgm_player.get_parent() != self \
+			or not bgm_player.is_inside_tree() or bgm_player.is_queued_for_deletion() \
+			or bgm_player.stream_paused \
+			or (is_instance_valid(_bgm_jobs) and _bgm_jobs.has_publishable_job()):
+		return null
+	var playing := bgm_player.playing
+	var playback := bgm_player.has_stream_playback()
+	if playing and playback and bgm_player.stream != null:
+		return true
+	if not playing and not playback:
+		return false
+	return null
+
+
 func get_bgm_duration_sec() -> float:
 	if bgm_player == null or bgm_player.stream == null:
 		return 0.0

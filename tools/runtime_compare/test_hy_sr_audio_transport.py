@@ -38,22 +38,28 @@ const scope={ptr,Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x
     Interceptor:{attach(p,c){let at=p.toUInt32();
         if(mode==='strict_attach_missing' && at===0x4b2d24)return null;
         if(mode==='strict_attach_throw' && at===0x4b2d24)throw Error('private attach');
+        if(mode==='retained_attach_missing' && at===0x4b144e)return null;
         hooks.set(at,c);return {detach:()=>hooks.delete(at)};},
         flush(){if(mode==='strict_flush')throw Error('private flush');}}};
 vm.createContext(scope);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),scope);
 const mode=process.argv[2];
-const strict=mode.startsWith('strict_');
-const native=scope.hySrAudioTransport(thread=>thread===7?F:0,row=>rows.push(row),strict);
+const retained=mode.startsWith('retained_'), strict=mode.startsWith('strict_')||retained;
+let startOwned=!retained, room=['generated_menu',1,F], roomOwner=F;
+const native=scope.hySrAudioTransport(thread=>thread===7&&startOwned?F:0,row=>rows.push(row),strict,false,
+    retained?thread=>thread===7&&room?{form:roomOwner,room}:null:null);
+const available=()=>typeof native.bgmPresenceAvailable==='function'&&native.bgmPresenceAvailable();
+const present=(after=0,thread=7)=>typeof native.bgmPresence==='function'?native.bgmPresence(thread,after):null;
 if(mode==='wrong_anchor')bytes(0x4b1d99,[0x90]);
 if(mode==='wrong_vmt')word(0x5c3618+0x3c,0x4b1df8);
 if(mode==='strict_status_unavailable'){bytes(0x4b1438,[0]);word(0x5c3618+0x40,0);}
+if(mode==='retained_optional_pin_missing')bytes(0x4b1438,[0]);
 const installed=!!native.install(PATH);
 if(!installed){console.log(JSON.stringify({installed,hookCount:hooks.size,rows}));process.exit(0);}
 function enter(at,eax,edx=0,ecx=0,ret=0,thread=7,esp=STACK){
  const h=hooks.get(at), inv={context:{eax:ptr(eax),edx:ptr(edx),ecx:ptr(ecx),esp:ptr(esp)},
-       threadId:thread,returnAddress:ptr(ret)};h.onEnter.call(inv);return [h,inv];
+       threadId:thread,returnAddress:ptr(ret)};if(h.onEnter)h.onEnter.call(inv);return [h,inv];
 }
-function leave(pair,value){pair[0].onLeave.call(pair[1],ptr(value));}
+function leave(pair,value){if(pair[0].onLeave)pair[0].onLeave.call(pair[1],ptr(value));}
 function call(at,eax,edx,ecx,ret,value=1,thread=7){leave(enter(at,eax,edx,ecx,ret,thread),value);}
 function uiStart(value=1,inner=false,ret=0x4193c6){const q=enter(0x419280,F,KEY,0,0x442e71);
  const p=enter(0x4b1d6c,UI,0,0,ret);if(inner)call(0x4b1df8,UI,0,0,0x4b1db8);leave(p,value);leave(q,1);}
@@ -86,6 +92,60 @@ if(mode==='bgm_status'){
 if(mode==='bgm_failed'){bgmStart(0,10,0);status(0,1,1);views.push(native.bgmSlot('after',7,0));}
 if(mode==='bgm_replaced'){bgmStart();status(0,1,1);word(F+0x3b4,11);views.push(native.bgmSlot('after',7,0));}
 if(mode==='bgm_status_alias'){bgmStart();status(0,1,1);word(F+0x3a8,BG);views.push(native.bgmSlot('after',7,0));}
+if(retained){
+    views.push(available());
+    if(mode==='retained_optional_pin_missing'||mode==='retained_attach_missing'){
+        startOwned=true;uiStart();views.push(present());
+    } else if(available()){
+        // An existing current slot deliberately has *no* START receipt.
+        word(F+0x3bc,0);word(F+0x3b4,10);
+        if(mode==='retained_presence'){
+            views.push(present());status(0,1,1);views.push(present(),present(native.revision()));
+            status(0,0,0);views.push(present());status(0xffffffff,1,0);views.push(present());
+            status(0,2,0);views.push(present());status(0,1,1,false);views.push(present());
+            status(0,1,0);views.push(present());
+            word(F+0x3a4,0);views.push(present());word(F+0x3b4,0);views.push(present());
+            room=null;views.push(present());room=['generated_other',2,F];
+            views.push(present(0,22));startOwned=true;uiStart();
+        }
+        if(mode==='retained_replaced'){
+            status(0,1,1);views.push(present());
+            room=['generated_other',2,F];views.push(present());
+            room=['generated_menu',1,F];views.push(present()); // cannot resurrect rejected proof
+            status(0,1,1);views.push(present());word(F+0x4d4,S+0x100);
+            word(S+0x100,0x5c33a4);word(BG+0x38,S+0x100);views.push(present());
+            status(0,1,1);views.push(present());word(BG+0x3c,0x740000);views.push(present());
+            status(0,1,1);views.push(present());word(F+0x3a8,BG);views.push(present());
+        }
+        if(mode==='retained_invalidated'){
+            status(0,1,1);views.push(present());enter(0x4b2e80,BG,0,0,0x417606,22);views.push(present());
+            status(0,1,1);views.push(present());call(0x4b2d24,BG,1,0,0x4174df,1,22);views.push(present());
+            status(0,1,1);views.push(present());const p=enter(0x4b1438,BG,0,0,0x4179a7);
+            word(STACK-4,1);enter(0x4b144e,0,0,0,0,7,STACK-4);
+            enter(0x4b2e80,BG,0,0,0x417606,22);leave(p,1);views.push(present());
+            status(0,1,1);views.push(present());const q=enter(0x4b1438,BG,0,0,0x4179a7);
+            enter(0x4b144e,0,0,0,0,7,STACK-4);enter(0x4b144e,0,0,0,0,7,STACK-4);
+            leave(q,1);views.push(present());
+        }
+        if(mode==='retained_rejected_later_query'){
+            status(0,1,1);views.push(present());
+            room=null;status(0,0,0);room=['generated_menu',1,F];
+            views.push(present()); // a rejected later same-receiver query cannot resurrect its old playing status
+            status(0,0,0);views.push(present());
+            // An unrelated receiver is not the current slot: its query must
+            // not revoke a valid slot witness or invent a new status for it.
+            const q=enter(0x4b1438,UI,0,0,0x4179a7);
+            word(STACK-4,1);enter(0x4b144e,0,0,0,0,7,STACK-4);leave(q,1);
+            views.push(present());
+        }
+        if(mode==='retained_torn_room'){
+            status(0,1,1);views.push(present());const p=enter(0x4b1438,BG,0,0,0x4179a7);
+            room=['generated_other',2,F];word(STACK-4,1);enter(0x4b144e,0,0,0,0,7,STACK-4);
+            room=['generated_menu',1,F];leave(p,1);views.push(present());
+            status(0,1,1);views.push(present());roomOwner=F+8;views.push(present());
+        }
+    }
+}
 console.log(JSON.stringify({installed,hookCount:hooks.size,rows,views}));
 """
 
@@ -146,3 +206,40 @@ class HyAudioTransportTests(unittest.TestCase):
                 self.assertEqual(self.run_case(fault),{"installed":False,"hookCount":0,"rows":[]})
         self.assertEqual(self.run_case("strict_manager_missing")["rows"],
                          [{"kind":"unverified","channel":"ui_se","reason":"request_scope"}])
+
+    def test_retained_current_slot_accepts_real_fresh_status_without_start(self):
+        r=self.run_case("retained_presence")
+        self.assertTrue(r["installed"])
+        self.assertEqual(r["hookCount"],8)
+        self.assertEqual(r["views"],[True,None,{"playing":True},None,{"playing":False},
+            None,None,None,None,None,{"playing":False},None,None])
+        self.assertEqual(r["rows"],[{"kind":"play","channel":"ui_se","source":"syssefixture"}])
+
+    def test_retained_current_slot_refuses_torn_room_manager_or_com_identity(self):
+        r=self.run_case("retained_replaced")
+        self.assertEqual(r["views"],[True,{"playing":True},None,None,{"playing":True},
+            None,{"playing":True},None,{"playing":True},None])
+        self.assertEqual(r["rows"],[])
+        torn=self.run_case("retained_torn_room")
+        self.assertEqual(torn["views"],[True,{"playing":True},None,{"playing":True},None])
+        self.assertEqual(torn["rows"],[])
+
+    def test_rejected_later_same_receiver_status_cannot_reuse_old_room_witness(self):
+        r=self.run_case("retained_rejected_later_query")
+        self.assertEqual(r["views"],[True,{"playing":True},None,{"playing":False},{"playing":False}])
+        self.assertEqual(r["rows"],[])
+
+    def test_retained_current_slot_revokes_old_status_on_play_stop_and_duplicate_result(self):
+        r=self.run_case("retained_invalidated")
+        self.assertEqual(r["views"],[True,{"playing":True},None,{"playing":True},None,
+            {"playing":True},None,{"playing":True},None])
+        self.assertEqual(r["rows"],[])
+
+    def test_optional_retained_status_failure_preserves_exact_start_hooks(self):
+        for mode in ("retained_optional_pin_missing","retained_attach_missing"):
+            with self.subTest(mode=mode):
+                r=self.run_case(mode)
+                self.assertTrue(r["installed"])
+                self.assertEqual(r["hookCount"],4)
+                self.assertEqual(r["views"],[False,None])
+                self.assertEqual(r["rows"],[{"kind":"play","channel":"ui_se","source":"syssefixture"}])

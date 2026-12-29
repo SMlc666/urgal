@@ -4011,6 +4011,35 @@ class HyPointerCatalogContractTests(unittest.TestCase):
         with self.assertRaises(Refused):
             hy_audio_window_rows({"status":"unverified"},True)
 
+    def test_current_menu_bgm_domain_does_not_fabricate_stopped_or_start_rows(self):
+        from adapters.hy_port import hy_audio_window_rows
+        base={"status":"observed","starts":[],"roles":{"status":"observed","starts":[]}}
+        for packet,scene,expected,status in (
+                ({"status":"observed","playing":True},"title","playing","observed"),
+                ({"status":"observed","playing":False},"config","stopped","observed"),
+                ({"status":"unverified"},"album",None,"unverified"),
+                ({"status":"not_applicable"},"story_wait","not_applicable","observed")):
+            rows=hy_audio_window_rows({**base,"bgm_current":packet},True,True,scene)
+            self.assertEqual([r["fields"]["state"] for r in rows if r["event"]=="hy.audio.bgm_current"],
+                             [] if expected is None else [expected])
+            self.assertEqual(next(r["fields"] for r in rows if r["event"]=="hy.audio.bgm_current_coverage"),{"status":status})
+            self.assertEqual(next(r["fields"] for r in rows if r["event"]=="hy.audio.role_identity_coverage"),{"status":"observed"})
+            self.assertFalse(any(r["event"]=="hy.audio.started" for r in rows))
+        for packet,scene in (({"status":"observed","playing":1},"title"),
+                             ({"status":"observed","playing":True,"source":"bad"},"title"),
+                             ({"status":"unverified","playing":False},"title"),
+                             ({"status":"not_applicable"},"title"),
+                             ({"status":"observed","playing":False},"story_wait"),
+                             ({"status":"unverified"},"story_wait"),
+                             ({"status":"observed","playing":True},None),
+                             ({"status":"unverified"},[])):
+            with self.subTest(packet=packet,scene=scene),self.assertRaises(Refused):
+                hy_audio_window_rows({**base,"bgm_current":packet},True,True,scene)
+        with self.assertRaises(Refused):
+            hy_audio_window_rows({**base,"bgm_current":{"status":"unverified"}},True)
+        with self.assertRaises(Refused):
+            hy_audio_window_rows(base,True,True,"title")
+
     def test_raw_identity_map_only_canonical_current_ordinals(self):
         from adapters.hy_port import HyControlIdentityPort
         port = object.__new__(HyControlIdentityPort)
