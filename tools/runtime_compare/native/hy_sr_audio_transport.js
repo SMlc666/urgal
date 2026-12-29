@@ -3,7 +3,7 @@
 // Passive exact-build source for the existing owned Hy action window. The
 // caller supplies the independently scoped owner and bounded row sink. No
 // game calls, PCM access, resource loads, or process-wide audio hooks.
-function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false) {
+function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false, bgmScope = null) {
     const FORM=0x58369c, SOUND=0x5c33a4, UI=0x419280, BGM=0x4173b4;
     const BP=0x4b1d6c, BS=0x4b1df8, SP=0x4b2d24, SS=0x4b2e80;
     const STATUS=0x4b1438, STATUS_RETURN=0x4b144e;
@@ -21,16 +21,22 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
     };
     const requests=new Map(), playing=new Map(), statusPending=new Map();
     const tracks=[null,null], statuses=[null,null];
-    let serial=0, installed=false, inFlight=0;
+    let serial=0, installed=false, inFlight=0, retainedStatusReady=false;
 
-    function form(thread) {
-        const p=owned(thread);
+    function form(thread, retained=false) {
+        // The optional current-slot observer has its own exact, current
+        // room authority supplied by the existing native control profile;
+        // it must never broaden ordinary START/role request ownership.
+        const scope=retained && typeof bgmScope==='function' ? bgmScope(thread) : null;
+        if (retained && (!scope || !Number.isInteger(scope.form) || !Array.isArray(scope.room) || !scope.room.length
+            || scope.room.length>256 || !scope.room.every(v=>Number.isInteger(v)||(typeof v==='string'&&v.length<=64)))) return null;
+        const p=retained?scope.form:owned(thread);
         if (!object(p,0x508)||u32(p)!==FORM||u32(0x5dc740)!==0x58155c||u32(0x58155c)!==p) return null;
         const sound=u32(p+0x4d4);
-        return object(sound,0x60)&&u32(sound)===SOUND?{p,sound}:null;
+        return object(sound,0x60)&&u32(sound)===SOUND?{p,sound,...(retained?{room:[...scope.room]}:{})}:null;
     }
-    function binding(thread, receiver, method=null) {
-        const f=form(thread);
+    function binding(thread, receiver, method=null, retained=false) {
+        const f=form(thread,retained);
         if (!f||!object(receiver,0x68)) return null;
         const vmt=u32(receiver), type=types.get(vmt);
         if (!type||!object(receiver,type[0])||u32(receiver+0x38)!==f.sound||u8(receiver+0x24)!==1
@@ -42,12 +48,13 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
         const matches=slots.filter(([off])=>u32(f.p+off)===receiver);
         if (u32(f.p+0x3a0)===receiver&&!matches.length) return null;
         if (matches.length!==1||u32(f.p+0x3a0)===receiver)
-            return {f:f.p,receiver,vmt,com,channel:'unmapped',index:-1};
+            return {f:f.p,sound:f.sound,receiver,vmt,com,channel:'unmapped',index:-1,...(retained?{room:f.room}:{})};
         const [,channel,index]=matches[0];
-        return {f:f.p,receiver,vmt,com,channel,index};
+        return {f:f.p,sound:f.sound,receiver,vmt,com,channel,index,...(retained?{room:f.room}:{})};
     }
     function same(a,b) {
-        return a&&b&&['f','receiver','vmt','com','channel','index'].every(k=>a[k]===b[k]);
+        return a&&b&&['f','sound','receiver','vmt','com','channel','index'].every(k=>a[k]===b[k])
+            && JSON.stringify(a.room)===JSON.stringify(b.room);
     }
     function uiKey(p) {
         // Only Delphi AnsiString metadata matching a symbolic system-SE ID;
@@ -80,7 +87,7 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
             requests.delete(this.threadId);
             emit({kind:'unverified',channel,reason:'request_scope'});return;
         }
-        this.request={f:f.p,channel,index,track,source};
+        this.request={f:f.p,sound:f.sound,channel,index,track,source};
         stack.push(this.request);requests.set(this.threadId,stack);
     }
     function requestLeave() {
@@ -90,13 +97,24 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
     }
     function source(p,thread,caller) {
         const stack=requests.get(thread), q=stack?.[stack.length-1];
-        if (!q||q.f!==p.f||q.channel!==p.channel) return 'unverified';
+        if (!q||q.f!==p.f||q.sound!==p.sound||q.channel!==p.channel) return 'unverified';
         if (q.channel==='ui_se'&&[0x41932f,0x4193c6].includes(caller)) return q.source;
         if (q.channel==='bgm'&&q.index===p.index&&caller===0x4174df) return q.source;
         return 'unverified';
     }
+    function invalidateRetained(receiver=null) {
+        if (!retainedStatusReady) return;
+        for (let i=0;i<statuses.length;i++)
+            if (receiver===null||statuses[i]?.proof.receiver===receiver) statuses[i]=null;
+        for (const s of statusPending.values())
+            if (receiver===null||s.p.receiver===receiver) s.bad=true;
+    }
     function wrapperEnter(method,kind) {
-        const receiver=reg(this.context,'eax'), p=binding(this.threadId,receiver,method);
+        const receiver=reg(this.context,'eax');
+        // A real subsequent Play on this buffer invalidates earlier status
+        // even when the ordinary START scope does not own that callback.
+        invalidateRetained(receiver);
+        const p=binding(this.threadId,receiver,method);
         if (!p) {
             // Missing binding cannot certify an empty START sequence.
             // The separately proved disjoint control buffer is maintenance.
@@ -149,14 +167,26 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
         emit({kind:p.kind,channel:p.channel,source:p.kind==='play'?p.source:'unverified'});
     }
     function statusEnter() {
-        if (strictStarts) return; // The START domain does not require status or its thread.
-        const p=binding(this.threadId,reg(this.context,'eax'));
-        if (!p||p.channel!=='bgm'||statusPending.has(this.threadId)||statusPending.size>=8) return;
-        this.status={p,sp:reg(this.context,'esp'),playing:null};statusPending.set(this.threadId,this.status);
+        const retained=strictStarts && retainedStatusReady;
+        if (strictStarts && !retained) return;
+        const receiver=reg(this.context,'eax');
+        // A later query for this same buffer supersedes the old witness
+        // before checking its room authority. A rejected foreign/torn query
+        // cannot restore an earlier playing status when the room returns.
+        if (retained) invalidateRetained(receiver);
+        if (statusPending.has(this.threadId)||statusPending.size>=8) {
+            if (retained) invalidateRetained();
+            return;
+        }
+        const p=binding(this.threadId,receiver,null,retained);
+        if (!p||p.channel!=='bgm') return;
+        this.status={p,retained,sp:reg(this.context,'esp'),playing:null,seen:0};statusPending.set(this.threadId,this.status);
     }
     function statusResult() {
         const s=statusPending.get(this.threadId);
-        if (!s||reg(this.context,'esp')!==s.sp-4||!same(s.p,binding(this.threadId,s.p.receiver))) return;
+        if (!s||s.bad) return;
+        if (s.retained && ++s.seen!==1) {s.bad=true;return;}
+        if (reg(this.context,'esp')!==s.sp-4||!same(s.p,binding(this.threadId,s.p.receiver,null,s.retained))) return;
         const hr=reg(this.context,'eax')|0;
         if (hr<0) return;
         const bits=u32(reg(this.context,'esp'));
@@ -168,7 +198,7 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
         statusPending.delete(this.threadId);
         const p=s.p;
         statuses[p.index]=null;
-        if (!same(p,binding(this.threadId,p.receiver))||s.playing===null
+        if (s.bad||!same(p,binding(this.threadId,p.receiver,null,s.retained))||s.playing===null
             ||(retval.toUInt32()&255)!==Number(s.playing)||serial>=0x7fffffff) return;
         statuses[p.index]={proof:p,playing:s.playing,revision:++serial};
     }
@@ -187,6 +217,23 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
         if (!known||!same(p,known.proof)||track>255||known.source!==`track${String(track).padStart(2,'0')}`) return null;
         return {phase,source:known.source};
     }
+    function bgmPresence(thread,after) {
+        if (!retainedStatusReady||!Number.isInteger(after)||after<0||after>serial||statusPending.has(thread)) return null;
+        const f=form(thread,true);if (!f) {invalidateRetained();return null;}
+        const index=u32(f.p+0x3bc);if (![0,1].includes(index)) {invalidateRetained();return null;}
+        const receiver=u32(f.p+0x3a4+4*index);
+        // An independently verified unallocated, zero-track current slot
+        // is not playing. This says nothing about the outgoing slot or PCM.
+        if (!receiver) {statuses[index]=null;return u32(f.p+0x3b4)===0?{playing:false}:null;}
+        const p=binding(thread,receiver,null,true), status=statuses[index];
+        if (!p||p.channel!=='bgm'||!status||!same(p,status.proof)) {statuses[index]=null;return null;}
+        if (status.revision<=after) return null;
+        return {playing:status.playing};
+    }
+    const retainedGuard=fn=>function(...args) {
+        if (!retainedStatusReady) return null;
+        try {return fn.apply(this,args);} catch (_) {invalidateRetained();statusPending.clear();return null;}
+    };
     const guarded=fn=>function(...args){
         if (!installed) return null; // A partial optional install never supplies a row.
         try {return fn.apply(this,args);} catch (_) {
@@ -247,6 +294,32 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
             }
             Interceptor.flush();
             installed=true;
+            // In strict START mode, passive current-slot status is an
+            // independent optional capability. A denied Stop/Status pin or
+            // attach must not revoke the already installed START observer.
+            if (strictStarts && typeof bgmScope==='function') {
+                const optional=[];
+                const opt=(addr,callbacks)=>{
+                    const hook=Interceptor.attach(ptr(addr),callbacks);
+                    if (!hook) throw Error('optional current BGM unavailable');
+                    optional.push(hook);
+                };
+                try {
+                    const statusPins=new Set([BS,SS,STATUS,0x4b144b,0x4b1e1a,0x4b1e3a,0x4b2ef0]);
+                    if (!anchors.filter(([p])=>statusPins.has(p)).every(([p,b])=>exact(p,b))
+                        || ![...types].every(([v,[n,p,s]])=>u32(v+0x40)===s)) throw Error('optional status pins');
+                    for (const stop of [BS,SS]) opt(stop,{onEnter:retainedGuard(function(){
+                        invalidateRetained(reg(this.context,'eax'));
+                    })});
+                    opt(STATUS,{onEnter:retainedGuard(statusEnter),onLeave:retainedGuard(statusLeave)});
+                    opt(STATUS_RETURN,{onEnter:retainedGuard(statusResult)});
+                    Interceptor.flush();
+                    retainedStatusReady=true;
+                    hooks.push(...optional);
+                } catch (_) {
+                    for (const hook of optional) {try {hook.detach();} catch (_) {}}
+                }
+            }
             return hooks;
         } catch (_) {
             // A failed optional source leaves independent control admission
@@ -282,5 +355,6 @@ function hySrAudioTransport(owned, emit, strictStarts = false, roleAware = false
             return true;
         } catch (_) {return false;}
     }
-    return {install,idle:()=>inFlight===0,ownerProof,ownerCurrent,rolesCurrent,revision:()=>serial,bgmSlot:(...args)=>{try{return bgmSlot(...args);}catch(_){return null;}}};
+    return {install,idle:()=>inFlight===0,ownerProof,ownerCurrent,rolesCurrent,revision:()=>serial,bgmPresence:(...args)=>{try{return bgmPresence(...args);}catch(_){invalidateRetained();statusPending.clear();return null;}},
+        bgmPresenceAvailable:()=>retainedStatusReady,bgmSlot:(...args)=>{try{return bgmSlot(...args);}catch(_){return null;}}};
 }

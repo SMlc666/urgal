@@ -44,6 +44,7 @@ var _action_events: bool
 var _identity_drag := false
 var _audio_starts: bool
 var _audio_roles: bool
+var _audio_bgm_current: bool
 var _identity_source_sha := ""
 var _identity_sources := {}
 var _logical_motion := false
@@ -52,7 +53,7 @@ var _logical_motion := false
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false, audio_roles := false) -> void:
+		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false, audio_roles := false, audio_bgm_current := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -71,6 +72,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_identity_drag = identity_drag and not _identity_source_sha.is_empty()
 	_audio_starts = audio_starts and not _identity_source_sha.is_empty() and not _action_events
 	_audio_roles = audio_roles and _audio_starts
+	_audio_bgm_current = audio_bgm_current and _audio_starts
 	_logical_motion = logical_motion and not _identity_source_sha.is_empty()
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
@@ -399,6 +401,19 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var slider: bool = identity_system and offer.get("drags", {}).has(action)
 	if not _identity_source_sha.is_empty() and _live_offer(_settled_state()) != offer:
 		return {}
+	# Sample the current slot only from the independently rebound ordinary
+	# menu before any pointer delivery. Story/choice is outside this specific
+	# menu playback domain, not an observed stopped track.
+	var bgm_room: bool = offer.scope in [&"title", &"album", &"song_select", &"config", &"load", &"ranking"]
+	var bgm_owner: HyAudioManager
+	var bgm_presence: Variant = null
+	var bgm_lost := [false]
+	var bgm_exiting := func() -> void: bgm_lost[0] = true
+	if _audio_bgm_current and bgm_room:
+		bgm_owner = _player.audio_mgr
+		if is_instance_valid(bgm_owner) and bgm_owner.get_parent() == _player and bgm_owner.is_inside_tree():
+			bgm_owner.tree_exiting.connect(bgm_exiting)
+			bgm_presence = bgm_owner.current_bgm_presence()
 	if not identity.is_empty():
 		if not identity_system:
 			action = offer.semantics[identity]
@@ -639,6 +654,15 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			result["logical_motion"] = await _capture_logical_motion() if result.state.scene == "story_wait" else await _capture_natural_judgment(settlement_deadline)
 			if _settled_state() != result.state:
 				result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
+	if _audio_bgm_current and result.get("kind") == "action" and result.get("action_events", {}).get("status") in ["observed", "unverified"]:
+		var presence := {"status": "not_applicable"} if not bgm_room else {"status": "unverified"}
+		if bgm_room and typeof(bgm_presence) == TYPE_BOOL and not bgm_lost[0] and _same_session() \
+				and is_instance_valid(bgm_owner) and bgm_owner == _player.audio_mgr \
+				and bgm_owner.is_inside_tree() and not bgm_owner.is_queued_for_deletion() and bgm_owner.get_parent() == _player:
+			presence = {"status": "observed", "playing": bgm_presence}
+		result["action_events"]["bgm_current"] = presence
+	if is_instance_valid(bgm_owner) and bgm_owner.tree_exiting.is_connected(bgm_exiting):
+		bgm_owner.tree_exiting.disconnect(bgm_exiting)
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
 	if dialogue_witness != null:
