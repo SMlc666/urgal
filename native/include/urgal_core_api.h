@@ -197,6 +197,30 @@ typedef struct UrgalRenderIrViewV1 {
     const UrgalTextureViewV1* textures;
 } UrgalRenderIrViewV1;
 
+/* Optional acquire_render_ir output extension. The caller places the full
+ * output capacity in base.struct_size, zero-initializes the tail and passes
+ * &base. Old cores may return the prefix size or leave the input capacity and
+ * zero tail untouched. A supporting core returns the exact larger size with
+ * provenance_version set to 1, even for a clear-only frame. Any partially
+ * populated extension is invalid. All rows borrow the same IR lease and are ordered
+ * like base.textures. Tokens identify one immutable pixel allocation within
+ * this core instance, not a resource ID, raw address, or an image digest. */
+#define URGAL_RENDER_IR_PROVENANCE_VERSION_1 1u
+typedef struct UrgalTextureProvenanceV1 {
+    uint32_t texture_id;
+    uint32_t reserved;
+    uint64_t immutable_token;
+    uint64_t content_fnv1a;
+} UrgalTextureProvenanceV1;
+
+typedef struct UrgalRenderIrWithProvenanceV1 {
+    UrgalRenderIrViewV1 base;
+    uint32_t provenance_version;
+    uint32_t provenance_count;
+    uint64_t provenance_generation;
+    const UrgalTextureProvenanceV1* provenance;
+} UrgalRenderIrWithProvenanceV1;
+
 typedef struct UrgalCoreApiV1 {
     uint32_t abi_version;            /* Must equal URGAL_CORE_ABI_VERSION_1 */
     uint32_t struct_size;            /* Must be >= sizeof(UrgalCoreApiV1) */

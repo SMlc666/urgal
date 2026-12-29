@@ -50,8 +50,10 @@ class Payload:
 	extends RefCounted
 	var _descriptor: Dictionary
 	var _rgba8: PackedByteArray
+	var _provenance: String
 
-	func _init(key: String, width: int, height: int, pixels: PackedByteArray) -> void:
+	func _init(key: String, width: int, height: int, pixels: PackedByteArray, provenance: String) -> void:
+		_provenance = provenance
 		_descriptor = {"native_key": key, "width": width, "height": height}
 		_descriptor.make_read_only()
 		_rgba8 = pixels.duplicate()
@@ -74,6 +76,25 @@ static func _same_native_frame(host: Object, expected: int) -> bool:
 	return actual is int and actual == expected
 
 
+static func _valid_content_hash(value: String) -> bool:
+	if value.length()!=16: return false
+	for character: String in value:
+		if character not in "0123456789abcdef": return false
+	return true
+
+
+static func _valid_provenance(stamp: String) -> bool:
+	if stamp.length() < 3 or stamp.length() > 41: return false
+	var fields := stamp.split(":")
+	if fields.size() != 2: return false
+	for field: String in fields:
+		if field.is_empty() or field[0] == "0" or field.length() > 20 or (field.length() == 20 and field > "18446744073709551615"):
+			return false
+		for digit: String in field:
+			if digit < "0" or digit > "9": return false
+	return true
+
+
 static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source: RefCounted,
 		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int) -> Dictionary:
 	if host == null or source == null or sequence_id <= 0 or expected_frame_index < -1 \
@@ -89,6 +110,9 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	var transferred := 0
 	var frame_bytes := 0
 	var has_hash := host.has_method("get_render_ir_texture_hash")
+	var has_provenance := host.has_method("get_render_ir_texture_provenance")
+	var provenance_present: Variant = null
+	var current_stamp_keys := {}
 	var count: Variant = host.call("get_render_ir_texture_count")
 	if not count is int or count < 0 or count > MAX_TEXTURE_DESCRIPTORS:
 		return _fail("Invalid native Render IR texture count")
@@ -112,22 +136,46 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 			return _fail("Native Render IR texture frame exceeds the ABI byte budget")
 		var expected_bytes := w * h * 4
 		frame_bytes += expected_bytes
+		var stamp := ""
+		var hash_key: Variant = host.call("get_render_ir_texture_hash",i) if has_hash else ""
+		if not hash_key is String: return _fail("Invalid native Render IR texture hash")
+		if has_provenance:
+			var read_stamp: Variant = host.call("get_render_ir_texture_provenance",i)
+			if not read_stamp is String or (not read_stamp.is_empty() and (not _valid_provenance(read_stamp) \
+					or not has_hash or key != "img_"+hash_key or not _valid_content_hash(hash_key))):
+				return _fail("Invalid native Render IR texture provenance")
+			stamp = read_stamp
+			if provenance_present != null and provenance_present != not stamp.is_empty():
+				return _fail("Mixed native Render IR texture provenance")
+			provenance_present = not stamp.is_empty()
+			if not stamp.is_empty():
+				var shape := [key,w,h]
+				if current_stamp_keys.get(stamp,shape)!=shape:
+					return _fail("Conflicting native texture provenance in one frame")
+				current_stamp_keys[stamp] = shape
 		var record: Payload = by_key.get(key)
-		if record == null and previous != null:
-			record = previous._by_key.get(key)
-		if record == null:
+		var adjacent := record == null
+		if adjacent and previous != null:
+			var old: Payload = previous._by_key.get(key)
+			if old != null and old._provenance == stamp:
+				record = old
+		if record != null and (record.descriptor().width != w or record.descriptor().height != h):
+			return _fail("Native Render IR texture '%s' changed dimensions without changing its content key" % key)
+		# Cross-frame reuse requires the same owner-issued allocation when the
+		# producer supports it. A current alias claiming the same content key
+		# from another allocation must actually have identical pixels.
+		if record == null or (not adjacent and record._provenance != stamp):
 			var pixels: Variant = host.call("get_render_ir_texture_rgba8", i)
 			if not pixels is PackedByteArray or pixels.size() != expected_bytes:
 				return _fail("Native Render IR texture '%s' has an invalid RGBA payload (expected %d bytes)" % [key, expected_bytes])
-			record = Payload.new(key, w, h, pixels)
+			if record == null:
+				record = Payload.new(key,w,h,pixels,stamp)
+			elif pixels != record._borrow_for_renderer():
+				return _fail("Native Render IR aliases disagree on immutable texture bytes")
 			transferred += 1
-		elif record.descriptor().width != w or record.descriptor().height != h:
-			return _fail("Native Render IR texture '%s' changed dimensions without changing its content key" % key)
 		by_key[key] = record
 		var names_for_entry := PackedStringArray([key])
 		if has_hash:
-			var hash_key: Variant = host.call("get_render_ir_texture_hash", i)
-			if not hash_key is String: return _fail("Invalid native Render IR texture hash")
 			var aliases: Variant = aliases_by_hash.get(hash_key, PackedStringArray())
 			if not aliases is PackedStringArray: return _fail("Invalid native Render IR aliases")
 			names_for_entry.append_array(aliases)

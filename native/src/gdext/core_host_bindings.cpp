@@ -1,5 +1,6 @@
 #include "godot_bindings.hpp"
 #include "core_host_state.hpp"
+#include "core_host_render_textures.hpp"
 #include "urgal_core_loader.hpp"
 #include "urgal_local_file_io.hpp"
 
@@ -19,14 +20,16 @@ namespace fs = std::filesystem;
 using core_host::ActiveFlag;
 using core_host::init_host_tables;
 using core_host::kNoVirtualClock;
+using core_host::kMaxFramebufferDim;
 using core_host::ScopeGuard;
+using core_host::render_textures::PixelRows;
+using core_host::render_textures::StridePolicy;
 using urgal::local_vfs::CheckedPath;
 using urgal::local_vfs::checked_absolute;
 using urgal::local_vfs::checked_child;
 using urgal::local_vfs::sanitize_relative_path;
 
 constexpr uint32_t kMaxAudioFramesPerPull = 1048576u;
-constexpr uint32_t kMaxFramebufferDim = 16384u;
 constexpr size_t kMaxRenderIrBytes = 64u * 1024u * 1024u;
 
 bool ms_to_us(int64_t ms, uint64_t& out) noexcept {
@@ -730,63 +733,6 @@ void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr inst
     set_return_raw_bytes(r_ret, reinterpret_cast<const uint8_t*>(pcm.data()), static_cast<size_t>(out_frames) * 2u * sizeof(float));
 }
 
-// Both borrowed ABI view types use the same packed RGBA representation.
-enum class StridePolicy { Explicit, ZeroMeansTight };
-
-struct PixelRows {
-    const uint8_t* pixels;
-    size_t row_bytes;
-    size_t stride;
-    size_t packed_bytes;
-    bool bgra;
-
-    template<typename View>
-    static std::optional<PixelRows> checked(const View& view, StridePolicy policy) {
-        if (!view.pixels || view.width == 0u || view.height == 0u ||
-            view.width > kMaxFramebufferDim || view.height > kMaxFramebufferDim ||
-            (view.pixel_format != URGAL_PIXEL_FORMAT_RGBA8888 &&
-             view.pixel_format != URGAL_PIXEL_FORMAT_BGRA8888))
-            return std::nullopt;
-        const uint64_t row = uint64_t(view.width) * 4u;
-        const uint64_t stride = view.stride_bytes == 0u && policy == StridePolicy::ZeroMeansTight
-            ? row : view.stride_bytes;
-        // Width and height are bounded above; ABI stride is uint32_t.
-        // Check the source extent before converting offsets to size_t.
-        const uint64_t packed = row * view.height;
-        if (stride < row || (view.height - 1u) * stride + row > view.byte_len ||
-            packed > std::numeric_limits<size_t>::max())
-            return std::nullopt;
-        return PixelRows{view.pixels, size_t(row), size_t(stride), size_t(packed),
-                         view.pixel_format == URGAL_PIXEL_FORMAT_BGRA8888};
-    }
-
-    bool matches_rgba(const std::vector<uint8_t>& existing) const {
-        if (bgra || existing.size() != packed_bytes) return false;
-        if (stride == row_bytes) return std::memcmp(existing.data(), pixels, packed_bytes) == 0;
-        for (size_t src = 0, dst = 0; dst < packed_bytes; src += stride, dst += row_bytes)
-            if (std::memcmp(existing.data() + dst, pixels + src, row_bytes) != 0) return false;
-        return true;
-    }
-
-    void copy_rgba(std::vector<uint8_t>& out) const {
-        out.resize(packed_bytes);
-        for (size_t src = 0, dst = 0; dst < packed_bytes; src += stride, dst += row_bytes) {
-            const auto* input = pixels + src;
-            auto* output = out.data() + dst;
-            if (!bgra) {
-                std::memcpy(output, input, row_bytes);
-            } else {
-                for (size_t x = 0; x < row_bytes; x += 4u) {
-                    output[x] = input[x + 2u];
-                    output[x + 1u] = input[x + 1u];
-                    output[x + 2u] = input[x];
-                    output[x + 3u] = input[x + 3u];
-                }
-            }
-        }
-    }
-};
-
 void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     if (!inst || !can_enter_core(*inst) || !inst->core_instance || !inst->api || !inst->api->acquire_framebuffer || !inst->api->release_framebuffer) {
@@ -835,23 +781,6 @@ void call_core_host_get_framebuffer_height(void*, GDExtensionClassInstancePtr in
     set_return_int(r_ret, can_read_owner_state(inst) ? static_cast<int64_t>(inst->fb_height) : 0);
 }
 
-constexpr uint32_t kMaxRenderIrTextures = 512u;
-constexpr size_t kMaxRenderIrTextureTotalBytes = 128u * 1024u * 1024u;
-
-std::string compute_fnv1a_rgba_hex(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba) {
-    uint64_t hash = 0xcbf29ce484222325ULL;
-    auto mix = [&hash](uint8_t b) {
-        hash ^= static_cast<uint64_t>(b);
-        hash *= 0x00000100000001b3ULL;
-    };
-    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((width >> (i * 8)) & 0xFFu));
-    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((height >> (i * 8)) & 0xFFu));
-    for (uint8_t b : rgba) mix(b);
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(hash));
-    return std::string(buf, 16);
-}
-
 void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     if (!inst || !can_enter_core(*inst)) {
@@ -863,13 +792,15 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
     // Keep the last owned snapshot locally during this acquisition. ABI
     // generations identify leases, not immutable texture contents.
     auto previous = std::exchange(inst->cached_ir_textures, {});
+    inst->cached_ir_frame_index = 0;
     if (!inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
         set_return_string(r_ret, "");
         return;
     }
 
-    UrgalRenderIrViewV1 view{};
-    view.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
+    UrgalRenderIrWithProvenanceV1 extended{};
+    auto& view = extended.base;
+    view.struct_size = static_cast<uint32_t>(sizeof(extended));
     int32_t rc = inst->api->acquire_render_ir(inst->core_instance, &view);
     if (rc != URGAL_CORE_OK) {
         set_return_string(r_ret, "");
@@ -885,50 +816,8 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
             error = "acquire_render_ir_json: invalid frame descriptor";
         } else if (view.command_byte_len > kMaxRenderIrBytes) {
             error = "acquire_render_ir_json: payload exceeds 64 MiB limit";
-        } else if (view.texture_count > kMaxRenderIrTextures || (view.texture_count && !view.textures)) {
-            error = "acquire_render_ir_json: invalid texture count or table";
-        }
-        if (!error) {
-            size_t total_tex_bytes = 0;
-            inst->cached_ir_textures.reserve(view.texture_count);
-            for (uint32_t i = 0; i < view.texture_count; ++i) {
-                const UrgalTextureViewV1& tv = view.textures[i];
-                const auto rows = tv.struct_size >= sizeof(UrgalTextureViewV1)
-                    ? PixelRows::checked(tv, StridePolicy::Explicit) : std::nullopt;
-                if (!rows) {
-                    error = "acquire_render_ir_json: invalid texture descriptor";
-                    break;
-                }
-                const auto packed_bytes = rows->packed_bytes;
-                if (packed_bytes > kMaxRenderIrTextureTotalBytes - total_tex_bytes) {
-                    error = "acquire_render_ir_json: texture payload exceeds 128 MiB limit";
-                    break;
-                }
-                UrgalCoreHostInstance::CachedIrTexture cached{};
-                const size_t index = inst->cached_ir_textures.size();
-                if (index < previous.size()) {
-                    auto& prior = previous[index];
-                    if (prior.width == tv.width && prior.height == tv.height && prior.rgba8.size() == packed_bytes) {
-                        cached = std::move(prior);
-                    } else {
-                        // Discard the remaining unmatched buffers before any
-                        // larger allocation, so two full snapshots cannot coexist.
-                        // A reordered/replaced texture is always safe to rebuild.
-                        previous.clear();
-                    }
-                }
-                const bool unchanged = rows->matches_rgba(cached.rgba8);
-                cached.texture_id = tv.texture_id;
-                cached.width = tv.width;
-                cached.height = tv.height;
-                if (!unchanged) {
-                    rows->copy_rgba(cached.rgba8);
-                    cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
-                    cached.key = "img_" + cached.hash_hex;
-                }
-                total_tex_bytes += packed_bytes;
-                inst->cached_ir_textures.push_back(std::move(cached));
-            }
+        } else {
+            error = core_host::render_textures::snapshot(extended, previous, inst->cached_ir_textures);
         }
         // A leased IR frame is one complete snapshot. Never publish a
         // command plan with a truncated/partially rejected texture table.
@@ -937,6 +826,7 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
             inst->last_error = error;
         } else {
             out.assign(reinterpret_cast<const char*>(view.command_bytes), view.command_byte_len);
+            inst->cached_ir_frame_index = inst->frame_index;
         }
     } catch (const std::bad_alloc&) {
         out.clear();
@@ -999,6 +889,23 @@ void call_core_host_get_render_ir_texture_height(void*, GDExtensionClassInstance
         return;
     }
     set_return_int(r_ret, static_cast<int64_t>(inst->cached_ir_textures[static_cast<size_t>(idx)].height));
+}
+
+void call_core_host_get_render_ir_texture_provenance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!can_read_owner_state(inst) || inst->cached_ir_frame_index != inst->frame_index ||
+        idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_string(r_ret, "unavailable");
+        return;
+    }
+    const uint64_t token = inst->cached_ir_textures[static_cast<size_t>(idx)].immutable_token;
+    if (token == 0 || inst->texture_instance_epoch == 0) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    // No native addresses or lease pointers cross into Godot.
+    set_return_string(r_ret, std::to_string(inst->texture_instance_epoch) + ":" + std::to_string(token));
 }
 
 void call_core_host_get_render_ir_texture_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -1088,6 +995,8 @@ void register_core_host_bindings() {
         register_method(cls, "get_render_ir_texture_width", call_core_host_get_render_ir_texture_width, GDEXTENSION_VARIANT_TYPE_INT,
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_render_ir_texture_height", call_core_host_get_render_ir_texture_height, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_provenance", call_core_host_get_render_ir_texture_provenance, GDEXTENSION_VARIANT_TYPE_STRING,
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_render_ir_texture_rgba8", call_core_host_get_render_ir_texture_rgba8, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});

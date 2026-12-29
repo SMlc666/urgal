@@ -198,6 +198,7 @@ pub struct RenderTextureSource {
     width: u32,
     height: u32,
     pixels: PixelLease,
+    content_hash: Option<u64>,
 }
 
 impl RenderTextureSource {
@@ -207,10 +208,51 @@ impl RenderTextureSource {
             width,
             height,
             pixels,
+            content_hash: None,
         }
     }
     pub fn from_frame(id: u32, frame: &FrameTexture) -> Self {
-        Self::new(id, frame.width, frame.height, frame.pixel_lease())
+        Self {
+            content_hash: Some(frame.hash),
+            ..Self::new(id, frame.width, frame.height, frame.pixel_lease())
+        }
+    }
+}
+
+type AllocationIdentity = (usize, TypeId, u32, u32);
+type WeakTextureToken = (Weak<ErasedPixels>, u64);
+
+/// Bounded, instance-local immutable Arc identities. Weak entries reserve
+/// their allocation identity without keeping pixels alive. Eviction can
+/// cause a new token, never recycling of a formerly issued one.
+#[derive(Default)]
+pub struct TextureProvenanceMemo {
+    recent: BTreeMap<AllocationIdentity, WeakTextureToken>,
+    last_id: u64,
+}
+
+impl TextureProvenanceMemo {
+    fn prepare(&mut self, incoming: usize) {
+        self.recent.retain(|_, (weak, _)| weak.strong_count() != 0);
+        if self.recent.len() + incoming > 2 * HOST_TEXTURE_LIMITS.max_count {
+            self.recent.clear();
+        }
+    }
+
+    fn issue(&mut self, source: &RenderTextureSource) -> Option<u64> {
+        let key = (
+            Arc::as_ptr(&source.pixels.owner).addr(),
+            source.pixels.projection,
+            source.width,
+            source.height,
+        );
+        if let Some((_, token)) = self.recent.get(&key) {
+            return Some(*token);
+        }
+        self.last_id = self.last_id.checked_add(1)?;
+        self.recent
+            .insert(key, (source.pixels.weak_owner(), self.last_id));
+        Some(self.last_id)
     }
 }
 
@@ -220,7 +262,8 @@ pub struct RenderIrLease {
     pub view: crate::abi::UrgalRenderIrViewV1,
     pub textures: Box<[crate::abi::UrgalTextureViewV1]>,
     _commands: Arc<Vec<u8>>,
-    _sources: Vec<RenderTextureSource>,
+    sources: Vec<RenderTextureSource>,
+    provenance: Vec<crate::abi::UrgalTextureProvenanceV1>,
 }
 
 impl RenderIrLease {
@@ -298,8 +341,65 @@ impl RenderIrLease {
             view,
             textures,
             _commands: commands,
-            _sources: sources,
+            sources,
+            provenance: Vec::new(),
         })
+    }
+
+    /// Publish into the already-admitted ABI output buffer. Unextended
+    /// callers and legacy flat frames keep the byte-for-byte V1 prefix.
+    ///
+    /// # Safety
+    /// The output must be non-null, aligned and writable for its declared
+    /// capacity, with a readable size. The caller retains this lease until
+    /// the corresponding release for all referenced arrays and bytes.
+    pub unsafe fn write_view(
+        &mut self,
+        out: *mut crate::abi::UrgalRenderIrViewV1,
+        memo: &mut TextureProvenanceMemo,
+    ) {
+        use crate::abi::*;
+        let capacity = unsafe { std::ptr::addr_of!((*out).struct_size).read() } as usize;
+        if capacity != std::mem::size_of::<UrgalRenderIrWithProvenanceV1>()
+            || self
+                .sources
+                .iter()
+                .any(|source| source.content_hash.is_none())
+        {
+            unsafe { out.write(self.view) };
+            return;
+        }
+        memo.prepare(self.sources.len());
+        self.provenance.clear();
+        for source in &self.sources {
+            let Some(immutable_token) = memo.issue(source) else {
+                self.provenance.clear();
+                unsafe { out.write(self.view) };
+                return;
+            };
+            self.provenance.push(UrgalTextureProvenanceV1 {
+                texture_id: source.id,
+                reserved: 0,
+                immutable_token,
+                content_fnv1a: source
+                    .content_hash
+                    .expect("qualified frame supplies content hash"),
+            });
+        }
+        let mut base = self.view;
+        base.struct_size = capacity as u32;
+        let extended = UrgalRenderIrWithProvenanceV1 {
+            base,
+            provenance_version: URGAL_RENDER_IR_PROVENANCE_VERSION_1,
+            provenance_count: self.provenance.len() as u32,
+            provenance_generation: self.view.generation,
+            provenance: if self.provenance.is_empty() {
+                std::ptr::null()
+            } else {
+                self.provenance.as_ptr()
+            },
+        };
+        unsafe { out.cast::<UrgalRenderIrWithProvenanceV1>().write(extended) };
     }
 
     pub fn matches_view(&self, view: &crate::abi::UrgalRenderIrViewV1) -> bool {
@@ -642,6 +742,111 @@ mod tests {
             unsafe { std::slice::from_raw_parts(texture.pixels, texture.byte_len) },
             &[17; 16]
         );
+    }
+
+    #[test]
+    fn provenance_is_exact_optional_borrow_with_stable_weak_allocation_identity() {
+        use crate::abi::*;
+        let owner = Arc::new(vec![27u8; 16]);
+        let weak = Arc::downgrade(&owner);
+        let frame = FrameTexture::new(
+            2,
+            2,
+            PixelLease::from_arc::<_, VecRgba>(owner.clone()),
+            None,
+        );
+        let commands = Arc::new(b"{}".to_vec());
+        let mut memo = TextureProvenanceMemo::default();
+        let mut publish = |frame: &FrameTexture, generation, id| {
+            let mut lease = RenderIrLease::new(
+                1,
+                1,
+                generation,
+                commands.clone(),
+                vec![RenderTextureSource::from_frame(id, frame)],
+            )
+            .unwrap();
+            let mut base = lease.view;
+            unsafe { lease.write_view(&mut base, &mut memo) };
+            assert_eq!(
+                base.struct_size as usize,
+                std::mem::size_of::<UrgalRenderIrViewV1>()
+            );
+            let mut opaque = UrgalRenderIrWithProvenanceV1 {
+                base: UrgalRenderIrViewV1 {
+                    struct_size: std::mem::size_of::<UrgalRenderIrWithProvenanceV1>() as u32,
+                    ..base
+                },
+                provenance_version: 0,
+                provenance_count: 0,
+                provenance_generation: 0,
+                provenance: std::ptr::null(),
+            };
+            // Point to the complete allocation, not a Rust reference
+            // narrowed to the prefix subobject.
+            unsafe { lease.write_view(std::ptr::addr_of_mut!(opaque).cast(), &mut memo) };
+            assert_eq!(
+                opaque.base.struct_size as usize,
+                std::mem::size_of::<UrgalRenderIrWithProvenanceV1>()
+            );
+            assert_eq!(opaque.base.generation, generation);
+            assert_eq!(opaque.provenance_generation, generation);
+            assert_eq!(opaque.provenance_count, 1);
+            assert_eq!(
+                opaque.provenance_version,
+                URGAL_RENDER_IR_PROVENANCE_VERSION_1
+            );
+            assert!(lease.matches_view(&opaque.base));
+            let stamp = unsafe { opaque.provenance.read() };
+            assert_eq!(stamp.texture_id, id);
+            assert_eq!(stamp.content_fnv1a, frame.hash);
+            assert_ne!(stamp.immutable_token, 0);
+            stamp.immutable_token
+        };
+        let first = publish(&frame, 10, 3);
+        assert_eq!(publish(&frame, 11, 5), first);
+        let equal_but_reallocated =
+            FrameTexture::new(2, 2, PixelLease::from_vec(vec![27; 16]), None);
+        assert_eq!(equal_but_reallocated.hash, frame.hash);
+        assert_ne!(publish(&equal_but_reallocated, 12, 5), first);
+        let other_dimensions = FrameTexture::new(
+            1,
+            4,
+            PixelLease::from_arc::<_, VecRgba>(owner.clone()),
+            None,
+        );
+        assert_ne!(publish(&other_dimensions, 13, 5), first);
+        drop((frame, owner, other_dimensions));
+        assert!(weak.upgrade().is_none());
+        let mut legacy = RenderIrLease::new(
+            1,
+            1,
+            14,
+            commands,
+            vec![RenderTextureSource::new(
+                1,
+                2,
+                2,
+                PixelLease::from_vec(vec![27; 16]),
+            )],
+        )
+        .unwrap();
+        let mut larger_only = UrgalRenderIrWithProvenanceV1 {
+            base: UrgalRenderIrViewV1 {
+                struct_size: std::mem::size_of::<UrgalRenderIrWithProvenanceV1>() as u32,
+                ..legacy.view
+            },
+            provenance_version: 0,
+            provenance_count: 0,
+            provenance_generation: 0,
+            provenance: std::ptr::null(),
+        };
+        unsafe { legacy.write_view(std::ptr::addr_of_mut!(larger_only).cast(), &mut memo) };
+        assert_eq!(
+            larger_only.base.struct_size as usize,
+            std::mem::size_of::<UrgalRenderIrViewV1>()
+        );
+        assert!(larger_only.provenance.is_null());
     }
 
     #[test]

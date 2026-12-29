@@ -13,6 +13,11 @@ void UrgalCoreHostInstance::destroy_instance() {
     fb_width = 0;
     fb_height = 0;
     frame_index = 0;
+    cached_ir_frame_index = 0;
+    if (texture_instance_epoch != 0) {
+        texture_instance_epoch = texture_instance_epoch == std::numeric_limits<uint64_t>::max()
+            ? 0 : texture_instance_epoch + 1;
+    }
     cached_ir_textures.clear();
     virtual_clock_us.store(core_host::kNoVirtualClock, std::memory_order_relaxed);
     core_host::ScopeGuard clear_messages([&] {

@@ -206,6 +206,13 @@ def main() -> None:
             "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in handoff
             or "SCRIPT ERROR" in handoff or "ObjectDB instance" in handoff):
         raise RuntimeError("Actual native affine admission failed")
+    provenance = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                      "--script", "res://tests/test_native_render_texture_provenance.gd", "--",
+                      core, game, "ethornell", scratch / "provenance"], env=env, capture=True, timeout=45)
+    print(provenance, end="")
+    if ("NATIVE_TEXTURE_PACKET_PROVENANCE=PASS ENGINE=ethornell" not in provenance
+            or "SCRIPT ERROR" in provenance or "ObjectDB instance" in provenance):
+        raise RuntimeError("Actual Ethornell texture provenance contract failed")
     # Standalone C++ fixture programs keep their ordinary argv paths.
     # Only the actual Godot launcher consumes a Unicode directory.
     launcher_core = scratch / "core,引擎" / core_name
