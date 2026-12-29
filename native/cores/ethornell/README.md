@@ -1,5 +1,8 @@
 # Ethornell native core integration
 
+See the [accepted rendering matrix and verification contract](../../../docs/ETHORNELL_RENDER_MATRIX.md)
+for covered operations, exact hosted evidence and explicitly unqualified gaps.
+
 The BURIKO/Ethornell adapter uses the pinned public `ethornell-rs` embedded
 runtime rather than a second implementation of the script VM, archive decoder,
 mixer or renderer. It exposes the common Urgal V1 core ABI from a separate
@@ -17,8 +20,8 @@ window, audio device or second GPU runtime is required.
   produces no complete CPU framebuffer. Native graph bitmaps are copied
   once when a mutable source revision changes; newly owned glyph images
   transfer their existing allocation. Unknown native blends fail explicitly.
-  A Godot consumer must be separately verified against the independently
-  tested WGPU path before making this a default presentation capability.
+  The ordinary Godot consumer is verified for the generated matrix below;
+  unrecovered operations and original-title behavior remain unqualified.
 - Keyboard, pointer, resize and quit enter the normal native event path.
   Audio is native mixed stereo PCM, delivered to the host with independent
   per-instance ownership and a bounded queue.
@@ -61,7 +64,7 @@ actual accepted input/save/quit, immutable retained texture leases and denied
 wrong releases are compared. The upstream generated eight-case independent WGPU oracle
 covers affine geometry, sampling, recovered blends and native styled text. No commercial game or extracted game audio is
 required. This test does not establish commercial-title compatibility,
-original-runtime parity, Android device compatibility or shared GPU parity.
+original-runtime parity, Android device compatibility or unrestricted CPU/GPU parity.
 
 The Android build uses the common native core cross-build helper:
 `bash native/cores/ethornell/build_android.sh` with the pinned Android NDK.
