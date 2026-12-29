@@ -239,6 +239,44 @@ class SourceWireTests(unittest.TestCase):
 
 
 class OwnedWaitTests(unittest.TestCase):
+    def test_type20_technical_poll_is_current_and_never_admits_scope_or_actions(self):
+        def packet(visit, mark=False, **changes):
+            raw = {"type": 20, "visit": visit, "origin": "unmapped", "generation": 0}
+            if mark:
+                raw["type20_poll"] = "ordinary_decide_poll"
+            raw.update(changes)
+            return sample("unobserved", proc=raw)
+
+        for invalid in (
+            packet(1, True, type=19), packet(1, True, origin="unwitnessed"),
+            packet(1, True, generation=1), packet(1, True, type20_poll=True),
+            packet(1, True, type20_poll="unverified_source"), packet(1, True, extra=5),
+        ):
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(invalid)
+
+        src = GeneratedNative(packet(1))
+        src.queue = [packet(1), packet(2, True), packet(2, True)]
+        owner = src.session()
+        owner._read(1)
+        self.assertNotIn("native_proc20", owner.summary)
+        owner._read(1)
+        self.assertEqual(owner.summary["native_proc20"], "ordinary_decide_poll")
+        owner._read(1)
+        self.assertEqual(owner.summary["native_proc20"], "ordinary_decide_poll")
+        self.assertEqual(owner.summary["scope"], "unobserved")
+        self.assertFalse(owner.summary["scope_settled"])
+        self.assertEqual(owner.actions, {})
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.observe()
+        src.queue = [packet(3)]
+        owner._read(1)
+        self.assertNotIn("native_proc20", owner.summary)
+        src.queue = [packet(3, True)]
+        with self.assertRaisesRegex(Refused, "^explore_view$"):
+            owner._read(1)
+        self.assertEqual((src.arm_calls, src.host_calls), ([], []))
+
     def test_original_unmapped_proc_requires_two_distinct_closed_visits_without_actions(self):
         def row(t, visit, origin="unmapped", gen=0):
             return sample("unobserved", proc={"type": t, "visit": visit, "origin": origin, "generation": gen})
@@ -554,6 +592,7 @@ class OwnedWaitTests(unittest.TestCase):
             "left": original.SIGLUS_ORIGINAL_IDENTITY, "right": right_id,
             "events": original.SIGLUS_ORIGINAL_EVENTS, "route": [{"expect": "scene.ready"}]}).encode()))
         source = GeneratedNative(successor="native_selbtn")
+        right_bound = True
         class Peer:
             header = {"schema": 1, "status": "ready", **right_id}
             def __init__(self):
@@ -580,6 +619,8 @@ class OwnedWaitTests(unittest.TestCase):
         @contextmanager
         def right():
             peer = Peer()
+            if not right_bound:
+                peer.actions.clear()
             try:
                 yield peer
             finally:
@@ -592,6 +633,17 @@ class OwnedWaitTests(unittest.TestCase):
         self.assertEqual(source.arm_calls, [(1, HWND, *TAGS)])
         self.assertNotIn('"attempt"', json.dumps(result))
         self.assertNotIn('"hwnd"', json.dumps(result))
+
+        # Even the established native WAIT is not dispatched when the
+        # independent peer has no corresponding code-bound action.
+        source = GeneratedNative(successor="native_selbtn")
+        right_bound = False
+        blocked = explore(profile, left, right, max_edges=1, max_depth=1, continuous=True,
+                          report_extra_actions=True, prepare_right_first=True, prune_unpaired_actions=True)
+        self.assertEqual(blocked["status"], "not_run", blocked)
+        self.assertIn({"path": ("advance_key",), "kind": "unsupported_action", "side": "right"},
+                      blocked["frontier"])
+        self.assertEqual((source.arm_calls, source.host_calls), ([], []))
 
 
 class SchedulerSourceTests(unittest.TestCase):
@@ -630,7 +682,7 @@ class SchedulerSourceTests(unittest.TestCase):
         image = Spy(raw)
         got = original.read_scheduler_source(image, len(raw))
         self.assertEqual(got, {"start": text_start, "end": text_start + raw_size,
-                               "code": list(generated)})
+                               "code": list(generated), "raw": {"offset": raw_at, "size": raw_size}})
         self.assertEqual(image.reads, [(0, 64), (pe, 24), (pe + 24, opt),
                                        (section_at, count * 40), (file_start, len(generated))])
         for at, value, reason in ((section_at + 36, 0xe0000020, "source_section"),

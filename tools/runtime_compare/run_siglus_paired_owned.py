@@ -52,7 +52,8 @@ _RESULT = re.compile(r'semantic=(pass|diff|not_run) left=([a-z_]+) right=([a-z_]
                      r'(?:native_report=not_observed|native_scope=([a-z_]+) settled=([01]) enter=([01]) '
                      r'host_enter=([01]) candidates=([0-9]{1,2}) unmapped=([0-9]{1,3}) '
                      r'hover=([01]) gpu_submit=([01]) host_actions=([0-8]) '
-                     r'proc_type=(unobserved|[0-9]{1,2}) proc_origin=([a-z_]+) proc_gen=([01]) proc1_flow=([a-z0-9_]{1,80})) '
+                     r'proc_type=(unobserved|[0-9]{1,2}) proc_origin=([a-z_]+) proc_gen=([01]) proc1_flow=([a-z0-9_]{1,80})'
+                     r'(?: proc20_source=(ordinary_decide_poll))?) '
                      r'original_phase=([a-z_]+) port_phase=([a-z_]+) both_owned_live=(?P<both_live>[01]) visual=not_run audio=not_run')
 
 
@@ -95,7 +96,7 @@ def valid_pair_result(value):
     match = _RESULT.fullmatch(value)
     if match is None:
         return False
-    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, proc_type, proc_origin, proc_gen, proc1_flow, original_phase, port_phase, both_owned_live = match.groups()
+    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, proc_type, proc_origin, proc_gen, proc1_flow, proc20_source, original_phase, port_phase, both_owned_live = match.groups()
     edges, closed, matched, differing = map(int, (edges, closed, matched, differing))
     return (left in SCOPES and right in SCOPES and first in _REASON and
             closed == matched + differing <= edges <= MAX_EDGES and
@@ -111,7 +112,8 @@ def valid_pair_result(value):
                   or proc_type != 'unobserved' and str(int(proc_type)) == proc_type and 0 <= int(proc_type) <= 0x34
                   and proc_origin in _PROC_ORIGINS
                   and (proc_gen == '0' or proc_origin == 'known' and int(proc_type) in (15, 19, 26)))
-             and valid_source_token(proc1_flow, proc_type)))
+             and valid_source_token(proc1_flow, proc_type)
+             and (proc20_source is None or proc_type == "20" and proc_origin == "unmapped" and proc_gen == "0")))
 
 
 def pair_observed(value):
@@ -129,7 +131,8 @@ def pair_observed(value):
 def _native_report(row):
     flags = ('scope_settled', 'enter_ready', 'host_enter_available', 'hover_observed', 'gpu_composite_observed')
     integers = {'candidate_count': 16, 'unmapped_slot_count': 256, 'host_actions': MAX_EDGES}
-    if (type(row) is not dict or row.keys() != {'scope', 'native_proc', 'native_proc1', *flags, *integers} or type(row['scope']) is not str or row['scope'] not in SCOPES or
+    required = {'scope', 'native_proc', 'native_proc1', *flags, *integers}
+    if (type(row) is not dict or row.keys() - {'native_proc20'} != required or type(row['scope']) is not str or row['scope'] not in SCOPES or
             any(type(row[key]) is not bool for key in flags) or
             any(type(row[key]) is not int or not 0 <= row[key] <= limit for key, limit in integers.items()) or
             row['scope'] == 'unobserved' and row['scope_settled'] or
@@ -153,11 +156,16 @@ def _native_report(row):
         raise Refused('explore_action_receipt') from None
     if not valid_source_token(proc1, str(proc_type)):
         raise Refused('explore_action_receipt')
+    proc20 = row.get('native_proc20')
+    if 'native_proc20' in row and (type(proc20) is not str or proc20 != 'ordinary_decide_poll'
+                                   or (proc_type, proc_origin, proc_gen) != (20, 'unmapped', 0)):
+        raise Refused('explore_action_receipt')
     return (f"native_scope={row['scope']} settled={int(row['scope_settled'])} enter={int(row['enter_ready'])} "
             f"host_enter={int(row['host_enter_available'])} candidates={row['candidate_count']} "
             f"unmapped={row['unmapped_slot_count']} hover={int(row['hover_observed'])} "
             f"gpu_submit={int(row['gpu_composite_observed'])} host_actions={row['host_actions']} "
-            f"proc_type={proc_type} proc_origin={proc_origin} proc_gen={proc_gen} proc1_flow={proc1}")
+            f"proc_type={proc_type} proc_origin={proc_origin} proc_gen={proc_gen} proc1_flow={proc1}"
+            + (f" proc20_source={proc20}" if proc20 is not None else ""))
 
 
 def _tree_size(root):

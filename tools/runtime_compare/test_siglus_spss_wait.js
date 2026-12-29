@@ -111,7 +111,7 @@ const CODE = {
 };
 const unknown = {schema:1,scope:'unobserved',generation:0,native_receipt:null,native_enter_ready:false,native_selection:null,native_frame:null};
 function fixture(options={}) {
-    const mem=new Map(), hooks=new Map(); let now=1000,extraInfo=0,diskWindow=null,pastSourceBound=0,flushes=0;
+    const mem=new Map(), hooks=new Map(), heldReads=[], type20LiveReads=[]; let now=1000,extraInfo=0,diskWindow=null,pastSourceBound=0,flushes=0;
     function bytes(a,buf){Buffer.from(buf).forEach((v,i)=>mem.set(a+i,v));}
     const byte=(a,v)=>mem.set(a,v&255);
     const word=(a,v)=>{const b=Buffer.alloc(4);b.writeUInt32LE(v>>>0);bytes(a,b);};
@@ -120,7 +120,10 @@ function fixture(options={}) {
     }));
     const u32=a=>read(a,4).readUInt32LE();
     function ptr(a){return {toUInt32:()=>a>>>0,readU32:()=>u32(a),readU8:()=>read(a,1)[0],
-        readByteArray:n=>Uint8Array.from(read(a,n)).buffer};}
+        readByteArray:n=>{
+            if(options.type20External&&[0x501040,0x501080].includes(a))type20LiveReads.push([a,n]);
+            return Uint8Array.from(read(a,n)).buffer;
+        }};}
     for(const [a,h] of Object.entries(CODE)) bytes(+a,Buffer.from(h,'hex'));
     if(options.badSite) byte(options.badSite,0);
     if(options.procOne){
@@ -236,6 +239,33 @@ function fixture(options={}) {
             add(0x63b648,1,'ret');
         }
 
+        if(options.type20) {
+            map.clear();
+            const start=0x63a470, creator=0x63a495, loop=0x63a4b9;
+            add(start,6,'nop');add(start+6,5,'jmp',imm(creator));
+            add(creator,5,'call',imm(options.wrongType20Creator?0x650010:0x689ef0));
+            add(creator+5,1,'ret');
+            add(loop,5,'mov',reg('eax'),mem(0xaeca94));
+            add(loop+5,2,'mov',reg('eax'),mem(0,'eax'));
+            add(loop+7,3,'cmp',reg('eax'),imm(options.wrongType20Branch?19:20));
+            add(loop+10,2,'jne',imm(loop+18));
+            add(loop+12,5,'call',imm(options.wrongType20Consumer?0x650010:0x64e820));
+            add(loop+17,1,'ret');add(loop+18,1,'ret');
+            if(options.type20Preamble){
+                for(const at of [loop+5,loop+7,loop+10,loop+12,loop+17,loop+18])map.delete(at);
+                add(loop,5,'nop');add(loop+5,2,'test',reg('ecx'),reg('ecx'));
+                add(loop+7,2,'je',imm(loop+0x30));add(loop+0x30,1,'ret');
+                const dst=reg('eax'),src=mem(0,'esi');
+                if(!options.type20NoTypeMetadata)Object.assign(dst,{access:'w'}),Object.assign(src,{access:'r'});
+                add(loop+9,2,'mov',dst,src);
+                if(!options.type20NoTypeMetadata)
+                    Object.assign(map.get(loop+9),{regsAccessed:{read:['esi'],written:['eax']},groups:[]});
+                add(loop+11,3,'cmp',reg('eax'),imm(20));
+                add(loop+14,2,'jne',imm(loop+22));
+                add(loop+16,5,'call',imm(0x64e820));
+                add(loop+21,1,'ret');add(loop+22,1,'ret');
+            }
+        }
         if(options.effectPrelude){
             map.clear();
             const at=0x63a4b9, written=options.badEffectMetadata?[]:['edx'];
@@ -317,7 +347,13 @@ function fixture(options={}) {
                 Buffer.from('0f280500005000 a194caae00 8b00 83f801'.replace(/ /g,''),'hex')
                     .forEach((b,j)=>code[at-originalBase+j]=b);
             }
-            const relatives=options.directPrelude?[[at+7,0x74,at+0x40,2],[0x63a476,0xe9,0x63a495,5],
+            const relatives=options.type20?
+                [[0x63a476,0xe9,0x63a495,5],
+                 [0x63a495,0xe8,options.wrongType20Creator?0x650010:0x689ef0,5],
+                 ...(options.type20Preamble?[[at+7,0x74,at+0x30,2],[at+14,0x75,at+22,2],
+                     [at+16,0xe8,0x64e820,5]]:[[at+10,0x75,at+18,2],
+                     [at+12,0xe8,options.wrongType20Consumer?0x650010:0x64e820,5]])]:
+                options.directPrelude?[[at+7,0x74,at+0x40,2],[0x63a476,0xe9,0x63a495,5],
                 [at+15,0x75,at+23,2],[at+17,0xe8,0x650010,5],
                 [0x63a49e,0x75,0x63a4a6,2],[0x63a4a0,0xe8,0x650020,5]]:
                 options.branchPrelude?[[at+7,0x74,at+0x30,2],
@@ -339,8 +375,34 @@ function fixture(options={}) {
                 for(let j=1;j<5;j++)code[0x63a4b9-originalBase+j]=(disp>>>(8*(j-1)))&255;
             }
             bytes(originalBase,code);
-            if(options.diskMismatch)byte(0x63a4ca,0x90);
+            if(options.diskMismatch)byte(0x63a4ca,options.type20?0x91:0x90);
             diskWindow={start:0x401000,end:0x701000,code};
+            if(options.type20)diskWindow.raw={offset:options.type20External==='badLayout'?0x500:0x400,size:0x300000};
+            if(options.type20External){
+                const callBytes=at=>{
+                    const raw=Buffer.alloc(5);
+                    raw[0]=0xe8;raw.writeInt32LE(0x689ef0-at-5,1);
+                    return raw;
+                };
+                const outside=[0x501040,0x501080];
+                for(const at of outside)bytes(at,callBytes(at));
+                if(options.type20External==='badLive')byte(outside[0],0x90);
+                v.File=class {
+                    static SEEK_SET=0;
+                    constructor(path,mode){assert.equal(path,PATH);assert.equal(mode,'rb');}
+                    seek(offset,whence){assert.equal(whence,0);this.offset=offset;}
+                    readBytes(count){
+                        assert.equal(count,5);
+                        const at=this.offset-0x400+0x401000;
+                        assert(outside.includes(at));
+                        heldReads.push([this.offset,count]);
+                        const raw=callBytes(at);
+                        if(options.type20External==='badFile')raw[0]=0x90;
+                        return Uint8Array.from(raw).buffer;
+                    }
+                    close(){}
+                };
+            }
             if(options.diskBadRange)diskWindow.end=0x63a470;
             if(options.diskBadPin)diskWindow.code=code.map((b,i)=>i===options.diskBadPin-originalBase?b^1:b);
             if(options.diskFailure)diskWindow={reason:options.diskFailure};
@@ -397,7 +459,7 @@ function fixture(options={}) {
     }
     function poll({message=false,source='',ok=source?1:0,sourceThread=11,
                    stockRet=1,clear=true,stockValue=2,site,id,wrongOwner=false,args=2,
-                   low=false,lowIds,lowMode=1,lowSite,lowThread=11,nativeStock=false}={}) {
+                   low=false,lowIds,lowMode=1,lowSite,lowThread=11,lowReturn,nativeStock=false}={}) {
         word(SP+4,args);word(SP+8,2);
         const p=call(0x64e820,site??(message?0x686196:0x63aaa4),
             {ecx:wrongOwner?INPUT+4:INPUT,edx:id??(message?0x40a:0x400)});
@@ -418,7 +480,7 @@ function fixture(options={}) {
             if(clear){word(row+4,0);word(row+8,0);word(row+0xc,0);}
             used(stockRet);
         }
-        lowClose(ok);p(ok);
+        lowClose(lowReturn??ok);p(ok);
     }
     const message=(value,opts={})=>{const close=call(0x6860e0,opts.site??0x685f0b,{ecx:opts.window??WIN});
         if(!opts.skipPoll)poll({message:true,...opts});close(value);};
@@ -522,7 +584,7 @@ function fixture(options={}) {
         word(BUTTON_STATE+0xc,opts.phase??1);byte(BUTTON_STATE+0x29,opts.pressed??0);
         byte(BUTTON_STATE+0x2a,opts.decided??0);u(opts.result??1);
     }
-    return {api,hooks,word,byte,proc,call,scheduler,nativePush,nativePop,poll,message,nativeFrame,
+    return {api,hooks,heldReads,type20LiveReads,word,byte,proc,call,scheduler,nativePush,nativePop,poll,message,nativeFrame,
         enterEvent,transfer,setRow,readRow,selectStart,selectSync,registerSelection,buttonUpdate,buttonPtr,hitRect,
         sample:()=>plain(api.sample(null)),live:()=>plain(api.liveSample(null)),arm:(g,h,d,u)=>plain(api.armEnter(g,h,d,u,null)),advance:n=>now+=n,install:()=>api.install(PATH,SHA,diskWindow),pastSourceBound:()=>pastSourceBound};
 }
@@ -1540,5 +1602,89 @@ test('actual historical source is delivered at its own visit, conflicts and life
         done=f.scheduler();f.call(first,0,{esi:PROC})();f.call(mark1,0)();
         assert.equal(f.live().native_proc,null); // not a closed visit
         done();assert.deepEqual(f.live().native_proc1,actual);
+    }
+});
+
+test('type20 only reports an actual ordinary idle input consumer after the exact verified creation',()=>{
+    const creator=0x63a49a, site=0x63a4b9+17;
+    const setup=(opts={})=>{
+        const f=fixture({type20:true,procOne:true,diskSource:true,noSourceDecode:true,...opts});
+        assert(f.install());
+        return f;
+    };
+    const run=(f,opts={})=>{
+        const done=f.scheduler();
+        f.poll({site,low:true,...opts});
+        done();
+        const raw=f.live();
+        assert.deepEqual(raw.view,unknown);
+        assert.equal(raw.native_proc.type,20);
+        assert.equal(raw.native_proc.origin,'unmapped');
+        assert.equal(raw.native_proc.generation,0);
+        assert.equal(raw.native_proc1,null);
+        return raw.native_proc.type20_poll;
+    };
+    let f=setup();
+    f.nativePush(20,creator);
+    let first=run(f);
+    assert.equal(first,'ordinary_decide_poll');
+    assert.deepEqual(run(f),first);
+    for(const opts of [
+        {site:site+1},{low:false},{id:0x403},{args:1},{wrongOwner:true},
+        {lowIds:[1,13,99,0x204]},{lowThread:12},{lowReturn:1},{ok:1},{source:'enter',ok:0},
+    ]) {
+        assert.equal(run(f,opts),undefined);
+    }
+    f.nativePop(0,{inline:true});f.nativePush(20,creator);
+    assert.equal(run(f,{low:false}),undefined);
+    assert.equal(run(f),'ordinary_decide_poll');
+    assert.equal(f.arm(1,HWND,3,6),null);
+    for(const [opts,at] of [
+        [{wrongType20Creator:true},creator],[{wrongType20Branch:true},creator],
+        [{wrongType20Consumer:true},creator],[{diskMismatch:true},creator],
+        [{diskSource:false,noSourceDecode:false},creator],[{},creator+1],
+        [{},0x554168],
+    ]) {
+        f=setup(opts);f.nativePush(20,at);
+        const result=run(f);
+        assert.equal(result,undefined,JSON.stringify([opts,at]));
+    }
+});
+
+test('type20 creator can validate only one witnessed external same-image instruction in place',()=>{
+    const a=0x501040,b=0x501080,site=0x63a4b9+17;
+    for(const mode of ['exact','badFile','badLive','badLayout']){
+        const f=fixture({type20:true,procOne:true,diskSource:true,noSourceDecode:true,type20External:mode});
+        assert(f.install());
+        const use=caller=>{
+            f.nativePush(20,caller);
+            const finish=f.scheduler();f.poll({site,low:true});finish();
+            const row=f.live();
+            assert.deepEqual(row.view,unknown);
+            f.nativePop(0,{inline:true});
+            return row.native_proc.type20_poll;
+        };
+        assert.deepEqual(f.heldReads,[]);
+        assert.equal(use(a+5),mode==='exact'?'ordinary_decide_poll':undefined);
+        assert.equal(use(a+5),mode==='exact'?'ordinary_decide_poll':undefined);
+        // A second outside caller is not independently inspected.
+        assert.equal(use(b+5),undefined);
+        assert(f.type20LiveReads.every(([address,n])=>address===a&&n===5));
+        assert.deepEqual(f.heldReads,['exact','badFile'].includes(mode)?[[0x100440,5]]:[]);
+    }
+});
+
+test('type20 requires a uniquely decoded consumer even with an unknown earlier condition',()=>{
+    const at=0x63a4b9;
+    for(const type20NoTypeMetadata of [false,true]){
+        const f=fixture({type20:true,type20Preamble:true,type20NoTypeMetadata,
+            procOne:true,diskSource:true,noSourceDecode:true});
+        assert(f.install());f.nativePush(20,0x63a49a);
+        let done=f.scheduler();f.poll({site:at+17,low:true});done();
+        assert.equal(f.live().native_proc.type20_poll,undefined); // wrong actual return site
+        done=f.scheduler();f.poll({site:at+21,low:true});done();
+        const row=f.live();
+        assert.deepEqual(row.view,unknown);
+        assert.equal(row.native_proc.type20_poll,type20NoTypeMetadata?undefined:'ordinary_decide_poll');
     }
 });

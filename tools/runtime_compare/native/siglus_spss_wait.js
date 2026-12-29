@@ -152,6 +152,7 @@
     // One bounded historical receipt, never a current portable offer.
     // The local epoch changes on a witnessed native source lifecycle loss.
     let procOneEpoch=0, procOneIdentity=null, procOneReceipt=null;
+    let type20Poll=null;
     const procOneConflict=()=>({load:0,branch:0,handler:0,site:0,target:0,reason:'conflict',hit:false});
     const u32 = a => ptr(a).readU32(), u8 = a => ptr(a).readU8();
     const reg = (inv, r) => inv.context[r].toUInt32();
@@ -261,7 +262,13 @@
             let diskReason=disk&&disk.reason;
             if(disk&&disk.decode){
                 const map=p.capture(disk.decode);
-                if(map.has(p.LOOP))return makePlan(map,disk.targetInText,disk.markerAllowed);
+                if(map.has(p.LOOP)){
+                    const plan=makePlan(map,disk.targetInText,disk.markerAllowed);
+                    // This source-only candidate uses existing ordinary
+                    // hooks, only from the held code verified in memory.
+                    type20Poll=p.type20Poll(plan,disk,diskWindow,m.path,PUSH,POLL);
+                    return plan;
+                }
                 diskReason='source_decode';
             }
             const text=p.textSection(m);
@@ -531,6 +538,27 @@
             }
         }
     }
+    function forgetType20Poll() {
+        if(sched){sched.type20Open=null;sched.type20Closed=null;}
+    }
+    function sameType20Poll(inv,c,q) {
+        return !!(q&&currentScheduler(inv,c)&&!push&&!pendingPop&&c.type===20&&
+            c.end===q.creation.core.end&&same(q.creation.core,c)&&
+            creations.get(c.depth)===q.creation);
+    }
+    function type20PollEnter(inv,c) {
+        const creation=creations.get(c.depth);
+        const seen=sched.type20Open;
+        forgetType20Poll();
+        if(seen||!creation||creation.type20Thread!==inv.threadId||
+                !type20Poll.returnSites.has(ret(inv))||reg(inv,'ecx')!==c.input)return;
+        const q={creation,input:c.input,msg:reg(inv,'edx')===0x40a};
+        const sp=reg(inv,'esp');
+        if((!q.msg&&reg(inv,'edx')!==0x400)||!sameType20Poll(inv,c,q)||
+                !data(sp,12)||u32(sp+4)!==2||u32(sp+8)!==2||!enterOwner(c))return;
+        const rows=enterRows(c);
+        if(idle(rows.raw)&&idle(rows.effective))inv.type20Poll=sched.type20Open=q;
+    }
     function installHooks() {
         // Same-address owner reinitialization cannot revive a lease.
         hook(OWNER_CONSTRUCT, function () { retire(); frameReset(); }, function () {});
@@ -552,6 +580,7 @@
                     const observed = a && s.observed === a ? a : null;
                     last = {time:Date.now(), core:c, scope:observed, thread:s.thread, enterRoute:s.enterRoute,
                         procCreation:creations.get(c.depth),procGeneration:a?a.generation:0,
+                        type20Creation:sameType20Poll(this,c,s.type20Closed)?s.type20Closed.creation:null,
                         procOne:!s.procOneDirectConflict&&s.procOneDirect&&
                             same(s.procOneDirect.core,c)&&s.procOneDirect.core.end===c.end?
                             {...s.procOneDirect.candidate.flow,hit:true}:
@@ -569,6 +598,7 @@
             }
         });
         hook(PUSH, function () {
+            forgetType20Poll();
             forgetProcOneBranch();
             retireProcOneReceipt();
             // A nested proc/modal must not park a physical proof for
@@ -592,7 +622,9 @@
             // Record actual checked push/copy provenance even for an
             // unsupported proc. Its type is not an action or scene name.
             const admitted = ORIGINS.get(p.caller) === c.type;
-            creations.set(c.depth,{core:c,origin:admitted?'known':'unmapped'});
+            const creation={core:c,origin:admitted?'known':'unmapped'};
+            if(c.type===20&&type20Poll&&type20Poll.creator(p.caller))creation.type20Thread=p.thread;
+            creations.set(c.depth,creation);
             if (!admitted || serial >= Number.MAX_SAFE_INTEGER) return;
             if (c.type===15) {
                 const w=selectionStart, now=selectorOwner(c);
@@ -604,6 +636,7 @@
                 scene:c.type===19?'hard_decide':'message_key_wait'});
         });
         hook(COPY, function () {
+            forgetType20Poll();
             forgetProcOneBranch();
             retireProcOneReceipt();
             const c = core(), arg = u32(reg(this, 'esp') + 4);
@@ -644,7 +677,12 @@
         });
         hook(POLL, function () {
             const c = reconcile(), a = active(c);
-            if (!currentScheduler(this,c) || !a) return;
+            if (!currentScheduler(this,c)) return;
+            if(c.type===20){
+                try{if(type20Poll)type20PollEnter(this,c);}catch(_){forgetType20Poll();}
+                return;
+            }
+            if(!a)return;
             const hard = a.core.type === 19 && ret(this) === 0x63aaa4 && reg(this,'edx') === 0x400;
             const msg = a.core.type === 26 && ret(this) === 0x686196 &&
                 reg(this,'edx') === 0x40a && sched.message && sched.message.scope === a;
@@ -654,6 +692,19 @@
             if (sched.poll) { retire(); return; }
             this.q = sched.poll = {scope:a, input:c.input, msg:!!msg, consumed:null, route:false, pair:false, host:null};
         }, function (value) {
+            if(this.type20Poll){
+                const q=this.type20Poll;
+                if(!sched||sched.type20Open!==q)return;
+                sched.type20Open=null;
+                try{
+                    const c=reconcile();
+                    if(!q.cancelled&&q.lowerIdle&&al(value)===0&&sameType20Poll(this,c,q)&&enterOwner(c)){
+                        const rows=enterRows(c);
+                        if(idle(rows.raw)&&idle(rows.effective))sched.type20Closed=q;
+                    }
+                }catch(_){forgetType20Poll();}
+                return;
+            }
             if (!this.q || !sched || sched.poll !== this.q) return;
             const q = this.q, c = reconcile();
             sched.poll = null;
@@ -671,6 +722,7 @@
             else sched.candidate = evidence;
         });
         hook(STOCK, function () {
+            if(sched&&sched.type20Open)sched.type20Open.cancelled=true;
             const q = sched && sched.poll, c = q && reconcile(), row = reg(this,'ecx');
             if (!q || !currentScheduler(this,c) || active(c) !== q.scope ||
                     ret(this) !== 0x64e23d) return;
@@ -697,6 +749,7 @@
             if (s.source==='enter') enterEdge=null;
         });
         hook(POP, function () {
+            forgetType20Poll();
             forgetProcOneBranch();
             retireProcOneReceipt();
             const c = reconcile(), a = active(c), v = sched && sched.candidate;
@@ -786,20 +839,41 @@
         lastArmedGeneration=generation;
         return {attempt:hostAttempt.id,hwnd,thread:last.thread};
     }
+    function normalPollKeys(inv,c,q) {
+        const sp=reg(inv,'esp');
+        if(ret(inv)!==0x64e957||reg(inv,'ecx')!==q.input||(reg(inv,'edx')&255)!==1||
+                !enterOwner(c)||!data(sp,24)||u32(sp+16)!==2||u32(sp+20)!==2)return false;
+        const begin=u32(sp+4),end=u32(sp+8),cap=u32(sp+12);
+        const ids=q.msg?[13,88]:[1,13,88,0x204],bytes=ids.length*4;
+        // Verify this invocation's actual aggregate, not the name of
+        // DECIDE or an unrelated keyboard helper.
+        return end-begin===bytes&&cap>=end&&cap-begin<=64&&data(begin,bytes)&&
+            ids.every((v,i)=>u32(begin+i*4)===v);
+    }
     function installEnterHooks() {
         hook(POLL_KEYS,function () {
-            const q=sched && sched.poll, c=q && reconcile(), a=c && active(c), sp=reg(this,'esp');
-            if (!q || !currentScheduler(this,c) || a!==q.scope || ret(this)!==0x64e957 ||
-                    reg(this,'ecx')!==q.input || (reg(this,'edx')&255)!==1 || !enterOwner(c) ||
-                    !data(sp,24) || u32(sp+16)!==2 || u32(sp+20)!==2) return;
-            const begin=u32(sp+4), end=u32(sp+8), cap=u32(sp+12);
-            const ids=q.msg?[13,88]:[1,13,88,0x204], bytes=ids.length*4;
-            // Verify the actual aggregate used by this invocation, not
-            // the static name of DECIDE or an unrelated keyboard helper.
-            if (end-begin!==bytes || cap<end || cap-begin>64 || !data(begin,bytes) ||
-                    !ids.every((v,i)=>u32(begin+i*4)===v) || q.route) return;
-            q.route=true;
-        },function () {});
+            const type20=sched&&sched.type20Open;
+            if(type20){
+                try{
+                    const c=reconcile();
+                    if(!sameType20Poll(this,c,type20))return;
+                    if(type20.route){type20.cancelled=true;return;}
+                    if(normalPollKeys(this,c,type20)){
+                        type20.route=true;this.type20Lower=type20;
+                    }
+                }catch(_){forgetType20Poll();}
+                return;
+            }
+            const q=sched&&sched.poll,c=q&&reconcile();
+            if(q&&currentScheduler(this,c)&&active(c)===q.scope&&!q.route&&normalPollKeys(this,c,q))
+                q.route=true;
+        },function (value) {
+            const q=this.type20Lower;
+            try{
+                if(q&&sched&&sched.type20Open===q&&al(value)===0&&sameType20Poll(this,core(),q))
+                    q.lowerIdle=true;
+            }catch(_){forgetType20Poll();}
+        });
         hook(WINDOW_EVENT,function () {
             const sp=reg(this,'esp');
             if (!data(sp,16)) { enterEdge=null;hostAttempt=null;return; }
@@ -1288,6 +1362,7 @@
     function detach() {
         for (const h of listeners.reverse()) { try { h.detach(); } catch (_) {} }
         listeners = []; installed = false;messageExtra=null;procOneFlow=null;procOneStatic=null;procOneSeedCount=0;procOneSeedKey=null;
+        type20Poll=null;
         retire(); frameReset(); sched = null;
     }
     function matches(a, hex) {
@@ -1322,7 +1397,12 @@
                     if(creation===last.procCreation && generation===last.procGeneration) {
                         const value={type:c.type,visit:last.visit,
                             origin:creation&&same(creation.core,c)?creation.origin:'unwitnessed',generation};
-                        if(c.type!==1)procEvidence.value=value;
+                        if(c.type!==1){
+                            if(c.type===20&&creation&&c.end===creation.core.end&&
+                                    creation===last.type20Creation)
+                                value.type20_poll='ordinary_decide_poll';
+                            procEvidence.value=value;
+                        }
                         else if(last.procOneEpoch===procOneEpoch&&c.end===last.core.end&&sameProcOneIdentity(last)){
                             value.source_epoch=procOneEpoch;
                             procEvidence.source=last.procOne;
