@@ -427,8 +427,12 @@ priority = 150
 
 	# Export ZIP, overwrite sandbox save, then restore via import
 	var exported := tmp.path_join("hy_backup.zip")
+	_write_text(exported, "previous local archive")
+	_write_text(exported + ".new", "independent draft")
 	var exp_res: Dictionary = panel.export_saves_to_path(exported)
 	_check(bool(exp_res["ok"]) and FileAccess.file_exists(exported), "Panel exports Hy saves to ZIP")
+	_check(FileAccess.get_file_as_string(exported + ".new") == "independent draft",
+		"Panel export replaces only the user-selected backup")
 	var sb_check := UrgalSaveSandbox.new()
 	sb_check.root_dir = host.save_root
 	sb_check.game_id = UrgalSaveSandbox.installation_id("kogado_hy", String(view.store.get_game(tree_hy).get("game_id", "")), tree_hy)
