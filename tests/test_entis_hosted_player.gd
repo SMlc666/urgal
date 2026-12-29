@@ -11,6 +11,7 @@ const OWNED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_in
 const OWNED_WIRE := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_MIXER := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
 const BGM_ROUNDTRIP := preload("res://tools/runtime_compare/drivers/entis_bgm_roundtrip.gd")
+const SCROLL_POINTERS := preload("res://tests/entis_scroll_pointer_fixture.gd")
 const OWNED_PREFIX := "ENTIS_GENERATED_INPUT_V1 "
 const OWNED_AUDIO_PREFIX := "ENTIS_GENERATED_INPUT_AUDIO_V1 "
 const OWNED_VISUAL_PREFIX := "ENTIS_GENERATED_INPUT_VISUAL_V1 "
@@ -59,6 +60,8 @@ func _initialize() -> void:
 		call_deferred("_run_native_mouse_code_smoke")
 	elif args == PackedStringArray(["--native-keyboard-code-smoke"]):
 		call_deferred("_run_native_keyboard_code_smoke")
+	elif args == PackedStringArray(["--native-scroll-pointer-smoke"]):
+		call_deferred("_run_native_scroll_pointer_smoke")
 	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
 		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
@@ -3017,6 +3020,19 @@ func _exercise_native_keyboard_codes() -> void:
 	await _exercise_native_input_code("keyboard", "81", KEY_Q, [KEY_W], Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 
 
+func _exercise_native_scroll_pointer_cases() -> void:
+	var problems: Array[String] = await SCROLL_POINTERS.new().run(self)
+	for message: String in problems:
+		_check(false, message)
+	if problems.is_empty():
+		print("PASS Entis native scrollbar: four viewport cases with grab, blank, overlap, and keyboard")
+
+
+func _run_native_scroll_pointer_smoke() -> void:
+	await _exercise_native_scroll_pointer_cases()
+	quit(1 if failures else 0)
+
+
 func _run_native_keyboard_code_smoke() -> void:
 	await _exercise_native_keyboard_codes()
 	if failures == 0:
@@ -3192,6 +3208,7 @@ func _run() -> void:
 	DirAccess.remove_absolute(game)
 	await _exercise_native_mouse_codes()
 	await _exercise_native_keyboard_codes()
+	await _exercise_native_scroll_pointer_cases()
 	if failures == 0:
 		print("PASS hosted native window: bitmap, viewport click, command object save/relaunch")
 		print("PASS entis_hosted_player: main, 4 instructions, PC 51, Sleep and teardown")
