@@ -110,14 +110,94 @@ func _exercise(launcher: UrgalLauncher,engine: UrgalEthornellEngine,hardware: bo
 	return true
 
 
+# Unlike the fixed-step pixel comparison, each actual scene callback here
+# supplies a nonzero delta, even while the main-device render owner is
+# in flight and when its receipt is accepted. Quarter-ms increments avoid
+# a wall-clock/FPS assumption while exercising fractional accumulation.
+func _exercise_paced(launcher: UrgalLauncher,engine: UrgalEthornellEngine,hardware: bool) -> bool:
+	engine.framebuffer.canvas_submitted.connect(_submitted)
+	var elapsed_quarters := 0
+	var steps := 0
+	var pending_callbacks := 0
+	var receipt_callbacks := 0
+	var pending_owner := 0
+	var submitted: Array[int] = []
+	var accepted: Array[int] = []
+	var last_generation := 0
+	var deadline := Time.get_ticks_msec()+12000
+	for callback in range(1,401):
+		await process_frame
+		if Time.get_ticks_msec()>=deadline or launcher.active_engine!=engine:
+			return _fail(callback,"paced native owner retired early or exceeded bound")
+		var before_clock := engine.virtual_clock_ms
+		var before_index := int(engine.core_host.call("get_frame_index"))
+		var was_pending := hardware and engine._resident.is_pending()
+		var old_cpu := _cpu_frames
+		var quarters := 63 if callback%2==1 else 65
+		elapsed_quarters += quarters
+		launcher._process(float(quarters)/4000.0)
+		if launcher.active_engine==null:
+			# This authored program quits on a quiet native step, not on a
+			# pending receipt. Its shutdown leaves the last clock/flags.
+			if was_pending or not (engine.last_step_flags & engine.QUIT_REQUESTED) or engine.virtual_clock_ms != (elapsed_quarters >> 2) or pending_owner!=0 or submitted!=accepted:
+				return _fail(callback,"paced quit lost elapsed time or an accepted owner: "+engine.last_error)
+			steps+=1
+			if steps<6 or submitted.size()<4 or (hardware and (pending_callbacks==0 or receipt_callbacks!=submitted.size() or _cpu_frames!=0)):
+				return _fail(callback,"paced fixture did not exercise real transition and receipts")
+			print("ETHORNELL_PACING_NORMAL=PASS BACKEND=%s NONZERO_CALLBACKS=%d VM_STEPS=%d ELAPSED_QUARTERS=%d CLOCK_MS=%d PENDING_CALLBACKS=%d RECEIPTS=%d DIRTY_FRAMES=%d EXACT_OWNER_CLOCK CPU_SUBMISSIONS=%d" % ["vulkan" if hardware else "cpu",callback,steps,elapsed_quarters,engine.virtual_clock_ms,pending_callbacks,receipt_callbacks,submitted.size(),_cpu_frames])
+			return true
+		if launcher.active_engine!=engine:
+			return _fail(callback,"paced native owner was replaced")
+		var index := int(engine.core_host.call("get_frame_index"))
+		var generation := int(engine.get_runtime_status().resident_generation)
+		if before_index!=steps or generation<last_generation:
+			return _fail(callback,"paced native index or receipt regressed")
+		if index==before_index:
+			if not was_pending or pending_owner==0 or engine.virtual_clock_ms!=before_clock or _cpu_frames!=old_cpu:
+				return _fail(callback,"unexpected paused native step or CPU submission")
+			pending_callbacks+=1
+			if generation!=last_generation:
+				if generation!=pending_owner or engine._resident.is_pending() or engine.framebuffer.surface!=null or not engine.framebuffer.texture is Texture2DRD:
+					return _fail(callback,"accepted receipt is not its exact displayed owner")
+				accepted.append(generation)
+				last_generation=generation
+				pending_owner=0
+				receipt_callbacks+=1
+			elif not engine._resident.is_pending():
+				return _fail(callback,"in-flight native generation was silently dropped")
+			continue
+		if was_pending or index!=before_index+1 or pending_owner!=0 or generation!=last_generation or engine.virtual_clock_ms!=(elapsed_quarters >> 2):
+			return _fail(callback,"native step advanced behind pending owner or lost callback elapsed time")
+		steps+=1
+		if hardware:
+			if _cpu_frames!=0 or engine.last_step_flags & engine.FRAME_DIRTY:
+				return _fail(callback,"paced hardware fell back to a CPU frame")
+			if engine.last_step_flags & engine.IR_DIRTY:
+				if not engine._resident.is_pending():
+					return _fail(callback,"dirty native generation was not submitted")
+				pending_owner=index
+				submitted.append(index)
+			elif engine._resident.is_pending():
+				return _fail(callback,"quiet generation has an unexpected pending owner")
+		else:
+			var dirty := bool(engine.last_step_flags & engine.FRAME_DIRTY)
+			if _cpu_frames!=old_cpu+(1 if dirty else 0):
+				return _fail(callback,"paced CPU frame lifecycle differs")
+			if dirty:
+				submitted.append(index)
+				accepted.append(index)
+	return _fail(400,"paced native program did not quit")
+
+
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan [WGPU reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","cpu-paced","vulkan-paced"] or (args[3].ends_with("-paced") and args.size()!=4):
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|cpu-paced|vulkan-paced [WGPU reference directory]")
 		quit(2)
 		return
 	create_timer(100.0).timeout.connect(_deadline)
-	var hardware:=args[3]=="vulkan"
+	var hardware:=args[3].begins_with("vulkan")
+	var paced:=args[3].ends_with("-paced")
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -135,6 +215,7 @@ func _run() -> void:
 	var engine:=launcher.active_engine as UrgalEthornellEngine
 	var retirement:=Retirement.new()
 	var resident_ref: WeakRef
+	if paced: Engine.max_fps=60
 	var ok: bool = bool(result.ok) and engine!=null
 	if ok:
 		ok=(engine.get_runtime_status().presentation_mode=="render_ir")==hardware
@@ -142,7 +223,10 @@ func _run() -> void:
 			if node is AudioStreamPlayer: retirement.watch(node)
 		if engine._resident!=null: resident_ref=weakref(engine._resident)
 		await process_frame
-		ok=ok and await _exercise(launcher,engine,hardware,reference_dir)
+		if paced:
+			ok=ok and await _exercise_paced(launcher,engine,hardware)
+		else:
+			ok=ok and await _exercise(launcher,engine,hardware,reference_dir)
 	else:
 		_reason=String(result.get("message","ordinary native boot failed"))
 	launcher.stop_game()
@@ -159,5 +243,5 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	print("ETHORNELL_TIMED_NORMAL=PASS BACKEND=%s VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=%d WGPU_REFERENCE=%s" % [args[3],_cpu_frames,"NOT_RUN" if reference_dir.is_empty() else "PASS"])
+	if not paced: print("ETHORNELL_TIMED_NORMAL=PASS BACKEND=%s VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=%d WGPU_REFERENCE=%s" % [args[3],_cpu_frames,"NOT_RUN" if reference_dir.is_empty() else "PASS"])
 	quit(0)
