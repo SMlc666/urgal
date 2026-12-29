@@ -59,9 +59,12 @@ static func _write_filter_lifecycle(game: String, mode: String) -> bool:
 		code += D._exec("filter", "GetJoyButtonPushed", D._int(1), 1)
 	else:
 		code += _open_filter("filter")
+		if mode.begins_with("open-direct"):
+			# Make A both the explicitly opened and last observed direct filter.
+			code += D._exec("filter", "GetJoyButtonPushed", D._int(1), 1)
 	code += D._exec("text", "SetDefaultMsgSpeed", D._int(64) + D._int(40) + D._int(256), 3)
 	code += D._exec("text", "OutputMessage", _string("A      Z"), 1) + _sleep()
-	if mode in ["switch-sampled", "reload", "delete"]:
+	if mode in ["switch-sampled", "reload", "delete", "open-direct-sampled"]:
 		# Consume into the authored sample without Flush; ownership change
 		# must retire both pending and already sampled edges.
 		code += D._exec("filter", "GetJoyButtonPushed", D._int(1), 1)
@@ -75,6 +78,9 @@ static func _write_filter_lifecycle(game: String, mode: String) -> bool:
 		code += D._exec("filter", "LoadInputFilter", _string("replacement.xml"), 1)
 	elif mode == "delete":
 		code += D._exec("filter", "DeleteInputFilter") + D._exec("filter", "LoadInputFilter", _string("replacement.xml"), 1)
+	elif mode.begins_with("open-direct"):
+		# B is merely queried. A remains the explicitly opened effective owner.
+		code += D._exec("second", "GetJoyButtonPushed", D._int(1), 1)
 	else:
 		code += _open_filter("filter") # same effective owner: positive control
 	code += D._call("AdvScreen::hitret", 0) + PackedByteArray([1])
@@ -149,6 +155,10 @@ func _exercise(mode: String) -> void:
 		view.free()
 		return
 	var revision := sprite.message_paint_revision
+	if mode.begins_with("open-direct"):
+		_physical(view, KEY_W, true)
+		_physical(view, KEY_W, false)
+		_check(not second.has_buffered_platform_input(), "Inactive direct probe does not own actual physical W: " + mode)
 	_physical(view, KEY_Q, true)
 	_check(first.has_pending_platform_edges() and first._is_button_pressed(1), "Actual held Q creates old owner edge: " + mode)
 	await _advance(player, vm, true)
@@ -158,13 +168,17 @@ func _exercise(mode: String) -> void:
 		_check(second.has_pending_platform_edges(), "Second actual owner can independently accept input: " + mode)
 		await _advance(player, vm, true)
 		_check(host.platform_input_filter() == first and not second.has_buffered_platform_input(), "Returning to first must not retain second's input: " + mode)
-	if mode == "same-open":
-		_check(not sprite.message_pending and sprite.message_paint_revision == revision, "Idempotent same-owner open must keep and consume its real pending press")
+	if mode == "same-open" or mode.begins_with("open-direct"):
+		print("Generated retained owner %s: pending_line=%s effective_A=%s inactive_B=%s" % [
+			mode, sprite.message_pending, host.platform_input_filter() == first, second.has_buffered_platform_input()])
+		_check(host.platform_input_filter() == first and not sprite.message_pending and sprite.message_paint_revision == revision
+			and (not mode.begins_with("open-direct") or not second.has_buffered_platform_input()),
+			"Unchanged effective owner must keep and consume its real queued/sample press: " + mode)
 		_physical(view, KEY_Q, false)
 		_physical(view, KEY_Q, true)
 		_physical(view, KEY_Q, false)
 		await _advance(player, vm, false)
-		_check(sprite.message_paint_revision == revision + 1, "Fresh same-owner press must reach second actual authored wait")
+		_check(sprite.message_paint_revision == revision + 1, "Fresh same-owner press must reach second actual authored wait: " + mode)
 	else:
 		var stale := first.has_buffered_platform_input()
 		print("Generated filter lifecycle %s: pending_line=%s stale=%s" % [mode, sprite.message_pending, stale])
@@ -186,7 +200,8 @@ func _exercise(mode: String) -> void:
 
 
 func _run() -> void:
-	for mode: String in ["switch", "switch-sampled", "switch-direct", "reload", "delete", "same-open"]:
+	for mode: String in ["switch", "switch-sampled", "switch-direct", "reload", "delete", "same-open",
+		"open-direct-queued", "open-direct-sampled"]:
 		await _exercise(mode)
 	if failures == 0:
 		print("PASS entis_input_filter_lifecycle: authored owner and mapping changes with real Story waits")

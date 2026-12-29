@@ -753,11 +753,7 @@ class HostInputFilter extends RefCounted:
 		if host != null:
 			var previous := host.platform_input_filter()
 			host.active_input_filter_ref = weakref(self)
-			# The effective owner can be a direct-polled filter. Opening
-			# another filter must not leave its old press ready to replay
-			# on a later return. Idempotent opens keep their live input.
-			if previous != null and previous != host.platform_input_filter():
-				previous.clear_platform_input()
+			host._retire_previous_platform_input_owner(previous)
 		return 0
 
 	func close_filter() -> int:
@@ -3982,11 +3978,17 @@ func observe_platform_input_filter(filter: HostInputFilter) -> void:
 	if not platform_input_events or filter.input_assignments.is_empty():
 		return
 	if _polled_input_filter_ref == null or _polled_input_filter_ref.get_ref() != filter:
-		if _polled_input_filter_ref != null:
-			var previous := _polled_input_filter_ref.get_ref() as HostInputFilter
-			if previous != null:
-				previous.clear_platform_input()
+		var previous := platform_input_filter()
 		_polled_input_filter_ref = weakref(filter)
+		_retire_previous_platform_input_owner(previous)
+
+
+# Opening and direct polling are alternative ways to select the effective
+# physical input owner. An inactive direct query cannot retire an opened
+# owner's live edge; replacing the actual owner cannot replay its old edge.
+func _retire_previous_platform_input_owner(previous: HostInputFilter) -> void:
+	if previous != null and previous != platform_input_filter():
+		previous.clear_platform_input()
 
 
 func platform_input_filter() -> HostInputFilter:

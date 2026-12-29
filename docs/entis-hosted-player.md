@@ -75,7 +75,8 @@ about commercial game media, original-game parity or Android hardware.
 Physical and sampled platform input belongs to the current effective
 InputFilter. A newly opened different filter retires its predecessor's
 pending input, including a directly polled loaded filter. Reopening the same
-effective filter does not discard its live press. LoadInputFilter and
+effective filter or merely polling a different inactive filter does not
+discard the explicitly opened owner's queued or sampled press. LoadInputFilter and
 DeleteInputFilter retire the previous mapping's input even when the same
 filter object is reused. The asset-free `tests/test_entis_input_filter_lifecycle.gd`
 runner checks actual file-backed authored owner/mapping transitions and two
