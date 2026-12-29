@@ -11,14 +11,21 @@ const MAX_FILES := 512
 const MAX_TOTAL_BYTES := 64 * 1024 * 1024 # 64 MiB uncompressed & archive safety cap
 
 
-static func summarize_sandbox(sandbox: UrgalSaveSandbox) -> Dictionary:
+static func summarize_sandbox(sandbox: UrgalSaveSandbox, exclude_destination := "") -> Dictionary:
 	if sandbox == null:
 		return {"file_count": 0, "total_bytes": 0, "files": PackedStringArray()}
 	var root := sandbox.get_game_dir()
-	var files := _collect_relative_files(root)
+	var files := PackedStringArray()
+	# A user may export into this sandbox. Exclude only the exact local
+	# destination (including lexical path aliases), before inventory and
+	# byte limits. Other ZIPs may be legitimate game saves.
+	var excluded := "" if UrgalResourcePath.is_saf(exclude_destination) else UrgalResourcePath.canonical(exclude_destination)
 	var total := 0
-	for rel: String in files:
+	for rel: String in _collect_relative_files(root):
 		var full := root.path_join(rel)
+		if not excluded.is_empty() and UrgalResourcePath.canonical(full) == excluded:
+			continue
+		files.append(rel)
 		var size := FileAccess.get_size(full)
 		if size > 0:
 			total += size
@@ -36,7 +43,7 @@ static func export_sandbox(
 	var max_files := maxi(1, int(limits.get("max_files", MAX_FILES)))
 	var max_bytes := maxi(1, int(limits.get("max_total_bytes", MAX_TOTAL_BYTES)))
 
-	var summary := summarize_sandbox(sandbox)
+	var summary := summarize_sandbox(sandbox, dest_zip_path)
 	var files: PackedStringArray = summary["files"]
 	if files.is_empty():
 		return _fail("当前游戏还没有可导出的本机存档。")
@@ -151,10 +158,36 @@ static func import_to_sandbox(
 		_remove_if_exists(temp_zip)
 		return _fail("备份压缩包内没有任何文件。")
 
-	# Validate manifest first if present so mismatched games are rejected before any writes.
+	# Qualify every file's logical name before interpreting the manifest or
+	# reading payloads. ZIPReader may choose one of multiple identical raw
+	# entries, and slash aliases otherwise overwrite a prior map value.
+	# Harmless directory markers are not payload files.
+	var logical_entries: Dictionary[String, String] = {}
+	var payload_count := 0
+	for raw_name: String in entries:
+		if raw_name.ends_with("/"):
+			continue
+		var norm := raw_name.replace("\\", "/")
+		if not UrgalResourcePath.is_safe_relative(norm):
+			reader.close()
+			_remove_if_exists(temp_zip)
+			return _fail("备份包含不安全的文件路径：%s" % raw_name)
+		if logical_entries.has(norm):
+			reader.close()
+			_remove_if_exists(temp_zip)
+			return _fail("备份包含重复或冲突的文件路径：%s" % norm)
+		if norm != MANIFEST_NAME:
+			payload_count += 1
+			if payload_count > max_files:
+				reader.close()
+				_remove_if_exists(temp_zip)
+				return _fail("备份文件数量超过安全上限（%d）。" % max_files)
+		logical_entries[norm] = raw_name
+
+	# Validate the unique manifest before touching any save files.
 	var manifest_info := {}
-	if reader.file_exists(MANIFEST_NAME):
-		var parsed: Variant = JSON.parse_string(reader.read_file(MANIFEST_NAME).get_string_from_utf8())
+	if logical_entries.has(MANIFEST_NAME):
+		var parsed: Variant = JSON.parse_string(reader.read_file(logical_entries[MANIFEST_NAME]).get_string_from_utf8())
 		if not (parsed is Dictionary):
 			reader.close()
 			_remove_if_exists(temp_zip)
@@ -182,19 +215,10 @@ static func import_to_sandbox(
 	# Extract and validate all payload entries before touching sandbox.
 	var payloads: Dictionary = {} # rel_path -> PackedByteArray
 	var total_bytes := 0
-	for raw_name: String in entries:
-		if raw_name == MANIFEST_NAME or raw_name.ends_with("/"):
+	for norm: String in logical_entries:
+		if norm == MANIFEST_NAME:
 			continue
-		var norm := raw_name.replace("\\", "/")
-		if not UrgalResourcePath.is_safe_relative(norm):
-			reader.close()
-			_remove_if_exists(temp_zip)
-			return _fail("备份包含不安全的文件路径：%s" % raw_name)
-		if payloads.size() >= max_files:
-			reader.close()
-			_remove_if_exists(temp_zip)
-			return _fail("备份文件数量超过安全上限（%d）。" % max_files)
-		var data := reader.read_file(raw_name)
+		var data := reader.read_file(logical_entries[norm])
 		total_bytes += data.size()
 		if total_bytes > max_bytes:
 			reader.close()

@@ -17,7 +17,8 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import render_lockstep_diff as rld  # noqa: E402
-import verify_siglus_lockstep_e2e as e2e  # noqa: E402
+import verify_siglus_lockstep_e2e as e2e
+import verify_siglus_global_wipe_controls as global_wipe  # noqa: E402
 
 
 def _make_ir_frame(width: int, height: int, frame_index: int) -> dict:
@@ -448,6 +449,65 @@ class VerifySiglusLockstepE2ETests(unittest.TestCase):
             with contextlib.redirect_stdout(buf2):
                 rc2 = e2e.main([str(ref_dir), str(root / "does_not_exist")])
             self.assertEqual(rc2, 2)
+
+
+class TestIndependentRectangleReference(unittest.TestCase):
+    @staticmethod
+    def _scene(w: int, h: int) -> tuple[dict, dict]:
+        passes = []
+        textures = {"new": bytes((230, 180, 20, 255)), "old": bytes((175, 30, 110, 255))}
+        for name, key in (("wipe_current", "new"), ("wipe_next", "old")):
+            commands = []
+            for x, y, rw, rh in ((0, 0, w//2, h//2), (w//2, 0, w-w//2, h//2),
+                                (0, h//2, w//2, h-h//2), (w//2, h//2, w-w//2, h-h//2)):
+                commands.append({"kind": "sprite_2d", "blend_state": {"blend_code": 0},
+                    "scissor_rect": None, "texture_keys": {"tex0": key, "mask": None},
+                    "transform": {"fit": "PixelRect", "src_clip": None, "rotate": 0,
+                                  "scale_x": 1, "scale_y": 1, "x": x, "y": y,
+                                  "explicit_width": rw, "explicit_height": rh},
+                    "uniforms": {"alpha": 255, "tr": 255, **dict.fromkeys(
+                        ("mono","reverse","bright","dark","color_rate","color_add_r",
+                         "color_add_g","color_add_b","mask_mode","wipe_fx_mode"), 0)}})
+            passes.append({"name": name, "commands": commands})
+        return {"passes": passes}, textures
+
+    def test_shared_inclusive_move_boundary_is_not_an_oracle_exception(self) -> None:
+        w, h = 7, 5
+        ir, textures = self._scene(w, h)
+        u = {"wipe_type": 200, "progress": .5, "option": [2, 2, 2]}
+        expected, _ = global_wipe.moving_rect_pixels(ir, u, textures, w, h)
+        wrong = bytearray(expected)
+        for y in range(h):
+            off = (w*y + w//2)*4
+            self.assertEqual(expected[off:off+4], textures["new"])
+            wrong[off:off+4] = textures["old"]
+        global_wipe.verify_rectangle_pixels(expected, expected, expected, w, h, 117)
+        with self.assertRaisesRegex(ValueError, "rectangle reference failed"):
+            global_wipe.verify_rectangle_pixels(expected, bytes(wrong), expected, w, h, 117)
+
+    def test_custom_anchor_inclusive_top_cannot_disappear(self) -> None:
+        w, h = 7, 7
+        ir, textures = self._scene(w, h)
+        u = {"wipe_type": 210, "progress": .5, "option": [11, 1, 3, 3]}
+        expected, _ = global_wipe.moving_rect_pixels(ir, u, textures, w, h)
+        wrong = bytearray(expected)
+        for x in range(1,5):
+            off = (w+x)*4  # y=1; centre y=1.5 equals the inclusive top.
+            self.assertNotEqual(expected[off:off+4], textures["old"])
+            wrong[off:off+4] = textures["old"]
+        global_wipe.verify_rectangle_pixels(expected, expected, expected, w, h, 137)
+        with self.assertRaisesRegex(ValueError, "rectangle reference failed"):
+            global_wipe.verify_rectangle_pixels(expected, bytes(wrong), expected, w, h, 137)
+        with self.assertRaisesRegex(ValueError, "rectangle candidate failed"):
+            global_wipe.verify_rectangle_pixels(expected, expected, bytes(wrong), w, h, 137)
+
+    def test_independent_and_pairwise_keep_existing_one_lsb_limit(self) -> None:
+        expected = bytes((100, 100, 100, 255))
+        plus = bytes((101, 100, 100, 255))
+        minus = bytes((99, 100, 100, 255))
+        global_wipe.verify_rectangle_pixels(expected, plus, expected, 1, 1, 0)
+        with self.assertRaisesRegex(ValueError, "renderer pair failed"):
+            global_wipe.verify_rectangle_pixels(expected, plus, minus, 1, 1, 0)
 
 
 if __name__ == "__main__":

@@ -47,3 +47,45 @@ The standalone Android app keeps its picker and export. The separate
 [unified host](android-host.md) owns its grant and prevents a second picker
 without replacing the player’s authored input or lifecycle. Synthetic
 execution is not evidence of original-game playability or media parity.
+
+## Projected button physical lifetime
+
+A projected native button accepts commands only from the current authored
+button and a real matching release when a physical hold is active. Independent
+unheld programmatic/accessibility-style activation is unchanged. Godot's
+engine-internal window-focus release can bypass script GUI handling; it
+cannot complete an authored command. Existing BaseButton/Control focus and
+visibility lifecycle retires the raw touch when application focus, authored
+focus, eligibility or visibility changes. This preserves authored focus on
+application cancellation, never re-grabs a losing authored Control, and does
+not erase a previously completed command.
+
+A matched ordinary GUI release retires the entire gesture at the genuine
+native `button_up` event. Late raw, emulated mouse or keyboard components must
+not consume a newer touch, even on the same retained button. No synthetic
+press or release is introduced. Run
+`godot --headless --path . --script tests/test_entis_native_button_lifecycle.gd`
+for ordinary generated CSX app/WM, reavailability, authored focus, repeated
+same-button and canceled-release regression. The fixture checks native signal
+order and actual authored commands in the normal player; it is not a claim
+about commercial game media, original-game parity or Android hardware.
+
+## Authored InputFilter ownership
+
+Physical and sampled platform input belongs to the current effective
+InputFilter. A newly opened different filter retires its predecessor's
+pending input, including a directly polled loaded filter. Reopening the same
+effective filter or merely polling a different inactive filter does not
+discard the explicitly opened owner's queued or sampled press. LoadInputFilter and
+DeleteInputFilter retire the previous mapping's input even when the same
+filter object is reused. The asset-free `tests/test_entis_input_filter_lifecycle.gd`
+runner checks actual file-backed authored owner/mapping transitions and two
+ordinary new Story waits; no original game input behavior is inferred.
+
+The scoped modal input lease also belongs to an exact live mapping. Loading,
+deleting, or closing that filter retires its queued scoped request before
+another authored poll, even when the same InputFilter object is reused. A
+mutation of an unrelated filter leaves the current modal's request intact.
+`tests/test_entis_scoped_filter_lifecycle.gd` enters the normal generated
+Story and Config, queues actual Escape, runs the authored reload/close and
+verifies that a fresh matching Escape still returns to the actual Story.

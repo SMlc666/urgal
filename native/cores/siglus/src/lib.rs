@@ -28,6 +28,7 @@ use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::MutexGuard;
 use urgal_core_host::instance::{OwnerInstance, check_struct};
+use urgal_core_host::render::TextureProvenanceMemo;
 
 use siglus_scene_vm::audio::pull_backend::PullAudioOutput;
 
@@ -111,6 +112,7 @@ struct OwnerState {
     host: EngineHost,
     framebuffer: Option<FramebufferLease>,
     ir: Option<RenderIrLease>,
+    texture_provenance: TextureProvenanceMemo,
     lease_generation: u64,
 }
 
@@ -173,6 +175,7 @@ unsafe extern "C" fn siglus_create(
                         host,
                         framebuffer: None,
                         ir: None,
+                        texture_provenance: TextureProvenanceMemo::default(),
                         lease_generation: 0,
                     },
                     audio,
@@ -333,8 +336,8 @@ unsafe extern "C" fn siglus_acquire_render_ir(
                 return Err(URGAL_CORE_ERR_INVALID_ARG);
             }
             let generation = state.next_lease()?;
-            let lease = state.host.render_ir_lease(generation)?;
-            out_view.write(lease.view);
+            let mut lease = state.host.render_ir_lease(generation)?;
+            lease.write_view(out_view, &mut state.texture_provenance);
             state.ir = Some(lease);
             Ok(())
         })

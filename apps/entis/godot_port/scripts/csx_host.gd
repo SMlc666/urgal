@@ -584,6 +584,12 @@ class HostInputFilter extends RefCounted:
 			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_input_filter(filename: String) -> int:
+		# The same InputFilter object can acquire a different XML mapping.
+		# Pending and sampled physical input belongs to its old mapping.
+		clear_platform_input()
+		joy_buttons.clear()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		filter_file = filename
 		input_assignments.clear()
 		if host == null:
@@ -733,6 +739,10 @@ class HostInputFilter extends RefCounted:
 		_delivered_sources.clear()
 
 	func delete_input_filter() -> int:
+		clear_platform_input()
+		joy_buttons.clear()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		filter_file = ""
 		input_assignments.clear()
 		return 0
@@ -741,12 +751,16 @@ class HostInputFilter extends RefCounted:
 		is_open = true
 		window_ref = win
 		if host != null:
+			var previous := host.platform_input_filter()
 			host.active_input_filter_ref = weakref(self)
+			host._retire_previous_platform_input_owner(previous)
 		return 0
 
 	func close_filter() -> int:
 		is_open = false
 		clear_platform_input()
+		if host != null:
+			host.retire_scoped_input_press_for_filter(self)
 		if (host != null and host.active_input_filter_ref != null
 			and host.active_input_filter_ref.get_ref() == self):
 			host.active_input_filter_ref = null
@@ -3803,6 +3817,10 @@ func clear_scoped_input_press() -> void:
 	_scoped_input_press.clear()
 
 
+func retire_scoped_input_press_for_filter(filter: HostInputFilter) -> void:
+	_scoped_input_press.clear_for_filter(filter)
+
+
 # Match a live exact device lease without expiring or draining anything.
 func peek_scoped_filter_press(window_id: int, frame: RefCounted, filter: HostInputFilter, index: int) -> int:
 	return _scoped_input_press.peek_exact(window_id, frame, index, filter)
@@ -3960,11 +3978,17 @@ func observe_platform_input_filter(filter: HostInputFilter) -> void:
 	if not platform_input_events or filter.input_assignments.is_empty():
 		return
 	if _polled_input_filter_ref == null or _polled_input_filter_ref.get_ref() != filter:
-		if _polled_input_filter_ref != null:
-			var previous := _polled_input_filter_ref.get_ref() as HostInputFilter
-			if previous != null:
-				previous.clear_platform_input()
+		var previous := platform_input_filter()
 		_polled_input_filter_ref = weakref(filter)
+		_retire_previous_platform_input_owner(previous)
+
+
+# Opening and direct polling are alternative ways to select the effective
+# physical input owner. An inactive direct query cannot retire an opened
+# owner's live edge; replacing the actual owner cannot replay its old edge.
+func _retire_previous_platform_input_owner(previous: HostInputFilter) -> void:
+	if previous != null and previous != platform_input_filter():
+		previous.clear_platform_input()
 
 
 func platform_input_filter() -> HostInputFilter:

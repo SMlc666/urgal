@@ -199,6 +199,17 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
             .map_err(vfs_err_to_io)
     }
 
+    fn open_detached_read(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<Box<dyn game_fs::ReadSeek + Send>> {
+        let rel = self.to_rel_path(path)?;
+        self.client
+            .open_owned_read(&rel)
+            .map(|reader| Box::new(reader) as Box<dyn game_fs::ReadSeek + Send>)
+            .map_err(vfs_err_to_io)
+    }
+
     fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
         let rel = self.to_rel_path(path)?;
         Ok(self.display_path(&rel))

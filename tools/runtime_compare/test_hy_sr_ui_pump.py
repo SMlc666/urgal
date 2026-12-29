@@ -4949,6 +4949,61 @@ class HyStoryCatalogTests(unittest.TestCase):
                     if changed:
                         self.assertNotIn({"id":identity,**receipt}, got["returns"])
 
+    def test_queue_ingress_during_armed_story_exact_read_pair(self):
+        # The normal input producer may enqueue while the owned worker
+        # reads an unchanged WAIT. A previously closed hover is private
+        # until the exact subsequent Down/VM/pump receipts close.
+        p, avg, sub = _STORY_PANEL, _STORY_AVG, _STORY_SUB
+        mutations = {
+            "valid": ((), ()),
+            "receiver": (((p+0xe4,u32(0)),), ((p+0xe4,u32(sub)),)),
+            "route": (((_STORY_AVG_PANEL+0x58,u32(_STORY_MARKER)),),
+                      ((_STORY_AVG_PANEL+0x58,u32(p)),)),
+            "capture": (((p+0x54,u32(p)),), ((p+0x54,u32(0)),)),
+            "cursor": (((_STORY_SNAP+0xdac,u32(732)),),
+                       ((_STORY_SNAP+0xdac,u32(731)),)),
+            "modal": (((avg+0x81,[1]),), ((avg+0x81,[0]),)),
+            "late_queue": ((), ()),
+            "no_prior_hover": ((), ()),
+        }
+        for novel in (False, True):
+            identity = "tsubwinunit.novelwinmousedown" if novel else _STORY_ID
+            layout = self.novel_story_layout() if novel else []
+            receipt = {"id":identity,"generation":2,"status":"native_advance_observed",
+                       "host_attributed":False,"successor":"observed"}
+            refusal = {"id":identity,"generation":2,"refused":"story_watch_armed_binding_lost"}
+            for case,(bad,restore) in mutations.items():
+                with self.subTest(novel=novel,case=case):
+                    watch = self.watch_story(identity)
+                    if case=="no_prior_hover":
+                        watch = (*watch[:3],_ctl_pump(
+                            (ROOT+0x58,u32(_STORY_AVG_PANEL)),
+                            (_STORY_AVG_PANEL+0x58,u32(p))),
+                            _ctl_rpc("controlHit",2))
+                    pulse = {**_ctl_pump(), "tear": {"at": p+0xe4,
+                        "n":3 if case=="late_queue" else 2,
+                        "rows":[(HYP+0x388,u32(1)), *bad]}}
+                    release = self.release_dispatch()
+                    if novel:
+                        call = release["storyReleases"][0]
+                        call["before"] += [(_STORY_STACK+8,u32(0x4377a6)),(_STORY_STACK+12,u32(0x4323dc))]
+                        call["between"] += [(sub+0x5a4,u32(0))]
+                        release["dispatches"][1]["between"] += [(sub+0x5a4,u32(1))]
+                    release["rows"] = [(HYP+0x388,u32(0)), *restore]
+                    got=self.run_catalog(*self.title_to_story(*layout), *watch,
+                        pulse, _ctl_rpc("controlHit",2), _ctl_rpc("controlClickResult",True),
+                        release, _ctl_pump(), _ctl_rpc("controlClickResult",True))
+                    returns=got["returns"]
+                    self.assertIs(returns[10], case!="no_prior_hover")
+                    # No new idle hit, point, or action acceptance from any
+                    # pending record. The real closed successor is separate.
+                    retained=case in ("valid","late_queue")
+                    self.assertIs(returns[-4], False)
+                    self.assertEqual(returns[-3], None if retained else refusal)
+                    self.assertEqual(returns[-1], receipt if retained else refusal)
+                    if not retained:
+                        self.assertNotIn(receipt, returns)
+
     @staticmethod
     def story_cleanup_up(*,point=(252,318),count=1,kind=2,edge=None,between=(),during=()):
         # Existing native FIFO ABI: type byte +0, client x/y +4/+8,

@@ -453,13 +453,31 @@ static func _story_config_modal(control: String) -> PackedByteArray:
 			code += _csx_data("config") + _csx_int(0) + _csx_string("ID_VOL_BGM")
 			code += _csx_call("Enable", 3, true) + PackedByteArray([1])
 	code += _csx_attach_root("config", -1) + _csx_redraw_window()
+	if control.begins_with("story-config-filter-reload-"):
+		# The actual current modal first publishes its command and input
+		# scope, then sleeps long enough for an ordinary Escape to arrive.
+		# Its own continuation changes the filter before the next poll.
+		code += _csx_poll("next_command") + PackedByteArray([1])
+		code += _csx_data("config_filter") + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true) + PackedByteArray([1])
+		code += _csx_int(60_000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		if control.ends_with("-delete"):
+			code += _csx_data("config_filter") + _csx_call("DeleteInputFilter", 1, true) + PackedByteArray([1])
+		if control.ends_with("-close"):
+			code += _csx_data("config_filter") + _csx_call("CloseFilter", 1, true) + PackedByteArray([1])
+			code += _csx_data("config_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
+		elif control.ends_with("-other"):
+			code += _csx_data("continue_filter") + _csx_string("continue_replacement.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
+		else:
+			code += _csx_data("config_filter") + _csx_string("config_replacement.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
 	var poll := code.size()
 	code += _story_bgm_poll(control) if bgm else _csx_poll("next_command") + PackedByteArray([1])
 	var filter := "continue_filter" if control == "story-config-no-cancel" else "config_filter"
 	code += _csx_data(filter) + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true)
 	var close := PackedByteArray()
+	if control == "story-config-filter-reload-close":
+		close += _csx_data("config_filter") + _csx_call("CloseFilter", 1, true) + PackedByteArray([1])
 	if control != "story-config-residual":
-		close = _csx_data("window") + _csx_data("config") + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+		close += _csx_data("window") + _csx_data("config") + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
 	close += _csx_redraw_window() + _csx_int(0) + PackedByteArray([9, 1])
 	if control == "story-config-still-open":
 		close = _csx_redraw_window()
@@ -513,7 +531,7 @@ static func _tiny_generated_music(chunk_count := 16, rate := 22050) -> PackedByt
 
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
-		staged := false, story_control := "", cue_episode := false) -> void:
+		staged := false, story_control := "", cue_episode := false, retire_button := "") -> void:
 	var story := not story_control.is_empty()
 	var menu := story_control.begins_with("story-config")
 	var bgm := story_control.begins_with("story-config-bgm")
@@ -554,6 +572,31 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 			# The same screen may be reentered without reopening the player.
 			code += _csx_data("form") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 		code += _csx_create_form()
+	if not retire_button.is_empty():
+		# Expose the ordinary Title form, then retire it from the actual
+		# authored continuation while a physical press can be held.
+		code += _csx_poll("receipt") + PackedByteArray([1])
+		if retire_button == "focus_return":
+			code += _csx_data("window") + _csx_string("ID_CONFIG") + _csx_call("SetFocus", 2, true) + PackedByteArray([1]) + _csx_redraw_window()
+		code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		if retire_button in ["disable", "disable_reenable"]:
+			code += _csx_data("form") + _csx_int(0) + _csx_string("ID_CONFIG") + _csx_call("Enable", 3, true) + PackedByteArray([1])
+		elif retire_button == "hide_reshow":
+			code += _csx_data("form") + _csx_int(0) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+		elif retire_button == "focus_return":
+			code += _csx_data("window") + _csx_string("ID_CONTINUE") + _csx_call("SetFocus", 2, true) + PackedByteArray([1])
+		else:
+			code += _csx_detach_root("form") + _csx_create_form("popup", "generated_form") + _csx_attach_root("popup")
+		code += _csx_redraw_window()
+		if retire_button in ["disable_reenable", "hide_reshow", "focus_return"]:
+			code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+			if retire_button == "disable_reenable":
+				code += _csx_data("form") + _csx_int(1) + _csx_string("ID_CONFIG") + _csx_call("Enable", 3, true) + PackedByteArray([1])
+			elif retire_button == "focus_return":
+				code += _csx_data("window") + _csx_string("ID_CONFIG") + _csx_call("SetFocus", 2, true) + PackedByteArray([1])
+			else:
+				code += _csx_data("form") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+			code += _csx_redraw_window()
 	var poll := code.size()
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)

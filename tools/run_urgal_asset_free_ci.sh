@@ -217,6 +217,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_media_resume.gd \
     tests/kogado_hy/test_hy_srsys_flags.gd \
     tests/kogado_hy/test_hy_album_unlocks.gd \
+    tests/kogado_hy/test_hy_album_noop.gd \
     tests/kogado_hy/test_hy_desktop_mode.gd \
     tests/kogado_hy/test_hy_dispatch_override.gd \
     tests/kogado_hy/test_hy_stage_layers.gd \
@@ -234,6 +235,9 @@ direct_tests=(\
     tests/kogado_hy/test_hy_script_calendar.gd \
     tests/kogado_hy/test_hy_place_label.gd \
     tests/test_entis_hosted_player.gd \
+    tests/test_entis_native_button_lifecycle.gd \
+    tests/test_entis_input_filter_lifecycle.gd \
+    tests/test_entis_scoped_filter_lifecycle.gd \
     tests/test_runtime_trace.gd \
     tests/kogado_hy/test_hy_profile_letter_trace.gd \
     tests/kogado_hy/test_hy_standalone_entry.gd \
@@ -308,6 +312,18 @@ run_direct_case() {
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/test_entis_native_button_lifecycle.gd ]] && ! grep -q '^PASS entis_native_button_lifecycle:' "$log"; then
+        echo 'Entis native button lifecycle test exited before final teardown.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/test_entis_input_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_input_filter_lifecycle:' "$log"; then
+        echo 'Entis input filter lifecycle test exited before final teardown.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/test_entis_scoped_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_scoped_filter_lifecycle:' "$log"; then
+        echo 'Entis scoped filter lifecycle test exited before final teardown.' >&2
         return 1
     fi
     if [[ "$test" == tests/test_urgal_native_local_files.gd ]] && ! grep -q '^PASS urgal_native_local_files:' "$log"; then

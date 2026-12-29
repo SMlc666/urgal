@@ -143,8 +143,19 @@ func _album_offer() -> Dictionary:
 	var owner := _album_owner()
 	if owner.is_empty():
 		return {}
+	var targets := _player.extra_ui_renderer.album_release_targets(_fb, owner[3])
+	var retained_noops := {}
+	var selected: String = HyExtraUiRenderer.ALBUM_PAGES[owner[3]]
+	if targets.has(selected):
+		# 452F50/452F64 return on the already selected page. The
+		# ordinary release can independently close on its retained
+		# projection. Full fresh-frame media episodes cannot use that.
+		if _action_events:
+			targets.erase(selected)
+		else:
+			retained_noops[selected] = _album_state(owner[3])
 	return {"scope": &"album", "owner": owner, "projection": _fb.submitted_input_projection,
-		"targets": _player.extra_ui_renderer.album_release_targets(_fb, owner[3])}
+		"targets": targets, "retained_noops": retained_noops}
 
 
 # MUSICU is entered before decode/Wait/curtain. A Free Play successor
@@ -354,6 +365,25 @@ func _identity_projection(live: Dictionary) -> Dictionary:
 	return {"scope": live.scope, "targets": targets, "semantics": semantics, "ordinary": live}
 
 
+# A declared ordinary no-op may reuse only the *already submitted* view
+# independently rebound at its real release and immediately afterwards.
+# No scene/identifier is special here, and no render, pixel copy or fake
+# canvas timestamp is requested. All other actions need fresh CPU paint.
+func _retained_projection_sample(expected: Dictionary, action: String) -> Dictionary:
+	if (not _same_session() or expected.is_empty() or _settled_state() != expected
+			or _player._page_wipe.active() or _fb.submitted_input_projection <= 0
+			or _fb.surface == null or not _fb.surface.is_valid() or _fb.texture == null):
+		return {}
+	var live := _live_offer(expected)
+	var ordinary: Dictionary = live.get("ordinary", live)
+	if (live.is_empty() or not live.targets.has(action)
+			or ordinary.get("projection", -1) != _fb.submitted_input_projection):
+		return {}
+	return {"view": live, "sequence": _fb.perf_submit_sequence, "projection": _fb.submitted_input_projection,
+		"frame": Engine.get_process_frames(), "surface": _fb.surface, "image": _fb.surface.image,
+		"texture": _fb.texture, "pc": _vm.pc}
+
+
 # Spend one ticket for one actual input attempt. Do not retry or retarget.
 func submit(ticket: RefCounted, action: String) -> Dictionary:
 	if _busy or ticket == null or ticket != _ticket:
@@ -373,6 +403,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		if not identity_system:
 			action = offer.semantics[identity]
 			offer = offer.ordinary
+	var noop_state: Dictionary = offer.get("retained_noops", {}).get(action, {})
+	var noop := {"release": {}}
 	_busy = true
 	var tree := _host.get_tree()
 	var receiver: Array[Array] = []
@@ -414,6 +446,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			var first_match: bool = receiver.is_empty() and scope == offer.scope and received == action
 			var accepted_at := Time.get_ticks_usec() if _acceptance_timing and first_match else -1
 			receiver.append([scope, received, _fb.perf_submit_sequence, accepted_at])
+			if first_match and not noop_state.is_empty():
+				noop.release = _retained_projection_sample(noop_state, accepted_name)
 			if event_window != null and first_match:
 				event_window.accepted()
 			if start_witness != null and first_match:
@@ -524,7 +558,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 				wipe_tail = cpu.seq
 			# A later normal redraw cannot stand in for the terminal wipe
 			# delivery; receipt also needs the next input owner to unlock.
-			if current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail)):
+			var retained: bool = (not current and not saw_wipe and canvas == null and not _action_events
+				and not noop.release.is_empty() and noop.release.sequence == receiver[0][2]
+				and _retained_projection_sample(noop_state, accepted_name) == noop.release)
+			if retained or (current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail))):
 				var state := _settled_state()
 				if (_album_enabled and offer.scope == &"title" and action == "album" and state != _album_state(0)) \
 						or (offer.scope == &"album" and state != _album_successor(action)):
@@ -564,7 +601,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						if state.get("scene") == "config":
 							result["config_after"] = _control_config_values(_system_offer(&"config", true))
 					if event_window != null:
-						result["action_events"] = event_window.finish(cpu.seq)
+						result["action_events"] = (event_window.finish_retained(noop.release.sequence, noop.release.projection)
+							if retained else event_window.finish(cpu.seq))
 						event_window.detach()
 						event_window = null
 					if _acceptance_timing and receiver[0][3] >= 0:

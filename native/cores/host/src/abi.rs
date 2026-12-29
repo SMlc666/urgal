@@ -394,6 +394,27 @@ pub struct UrgalRenderIrViewV1 {
     pub textures: *const UrgalTextureViewV1,
 }
 
+pub const URGAL_RENDER_IR_PROVENANCE_VERSION_1: u32 = 1;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct UrgalTextureProvenanceV1 {
+    pub texture_id: u32,
+    pub reserved: u32,
+    pub immutable_token: u64,
+    pub content_fnv1a: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct UrgalRenderIrWithProvenanceV1 {
+    pub base: UrgalRenderIrViewV1,
+    pub provenance_version: u32,
+    pub provenance_count: u32,
+    pub provenance_generation: u64,
+    pub provenance: *const UrgalTextureProvenanceV1,
+}
+
 pub type UrgalCoreCreateFn = unsafe extern "C" fn(
     desc: *const UrgalCreateDescV1,
     out_instance: *mut *mut UrgalCoreInstance,
@@ -565,6 +586,8 @@ mod tests {
         layout!(UrgalFramebufferViewV1, 48, pixels, 32);
         layout!(UrgalTextureViewV1, 48, pixels, 32);
         layout!(UrgalRenderIrViewV1, 48, textures, 40);
+        layout!(UrgalTextureProvenanceV1, 24, immutable_token, 8);
+        layout!(UrgalRenderIrWithProvenanceV1, 72, provenance, 64);
         layout!(UrgalCoreApiV1, 136, last_error, 128);
     }
 }

@@ -246,21 +246,36 @@ func _projected(projection: int, state: Dictionary) -> void:
 			"total": _message.length()}, _anchor + int(_frame.t_us))
 
 
+# The ordinary receiver is shared; its independent settlement is either
+# a fresh CPU submission or the caller's proven retained no-op projection.
+# Full frame/text/raster episodes still require the ordinary new frame.
+func _finish_starts(sequence: int, retained_projection := -1) -> Dictionary:
+	if (not _starts_only or _bad or _anchor < 0 or not _same.call() or Time.get_ticks_usec() - _opened > MAX_US
+			or sequence != _fb.perf_submit_sequence):
+		return {"status": "incomplete"}
+	var sealed := sequence > _seq if retained_projection < 0 else (
+		retained_projection > 0 and sequence == _seq and _fb.submitted_input_projection == retained_projection)
+	if not sealed:
+		return {"status": "incomplete"}
+	# A failed symbolic audio projection is not observed silence.
+	if _role_starts and not _same_role_owners():
+		_role_unknown = true
+	var packet := {"status": "unverified"} if _audio_unknown else {
+		"status": "observed", "starts": _rows.map(func(row: Dictionary): return row.fields)}
+	if _role_starts:
+		packet["roles"] = {"status": "unverified"} if _role_unknown else {"status": "observed", "starts": _role_rows}
+	return packet
+
+
+func finish_retained(sequence: int, projection: int) -> Dictionary:
+	if projection <= 0:
+		return {"status": "incomplete"}
+	return _finish_starts(sequence, projection)
+
+
 func finish(sequence: int) -> Dictionary:
 	if _starts_only:
-		if _bad or _anchor < 0 or not _same.call() or Time.get_ticks_usec() - _opened > MAX_US \
-				or sequence <= _seq or sequence != _fb.perf_submit_sequence:
-			return {"status": "incomplete"}
-		# This same-session receiver and new exact CPU submission close the
-		# semantic gesture independently. A failed symbolic audio projection
-		# is not observed silence and cannot supply partial START rows.
-		if _role_starts and not _same_role_owners():
-			_role_unknown = true
-		var packet := {"status": "unverified"} if _audio_unknown else {
-			"status": "observed", "starts": _rows.map(func(row: Dictionary): return row.fields)}
-		if _role_starts:
-			packet["roles"] = {"status": "unverified"} if _role_unknown else {"status": "observed", "starts": _role_rows}
-		return packet
+		return _finish_starts(sequence)
 	_bgm_slot("after")
 	var elapsed := Time.get_ticks_usec() - _anchor
 	if _bad or _anchor < 0 or elapsed < 0 or elapsed > MAX_US or sequence != _seq \

@@ -629,6 +629,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
         if (!sameFields(current.witness,previous.witness)) return {refused:phase+'_changed'};
         return {view:current,target};
     }
+    function sameStoryWait(w,s) {
+        return !!s && sameFields(s.witness,w.target.story.witness)
+            && sameFields(s.point,w.target.point);
+    }
+    function retainedStoryRoute(w,thread,s) {
+        const chain=w.target.chain;
+        return w.armed && w.pointDelivered && w.hit && w.view.thread===thread
+            && sameStoryWait(w,s) && u32(s.panel+0x58)===0
+            && chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1]);
+    }
     function retainedStoryWait(w,thread) {
         // Story's normal queued MouseDown is not the button release ABI.
         // A previously closed real hover may survive an intervening pending
@@ -638,27 +648,32 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
         if (!w.target.story || !w.armed || !w.pointDelivered || !w.hit
             || w.view.thread!==thread || u32(w.view.hyp+0x388)===0) return null;
         const s=story?.readMoveWait(context(w.view.owner,w.view.hyp,thread));
-        const chain=w.target.chain;
-        return s && sameFields(s.witness,w.target.story.witness)
-            && sameFields(s.point,w.target.point)
-            && u32(s.panel+0x58)===0
-            && chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1]) ? s : null;
+        return retainedStoryRoute(w,thread,s) ? s : null;
     }
     function freshStoryWatch(w,thread) {
         const {owner,hyp,root,vector}=w.view;
         if (w.view.thread!==thread || !scope(owner,hyp,thread)) return false;
         if (u32(hyp+0x388)!==0) return retainedStoryWait(w,thread)!==null;
         const ctx=context(owner,hyp,thread);
-        const matches=s=>!!s && sameFields(s.witness,w.target.story.witness)
-            && sameFields(s.point,w.target.point);
-        // This is already the exact manually armed WAIT, not another
-        // public catalog read. The two strict native samples retain the
-        // whole live binding, membership and clipped point without walking
-        // optional read-only HUD callbacks between idle observations.
-        return matches(story?.readWait(ctx)) && u32(hyp+0x4d8)===root
-            && sameFields(membership(root),vector)
-            && matches(story?.readWait(ctx)) && u32(hyp+0x4d8)===root
+        const matches=s=>sameStoryWait(w,s) && u32(hyp+0x4d8)===root
             && sameFields(membership(root),vector);
+        // The ordinary input producer can enqueue between these two
+        // exact native WAIT samples. Sample the queue separately, not via
+        // a failed strict read that cannot distinguish input from a torn
+        // binding. Both full identities must agree, without a retry.
+        const first=story?.readMoveWait(ctx);
+        if (!matches(first)) return false;
+        const firstRoute=retainedStoryRoute(w,thread,first);
+        const pending=u32(hyp+0x388)!==0;
+        const second=story?.readMoveWait(ctx);
+        if (!matches(second)) return false;
+        const secondRoute=retainedStoryRoute(w,thread,second);
+        const stillPending=u32(hyp+0x388)!==0;
+        // A newly queued record only preserves an already closed hover on
+        // both unchanged selected routes. It cannot qualify a fresh point
+        // or hit, and a torn queue (pending then idle) refuses here.
+        // The later real Down/dispatcher closure remains independent.
+        return (!pending && !stillPending) || (stillPending && firstRoute && secondRoute);
     }
     function freshWatch(w,thread) {
         if (w.target.story) return freshStoryWatch(w,thread);

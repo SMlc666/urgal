@@ -142,9 +142,15 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		var changed := renderer.set_album_button_hover(pos) or bool(action.get("tile_changed", false))
 		var semantic := renderer.album_release_action(action, player.album_page)
 		if not semantic.is_empty():
+			var selected_noop: bool = action.type == "page" and action.page == player.album_page
 			if pointer_release_received.has_connections():
 				pointer_release_received.emit(&"album", semantic)
 			var result := commands.album(action) # Action owns presentation.
+			# Same-page native PageBtn callbacks return without a page
+			# command. Keep the old tile/hover repaint rule, not a dummy
+			# full render just to acknowledge this ordinary release.
+			if selected_noop and changed:
+				player._render_current_state()
 			if album_pointer_dispatched.has_connections():
 				album_pointer_dispatched.emit(semantic, result)
 		elif changed:

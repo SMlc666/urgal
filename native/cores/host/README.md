@@ -67,3 +67,29 @@ building independent raw-pointer tables. Acquiring a native Siglus IR
 lease does not materialize or retain its lazy CPU fallback; only a flat
 engine's already-created image is referenced by the flat texture lease.
 Malformed, duplicate, zero-ID or over-budget packets are rejected in full.
+
+### Optional immutable Render IR texture provenance
+
+The common V1 function table and prefix keep their layout and release rules.
+An interested host supplies the exact larger
+`UrgalRenderIrWithProvenanceV1` output capacity. A compatible core can return
+an ordered stamp for each descriptor in the **same acquired lease**. Old
+cores, old callers and unstamped flat producers use the unchanged V1 path.
+
+The shared producer issues non-recycled tokens from bounded weak references
+to actual immutable allocation/projection/dimension tuples. The table never
+keeps texture pixels alive, exports a native address, or identifies an
+allocation by pixel hash alone. The C++ consumer checks the exact lease,
+descriptor, instance and content key; a newly seen allocation still copies
+and checks its actual RGBA. A proven unchanged allocation needs neither the
+old byte comparison nor a copy. Conflicting aliases in the current borrow
+refuse the complete frame, even if their bytes happen to be equal.
+
+The Godot packet consumer separately qualifies reuse by native instance epoch
+and allocation token, plus the existing packet source and native frame
+generation. Legacy hosts keep their old path. The actual Ethornell fixture
+checks identical legacy/new IR and all RGBA bytes, and reuses an unchanged
+1,920,000-byte texture with zero scan/copy bytes. Both authored native
+Ethornell/Siglus entry points exercise same-allocation reuse, changed bytes,
+stale/foreign rejection and fresh instance epochs. These are retained-pixel
+and ownership measurements, not a GPU or handset frame-rate result.

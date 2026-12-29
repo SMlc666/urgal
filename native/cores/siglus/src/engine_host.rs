@@ -1770,11 +1770,13 @@ impl EngineHost {
         }
         if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
             let ctx = &mut rt.vm.ctx;
+            let movie_audio_work = ctx.movie.has_audio_work();
             if ctx.audio.is_enabled()
                 && (ctx.bgm.is_playing()
                     || ctx.se.is_playing_any()
                     || ctx.pcm.is_playing_any()
-                    || ctx.koe.is_playing_any())
+                    || ctx.koe.is_playing_any()
+                    || movie_audio_work)
             {
                 flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
             }

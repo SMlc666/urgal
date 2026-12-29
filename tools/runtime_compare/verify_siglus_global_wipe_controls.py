@@ -6,7 +6,7 @@ raster-interpolated UV can fall on either side of a rounded cell boundary.
 Report its original strict failure, and admit only an independently exact
 candidate whose reference differences are at those boundaries. Moving and
 scaled rectangles also have independent exact rational pixel-center coverage
-and a strict max-1-LSB bilinear control.
+and a strict max-1-LSB bilinear control of both independent renderers.
 """
 from __future__ import annotations
 
@@ -249,6 +249,17 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
     return bytes(output), edges
 
 
+def verify_rectangle_pixels(expected: bytes, reference: bytes, candidate: bytes,
+                            w: int, h: int, frame: int) -> None:
+    # Both implementations must follow the independent inclusive pixel-center
+    # geometry. A boundary is not grounds for excluding a mismatching pixel.
+    for role, actual in (("reference", reference), ("candidate", candidate)):
+        if not diff_rgba8_buffers(expected, actual, w, h, mode="2d_exact", max_lsb=1).ok:
+            raise ValueError(f"frame {frame}: independent pixel-center rectangle {role} failed")
+    if not diff_rgba8_buffers(reference, candidate, w, h, mode="2d_exact", max_lsb=1).ok:
+        raise ValueError(f"frame {frame}: strict rectangle renderer pair failed")
+
+
 def page_midpoint_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> bytes:
     # At the midpoint of a full 300 turn, the two planes are edge-on. For
     # 301 the moving halves are edge-on and the two stationary halves occupy
@@ -305,7 +316,7 @@ def verify(ref: Path, cand: Path) -> None:
     textures = {t["key"]: (ref / t["file"]).read_bytes()
                 for t in json.loads((ref / "textures_manifest.json").read_text())["textures"]}
     sequences = defaultdict(list)
-    known_edges, rectangle_edges = [], []
+    known_edges = []
     generated_masks = defaultdict(set)
     checked_gray = set()
     generated_frames = 0
@@ -385,31 +396,27 @@ def verify(ref: Path, cand: Path) -> None:
                 raise ValueError(f"frame {i}: mathematically exact mosaic candidate failed")
             analytic += 1
         if kind in (200, 210, 211):
-            expected, edges = moving_rect_pixels(r, u, textures, w, h)
-            if not diff_rgba8_buffers(expected, cp, w, h, mode="2d_exact", max_lsb=1).ok:
-                raise ValueError(f"frame {i}: independent pixel-center rectangle candidate failed")
+            expected, _ = moving_rect_pixels(r, u, textures, w, h)
+            verify_rectangle_pixels(expected, rp, cp, w, h, i)
             rect_analytic += 1
         if kind in (900, 901) and case not in FALLBACK_CASES:
             masks += 1
             mask_exact += result.max_abs_diff == 0
         if not result.ok:
-            if kind not in (231, 200, 210, 211):
+            if kind != 231:
                 raise ValueError(f"frame {i}: strict Stage 2 failed (type {kind}): {result.to_dict()}")
             mismatches = 0
             for off in range(0, len(rp), 4):
                 if max(abs(a - b) for a, b in zip(rp[off:off + 4], cp[off:off + 4])) <= 1:
                     continue
                 x, y = (off // 4) % w + 0.5, (off // 4) // w + 0.5
-                # An exact discrete f32 cell or rectangle boundary, not an
-                # epsilon or hardcoded row. Both independent models must pass.
-                if kind == 231:
-                    on_edge = f32(round(x / cell) * cell) == x or f32(round(y / cell) * cell) == y
-                else:
-                    on_edge = any(x in (l, l + rw) or y in (t, t + rh) for l,t,rw,rh in edges)
+                # The historical discrete mosaic cell residual is separate;
+                # the repaired moving rectangles no longer admit edge errors.
+                on_edge = f32(round(x / cell) * cell) == x or f32(round(y / cell) * cell) == y
                 if not on_edge:
                     raise ValueError(f"frame {i}: unclassified reference mismatch at {x}, {y}")
                 mismatches += 1
-            (known_edges if kind == 231 else rectangle_edges).append({"frame": i, "type": kind, "progress": u["progress"],
+            known_edges.append({"frame": i, "type": kind, "progress": u["progress"],
                                 "options": u["option"], "pixels_gt1": mismatches,
                                 "max_abs_diff": result.max_abs_diff})
 
@@ -448,7 +455,7 @@ def verify(ref: Path, cand: Path) -> None:
             failed_temporal.append({"type": kind, "options": options, **drift.to_dict()})
     print(json.dumps({"width": w, "height": h, "stage1_frames": len(ri),
                       "stage2_strict_frames": strict, "stage2_exact_frames": exact,
-                      "strict_reference_qualified": not known_edges and not rectangle_edges,
+                      "strict_reference_qualified": not known_edges,
                       "independent_mosaic_exact_frames": analytic,
                       "independent_rectangle_strict_frames": rect_analytic,
                       "external_mask_frames": masks, "external_mask_exact_frames": mask_exact,
@@ -462,7 +469,7 @@ def verify(ref: Path, cand: Path) -> None:
                       "page_midpoint_independent_frames": page_analytic,
                       "page_strict_temporal_sequences": page_temporal,
                       "reference_mosaic_boundary_failures": known_edges,
-                      "reference_rectangle_boundary_failures": rectangle_edges,
+                      "reference_rectangle_boundary_failures": [],
                       "stage3_strict_qualified": not failed_temporal,
                       "stage3_strict_failures": failed_temporal}, indent=2))
     print("[OK] actual VM progress, strict non-boundary frames, exact independent mosaic and strict rectangle controls")

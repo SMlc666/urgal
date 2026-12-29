@@ -1,4 +1,5 @@
 // Source-authored BURIKO ARC20/BP, ordinary core loader and production VFS.
+#include "core_host_render_textures.hpp"
 #include "core_host_state.hpp"
 #include "urgal_core_loader.hpp"
 #include "urgal_local_vfs_path.hpp"
@@ -15,6 +16,9 @@
 #include <sstream>
 #include <iostream>
 #include <iterator>
+#include <array>
+#include <initializer_list>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,6 +57,26 @@ void write(const fs::path& path, const Bytes& bytes) {
 void u32(Bytes& data, size_t at, uint32_t v) {
     assert(at + 4 <= data.size());
     for (size_t i = 0; i < 4; ++i) data[at + i] = static_cast<uint8_t>(v >> (i * 8));
+}
+
+void write_bp_archive(const fs::path& root, const Bytes& bp, const Bytes* tone) {
+    const size_t entries = tone ? 2 : 1;
+    Bytes arc(16 + 128 * entries);
+    const std::string magic = "BURIKO ARC20";
+    std::copy(magic.begin(), magic.end(), arc.begin());
+    u32(arc, 12, static_cast<uint32_t>(entries));
+    const std::string name = "ipl._bp";
+    std::copy(name.begin(), name.end(), arc.begin() + 16);
+    u32(arc, 16 + 100, static_cast<uint32_t>(bp.size()));
+    if (tone) {
+        const std::string audio_name = "tone.ogg";
+        std::copy(audio_name.begin(), audio_name.end(), arc.begin() + 16 + 128);
+        u32(arc, 16 + 128 + 96, static_cast<uint32_t>(bp.size()));
+        u32(arc, 16 + 128 + 100, static_cast<uint32_t>(tone->size()));
+    }
+    arc.insert(arc.end(), bp.begin(), bp.end());
+    if (tone) arc.insert(arc.end(), tone->begin(), tone->end());
+    write(root / "system.arc", arc);
 }
 
 void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullptr,
@@ -107,23 +131,51 @@ void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullp
         bp.insert(bp.end(), name.begin(), name.end());
         bp.push_back(0);
     }
-    const size_t entries = tone ? 2 : 1;
-    Bytes arc(16 + 128 * entries);
-    const std::string magic = "BURIKO ARC20";
-    std::copy(magic.begin(), magic.end(), arc.begin());
-    u32(arc, 12, static_cast<uint32_t>(entries));
-    const std::string name = "ipl._bp";
-    std::copy(name.begin(), name.end(), arc.begin() + 16);
-    u32(arc, 16 + 100, static_cast<uint32_t>(bp.size()));
-    if (tone) {
-        const std::string audio_name = "tone.ogg";
-        std::copy(audio_name.begin(), audio_name.end(), arc.begin() + 16 + 128);
-        u32(arc, 16 + 128 + 96, static_cast<uint32_t>(bp.size()));
-        u32(arc, 16 + 128 + 100, static_cast<uint32_t>(tone->size()));
-    }
-    arc.insert(arc.end(), bp.begin(), bp.end());
-    if (tone) arc.insert(arc.end(), tone->begin(), tone->end());
-    write(root / "system.arc", arc);
+    write_bp_archive(root, bp, tone);
+}
+
+void timed_fixture(const fs::path& root, int32_t duration) {
+    assert(duration == 128 || duration == 160);
+    Bytes bp;
+    const auto push = [&](int32_t value) {
+        if (value >= -128 && value <= 127) {
+            bp.insert(bp.end(), {0, static_cast<uint8_t>(value)});
+        } else if (value >= -32768 && value <= 32767) {
+            bp.insert(bp.end(), {1, static_cast<uint8_t>(value), static_cast<uint8_t>(static_cast<uint32_t>(value) >> 8)});
+        } else {
+            bp.push_back(2);
+            for (unsigned i=0;i<4;++i) bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value) >> (i*8)));
+        }
+    };
+    const auto call = [&](uint8_t group, uint8_t op, std::initializer_list<int32_t> args = {}) {
+        for (auto value : args) push(value);
+        bp.insert(bp.end(), {group, op});
+    };
+    // Native source contract: Graph90:11/13 bitmap and fill, 40/4C
+    // background/render controls. An actual VM yield separates the red frame.
+    call(0x90,0x11,{10,800,600,1});
+    call(0x90,0x13,{10,0x00c80000});
+    call(0x90,0x40,{10});
+    call(0x90,0x4c,{1,1});
+    call(0x80,0x5f);
+    call(0x90,0x11,{11,800,600,1});
+    call(0x90,0x13,{11,0x0000c800});
+    // Graph90:50 returns the actual first native sprite, used as the
+    // first operand to :56. Its initial transparency is 256 (hidden).
+    constexpr int32_t sprite = std::numeric_limits<int32_t>::min();
+    call(0x90,0x50);
+    call(0x90,0x56,{0,0,11,128,256,100});
+    call(0x90,0x54,{sprite,1});
+    // :22 owns a real CProcCtrlDspObj wait; linear alpha 256→0,
+    // duration in ms, numerator=0 samples elapsed host clock.
+    call(0x90,0x22,{sprite,0,duration,128,0,0,0});
+    call(0x80,0x5f);
+    call(0x80,0x5f);
+    call(0x90,0x51,{sprite}); // actual release, not a renderer-only hide
+    call(0x80,0x5f);
+    call(0x80,0x5f);
+    bp.push_back(0x17);
+    write_bp_archive(root,bp,nullptr);
 }
 
 struct Session {
@@ -184,6 +236,14 @@ int main(int argc, char** argv) {
         const auto mode = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
         assert(mode.empty() || mode == "blue" || mode == "touch");
         fixture(root, 0x81, &tone, true, mode == "blue", false, mode == "touch");
+        return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--timed-fixture") {
+        const fs::path root(argv[2]);
+        assert(fs::create_directory(root));
+        const auto duration = std::string_view(argv[3]);
+        assert(duration == "128" || duration == "160");
+        timed_fixture(root, duration == "128" ? 128 : 160);
         return 0;
     }
     if (argc == 6 && std::string_view(argv[1]) == "--writer-scope") {
@@ -429,6 +489,35 @@ int main(int argc, char** argv) {
         assert((plan_step.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0);
         assert((plan_step.flags & URGAL_STEP_FLAG_FRAME_DIRTY) == 0);
         auto red_cpu = cpu.acquire();
+        namespace texture = urgal::gdext::core_host::render_textures;
+        using Cache = std::vector<urgal::gdext::UrgalCoreHostInstance::CachedIrTexture>;
+        Cache current;
+        auto snapshots = [&](bool request_provenance, texture::CopyStats& stats) {
+            UrgalRenderIrWithProvenanceV1 output{};
+            output.base.struct_size = request_provenance
+                ? sizeof(output) : sizeof(UrgalRenderIrViewV1);
+            assert(api.acquire_render_ir(plan.host.core_instance,&output.base) == URGAL_CORE_OK);
+            assert(output.base.struct_size == (request_provenance ? sizeof(output) : sizeof(UrgalRenderIrViewV1)));
+            assert(output.base.texture_count == 1 && output.base.textures);
+            Cache prior = std::exchange(current,{});
+            assert(texture::snapshot(output,prior,current,&stats) == nullptr);
+            const std::string json(reinterpret_cast<const char*>(output.base.command_bytes),output.base.command_byte_len);
+            const uint64_t issued = output.base.generation;
+            api.release_render_ir(plan.host.core_instance,&output.base);
+            return std::pair(json,issued);
+        };
+        texture::CopyStats legacy_stats, first_stamped, repeated;
+        const auto legacy = snapshots(false,legacy_stats);
+        const auto legacy_pixels = current[0].rgba8;
+        const auto issued = snapshots(true,first_stamped);
+        const auto repeated_lease = snapshots(true,repeated);
+        assert(legacy.first == issued.first && issued.first == repeated_lease.first);
+        assert(legacy.second < issued.second && issued.second < repeated_lease.second);
+        assert(legacy_pixels == current[0].rgba8 && repeated.copied_bytes == 0 &&
+            repeated.legacy_compare_bytes == 0 && repeated.verified_reuse_bytes == red_cpu.byte_len &&
+            first_stamped.copied_bytes == red_cpu.byte_len && current[0].immutable_token != 0);
+        std::cout << "ETHORNELL_NATIVE_TEXTURE_PROVENANCE=PASS LEGACY_EXACT REUSED_BYTES="
+                  << repeated.verified_reuse_bytes << " REUSE_SCAN_BYTES=0\n";
         auto red_plan = acquire_ir(plan,plan_step.frame_index,200,0);
         assert(std::equal(red_cpu.pixels,red_cpu.pixels+red_cpu.byte_len,red_plan.textures[0].pixels));
         const auto first_pcm = cpu.pcm(1000);
@@ -484,6 +573,77 @@ int main(int argc, char** argv) {
             assert(session->step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
         }
         std::puts("ETHORNELL_NATIVE_PLAN=PASS REAL_VM_RED_GREEN EXACT_CPU_BITMAP PCM_INPUT_SAVE_QUIT IMMUTABLE_IR_LEASE NO_CPU_FRAME");
+    }
+    {
+        // Real authored timed CProcCtrlDspObj lifecycle. CPU comparison is
+        // independent analytic pixels, not agreement with its own texture.
+        const auto game = root / "timed";
+        timed_fixture(game,128);
+        Session cpu(api,game,root/"timed-cpu");
+        Session ir(api,game,root/"timed-ir",URGAL_RENDER_MODE_RENDER_IR);
+        assert(cpu.create()==0 && ir.create()==0);
+        const auto expected_color = [](int tick) {
+            const auto green = static_cast<uint8_t>(tick>=3 && tick<=10 ? 25*(tick-2) : 0);
+            return std::array<uint8_t,4>{static_cast<uint8_t>(200-green),green,0,255};
+        };
+        size_t frames=0;
+        for (int tick=1;tick<=13;++tick) {
+            const bool dirty=tick==1 || (tick>=3 && tick<=10) || tick==12;
+            const auto c=cpu.step(16000), g=ir.step(16000);
+            assert(bool(c.flags&URGAL_STEP_FLAG_FRAME_DIRTY)==dirty);
+            assert(bool(g.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty && !(g.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+            assert(bool(c.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==13));
+            assert(bool(g.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==13));
+            if (!dirty) continue;
+            auto frame=cpu.acquire();
+            assert(frame.width==800 && frame.height==600 && frame.byte_len==800u*600u*4u);
+            const auto expected=expected_color(tick);
+            for (size_t i=0;i<frame.byte_len;i+=4)
+                assert(std::equal(expected.begin(),expected.end(),frame.pixels+i));
+            cpu.release(frame);
+            UrgalRenderIrViewV1 plan{};
+            plan.struct_size=sizeof(plan);
+            assert(api.acquire_render_ir(ir.host.core_instance,&plan)==0);
+            const bool sprite=tick>=3 && tick<=10;
+            assert(plan.ir_version==2 && plan.command_count==static_cast<uint32_t>(sprite?3:2) &&
+                   plan.texture_count==static_cast<uint32_t>(sprite?2:1));
+            bool red=false,green=false;
+            for (uint32_t i=0;i<plan.texture_count;++i) {
+                const auto& texture=plan.textures[i];
+                assert(texture.generation==plan.generation && texture.width==800 && texture.height==600 &&
+                       texture.byte_len==800u*600u*4u);
+                const std::array<uint8_t,4> color{texture.pixels[0],texture.pixels[1],texture.pixels[2],texture.pixels[3]};
+                assert((color==std::array<uint8_t,4>{200,0,0,255} || color==std::array<uint8_t,4>{0,200,0,255}));
+                red|=color[0]==200;
+                green|=color[1]==200;
+                for(size_t pos=0;pos<texture.byte_len;pos+=4)
+                    assert(std::equal(color.begin(),color.end(),texture.pixels+pos));
+            }
+            assert(red && green==sprite);
+            api.release_render_ir(ir.host.core_instance,&plan);
+            ++frames;
+        }
+        assert(frames==10);
+        // Actually change the native procedure duration. Independent
+        // expected full-color comparison must first differ at tick 3.
+        const auto slow_game=root/"timed-slow";
+        timed_fixture(slow_game,160);
+        Session slow(api,slow_game,root/"timed-slow-save");
+        assert(slow.create()==0);
+        int first_difference=0;
+        for(int tick=1;tick<=3;++tick) {
+            const auto step=slow.step(16000);
+            if(!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY))continue;
+            auto frame=slow.acquire();
+            const auto expected=expected_color(tick);
+            bool equal=true;
+            for(size_t i=0;i<frame.byte_len;i+=4)
+                equal&=std::equal(expected.begin(),expected.end(),frame.pixels+i);
+            if(!equal&&!first_difference)first_difference=tick;
+            slow.release(frame);
+        }
+        assert(first_difference==3);
+        std::puts("ETHORNELL_NATIVE_TIMED=PASS ACTUAL_VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA_AND_IR_SOURCES DURATION_MUTATION_FIRST=3");
     }
     {
         using urgal::test::FixtureProvider;
