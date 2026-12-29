@@ -80,7 +80,9 @@ void write_bp_archive(const fs::path& root, const Bytes& bp, const Bytes* tone) 
 }
 
 void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullptr,
-             bool interactive = false, bool blue = false, bool modal = false, bool touch = false) {
+             bool interactive = false, bool blue = false, bool modal = false, bool touch = false,
+             bool held_green = false) {
+    assert(!held_green || (interactive && touch));
     // Real BP graph calls create an opaque, authored 800x600 solid bitmap
     // and bind it as the native background. No external game asset is used.
     Bytes bp{0x00, 10, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 1, 0x90, 0x11,
@@ -118,7 +120,16 @@ void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullp
                              0x80, 0x81});
         // A second real bitmap mutation after accepted key input.
         bp.insert(bp.end(), {0x00, 10, 0x02, 0x00, 0xc8, 0x00, 0x00, 0x90, 0x13,
-                             0x00, 10, 0x90, 0x40, 0x00, 1, 0x90, 0x00, 0x80, 0x5f, 0x17});
+                             0x00, 10, 0x90, 0x40, 0x00, 1, 0x90, 0x00, 0x80, 0x5f});
+        // A physical-device screenshot cannot reliably sample a single
+        // 16ms frame. After genuine pointer acceptance, the device fixture
+        // authors the existing Sys80:5C WaitTimingEx (4000ms, input disabled,
+        // scope 1808). It then follows the same normal script quit.
+        if (held_green) {
+            bp.insert(bp.end(), {0x01, 0xa0, 0x0f, 0x00, 0x00,
+                                 0x01, 0x10, 0x07, 0x80, 0x5c});
+        }
+        bp.push_back(0x17);
     } else {
         bp.insert(bp.end(), {0x80, 0x5f, 0x00, 1, 0x91, 0,
                              0x80, 0x5f, 0x80, 0x5f, 0x17});
@@ -234,8 +245,9 @@ int main(int argc, char** argv) {
         auto tone = read(fs::path(argv[3]));
         assert(tone.size() == 4630 && std::string(tone.begin(), tone.begin() + 4) == "OggS");
         const auto mode = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
-        assert(mode.empty() || mode == "blue" || mode == "touch");
-        fixture(root, 0x81, &tone, true, mode == "blue", false, mode == "touch");
+        assert(mode.empty() || mode == "blue" || mode == "touch" || mode == "touch-held");
+        fixture(root, 0x81, &tone, true, mode == "blue", false,
+                mode == "touch" || mode == "touch-held", mode == "touch-held");
         return 0;
     }
     if (argc == 4 && std::string_view(argv[1]) == "--timed-fixture") {

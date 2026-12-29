@@ -53,7 +53,7 @@ func _on_canvas(_sequence: int, _timestamp: int, image: Image) -> void:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.size() < 2 or args.size() > 4:
-		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected|touch] [core search directory]")
+		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected|touch|touch-held] [core search directory]")
 		quit(2)
 		return
 	var launcher := load(ProjectSettings.get_setting("application/run/main_scene")).instantiate() as UrgalLauncher
@@ -63,7 +63,8 @@ func _run() -> void:
 	launcher.set_process(false)
 	launcher.save_root = args[1]
 	var mode := args[2] if args.size() >= 3 else ""
-	var pointer_mode := mode == "touch"
+	var held_green := mode == "touch-held"
+	var pointer_mode := mode == "touch" or held_green
 	if args.size() == 4:
 		var core_dir := args[3]
 		launcher.registry.register_engine("ethornell", func() -> UrgalEngine:
@@ -129,6 +130,18 @@ func _run() -> void:
 	else:
 		_key(launcher, KEY_ENTER, false)
 	launcher._process(0.016)
+	if held_green:
+		# Existing ordinary VM entry and visual output, with only the
+		# source-authored fixture waiting 4000ms after its green transition.
+		var remaining_steps := 0
+		while launcher.active_engine != null and remaining_steps < 280:
+			_check(_frames[-1].is_equal_approx(Color8(0, 200, 0)), "held authored green remains visible until quit")
+			launcher._process(0.016)
+			remaining_steps += 1
+		# Device witness requires enough actual callback time for two real
+		# screenshots, not one callback per authored timing millisecond.
+		_check(remaining_steps >= 110 and remaining_steps < 280, "held authored green has a measured stable window, observed %d native ticks" % remaining_steps)
+		print("ETHORNELL_AUTHORED_GREEN_HOLD_TICKS=", remaining_steps)
 	_check(launcher.active_engine == null, "native VM quit retires the ordinary hosted session")
 	engine = null
 	launcher.queue_free()

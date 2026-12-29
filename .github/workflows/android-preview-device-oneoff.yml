@@ -1,0 +1,112 @@
+name: Android exact delivered preview device witness
+
+# Bounded draft-only qualification of the already delivered source artifact.
+# The reusable same-run APK dependency belongs to the subsequent normal CI job,
+# not a permanent hard-coded artifact input in main.
+on:
+  pull_request:
+    branches: [feat/ethornell-android-playable-preview-20261229]
+    paths:
+      - ".github/workflows/android-preview-device-oneoff.yml"
+      - "tools/android_saf_probe/run_ethornell_emulator_ci.sh"
+      - "tools/android_saf_probe/run_ethornell_playable_preview.py"
+      - "tools/android_saf_probe/test_playable_preview_driver.py"
+      - "native/tests/test_ethornell_core_bridge.cpp"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  exact-device-witness:
+    if: ${{ github.repository == 'SMlc666/urgal' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SOURCE_RUN: '52545291789'
+      SOURCE_ARTIFACT: '18154862747'
+      SOURCE_HEAD: 'd29d43da20394e200cbdea73727fd38337928c88'
+      SOURCE_ZIP_BYTES: '69302077'
+      SOURCE_ZIP_SHA: '79853c1215c2b51a72ec88f42b35e8f94d276c3fb481c9bf9408fe803589a5c8'
+      SOURCE_APK_SHA: '98bc31d2d87ae45be1680893bc033ffd803d320da942749d8ef56f27b44ffea8'
+      REVIEWED_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify and retrieve precisely the already delivered APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$REVIEWED_BASE" = "$SOURCE_HEAD"
+          repo="https://api.github.com/repos/SMlc666/urgal/actions/artifacts/$SOURCE_ARTIFACT"
+          package="$RUNNER_TEMP/exact-preview-apk"
+          mkdir "$package"
+          curl -fsSL --retry 3 --max-time 90 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$repo" -o "$package/metadata.json"
+          python3 - "$package/metadata.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          a = json.loads(Path(sys.argv[1]).read_text())
+          assert a["id"] == int(os.environ["SOURCE_ARTIFACT"])
+          assert a["workflow_run"]["id"] == int(os.environ["SOURCE_RUN"])
+          assert a["workflow_run"]["head_sha"] == os.environ["SOURCE_HEAD"]
+          assert a["name"] == "urgal-preview-arm64-debug-ethornell-" + os.environ["SOURCE_RUN"] + "-1"
+          assert not a["expired"] and a["size_in_bytes"] == int(os.environ["SOURCE_ZIP_BYTES"])
+          assert a["digest"] == "sha256:" + os.environ["SOURCE_ZIP_SHA"]
+          PY
+          curl -fsSL --retry 3 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$repo/zip" -o "$package/preview.zip"
+          echo "$SOURCE_ZIP_SHA  $package/preview.zip" | sha256sum --check
+          python3 - "$package" <<'PY'
+          from hashlib import sha256
+          import os, sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          root = Path(sys.argv[1])
+          apk = "Urgal-Preview-debug-ethornell.apk"
+          assert (root / "preview.zip").stat().st_size == int(os.environ["SOURCE_ZIP_BYTES"])
+          with ZipFile(root / "preview.zip") as z:
+              assert sorted(z.namelist()) == ["SHA256SUMS", apk] and z.testzip() is None
+              data = z.read(apk)
+              assert sha256(data).hexdigest() == os.environ["SOURCE_APK_SHA"]
+              assert z.read("SHA256SUMS").decode().split() == [os.environ["SOURCE_APK_SHA"], apk]
+              (root / apk).write_bytes(data)
+          print("Exact delivered artifact/head/ZIP/APK SHA verified")
+          PY
+      - name: Author the verified tiny game fixture and qualify driver controls
+        run: |
+          set -euo pipefail
+          bash tools/checkout_engine_ci_source.sh ethornell
+          tone=third_party/ethornell-rs/crates/ethornell-vm/testdata/sine-440hz-10007-frames.ogg
+          echo "2fffea1406534113711883b13680a38218a3ee9d61d1ef34ebd42a3496914e99  $tone" | sha256sum --check
+          cmake -S native -B "$RUNNER_TEMP/device-fixture-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DURGAL_CODEC_USE_HIGHWAY=OFF
+          cmake --build "$RUNNER_TEMP/device-fixture-build" --target test_ethornell_core_bridge --parallel 2
+          "$RUNNER_TEMP/device-fixture-build/test_ethornell_core_bridge" --fixture "$RUNNER_TEMP/device-fixture" "$tone" touch-held
+          echo "8b775a79f67207e9d675449ecce558331b46d4713453154871d63565e23de589  $RUNNER_TEMP/device-fixture/system.arc" | sha256sum --check
+          if ! python3 -c 'import PIL'; then
+            python3 -m venv "$RUNNER_TEMP/device-python"
+            source "$RUNNER_TEMP/device-python/bin/activate"
+            python3 -m pip install --disable-pip-version-check Pillow==11.3.0
+            echo "$RUNNER_TEMP/device-python/bin" >> "$GITHUB_PATH"
+          fi
+          python3 -B tools/android_saf_probe/test_playable_preview_driver.py
+      - name: Execute real ordinary Android picker, touch, save and remembered reopen
+        run: |
+          set -euo pipefail
+          if [[ -e /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          bash tools/android_saf_probe/run_ethornell_emulator_ci.sh \
+            "$RUNNER_TEMP/exact-preview-apk/Urgal-Preview-debug-ethornell.apk" "$SOURCE_APK_SHA" \
+            "$RUNNER_TEMP/device-fixture" "$RUNNER_TEMP/device-evidence"
+      - name: Retain generated Android device evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: generated-ethornell-device-oneoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/device-evidence/
+            ${{ runner.temp }}/eth-preview-device-bootstrap.log
+          if-no-files-found: ignore
+          retention-days: 3
