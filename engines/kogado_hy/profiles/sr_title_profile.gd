@@ -123,35 +123,19 @@ func title_return_rule() -> String:
 
 
 func get_game_id() -> String:
-	return "symphonic_rain"
+	return InstallationProbe.SR_ID
 
 
 func get_title_name() -> String:
-	return "Symphonic Rain (シンフォニック＝レイン)"
+	return InstallationProbe.SR_TITLE
 
 
 func matches_game_dir(game_dir: String, detected_paks: PackedStringArray) -> float:
-	var has_script := false
-	var has_sr := false
-	for p in detected_paks:
-		var pl := p.to_lower()
-		if pl == "script.pak":
-			has_script = true
-		elif pl == "sr.pak":
-			has_sr = true
-	if has_script and has_sr:
-		return 1.0 if UrgalResourcePath.is_tree(game_dir) or DirAccess.dir_exists_absolute(game_dir.rstrip("/") + "/Song") else 0.90
-	return 0.0
+	return InstallationProbe.sr_confidence(game_dir, detected_paks)
 
 
 func get_archive_mounts() -> Array:
-	return [
-		["Script", "Script.pak"],
-		["SR", "SR.pak"],
-		["EvBG", "EvBG.pak"],
-		["EvCG", "EvCG.pak"],
-		["EvSE", "EvSE.pak"],
-	]
+	return InstallationProbe.sr_archive_mounts()
 
 
 func get_default_entry_scene() -> String:

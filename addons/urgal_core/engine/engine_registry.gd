@@ -11,9 +11,17 @@ class Installation:
 
 
 var _factories: Dictionary = {}
+var _probes: Dictionary = {}
 
-func register_engine(engine_id: String, factory: Callable) -> void:
+
+## A light probe supplies the same detection Dictionary as the engine.
+## A replacement factory without one gets its own instance-based probe.
+func register_engine(engine_id: String, factory: Callable, probe: Callable = Callable()) -> void:
 	_factories[engine_id] = factory
+	if probe.is_valid():
+		_probes[engine_id] = probe
+	else:
+		_probes.erase(engine_id)
 
 func list_engine_ids() -> PackedStringArray:
 	var out := PackedStringArray()
@@ -35,9 +43,16 @@ func detect_game(game_dir: String) -> Dictionary:
 	}
 	var candidates: Array = []
 	for eid in list_engine_ids():
-		var eng := create_engine(eid)
-		if eng == null: continue
-		var res := eng.probe_game_dir(game_dir)
+		var eng: UrgalEngine = null
+		var res: Dictionary
+		if _probes.has(eid):
+			var probe: Callable = _probes[eid]
+			res = probe.call(game_dir)
+		else:
+			eng = create_engine(eid)
+			if eng == null:
+				continue
+			res = eng.probe_game_dir(game_dir)
 		res["engine_id"] = eid
 		candidates.append(res)
 		if bool(res.get("matched", false)) and float(res.get("confidence", 0.0)) > float(best["confidence"]):
@@ -45,7 +60,7 @@ func detect_game(game_dir: String) -> Dictionary:
 			best["engine_id"] = eid
 			best["confidence"] = float(res.get("confidence", 0.0))
 			best["game_id"] = str(res.get("game_id", eid))
-			best["title"] = str(res.get("title", eng.get_engine_name()))
+			best["title"] = str(res.get("title", eng.get_engine_name() if eng != null else eid))
 			best["details"] = res.get("details", {})
 	best["candidates"] = candidates
 	return best

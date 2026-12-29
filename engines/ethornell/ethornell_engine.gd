@@ -4,6 +4,7 @@ extends UrgalEngine
 ## Native BGI/Ethornell HostRuntime. Uses the shared Urgal native host
 ## services and independent VM; no standalone window, extra GPU device,
 ## game-specific script route or original-side semantic claim.
+const InstallationProbe := preload("res://engines/ethornell/installation_probe.gd")
 const CORE_NAME := "urgal_ethornell_core"
 const FRAME_DIRTY := 1 << 0
 const IR_DIRTY := 1 << 1
@@ -14,8 +15,6 @@ const _AffineRenderer := preload("res://addons/urgal_core/render/urgal_affine_rd
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const _ResidentSession := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
 const _ResidentRetirement := preload("res://addons/urgal_core/render/urgal_resident_retirement.gd")
-const LANGUAGE_TAGS := ["ja", "jp", "jpn", "en", "eng", "cn", "chs", "sc", "zh-cn", "zh-hans",
-	"tc", "cht", "tw", "zh-tw", "zh-hant", "ko", "kr", "kor"]
 
 var core_host: Object
 var core_search_dirs := PackedStringArray()
@@ -45,7 +44,7 @@ var _patch_plan_supplied := false
 
 
 func get_engine_id() -> String:
-	return "ethornell"
+	return InstallationProbe.ENGINE_ID
 
 
 func get_engine_name() -> String:
@@ -56,39 +55,8 @@ func get_supported_titles() -> PackedStringArray:
 	return PackedStringArray(["BURIKO ARC20 / PackFile bootstrap archives"])
 
 
-static func _bootstrap_name(name: String) -> bool:
-	var lower := name.to_lower()
-	if lower == "system.arc":
-		return true
-	var parts := lower.split(".")
-	return parts.size() == 3 and parts[0] == "system" and parts[2] == "arc" and parts[1] in LANGUAGE_TAGS
-
-
 func probe_game_dir(dir_path: String) -> Dictionary:
-	var root := dir_path.rstrip("/")
-	var markers := PackedStringArray()
-	for name: String in DirAccess.get_files_at(root):
-		if not _bootstrap_name(name):
-			continue
-		var file := FileAccess.open(root.path_join(name), FileAccess.READ)
-		if file == null:
-			continue
-		var magic := file.get_buffer(12).get_string_from_ascii()
-		if magic.begins_with("BURIKO ARC20") or magic.begins_with("PackFile"):
-			markers.append(name)
-	# A direct tree-provider may not enumerate. Only claim a known marker
-	# for preflight, while preserving the native descriptor admission gate.
-	if markers.is_empty() and UrgalResourcePath.is_tree(root):
-		var candidate := UrgalResourcePath.child(root, "system.arc")
-		if not candidate.is_empty():
-			var file := FileAccess.open(candidate, FileAccess.READ)
-			if file != null:
-				var magic := file.get_buffer(12).get_string_from_ascii()
-				if magic.begins_with("BURIKO ARC20") or magic.begins_with("PackFile"):
-					markers.append("system.arc")
-	return {"matched": not markers.is_empty(), "confidence": 0.95 if not markers.is_empty() else 0.0,
-		"game_id": "ethornell_title" if not markers.is_empty() else "", "title": "Ethornell / BGI",
-		"details": {"family": get_engine_id(), "markers": markers}}
+	return InstallationProbe.probe_game_dir(dir_path)
 
 
 func matches_mobile_directory(path: String) -> bool:

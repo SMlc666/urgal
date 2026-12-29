@@ -1,6 +1,46 @@
 extends SceneTree
 
+
+class RegistryFixtureEngine extends UrgalEngine:
+	func get_engine_name() -> String:
+		return "Legacy Factory Engine"
+
+	func probe_game_dir(_path: String) -> Dictionary:
+		return {"matched": true, "confidence": 0.95, "game_id": "legacy"}
+
+
+func _test_deferred_factory() -> bool:
+	var registry := UrgalEngineRegistry.new()
+	var factories: Array[String] = []
+	var probes: Array[String] = []
+	for id: String in ["second", "first"]:
+		registry.register_engine(id, func() -> UrgalEngine:
+			factories.append(id)
+			return RegistryFixtureEngine.new(),
+			func(_path: String) -> Dictionary:
+				probes.append(id)
+				return {"matched": true, "confidence": 0.9, "game_id": id, "title": id})
+	var located := registry.locate_installation("user://selected")
+	if located.engine == null or located.detection.engine_id != "first" \
+			or probes != ["first", "second"] or factories != ["first"]:
+		return false
+	registry.register_engine("second", func() -> UrgalEngine:
+		factories.append("legacy")
+		return RegistryFixtureEngine.new())
+	probes.clear()
+	factories.clear()
+	var chosen := registry.detect_game("user://selected")
+	return chosen.engine_id == "second" and chosen.title == "Legacy Factory Engine" \
+		and probes == ["first"] and factories == ["legacy"]
+
+
 func _initialize() -> void:
+	if not _test_deferred_factory():
+		push_error("Light probe changed precedence, constructed another engine, or shadowed a replacement factory")
+		quit(1)
+		return
+	print("[PASS] Light probes keep deterministic precedence and custom factory detection")
+
 	print("=== Urgal Multi-Engine Registry & Auto-Detection Test ===")
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
 	var synthetic_hy := sr_dir.is_empty()
@@ -62,9 +102,15 @@ func _initialize() -> void:
 	# 3. Verify main scene urgal_main.tscn loads cleanly
 	var main_packed := load("res://scenes/urgal_main.tscn") as PackedScene
 	assert(main_packed != null, "Failed to load urgal_main.tscn")
-	var inst := main_packed.instantiate()
-	assert(inst is UrgalLauncher, "urgal_main.tscn root is not UrgalLauncher")
+	var inst := main_packed.instantiate() as UrgalLauncher
+	assert(inst != null, "urgal_main.tscn root is not UrgalLauncher")
+	inst._register_engines()
+	var retained_registry := inst.registry
 	inst.free()
+	if retained_registry.create_engine("siglus") == null:
+		push_error("A retained registry must not depend on a freed launcher's factory code")
+		quit(1)
+		return
 	print("[PASS] scenes/urgal_main.tscn instantiated cleanly")
 
 	print("[ALL PASS] Urgal Multi-Engine Registry & Dual-Engine Verification!")
