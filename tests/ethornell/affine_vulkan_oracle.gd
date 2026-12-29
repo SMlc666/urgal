@@ -7,6 +7,58 @@ const Session := preload("res://addons/urgal_core/render/urgal_resident_presenta
 const Capture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const Framebuffer := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
 const Renderer := preload("res://addons/urgal_core/render/urgal_affine_rd_renderer.gd")
+const Executor := preload("res://addons/urgal_core/render/urgal_rd_affine_executor.gd")
+const Bindings := preload("res://addons/urgal_core/render/urgal_renderer_texture_bindings.gd")
+const Cache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
+const Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const Targets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
+
+class OwnerNegative extends RefCounted:
+	var _mutex := Mutex.new()
+	var _status: Variant
+
+	func _record() -> bool:
+		var device := RenderingServer.get_rendering_device()
+		var batch := Batch.new(device,true)
+		var foreign := Batch.new(device,true)
+		var bindings := Bindings.new()
+		var cache := Cache.new(bindings)
+		var targets := Targets.new()
+		var executor := Executor.new()
+		var other := Executor.new()
+		var size := Vector2i(8,8)
+		var draws: Array[Dictionary] = []
+		var ok: bool = cache.initialize(device,batch) and targets.initialize(device,false).ok
+		var target := targets.allocate(size,true) if ok else RID()
+		var framebuffer := targets.framebuffer(target,size,1)
+		ok = ok and framebuffer.is_valid() and not other.initialize(device,cache,foreign).ok \
+			and executor.initialize(device,cache,batch).ok
+		# Valid attachment but no active owned batch must leave its generation unchanged.
+		ok = ok and not executor.record(framebuffer,Color.BLACK,draws,bindings.render_entries()).ok \
+			and not targets.mark_drawn(target,size,1,batch)
+		# Reopening the same wrapper/cache/batch on the same device still expires the exact borrow.
+		cache.dispose()
+		ok = ok and cache.initialize(device,batch) and batch.begin(true) \
+			and not executor.record(framebuffer,Color.BLACK,draws,bindings.render_entries()).ok \
+			and batch.snapshot().draw_lists == 0 and not targets.mark_drawn(target,size,1,batch)
+		batch.finish()
+		executor.dispose()
+		other.dispose()
+		cache.dispose()
+		targets.dispose()
+		return ok
+
+	func run() -> void:
+		var ok := _record()
+		_mutex.lock()
+		_status = ok
+		_mutex.unlock()
+
+	func result() -> Variant:
+		_mutex.lock()
+		var status: Variant = _status
+		_mutex.unlock()
+		return status
 
 class FixtureHost extends RefCounted:
 	var rows: Array[Dictionary] = []
@@ -150,6 +202,15 @@ func _run() -> void:
 		push_error("Invalid generated WGPU matrix")
 		quit(1); return
 	print("AFFINE_WGPU_REFERENCE_BACKEND=",manifest.reference_backend)
+	var owner_check := OwnerNegative.new()
+	RenderingServer.call_on_render_thread(owner_check.run)
+	var deadline := Time.get_ticks_msec()+12000
+	while owner_check.result() == null and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if owner_check.result() != true:
+		push_error("Affine raster borrowed a foreign or stale device/command owner")
+		quit(1); return
+	print("AFFINE_EXECUTOR_OWNER=PASS FOREIGN_BATCH_REFUSED INACTIVE_BATCH_REFUSED EXPIRED_CACHE_BORROW_REFUSED")
 	var actual := _surface(Vector2i(64,64))
 	var reference := _surface(Vector2i(64,64))
 	var capture := Capture.new()

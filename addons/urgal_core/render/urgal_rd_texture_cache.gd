@@ -51,6 +51,12 @@ func _ready_on_owner() -> bool:
 		and OS.get_thread_caller_id() == _thread and _batch.owns_device(_rd)
 
 
+## A borrowing raster executor cannot mix two logical caches/batches merely
+## because both were constructed against the same main device.
+func borrow_context(device: RenderingDevice, batch: _CommandBatch) -> RefCounted:
+	return _device_epoch if _ready_on_owner() and _rd == device and _batch == batch else null
+
+
 func storage_dummy() -> RID:
 	return _dummy_rid if _ready_on_owner() else RID()
 
