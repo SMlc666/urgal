@@ -22,6 +22,8 @@ static func apply_root_patches(vfs: UrgalVFS, ordered: Array, target_engine: Str
 			overlay_dir = UrgalResourcePath.child(patch.patch_root, String(overlay["path"]))
 			if overlay_dir.is_empty():
 				return {"ok": false, "error": "Invalid %s overlay directory" % label}
+			if UrgalResourcePath.is_saf(overlay_dir):
+				return {"ok": false, "error": "%s native overlays require an installed private physical patch directory" % label}
 	var total := 0
 	for patch: UrgalPatchManifest in ordered:
 		var applied := patch.apply_to_vfs(vfs, target_engine)
@@ -29,6 +31,22 @@ static func apply_root_patches(vfs: UrgalVFS, ordered: Array, target_engine: Str
 			return applied
 		total += int(applied["applied"])
 	return {"ok": true, "applied_count": total, "overlay_dir": overlay_dir}
+
+
+# Exact persisted tree, read-only. Both ordinary VFS callbacks and detached
+# native descriptors use this same transport. Never parse a raw URI as a path.
+static func document_read_provider(root: String) -> Dictionary:
+	if not UrgalResourcePath.is_tree(root):
+		return {"ok":false, "code":"invalid_root", "error":"Select the exact native game directory in Android's folder picker"}
+	var backend := UrgalAndroidDocuments.new()
+	var reason := backend.setup(root)
+	if not reason.is_empty():
+		return {"ok":false, "code":reason, "error":"Native document-tree read grant unavailable: " + reason}
+	var provider := UrgalDocumentReadProvider.new(backend)
+	var directory: Variant = provider.vfs_stat("")
+	if not directory is Array or directory.size() != 4 or directory[0] != 2:
+		return {"ok":false, "code":"EIO", "error":"Native document-tree metadata unavailable"}
+	return {"ok":true, "provider":provider}
 
 
 ## One loader for the native engines. An older extension can still accept

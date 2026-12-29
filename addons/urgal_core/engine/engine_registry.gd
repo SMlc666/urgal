@@ -78,8 +78,12 @@ func locate_installation(path: String) -> Installation:
 	return located
 
 
-func inspect_mobile_directory(path: String) -> Dictionary:
+## Directory recognition may run on a worker. A direct/main-thread
+## inspection verifies runtime admission too; the mobile library defers
+## only that final capability check until its worker has joined.
+func inspect_mobile_directory(path: String, verify_runtime := true) -> Dictionary:
 	var matched: UrgalEngine
+	var matched_factory := ""
 	for eid: String in list_engine_ids():
 		var candidate := create_engine(eid)
 		if candidate == null or not candidate.matches_mobile_directory(path):
@@ -87,12 +91,35 @@ func inspect_mobile_directory(path: String) -> Dictionary:
 		if matched != null:
 			return {"ok": false, "reason": "这个文件夹中有多款游戏。请单独选择其中一款游戏的目录。"}
 		matched = candidate
+		matched_factory = eid
 	if matched == null:
 		return {"ok": false, "reason": "没有找到可在移动端打开的游戏。请确认文件已解压，并选择游戏的主目录。"}
 	var result := matched.validate_mobile_directory(path)
 	if bool(result.get("ok", false)):
+		if verify_runtime:
+			var capability := _check_mobile_runtime(matched)
+			if not bool(capability.get("ok", false)):
+				return capability
+		else:
+			# Preserve the registered factory even for custom adapters whose
+			# reported engine identity differs from their registry key.
+			result["runtime_factory"] = matched_factory
 		result["engine_id"] = matched.get_engine_id()
 	return result
+
+
+func _check_mobile_runtime(engine: UrgalEngine) -> Dictionary:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id() or engine == null:
+		return {"ok": false, "reason": "无法检查此引擎的移动端运行条件。"}
+	return engine.mobile_runtime_capability()
+
+
+func verify_mobile_runtime(factory_id: String) -> Dictionary:
+	# Do not load any engine script/native library from a worker, nor
+	# instantiate unrelated adapters for a selected runtime capability.
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		return {"ok": false, "reason": "无法检查此引擎的移动端运行条件。"}
+	return _check_mobile_runtime(create_engine(factory_id))
 
 
 func configure_mobile_library(library: Control) -> void:

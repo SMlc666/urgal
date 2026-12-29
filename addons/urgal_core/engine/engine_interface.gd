@@ -146,6 +146,12 @@ func validate_mobile_directory(_path: String) -> Dictionary:
 	return {"ok": false, "reason": "This engine cannot open that folder on mobile."}
 
 
+## Optional runtime admission after worker-side file recognition. Native
+## libraries and platform authorities must be checked on the scene thread.
+func mobile_runtime_capability() -> Dictionary:
+	return {"ok": true}
+
+
 func install_mobile_library_options(_library: Control) -> void:
 	pass
 

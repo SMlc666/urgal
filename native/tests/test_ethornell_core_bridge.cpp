@@ -2,6 +2,7 @@
 #include "core_host_state.hpp"
 #include "urgal_core_loader.hpp"
 #include "urgal_local_vfs_path.hpp"
+#include "fixture_document_provider.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -55,7 +56,7 @@ void u32(Bytes& data, size_t at, uint32_t v) {
 }
 
 void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullptr,
-             bool interactive = false, bool blue = false, bool modal = false) {
+             bool interactive = false, bool blue = false, bool modal = false, bool touch = false) {
     // Real BP graph calls create an opaque, authored 800x600 solid bitmap
     // and bind it as the native background. No external game asset is used.
     Bytes bp{0x00, 10, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 1, 0x90, 0x11,
@@ -86,7 +87,7 @@ void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullp
         // descriptor. Until it is held, yield and loop; neither idle nor
         // unrelated pointer/key activity saves or advances.
         const size_t loop = bp.size();
-        bp.insert(bp.end(), {0x80, 0x5f, 0x00, 13, 0x80, 0x11});
+        bp.insert(bp.end(), {0x80, 0x5f, 0x00, static_cast<uint8_t>(touch ? 1 : 13), 0x80, 0x11});
         const auto rel = static_cast<uint16_t>(static_cast<int16_t>(
             static_cast<int64_t>(loop) - static_cast<int64_t>(bp.size())));
         bp.insert(bp.end(), {0x15, 0x09, static_cast<uint8_t>(rel), static_cast<uint8_t>(rel >> 8),
@@ -180,7 +181,9 @@ int main(int argc, char** argv) {
         assert(fs::create_directory(root));
         auto tone = read(fs::path(argv[3]));
         assert(tone.size() == 4630 && std::string(tone.begin(), tone.begin() + 4) == "OggS");
-        fixture(root, 0x81, &tone, true, argc == 5 && std::string_view(argv[4]) == "blue");
+        const auto mode = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
+        assert(mode.empty() || mode == "blue" || mode == "touch");
+        fixture(root, 0x81, &tone, true, mode == "blue", false, mode == "touch");
         return 0;
     }
     if (argc == 6 && std::string_view(argv[1]) == "--writer-scope") {
@@ -481,6 +484,81 @@ int main(int argc, char** argv) {
             assert(session->step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
         }
         std::puts("ETHORNELL_NATIVE_PLAN=PASS REAL_VM_RED_GREEN EXACT_CPU_BITMAP PCM_INPUT_SAVE_QUIT IMMUTABLE_IR_LEASE NO_CPU_FRAME");
+    }
+    {
+        using urgal::test::FixtureProvider;
+        const auto base = root / "touch-resource";
+        const auto overlay = root / "touch-patch";
+        // Source-grounded actual descriptor 1 (mouse left), not a second
+        // test-only VM route. Enter must leave the same script in its wait.
+        fixture(base, 0x81, &tone, true, false, false, true);
+        fixture(overlay, 0x81, &tone, true, true, false, true);
+        write(base / "slot.txt", Bytes{'S'});
+        for (bool selected : {false, true}) {
+            const auto scope = root / (selected ? "touch-selected" : "touch-base");
+            Session cpu(api, base, scope / "cpu");
+            Session ir(api, base, scope / "ir", URGAL_RENDER_MODE_RENDER_IR);
+            auto provider = std::make_unique<FixtureProvider>(base);
+            auto* observed = provider.get();
+            ir.host.game_dir = std::string(urgal::gdext::core_host::kProviderGameRoot);
+            ir.host.read_provider = std::move(provider);
+            if (selected) {
+                cpu.host.overlay_dir = to_utf8(overlay);
+                ir.host.overlay_dir = to_utf8(overlay);
+            }
+            assert(cpu.create() == 0 && ir.create() == 0);
+            const auto exact_frame = [&](uint8_t r, uint8_t g, uint8_t b) {
+                auto pixels = cpu.acquire();
+                UrgalRenderIrViewV1 plan{};
+                plan.struct_size = sizeof(plan);
+                assert(api.acquire_render_ir(ir.host.core_instance, &plan) == 0);
+                assert(plan.texture_count == 1 && plan.textures->width == 800 && plan.textures->height == 600 &&
+                    plan.textures->byte_len == 800u*600u*4u && pixels.byte_len == plan.textures->byte_len);
+                assert(std::equal(pixels.pixels, pixels.pixels + pixels.byte_len, plan.textures->pixels));
+                for (size_t index = 0; index < pixels.byte_len; index += 4) {
+                    assert(pixels.pixels[index] == r && pixels.pixels[index+1] == g &&
+                           pixels.pixels[index+2] == b && pixels.pixels[index+3] == 255);
+                }
+                cpu.release(pixels);
+                api.release_render_ir(ir.host.core_instance, &plan);
+            };
+            assert(cpu.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+            const auto first = ir.step(16000);
+            assert((first.flags & URGAL_STEP_FLAG_IR_DIRTY) && !(first.flags & URGAL_STEP_FLAG_FRAME_DIRTY));
+            exact_frame(selected ? 0 : 200, 0, selected ? 200 : 0);
+            auto pcm = cpu.pcm(1000);
+            assert(pcm == ir.pcm(1000) && std::any_of(pcm.begin(), pcm.end(),[](float v) { return std::abs(v)>0.001f; }));
+            if (!selected) assert(observed->owned_opens > 0);
+            for (auto* owner : {&cpu, &ir}) {
+                assert(api.on_key(owner->host.core_instance, URGAL_KEY_DOWN, 13, 0, 0, 0) == 0);
+                assert(!(owner->step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED));
+                assert(api.on_key(owner->host.core_instance, URGAL_KEY_UP, 13, 0, 0, 0) == 0);
+            }
+            assert(cpu.pcm(1000) == ir.pcm(1000));
+            assert(!fs::exists(scope / "cpu" / "BGI.gdb") && !fs::exists(scope / "ir" / "BGI.gdb"));
+            for (auto* owner : {&cpu, &ir}) {
+                assert(api.on_pointer(owner->host.core_instance, URGAL_POINTER_DOWN, 400, 300, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+            }
+            assert(cpu.step(16000).flags & URGAL_STEP_FLAG_FRAME_DIRTY);
+            const auto accepted = ir.step(16000);
+            assert((accepted.flags & URGAL_STEP_FLAG_IR_DIRTY) && !(accepted.flags & URGAL_STEP_FLAG_FRAME_DIRTY));
+            exact_frame(0, 200, 0);
+            assert(cpu.pcm(1000) == ir.pcm(1000));
+            assert(fs::is_regular_file(scope / "cpu" / "BGI.gdb") && fs::is_regular_file(scope / "ir" / "BGI.gdb") &&
+                   !fs::exists(base / "BGI.gdb") && !fs::exists(overlay / "BGI.gdb") && read(base / "slot.txt") == Bytes{'S'});
+            for (auto* owner : {&cpu, &ir}) {
+                assert(api.on_pointer(owner->host.core_instance, URGAL_POINTER_UP, 400, 300, URGAL_MOUSE_BUTTON_LEFT, 0, 0, 0) == 0);
+                assert(owner->step(16000).flags & URGAL_STEP_FLAG_QUIT_REQUESTED);
+            }
+        }
+        Session legacy(api, base, root / "touch-refused");
+        auto provider = std::make_unique<FixtureProvider>(base);
+        provider->owns = false;
+        legacy.host.game_dir = std::string(urgal::gdext::core_host::kProviderGameRoot);
+        legacy.host.read_provider = std::move(provider);
+        assert(legacy.create() != 0 && !legacy.host.core_instance);
+        assert(!fs::exists(root / "touch-refused" / "BGI.gdb"));
+        std::puts("ETHORNELL_DELEGATED_OWNER=PASS REAL_TOUCH_DESCRIPTOR INPUT_NEGATIVE EXACT_CPU_IR_PCM PRIVATE_SAVE PATCH_PROJECTION LEGACY_REFUSED");
     }
     std::puts("[PASS] Ethornell native ordinary archive, VM, immutable framebuffer, isolated PCM, real key transition, resize, save restore, VFS and owner leases");
 }

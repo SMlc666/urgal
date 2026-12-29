@@ -48,6 +48,18 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
                                        paths=["native/cores/siglus/build_android.sh"]), set())
 
+    def test_ethornell_preview_selects_both_ordinary_and_preview_when_needed(self):
+        self.assertEqual(self.selected("android", "workflow_dispatch", manual="ethornell_preview"),
+                         {"ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["engines/ethornell/ethornell_engine.gd"]),
+                         {"urgal", "ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["native/cores/ethornell/build_android.sh"]),
+                         {"ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request", branch="experiment",
+                                       paths=["engines/ethornell/ethornell_engine.gd"]), set())
+
     def test_siglus_live_frontier_direct_dependencies_are_routed(self):
         # This is the real native/Godot lane; the generic runtime lane skips
         # these subprocess cases without its fixture generator and Godot env.

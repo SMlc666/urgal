@@ -179,6 +179,8 @@ def main() -> None:
     game = scratch / "game"
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
     verify_writer_sessions(proof, core, game, scratch, env)
+    touch_game = scratch / "touch-game"
+    run([proof, "--fixture", touch_game, TONE, "touch"], env=env, timeout=60)
     patch = game / "patches/blue"
     patch.mkdir(parents=True)
     run([proof, "--fixture", patch / "overlay", TONE, "blue"], env=env, timeout=60)
@@ -211,13 +213,16 @@ def main() -> None:
     launcher_core = scratch / "core,引擎" / core_name
     launcher_core.parent.mkdir()
     shutil.copy2(core, launcher_core)
-    for mode in ("disabled", "selected"):
+    for mode in ("disabled", "selected", "touch"):
         receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                        "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
-                       game, scratch / mode, mode, launcher_core.parent], env=env, capture=True, timeout=60)
+                       touch_game if mode == "touch" else game, scratch / mode, mode, launcher_core.parent],
+                      env=env, capture=True, timeout=60)
         print(receipt, end="")
         if PASS not in receipt or "SAME_ROOT_RETAINED=PASS" not in receipt or "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
+        if mode == "touch" and "INPUT=ENTER_NEGATIVE_VIEWPORT_POINTER_GREEN" not in receipt:
+            raise RuntimeError("Ordinary native pointer path was not witnessed")
     if args.gpu_normal:
         shutil.copy2(core, standard_core)
         # Reuse the already-built real core, actual launcher and same

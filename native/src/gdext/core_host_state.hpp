@@ -4,6 +4,7 @@
 #include "urgal_core_api.h"
 #include "urgal_reader.hpp"
 #include "urgal_local_save_writer.hpp"
+#include "urgal_local_owned_read.hpp"
 
 #include <atomic>
 #include <deque>
@@ -50,6 +51,10 @@ struct VfsReadProvider {
     virtual int32_t stat(const std::string& relative, UrgalVfsStat& out) = 0;
     virtual int32_t read_dir(const std::string& relative, VfsEntries& out) = 0;
     virtual int32_t open(const std::string& relative, Reader::Ptr& out) = 0;
+    // Optional: detach a regular native descriptor, never a provider callback.
+    virtual int32_t open_owned(const std::string&, local_vfs::OwnedNativeRead&) {
+        return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+    }
 };
 
 struct HostVfsFile {

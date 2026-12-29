@@ -25,6 +25,18 @@ def once(data, old, new):
     return data.replace(old, new, 1)
 
 
+
+def ethornell_preview_preset(stock):
+    """Stage only a separate ordinary debug app; no diagnostic main scene."""
+    header, sep, options = stock.partition("[preset.0.options]\n")
+    if not sep or not header.startswith("[preset.0]\n") or 'name="Android ARM64"' not in header:
+        raise ValueError("expected the stock Android ARM64 preset")
+    header = once(header, 'custom_features=""', 'custom_features="urgal_ethornell_saf_preview"')
+    options = once(options, 'package/unique_name="org.urgal.player.preview"',
+                   'package/unique_name="org.urgal.player.preview.ethornell"')
+    options = once(options, 'package/name="Urgal Preview"', 'package/name="Urgal Ethornell Preview"')
+    return header + sep + options
+
 def staged_config(project):
     orig_project = (project / PROJECT).read_text(encoding="utf-8")
     orig_preset = (project / PRESET).read_text(encoding="utf-8")

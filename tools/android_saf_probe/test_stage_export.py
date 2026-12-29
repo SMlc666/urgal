@@ -6,8 +6,8 @@ import sys
 import unittest
 from zipfile import ZipFile
 
-from stage_export import DEST, DIAGNOSTIC_MAIN, MAIN, PRESET, PROJECT, SOURCES, restore, stage
-from stage_fixture import MARKER, PROBE, tile, write_witness
+from stage_export import DEST, DIAGNOSTIC_MAIN, MAIN, PRESET, PROJECT, SOURCES, ethornell_preview_preset, restore, stage
+from stage_fixture import ETHORNELL_MARKER, MARKER, PROBE, tile, write_witness
 
 # Run the existing APK manifest audit, not a duplicate diagnostic policy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,6 +15,22 @@ from check_urgal_apk import check_manifest
 
 
 class DiagnosticStage(unittest.TestCase):
+    def test_ethornell_playable_preview_is_only_a_distinct_stock_preset(self):
+        root = Path(__file__).resolve().parents[2]
+        stock = (root / PRESET).read_text(encoding="utf-8")
+        preview = ethornell_preview_preset(stock)
+        self.assertIn('custom_features="urgal_ethornell_saf_preview"', preview)
+        self.assertIn('package/unique_name="org.urgal.player.preview.ethornell"', preview)
+        self.assertIn('package/name="Urgal Ethornell Preview"', preview)
+        self.assertNotIn('urgal_saf_probe', preview)
+        self.assertEqual(preview.replace("urgal_ethornell_saf_preview", "")
+            .replace("org.urgal.player.preview.ethornell", "org.urgal.player.preview")
+            .replace("Urgal Ethornell Preview", "Urgal Preview"), stock)
+        with self.assertRaises(ValueError):
+            ethornell_preview_preset(preview)
+        with self.assertRaises(ValueError):
+            ethornell_preview_preset(stock.replace("Android ARM64", "wrong"))
+
     def test_stock_restores_and_fixture_is_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -63,6 +79,29 @@ package/name="Urgal Preview"
             self.assertEqual((project / "unrelated.txt").read_bytes(), b"keep")
             self.assertFalse(backup.exists())
 
+    def test_two_generated_roots_remain_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            siglus = {"urgal-saf-witness-v1.txt": MARKER, PROBE: b"PACK"}
+            ethornell = {"urgal-saf-ethornell-v1.txt": ETHORNELL_MARKER,
+                         "system.arc": b"only generated packaging test bytes", "slot.txt": b"SOURCE"}
+            archive, manifest = write_witness(siglus, root / "both", ethornell)
+            again, again_manifest = write_witness(siglus, root / "again", ethornell)
+            self.assertEqual(archive.read_bytes(), again.read_bytes())
+            self.assertEqual(manifest.read_bytes(), again_manifest.read_bytes())
+            with ZipFile(archive) as zf:
+                self.assertIsNone(zf.testzip())
+                self.assertEqual(zf.read("urgal-saf-witness/" + PROBE), b"PACK")
+                self.assertEqual(zf.read("urgal-saf-ethornell/system.arc"), ethornell["system.arc"])
+                self.assertNotIn("urgal-saf-ethornell/" + PROBE, zf.namelist())
+                self.assertNotIn("urgal-saf-witness/system.arc", zf.namelist())
+                self.assertNotIn("fixture_manifest.json", zf.namelist())
+            parsed = json.loads(manifest.read_text())
+            self.assertEqual(set(parsed), {"schema", "files", "ethornell_files"})
+            self.assertEqual(parsed["ethornell_files"]["system.arc"],
+                             {"size": len(ethornell["system.arc"]),
+                              "sha256": hashlib.sha256(ethornell["system.arc"]).hexdigest()})
+
     def test_diagnostic_identity_and_permission_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "manifest.xml"
@@ -90,6 +129,18 @@ package/name="Urgal Preview"
                 check_manifest(manifest, saf=True)
             write(base + ".perf", base + ".perf.provider")
             check_manifest(manifest, perf=True)
+            write(base + ".ethornell", base + ".ethornell.provider")
+            check_manifest(manifest, ethornell_preview=True)
+            with self.assertRaises(ValueError):
+                check_manifest(manifest)
+            with self.assertRaises(ValueError):
+                check_manifest(manifest, saf=True, ethornell_preview=True)
+            write(base, base + ".ethornell.provider")
+            with self.assertRaises(ValueError):
+                check_manifest(manifest)
+            write(base + ".ethornell", base + ".provider")
+            with self.assertRaises(ValueError):
+                check_manifest(manifest, ethornell_preview=True)
             write(base, base + ".provider")
             check_manifest(manifest)
 

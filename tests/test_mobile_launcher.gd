@@ -10,27 +10,108 @@ const Importer := preload("res://engines/entis_gls/generated/scripts/android_gam
 var failures := 0
 
 
-class Grants:
+class Grants extends UrgalAndroidTreeGrant:
 	var saved := ""
 	var valid := true
 	var fail := false
+	var fail_commit := false
+	var fail_stage_release := false
+	var unknown_state := false
 	var writes := 0
 	var attempts := 0
+	var permissions := {}
+	var taken := PackedStringArray()
+	var stage_releases := PackedStringArray()
+	var release_observations := []
+	var stage_observations := []
+	var commit_observations := []
+	var host_ref: WeakRef
+
+	func watch_host(host: UrgalLauncher) -> void:
+		host_ref = weakref(host)
+
+	func _has_live_owner() -> bool:
+		var host: UrgalLauncher = host_ref.get_ref() if host_ref != null else null
+		return host != null and host.active_engine != null and is_instance_valid(host.active_player)
 
 	func selected_root() -> String:
 		return saved
 
-	func has_read_grant(path: String) -> bool:
-		return path == saved and valid
+	func persisted_read_grants() -> Dictionary:
+		if unknown_state:
+			return {}
+		var snapshot := permissions.duplicate()
+		if not saved.is_empty():
+			if valid:
+				snapshot[saved] = true
+			else:
+				snapshot.erase(saved)
+		return snapshot
 
-	func remember_tree(path: String) -> String:
-		attempts += 1
+	func _permission_state(uri: String) -> int:
+		if unknown_state:
+			return GRANT_UNKNOWN
+		if uri == saved and not valid:
+			return GRANT_ABSENT
+		return GRANT_PRESENT if permissions.has(uri) or (uri == saved and valid) else GRANT_ABSENT
+
+	func _take_read_permission(uri: String) -> String:
+		stage_observations.append({"uri": uri, "previous": saved, "live_owner": _has_live_owner()})
 		if fail:
 			return "授权未保留"
-		writes += 1
-		valid = true
-		saved = path
+		taken.append(uri)
+		permissions[uri] = true
+		if uri == saved:
+			valid = true
 		return ""
+
+	func _release_read_permission(uri: String) -> bool:
+		if fail_stage_release:
+			return false
+		stage_releases.append(uri)
+		release_observations.append({"uri": uri, "live_owner": _has_live_owner()})
+		permissions.erase(uri)
+		if uri == saved:
+			valid = false
+		return true
+
+	func store_tree(uri: String, make_active := true) -> bool:
+		# The real normal picker must not commit a selected directory until
+		# a real hosted engine/player exists and its exact grant was staged.
+		attempts += 1
+		commit_observations.append({"uri": uri, "previous": saved, "live_owner": _has_live_owner(),
+			"grant_present": has_read_grant(uri)})
+		if fail_commit:
+			return false
+		writes += 1
+		if make_active:
+			saved = uri
+			valid = true
+		permissions[uri] = true
+		return true
+
+
+# Observe admission inside the ordinary engine boot, then perform the real
+# authored Hy startup. No mock VM, alternate launch path, or bypass.
+class GrantWitnessHy extends UrgalKogadoHyEngine:
+	var grant_transport: Grants
+	var expected_uri := ""
+	var grant_at_boot := false
+	var metadata_at_boot := ""
+	var runtime_observations: Array
+
+	func mobile_runtime_capability() -> Dictionary:
+		runtime_observations.append({
+			"main":OS.get_thread_caller_id()==OS.get_main_thread_id(),
+			"grant":grant_transport.has_read_grant(expected_uri),
+			"previous":grant_transport.selected_root()
+		})
+		return {"ok":true}
+
+	func boot(p_game_dir: String) -> Error:
+		grant_at_boot = grant_transport.has_read_grant(expected_uri)
+		metadata_at_boot = grant_transport.selected_root()
+		return super.boot(p_game_dir)
 
 
 func _check(ok: bool, reason: String) -> void:
@@ -187,6 +268,97 @@ func _check_siglus_mobile_preflight(host: UrgalLauncher, view: Variant, grants: 
 	var invalid := host.registry.inspect_mobile_directory(unknown)
 	_check(not invalid.ok and not String(invalid.get("reason", "")).contains("已识别"),
 		"Generic marker or malformed scenario cannot claim mobile layout recognition")
+	await _check_mobile_runtime_admission(host, view, grants, base, tree, locations)
+
+
+# The fixture verifies the real normal shelf's worker/main boundary, not an
+# Android feature override or a simulated pass for an unsupported game core.
+class MobileRuntimeFixture extends UrgalEngine:
+	var state: Dictionary
+	var marker := ""
+	var reported_id := ""
+
+	func get_engine_id() -> String:
+		return reported_id
+
+	func matches_mobile_directory(path: String) -> bool:
+		return FileAccess.file_exists(UrgalResourcePath.child(path, marker))
+
+	func validate_mobile_directory(path: String) -> Dictionary:
+		state.validation_threads.append(OS.get_thread_caller_id())
+		return {"ok": matches_mobile_directory(path), "title": "Generated runtime fixture", "reason": "Missing fixture"}
+
+	func mobile_runtime_capability() -> Dictionary:
+		state.runtime_threads.append(OS.get_thread_caller_id())
+		return {"ok": bool(state.allow), "reason": "Runtime capability refused by generated fixture"}
+
+
+func _check_mobile_runtime_admission(host: UrgalLauncher, view: Variant, grants: Grants,
+		base: String, previous: String, locations: Dictionary) -> void:
+	var path := base.path_join("runtime-admission")
+	var tree := "content://synthetic/tree/storage%3Aruntime-admission"
+	_write_probe_marker(path.path_join("runtime.fixture"), "fixture".to_utf8_buffer())
+	locations[tree] = path
+	var state := {"allow": false, "factory_threads": [], "validation_threads": [], "runtime_threads": []}
+	var unrelated := {"allow": true, "factory_threads": [], "validation_threads": [], "runtime_threads": []}
+	host.registry.register_engine("runtime_fixture_factory", func() -> UrgalEngine:
+		state.factory_threads.append(OS.get_thread_caller_id())
+		var adapter := MobileRuntimeFixture.new()
+		adapter.state = state
+		adapter.marker = "runtime.fixture"
+		adapter.reported_id = "runtime_fixture_reported"
+		return adapter)
+	host.registry.register_engine("unrelated_fixture_factory", func() -> UrgalEngine:
+		unrelated.factory_threads.append(OS.get_thread_caller_id())
+		var adapter := MobileRuntimeFixture.new()
+		adapter.state = unrelated
+		adapter.marker = "unrelated.fixture"
+		adapter.reported_id = "unrelated_fixture"
+		return adapter)
+	var main_thread := OS.get_main_thread_id()
+	var attempts := grants.attempts
+	var writes := grants.writes
+	var prior: String = String(view.candidate)
+	var offers := [0]
+	var observed_play := func(_uri: String) -> void: offers[0] += 1
+	view.play_requested.connect(observed_play)
+
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	_check(view.candidate == prior and view._message.visible
+		and view._message.text == "Runtime capability refused by generated fixture"
+		and state.validation_threads.size() == 1 and state.validation_threads[0] != main_thread
+		and state.runtime_threads == [main_thread] and not unrelated.factory_threads.has(main_thread)
+		and unrelated.runtime_threads.is_empty() and not unrelated.factory_threads.is_empty(),
+		"Ordinary worker recognizes candidate; only selected runtime checks scene-thread capability before admission")
+
+	state.allow = true
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	_check(view.candidate == tree and view._last_engine_id == "runtime_fixture_reported"
+		and state.runtime_threads == [main_thread, main_thread] and unrelated.runtime_threads.is_empty(),
+		"Ready preview uses registered factory capability while preserving its reported identity")
+	state.allow = false
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(view.candidate.is_empty() and view._message.visible
+		and view._message.text == "Runtime capability refused by generated fixture"
+		and state.runtime_threads == [main_thread, main_thread, main_thread]
+		and offers[0] == 0 and host.active_engine == null and grants.attempts == attempts and grants.writes == writes,
+		"Launch revalidates runtime on scene thread and refuses before any play or grant mutation")
+	view.play_requested.disconnect(observed_play)
+
+	var direct := host.registry.inspect_mobile_directory(path)
+	_check(not direct.ok and String(direct.reason) == "Runtime capability refused by generated fixture"
+		and state.runtime_threads.size() == 4 and state.runtime_threads[-1] == main_thread,
+		"Direct registry inspection remains full runtime admission, not worker-only recognition")
+	state.allow = true
+	direct = host.registry.inspect_mobile_directory(path)
+	_check(direct.ok and direct.engine_id == "runtime_fixture_reported" and state.runtime_threads[-1] == main_thread,
+		"Direct positive inspection still reports the adapter identity")
+	view._selected(true, [previous], 0)
+	await _wait_ready(view)
+	_check(view.candidate == previous, "Return to the original real generated Hy picker candidate")
 
 
 func _capture(view: Variant, state: String) -> void:
@@ -354,12 +526,43 @@ func _check_unlocked(host: UrgalLauncher, grants: Grants, hy: String, tree: Stri
 		await _wait_ready(view)
 
 
+func _check_staged_token_ownership() -> void:
+	var grants := Grants.new()
+	var a := "content://synthetic/tree/storage%3Astaged-a"
+	var b := "content://synthetic/tree/storage%3Astaged-b"
+	var old := "content://synthetic/tree/storage%3Aretained"
+	grants.permissions[old] = true
+	grants.unknown_state = true
+	_check(not grants.stage_tree(old).ok and grants.permissions.has(old)
+		and grants.taken.is_empty() and grants.stage_releases.is_empty(),
+		"Unknown permission state is not permission to acquire or revoke an existing grant")
+	grants.unknown_state = false
+	var first := grants.stage_tree(a)
+	_check(first.ok and grants.has_read_grant(a) and grants.saved.is_empty()
+		and not grants.stage_tree(b).ok, "One stage acquires read only and excludes overlapping stage")
+	_check(not grants.rollback_staged_tree(int(first.token) + 1).is_empty() and grants.has_read_grant(a),
+		"Stale token cannot withdraw the staged permission")
+	grants.fail_stage_release = true
+	_check(not grants.rollback_staged_tree(int(first.token)).is_empty() and grants.has_read_grant(a)
+		and not grants.stage_tree(b).ok and not grants.has_read_grant(b),
+		"Failed release is explicit and no new grant starts before owned cleanup")
+	grants.fail_stage_release = false
+	var second := grants.stage_tree(b)
+	_check(second.ok and not grants.has_read_grant(a) and grants.has_read_grant(b)
+		and grants.has_read_grant(old), "Next request retries precisely the owned failed cleanup")
+	_check(not grants.rollback_staged_tree(int(first.token)).is_empty() and grants.has_read_grant(b)
+		and grants.rollback_staged_tree(int(second.token)).is_empty() and not grants.has_read_grant(b)
+		and grants.has_read_grant(old), "Consumed tokens and unrelated retained permissions cannot be released")
+
+
 func _run() -> void:
+	_check_staged_token_ownership()
 	await _check_session_compositor()
 	root.content_scale_size = Vector2i(400, 720)
 	var grants := Grants.new()
 	var host := Launcher.instantiate() as UrgalLauncher
 	root.add_child(host)
+	grants.watch_host(host)
 	host._start_mobile(grants)
 	var view: Variant = host.mobile.library
 	for bounds in [Vector2(320, 568), Vector2(720, 360), Vector2(900, 1200)]:
@@ -385,7 +588,10 @@ func _run() -> void:
 	var entis := base.path_join("entis")
 	var tree := "content://synthetic/tree/storage%3Ahy"
 	var other_tree := "content://synthetic/tree/storage%3Aentis"
-	var locations := {tree: hy, other_tree: entis}
+	var fresh_bad := "content://synthetic/tree/storage%3Abad-new"
+	var unrelated := "content://synthetic/tree/storage%3Aunrelated"
+	grants.permissions[unrelated] = true
+	var locations := {tree: hy, other_tree: entis, fresh_bad: hy}
 	var read_root := func(uri: String) -> String: return locations.get(uri, "")
 	view.read_root = read_root
 	Hy._make_fixture(hy, false)
@@ -432,9 +638,28 @@ func _run() -> void:
 	view._selected(true, [tree], 0)
 	await _wait_ready(view)
 	await _check_siglus_mobile_preflight(host, view, grants, base, hy, tree, locations)
+	var runtime_observations: Array = []
+	host.registry.register_engine("kogado_hy", func() -> UrgalEngine:
+		var witness := GrantWitnessHy.new()
+		witness.grant_transport = grants
+		witness.expected_uri = tree
+		witness.runtime_observations = runtime_observations
+		return witness)
 	view._primary.pressed.emit()
 	await _wait_ready(view)
 	_check(host.active_player is KogadoHyMainPlayer and grants.saved == tree and not view.visible, "Open Hy through mobile UI")
+	var witnessed := host.active_engine as GrantWitnessHy
+	_check(not runtime_observations.is_empty() and runtime_observations[0].main
+		and not runtime_observations[0].grant and runtime_observations[0].previous.is_empty(),
+		"Normal picker verified selected runtime on main thread before staging its exact grant")
+	_check(witnessed != null and witnessed.grant_at_boot and witnessed.metadata_at_boot.is_empty(),
+		"The actual normal engine boot sees persisted read authority before selected metadata commits")
+	host.registry.register_engine("kogado_hy", func() -> UrgalEngine: return UrgalKogadoHyEngine.new())
+	_check(not grants.stage_observations.is_empty() and grants.stage_observations[-1].uri == tree
+		and grants.stage_observations[-1].previous.is_empty() and not grants.stage_observations[-1].live_owner
+		and not grants.commit_observations.is_empty() and grants.commit_observations[-1].live_owner
+		and grants.commit_observations[-1].grant_present and grants.has_read_grant(unrelated),
+		"First normal picker launch stages permission before boot but commits metadata only with a real active player")
 	if host.active_player != null:
 		var player := host.active_player as KogadoHyMainPlayer
 		await _touch_start(player)
@@ -507,9 +732,21 @@ func _run() -> void:
 	if host.active_player != null:
 		host.stop_game()
 		await _wait_ready(view)
+	var release_before_existing := grants.stage_releases.size()
+	grants.fail_commit = true
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(host.active_player == null and grants.saved == tree and grants.has_read_grant(tree)
+		and grants.has_read_grant(unrelated) and grants.stage_releases.size() == release_before_existing
+		and grants.commit_observations[-1].live_owner and grants.commit_observations[-1].grant_present,
+		"Commit refusal retires real existing-grant player without revoking prior read permission")
+	grants.fail_commit = false
 	host.free()
 	host = Launcher.instantiate() as UrgalLauncher
 	root.add_child(host)
+	grants.watch_host(host)
 	host._start_mobile(grants, read_root)
 	view = host.mobile.library
 	await _wait_ready(view)
@@ -539,6 +776,19 @@ func _run() -> void:
 	_check(host.active_player == null and grants.saved == tree and view.visible and view._message.visible \
 		and view._message.text == "授权未保留", "Persist failure must roll back and keep the reason visible")
 	grants.fail = false
+	grants.fail_commit = true
+	var release_before_new := grants.stage_releases.size()
+	view._selected(true, [other_tree], 0)
+	await _wait_ready(view)
+	view._primary.pressed.emit()
+	await _wait_ready(view)
+	_check(host.active_player == null and host.active_engine == null and grants.saved == tree
+		and grants.has_read_grant(tree) and grants.has_read_grant(unrelated) and not grants.has_read_grant(other_tree)
+		and grants.commit_observations[-1].live_owner and grants.commit_observations[-1].grant_present
+		and grants.stage_releases.size() == release_before_new + 1 and grants.stage_releases[-1] == other_tree
+		and not grants.release_observations[-1].live_owner,
+		"Failed fresh Entis metadata commit closes actual owner before revoking only acquired exact grant")
+	grants.fail_commit = false
 	view._selected(true, [other_tree], 0)
 	await _wait_ready(view)
 	view._primary.pressed.emit()
@@ -565,14 +815,25 @@ func _run() -> void:
 		elif not bad is Dictionary:
 			assets.FixtureButton = bad
 		Hy._write_pack_entries(hy.path_join("SR.pak"), assets)
-		view._selected(true, [tree], 0)
+		var target := fresh_bad if bad == null else tree
+		var before_release := grants.stage_releases.size()
+		view._selected(true, [target], 0)
 		await _wait_ready(view)
-		_check(view.candidate == tree, "Invalid atlas must be tested beyond header inspection")
+		_check(view.candidate == target, "Invalid atlas must be tested beyond header inspection")
 		view._primary.pressed.emit()
 		await _wait_ready(view)
 		_check(host.active_player == null and host.active_engine == null and view.visible and view._message.visible \
 			and view.current == other_tree and grants.saved == other_tree and grants.writes == old_writes \
 			and grants.attempts == old_attempts, "No usable Start: preserve old game and grant")
+		if target == fresh_bad:
+			_check(not grants.has_read_grant(fresh_bad) and grants.stage_releases.size() == before_release + 1
+				and grants.stage_releases[-1] == fresh_bad and not grants.release_observations[-1].live_owner,
+				"Failed fresh actual Hy boot retires owner before revoking only the new grant")
+		else:
+			_check(grants.stage_releases.size() == before_release and grants.has_read_grant(tree),
+				"Failed existing grant boot preserves prior permission")
+		_check(grants.has_read_grant(other_tree) and grants.has_read_grant(unrelated),
+			"Failed replacement leaves selected and unrelated grants intact")
 		if host.active_player != null:
 			host.stop_game()
 			await _wait_ready(view)

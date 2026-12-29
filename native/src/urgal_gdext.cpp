@@ -421,6 +421,40 @@ struct GodotReadProvider final : core_host::VfsReadProvider {
         out = GodotReader::adopt(reply);
         return out ? 0 : -EIO;
     }
+
+    int32_t open_owned(const std::string& relative, local_vfs::OwnedNativeRead& out) override {
+#if defined(__ANDROID__)
+        if (!predicate(provider, "has_method", "vfs_open_owned"))
+            return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+        OwnedVariant lease;
+        const auto requested = request("vfs_open_owned", relative, lease);
+        if (lease.type() == GDEXTENSION_VARIANT_TYPE_STRING && bounded_utf8(lease.data, 8) == "ENOTSUP")
+            return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+        if (requested != 0) return requested;
+        if (lease.type() != GDEXTENSION_VARIANT_TYPE_OBJECT || !predicate(lease, "is_class", "RefCounted"))
+            return -EIO;
+        if (!predicate(lease, "has_method", "urgal_owned_close")) return -EIO;
+        bool closed = false;
+        const core_host::ScopeGuard close([&] {
+            if (!closed) { OwnedVariant ignored; lease.call_method("urgal_owned_close", ignored); }
+        });
+        OwnedVariant fd, size, result;
+        int32_t rc = -EIO;
+        if (lease.call_method("urgal_owned_fd", fd) && fd.type() == GDEXTENSION_VARIANT_TYPE_INT &&
+            lease.call_method("urgal_owned_size", size) && size.type() == GDEXTENSION_VARIANT_TYPE_INT) {
+            const auto borrowed = variant_to_int64(fd.data);
+            const auto expected = variant_to_int64(size.data);
+            if (std::in_range<int>(borrowed) && borrowed >= 0 && expected >= 0)
+                rc = local_vfs::duplicate_borrowed_resource(static_cast<int>(borrowed), static_cast<uint64_t>(expected), out);
+        }
+        closed = lease.call_method("urgal_owned_close", result) && result.is_true();
+        return closed ? rc : -EIO;
+#else
+        (void)relative;
+        (void)out;
+        return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+#endif
+    }
 };
 
 constexpr size_t kMaxMethodArgs = 5;

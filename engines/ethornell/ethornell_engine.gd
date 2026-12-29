@@ -66,7 +66,55 @@ func matches_mobile_directory(path: String) -> bool:
 func validate_mobile_directory(path: String) -> Dictionary:
 	if not matches_mobile_directory(path):
 		return {"ok": false, "reason": "未找到可识别的 BGI 游戏文件。"}
-	return {"ok": false, "reason": "已识别 BGI 布局；Android SAF 原生读取与真机运行尚未完成验收。"}
+	# This recognition can run on the library scan worker. Inspect real
+	# Android/Java/native loader capability separately on the main thread.
+	if not OS.has_feature("android") or not OS.has_feature("debug") or not OS.has_feature("urgal_ethornell_saf_preview"):
+		return {"ok":false, "reason":"已识别 BGI 布局；此版本尚未开放 BGI 安卓预览。"}
+	if not UrgalResourcePath.is_tree(path):
+		return {"ok":false, "reason":"请在安卓文件夹选择器中单独选择已解压的 BGI 游戏主目录。"}
+	return {"ok":true, "title":"Ethornell / BGI"}
+
+
+func mobile_runtime_capability() -> Dictionary:
+	return android_saf_preview_capability()
+
+## The side-by-side Android preview may admit real selected BGI trees. This
+## checks actual packaged/runtime capability on the main thread, never a
+## title allow-list. The exact tree grant/owned descriptor is checked again
+## by ordinary boot after the existing selection transaction stages it.
+func android_saf_preview_capability() -> Dictionary:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		return {"ok":false, "reason":"无法在后台线程确认 BGI 原生运行库。"}
+	if not OS.has_feature("android") or not OS.has_feature("debug") or not OS.has_feature("urgal_ethornell_saf_preview"):
+		return {"ok":false, "reason":"此版本尚未开放 BGI 安卓预览。"}
+	if ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", false) != true:
+		return {"ok":false, "reason":"本版本缺少普通触屏输入支持。"}
+	if not Engine.has_singleton("AndroidRuntime") or not Engine.has_singleton("JavaClassWrapper"):
+		return {"ok":false, "reason":"系统缺少 Android 文档读取接口。"}
+	var java: Variant = Engine.get_singleton("JavaClassWrapper")
+	var version: Variant = java.wrap("android.os.Build$VERSION")
+	if java.get_exception() != null or version == null or not version.SDK_INT is int or int(version.SDK_INT)<26:
+		return {"ok":false, "reason":"BGI 安卓预览需要 Android 8.0 或更新版本。"}
+	var docs := UrgalAndroidDocuments.new()
+	if not docs.has_method("open_owned_document"):
+		return {"ok":false, "reason":"本版本缺少原生文档描述符读取支持。"}
+	if not ClassDB.class_exists("UrgalCoreHost"):
+		return {"ok":false, "reason":"本版本缺少 Urgal 原生运行接口。"}
+	var host: Object = ClassDB.instantiate("UrgalCoreHost")
+	if host == null:
+		return {"ok":false, "reason":"无法加载 Urgal 原生运行接口。"}
+	for method: String in ["load_core_from_paths", "create_instance_with_read_provider", "get_supported_render_modes",
+			"get_core_name", "exclude_base_resource", "set_overlay_dir"]:
+		if not host.has_method(method):
+			return {"ok":false, "reason":"本版本原生读取或私人补丁接口不完整。"}
+	var loaded := UrgalNativeCoreSupport.load_core(host, CORE_NAME, "", PackedStringArray())
+	if not bool(loaded.get("ok", false)) or String(host.call("get_core_name")) != CORE_NAME:
+		return {"ok":false, "reason":"未能加载 APK 内的 ARM64 BGI 原生核心。"}
+	var modes := int(host.call("get_supported_render_modes"))
+	if (modes & 1) == 0 and ((modes & 2) == 0 or RenderingServer.get_rendering_device() == null):
+		return {"ok":false, "reason":"当前设备没有 BGI 可用的显示后端。"}
+	return {"ok":true}
+
 
 func supports_hosted_patches() -> bool:
 	return true
@@ -91,13 +139,20 @@ func _mount_patches() -> Dictionary:
 func boot(path: String) -> Error:
 	if is_booted:
 		return ERR_ALREADY_IN_USE
-	game_dir = path.rstrip("/")
-	if not bool(probe_game_dir(game_dir).matched):
+	game_dir = path if UrgalResourcePath.is_saf(path) else path.rstrip("/")
+	var source: RefCounted
+	if UrgalResourcePath.is_saf(game_dir):
+		var delegated := UrgalNativeCoreSupport.document_read_provider(game_dir)
+		if not delegated.ok:
+			last_error = String(delegated.error)
+			return ERR_UNAVAILABLE
+		source = delegated.provider
+		if InstallationProbe.provider_markers(source).is_empty():
+			last_error = "No matching native BGI archive in the selected document tree"
+			return ERR_FILE_UNRECOGNIZED
+	elif not bool(probe_game_dir(game_dir).matched):
 		last_error = "No matching native BGI archive layout"
 		return ERR_FILE_UNRECOGNIZED
-	if UrgalResourcePath.is_saf(game_dir):
-		last_error = "The current native BGI core requires an owner-issued seekable resource descriptor"
-		return ERR_UNAVAILABLE
 	if vfs != null:
 		vfs.clear()
 		vfs.mount_directory("", game_dir, 0, "base_game_dir")
@@ -139,7 +194,9 @@ func boot(path: String) -> Error:
 		last_error = "Native BGI core has no CPU presentation capability"
 		core_host = null
 		return ERR_UNAVAILABLE
-	if not bool(core_host.call("create_instance", game_dir, save_dir, _render_mode, 800, 600)):
+	var created := bool(core_host.call("create_instance_with_read_provider", source, save_dir, _render_mode, 800, 600)) if source != null else \
+		bool(core_host.call("create_instance", game_dir, save_dir, _render_mode, 800, 600))
+	if not created:
 		last_error = String(core_host.call("get_last_error"))
 		core_host = null
 		return ERR_INVALID_DATA
@@ -151,7 +208,10 @@ func boot(path: String) -> Error:
 
 
 func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch: bool) -> Error:
-	if require_touch:
+	# Ordinary touch uses the project's single mouse emulation. Device
+	# acceptance is distinct from the opted-in playable preview.
+	if require_touch and (not OS.has_feature("android") or
+			ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", false) != true):
 		return ERR_UNAVAILABLE
 	if not is_booted or not hosted_mount_ready(parent):
 		return ERR_UNCONFIGURED

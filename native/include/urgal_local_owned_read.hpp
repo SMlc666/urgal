@@ -75,6 +75,31 @@ inline int32_t same_opened_path(HANDLE file, const fs::path& expected) {
 #endif
 
 #if !defined(_WIN32)
+// This borrows a Java PFD's fd during the owner callback. The Java original
+// remains strongly retained until this independent native descriptor is
+// ready. Never let the worker retain or close the Java object.
+inline int32_t duplicate_borrowed_resource(int fd, uint64_t expected_size, OwnedNativeRead& out) {
+    if (!out.empty() || fd < 0) return -EINVAL;
+    if (!std::in_range<int64_t>(expected_size)) return -EOVERFLOW;
+    OwnedNativeRead own;
+    own.fd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (own.fd < 0) return last_errno();
+    struct stat info{};
+    if (::fstat(own.fd, &info) != 0) return last_errno();
+    const auto mode = ::fcntl(own.fd, F_GETFL);
+    if (mode < 0) return last_errno();
+    if (!S_ISREG(info.st_mode) || (mode & O_ACCMODE) != O_RDONLY) return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+    if (info.st_size < 0 || !std::in_range<int64_t>(info.st_size)) return -EOVERFLOW;
+    if (static_cast<uint64_t>(info.st_size) != expected_size) return -EIO;
+    // Dup shares the file-description offset. The Java lease must not use
+    // it after this point; prove seekability and return the worker at zero.
+    if (::lseek(own.fd, 1, SEEK_SET) != 1 || ::lseek(own.fd, 0, SEEK_SET) != 0)
+        return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+    out.size = expected_size;
+    out.fd = std::exchange(own.fd, -1);
+    return 0;
+}
+
 inline int32_t open_owned_directory(const fs::path& expected, OwnedNativeRead& out) {
     if (!out.empty() || !expected.is_absolute()) return -EINVAL;
     OwnedNativeRead directory;

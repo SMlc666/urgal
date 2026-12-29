@@ -358,7 +358,7 @@ func _validate(path: String, launch := false, picked := false) -> void:
 	_checking_path = path
 	_checking_picker = picked
 	_launch_after_check = launch
-	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path))) != OK:
+	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path), false)) != OK:
 		show_error("无法检查文件夹，请重试。")
 
 
@@ -366,12 +366,19 @@ func _process(_delta: float) -> void:
 	if not _check.is_started() or _check.is_alive():
 		return
 	var result: Variant = _check.wait_to_finish()
+	# The worker just recognized the installation. Verify the selected
+	# adapter's actual platform/runtime capability before presenting it or
+	# emitting play_requested. No persisted-grant mutation happens here.
+	if result is Dictionary and result.get("ok", false):
+		var capability := registry.verify_mobile_runtime(String(result.get("runtime_factory", result.get("engine_id", ""))))
+		if not bool(capability.get("ok", false)):
+			result = capability
 	if not result is Dictionary or not result.get("ok", false):
 		if _checking_path == candidate:
 			candidate = ""
 			freshly_picked = false
 			_present()
-		show_error(result.reason if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
+		show_error(String(result.get("reason", "无法检查游戏的运行条件。")) if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
 		return
 	candidate = _checking_path
 	freshly_picked = _checking_picker

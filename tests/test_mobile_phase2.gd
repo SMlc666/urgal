@@ -35,7 +35,7 @@ class PickerPanel extends "res://core/launcher/mobile/game_manage_panel.gd":
 		return err
 
 
-class MockGrants:
+class MockGrants extends UrgalAndroidTreeGrant:
 	var active := ""
 	var valid_trees := {}
 	var released := []
@@ -54,14 +54,25 @@ class MockGrants:
 	func has_read_grant(path: String) -> bool:
 		return bool(valid_trees.get(path, false))
 
-	func remember_tree(path: String, make_active := true) -> String:
-		if make_active:
-			active = path
-		valid_trees[path] = true
+	func _permission_state(uri: String) -> int:
+		return GRANT_PRESENT if bool(valid_trees.get(uri, false)) else GRANT_ABSENT
+
+	func _take_read_permission(uri: String) -> String:
+		valid_trees[uri] = true
 		return ""
 
-	func remember_auxiliary_tree(path: String) -> String:
-		return remember_tree(path, false)
+	func _release_read_permission(uri: String) -> bool:
+		if fail_release:
+			return false
+		valid_trees.erase(uri)
+		released.append(uri)
+		return true
+
+	func store_tree(uri: String, make_active := true) -> bool:
+		if make_active:
+			active = uri
+		valid_trees[uri] = true
+		return true
 
 	func release_tree(path: String) -> bool:
 		if fail_release:

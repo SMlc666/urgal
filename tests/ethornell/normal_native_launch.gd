@@ -27,6 +27,21 @@ func _key(launcher: UrgalLauncher, code: Key, down: bool) -> void:
 	launcher._unhandled_input(event)
 
 
+# Send the generated desktop pointer through the actual Viewport's GUI
+# dispatch, not directly through _unhandled_input. This catches an otherwise
+# invisible Control mouse_filter swallowing input before the native adapter.
+func _pointer(engine: UrgalEthornellEngine, down: bool) -> void:
+	var position := engine.framebuffer.get_global_rect().get_center()
+	_check(engine.framebuffer.screen_to_logical(position) == Vector2i(400,300), "actual canvas projection")
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
+	event.position = position
+	event.global_position = position
+	event.pressed = down
+	root.push_input(event, true)
+
+
 func _on_canvas(_sequence: int, _timestamp: int, image: Image) -> void:
 	if image.get_width() != 800 or image.get_height() != 600:
 		_failed = true
@@ -38,7 +53,7 @@ func _on_canvas(_sequence: int, _timestamp: int, image: Image) -> void:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.size() < 2 or args.size() > 4:
-		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected] [core search directory]")
+		printerr("usage: -- <generated BGI root> <fresh save root> [disabled|selected|touch] [core search directory]")
 		quit(2)
 		return
 	var launcher := load(ProjectSettings.get_setting("application/run/main_scene")).instantiate() as UrgalLauncher
@@ -48,6 +63,7 @@ func _run() -> void:
 	launcher.set_process(false)
 	launcher.save_root = args[1]
 	var mode := args[2] if args.size() >= 3 else ""
+	var pointer_mode := mode == "touch"
 	if args.size() == 4:
 		var core_dir := args[3]
 		launcher.registry.register_engine("ethornell", func() -> UrgalEngine:
@@ -91,16 +107,27 @@ func _run() -> void:
 	_check(launcher.active_engine == engine and engine.get_runtime_status().core_active
 		and _frames.size() == 1 and not FileAccess.file_exists(save_file),
 		"failed same-root candidate leaves the old visible session and save unchanged")
-	_key(launcher, KEY_ESCAPE, true)
+	var negative := KEY_ENTER if pointer_mode else KEY_ESCAPE
+	_key(launcher, negative, true)
 	launcher._process(0.016)
-	_key(launcher, KEY_ESCAPE, false)
+	_key(launcher, negative, false)
 	_check(launcher.active_engine == engine and not FileAccess.file_exists(save_file), "wrong key does not advance actual VM wait")
-	_key(launcher, KEY_ENTER, true)
+	if pointer_mode:
+		var before := engine._input.get_dispatched_count()
+		_pointer(engine, true)
+		_check(engine._input.get_dispatched_count() == before + 1, "real viewport pointer reaches native input exactly once")
+	else:
+		_key(launcher, KEY_ENTER, true)
 	launcher._process(0.016)
 	_check(launcher.active_engine == engine, "accepted Enter frame retains active owner until native quit")
 	_check(not _frames.is_empty() and _frames[-1].is_equal_approx(Color8(0, 200, 0)), "genuine VM key acceptance produces green CPU submission")
 	_check(FileAccess.file_exists(save_file) and not FileAccess.file_exists(args[0].path_join("BGI.gdb")), "native save is isolated to the installation profile")
-	_key(launcher, KEY_ENTER, false)
+	if pointer_mode:
+		var before := engine._input.get_dispatched_count()
+		_pointer(engine, false)
+		_check(engine._input.get_dispatched_count() == before + 1, "real viewport release reaches native input exactly once")
+	else:
+		_key(launcher, KEY_ENTER, false)
 	launcher._process(0.016)
 	_check(launcher.active_engine == null, "native VM quit retires the ordinary hosted session")
 	engine = null
@@ -111,5 +138,6 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	if not _failed:
-		print("ETHORNELL_NORMAL_LAUNCH=PASS ENGINE=BUILTIN NATIVE_VM=REAL_AUTHORED CPU_SUBMISSIONS=%d AUDIO=NONZERO INPUT=ESC_NEGATIVE_ENTER_GREEN SAVE=ISOLATED SAME_ROOT_RETAINED=PASS QUIT=OWNED" % _frames.size())
+		var input_proof := "ENTER_NEGATIVE_VIEWPORT_POINTER_GREEN" if pointer_mode else "ESC_NEGATIVE_ENTER_GREEN"
+		print("ETHORNELL_NORMAL_LAUNCH=PASS ENGINE=BUILTIN NATIVE_VM=REAL_AUTHORED CPU_SUBMISSIONS=%d AUDIO=NONZERO INPUT=%s SAVE=ISOLATED SAME_ROOT_RETAINED=PASS QUIT=OWNED" % [_frames.size(), input_proof])
 	quit(1 if _failed else 0)

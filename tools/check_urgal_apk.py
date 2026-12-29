@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Inspect the actual unified APK, not an export preset or a loose build."""
 import argparse
+import json
 from hashlib import sha256
 from pathlib import Path
 import struct
 from xml.etree import ElementTree
 from zipfile import ZipFile
 from stage_android_font import FILE, LICENSE, verify
+from android_saf_probe.stage_fixture import ETHORNELL_ARC_SHA, ETHORNELL_MARKER
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTIS = "engines/entis_gls/generated/"
@@ -16,17 +18,18 @@ LIBS = {
 }
 OPTIONAL_LIBS = {
     "liburgal_siglus_core.so": "native/bin/android/arm64-v8a/liburgal_siglus_core.so",
+    "liburgal_ethornell_core.so": "native/bin/android/arm64-v8a/liburgal_ethornell_core.so",
 }
 EXTENSIONS = ("urgal.gdextension", ENTIS + "tools/yzk_codec.gdextension")
 SAF = "assets/diagnostics/android_saf_probe/"
-PROTECTED = (".noa", ".pak", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
+PROTECTED = (".noa", ".pak", ".arc", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
              ".exe", ".mpg", ".bgm", ".sav", ".keystore", ".jks", ".zip", ".7z")
 
 
-def check_manifest(path, perf=False, saf=False):
-    if perf and saf:
+def check_manifest(path, perf=False, saf=False, ethornell_preview=False):
+    if sum((perf, saf, ethornell_preview)) > 1:
         raise ValueError("diagnostic modes are mutually exclusive")
-    package = "org.urgal.player.preview" + (".perf" if perf else ".saf" if saf else "")
+    package = "org.urgal.player.preview" + (".perf" if perf else ".saf" if saf else ".ethornell" if ethornell_preview else "")
     manifest = ElementTree.parse(path).getroot()
     android = "{http://schemas.android.com/apk/res/android}"
     app = manifest.find("application")
@@ -45,8 +48,9 @@ def check_manifest(path, perf=False, saf=False):
     for provider in app.findall("provider"):
         for authority in provider.get(android + "authorities", "").split(";"):
             if (not authority.startswith(package + ".") or
-                    (not perf and not saf and authority.startswith(
-                        ("org.urgal.player.preview.perf.", "org.urgal.player.preview.saf.")))):
+                    (not perf and not saf and not ethornell_preview and authority.startswith(
+                        ("org.urgal.player.preview.perf.", "org.urgal.player.preview.saf.",
+                         "org.urgal.player.preview.ethornell.")))):
                 raise ValueError("Provider authority must be scoped to the preview app")
 
 
@@ -69,8 +73,8 @@ def check_elf(name, elf):
     print(f"{name}: ARM64, {loads} aligned load segments, SHA-256 {sha256(elf).hexdigest()}")
 
 
-def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=None):
-    check_manifest(manifest, perf, saf_manifest is not None)
+def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=None, ethornell_preview=False):
+    check_manifest(manifest, perf, saf_manifest is not None, ethornell_preview)
     with ZipFile(path) as apk:
         names = set(apk.namelist())
         if apk.testzip() or len(names) != len(apk.namelist()):
@@ -114,6 +118,9 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=Non
                          "assets/addons/urgal_core/text/game_fonts.gdc"))
         required.update("assets/" + item for item in EXTENSIONS)
         required.update("lib/arm64-v8a/" + item for item in LIBS)
+        ethornell_saf = False
+        required.update(("assets/addons/urgal_core/platform/urgal_android_documents.gdc",
+                         "assets/addons/urgal_core/platform/urgal_document_read_provider.gdc"))
         if saf_manifest is not None:
             required.update(SAF + name for name in ("read_provider.gdc", "android_documents.gdc",
                             "witness.gdc", "screen.gdc", "fixture_manifest.json"))
@@ -123,8 +130,26 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=Non
             trusted = Path(saf_manifest).read_bytes()
             if len(trusted) > 16384 or apk.read(SAF + "fixture_manifest.json") != trusted:
                 raise ValueError("Wrong packaged trusted SAF fixture manifest")
+            fixture = json.loads(trusted)
+            ethornell_saf = "ethornell_files" in fixture
+            if ethornell_saf:
+                eth_files = fixture["ethornell_files"]
+                expected_eth = {
+                    "system.arc": {"size": 4990, "sha256": ETHORNELL_ARC_SHA},
+                    "slot.txt": {"size": 6, "sha256": sha256(b"SOURCE").hexdigest()},
+                    "urgal-saf-ethornell-v1.txt": {"size": len(ETHORNELL_MARKER),
+                                                  "sha256": sha256(ETHORNELL_MARKER).hexdigest()},
+                }
+                if eth_files != expected_eth:
+                    raise ValueError("Invalid packaged Ethornell witness manifest")
+                required.add("lib/arm64-v8a/liburgal_ethornell_core.so")
         elif any(name.startswith(SAF) for name in names):
             raise ValueError("SAF debug files leaked into ordinary export")
+        if ethornell_preview:
+            required.update(("lib/arm64-v8a/liburgal_ethornell_core.so",
+                             "assets/engines/ethornell/ethornell_engine.gdc",
+                             "assets/addons/urgal_core/engine/urgal_native_core_support.gdc",
+                             "assets/addons/urgal_core/render/urgal_affine_rd_renderer.gdc"))
         if required - names:
             raise ValueError(f"Missing files: {sorted(required - names)}")
         for name in names:
@@ -146,6 +171,10 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=Non
             for lib, source in OPTIONAL_LIBS.items()
             if (root / source).is_file() or (prefix + lib) in names
         }
+        if ("liburgal_ethornell_core.so" in active_optional) != (ethornell_saf or ethornell_preview):
+            raise ValueError("Ethornell core belongs only to the separate SAF witness or playable preview")
+        if ethornell_preview and "liburgal_siglus_core.so" in active_optional:
+            raise ValueError("Ethornell playable preview must not inherit the Siglus packaging lane")
         with ZipFile(template) as official:
             stock = {item for item in official.namelist() if item.startswith(prefix) and item.endswith(".so")}
             expected_libs = stock | {prefix + item for item in LIBS} | {prefix + item for item in active_optional}
@@ -169,8 +198,8 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=Non
                 raise ValueError(f"Optional library packaged in APK but missing build artifact: {source}")
             elf = build_path.read_bytes()
             check_elf(lib, elf)
-            if lib == "liburgal_siglus_core.so" and b"urgal_core_get_api\x00" not in elf:
-                raise ValueError("ARM64 Siglus core C ABI entry urgal_core_get_api is missing")
+            if b"urgal_core_get_api\x00" not in elf:
+                raise ValueError(f"ARM64 native core C ABI entry urgal_core_get_api is missing: {lib}")
             if apk.read(prefix + lib) != elf:
                 raise ValueError(f"Packaged optional library differs from build: {lib}")
         print(f"PASS unified APK: {len(names)} entries, both extensions registered")
@@ -184,5 +213,8 @@ if __name__ == "__main__":
     diagnostic = parser.add_mutually_exclusive_group()
     diagnostic.add_argument("--perf", action="store_true", help="require the side-by-side performance package")
     diagnostic.add_argument("--saf-manifest", type=Path, help="require the separate SAF diagnostic and exact generated manifest")
+    diagnostic.add_argument("--ethornell-preview", action="store_true",
+                            help="require the separate ordinary Ethornell SAF playable preview")
     args = parser.parse_args()
-    inspect(args.apk, args.manifest, args.template, perf=args.perf, saf_manifest=args.saf_manifest)
+    inspect(args.apk, args.manifest, args.template, perf=args.perf, saf_manifest=args.saf_manifest,
+            ethornell_preview=args.ethornell_preview)

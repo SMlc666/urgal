@@ -290,8 +290,8 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
 
     std::unique_ptr<core_host::VfsReadProvider> provider;
     if (with_provider) {
-        if (inst->core_instance || !inst->overlay_dir.empty() || !inst->pending_base_exclusions.empty()) {
-            inst->last_error = "create_instance_with_read_provider: requires inactive host and no physical overlay";
+        if (inst->core_instance) {
+            inst->last_error = "create_instance_with_read_provider: requires inactive host";
             set_return_bool(r_ret, false);
             return;
         }

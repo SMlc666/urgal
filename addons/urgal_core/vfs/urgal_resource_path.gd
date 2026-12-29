@@ -139,6 +139,26 @@ static func _join_child(root: String, relative_path: String) -> String:
 	return result if result.length() <= MAX_PATH_LENGTH else ""
 
 
+# Return a logical child only inside the exact normalized selected SAF tree.
+# Provider document IDs are never mapped to physical directory paths.
+static func saf_relative_child(root: String, candidate: String) -> String:
+	var base := _normalized_saf(root)
+	var full := _normalized_saf(candidate)
+	if base.is_empty() or full.is_empty():
+		return ""
+	var prefix := base + ("/" if base.contains("#") else "#")
+	if not full.begins_with(prefix):
+		return ""
+	var decoded := PackedStringArray()
+	for segment: String in full.substr(prefix.length()).split("/", true):
+		var component := _decode_uri_segment(segment)
+		if not _saf_component(component):
+			return ""
+		decoded.append(component)
+	var relative := "/".join(decoded)
+	return relative if is_safe_relative(relative) and _join_child(base, relative) == full else ""
+
+
 static func parent_dir(path: String) -> String:
 	if path.is_empty():
 		return ""
