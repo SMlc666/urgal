@@ -124,6 +124,41 @@ class CiRoutes(unittest.TestCase):
             self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "ethornell"))
         self.assertEqual(by_event["pull_request"], by_event["push"])
 
+    def test_engine_core_ci_runs_main_push_and_pr_without_duplicate_branch_push(self):
+        # Engine-core workflow jobs need one official PR run, the merged
+        # main run, and an explicit full scratch-branch dispatch. Ordinary
+        # branch pushes otherwise duplicate the same expensive native/GPU jobs.
+        workflows = POLICY.parents[1] / ".github/workflows"
+        core_dependencies = {
+            "siglus": "third_party/siglus_rs",
+            "ethornell": "third_party/ethornell-rs",
+        }
+        for lane, dependency in core_dependencies.items():
+            with self.subTest(engine=lane):
+                header = (workflows / f"{lane}-core-ci.yml").read_text(encoding="utf-8").split("\npermissions:", 1)[0]
+                by_event = {}
+                for event in ("pull_request", "push"):
+                    match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
+                    self.assertIsNotNone(match, f"missing {lane} {event} filters")
+                    by_event[event] = {"paths": [json.loads(line.removeprefix("      - "))
+                                                for line in match.group(1).splitlines()]}
+                self.assertEqual(by_event["pull_request"]["paths"], by_event["push"]["paths"])
+                # Explicitly inspect the declared GitHub branch filter, rather
+                # than assuming the Python comparison selector applies it.
+                self.assertRegex(header, r"(?m)^  push:\n    paths:\n(?:      - [^\n]+\n)+    branches: \[main\]\n  workflow_dispatch:$")
+                by_event["push"]["branches"] = ["main"]
+                by_event["workflow_dispatch"] = True
+                for path in (dependency, "native/cores/host/src/vfs.rs", f".github/workflows/{lane}-core-ci.yml"):
+                    self.assertTrue(selects(by_event, "push", "main", [path], "", lane))
+                    self.assertTrue(selects(by_event, "pull_request", "main", [path], "", lane))
+                    self.assertTrue(selects(by_event, "pull_request", "other-base", [path], "", lane))
+                    self.assertFalse(selects(by_event, "push", "scratch/fix", [path], "", lane))
+                self.assertFalse(selects(by_event, "push", "scratch/fix", None, "", lane))
+                self.assertTrue(selects(by_event, "push", "main", None, "", lane))
+                self.assertTrue(selects(by_event, "workflow_dispatch", "scratch/fix", [], lane, lane))
+                for event in ("push", "pull_request"):
+                    self.assertFalse(selects(by_event, event, "main", ["docs/GENERAL.md"], "", lane))
+
     def test_save_source_uses_the_windows_godot_contract(self):
         self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save", "windows_entis"})
         self.assertEqual(self.selected("platform", "push", paths=["addons/urgal_core/save/save_sandbox.gd"]), set())
