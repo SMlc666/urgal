@@ -118,12 +118,17 @@ def _snapshot(packet):
     proc = packet["native_proc"]
     if proc is not None:
         type_one = type(proc) is dict and type(proc.get("type")) is int and proc["type"] == 1
-        _require(_keys(proc, "type", "visit", "origin", "generation",
-                       *(("source_epoch",) if type_one else ())) and _int(proc["type"], 0, 0x34)
+        type20 = type(proc) is dict and "type20_poll" in proc
+        optional = ("source_epoch",) if type_one else ("type20_poll",) if type20 else ()
+        _require(_keys(proc, "type", "visit", "origin", "generation", *optional) and _int(proc["type"], 0, 0x34)
                  and _int(proc["visit"], 1) and type(proc["origin"]) is str and proc["origin"] in _PROC_ORIGINS
                  and _int(proc["generation"]) and (proc["generation"] == 0 or proc["origin"] == "known"
                                                    and proc["type"] in _PROC_TYPES.values())
-                 and (not type_one or _int(proc["source_epoch"], 1)))
+                 and (not type_one or _int(proc["source_epoch"], 1))
+                 and (not type20 or scope == "unobserved" and proc["type"] == 20
+                      and proc["origin"] == "unmapped" and proc["generation"] == 0
+                      and type(proc["type20_poll"]) is str
+                      and proc["type20_poll"] == "ordinary_decide_poll"))
     # This extra source observation must never gate an independently
     # proved portable scope. When present, it must agree exactly.
     if scope in SCOPES and proc is not None:
@@ -226,6 +231,7 @@ class SiglusOriginal:
         if proc is None:
             return
         epoch = proc["source_epoch"] if proc["type"] == 1 else 0
+        type20 = proc.get("type20_poll")
         key = proc["type"], proc["origin"], proc["generation"], epoch
         prior = self._proc_prior
         if epoch:
@@ -234,7 +240,12 @@ class SiglusOriginal:
             self._proc1_epoch = epoch
         if prior is not None:
             _require(proc["visit"] > prior[1] or
-                     proc["visit"] == prior[1] and key == prior[0] and source == prior[2])
+                     proc["visit"] == prior[1] and key == prior[0] and
+                     source == prior[2] and type20 == prior[3])
+            # This narrower consumer proof only describes the current
+            # closed visit. A later visit cannot inherit it by raw enum.
+            if proc["visit"] > prior[1]:
+                self.summary.pop("native_proc20", None)
             if key != prior[0]:
                 # An observed lifecycle change invalidates historical
                 # source evidence, even for the same unwitnessed raw type.
@@ -242,6 +253,8 @@ class SiglusOriginal:
             elif proc["visit"] > prior[1]:
                 self.summary["native_proc"] = {"type": key[0], "origin": key[1],
                                                "generation_observed": key[2] > 0}
+                if type20 is not None:
+                    self.summary["native_proc20"] = type20
                 if key[0] != 1:
                     self.summary["native_proc1"] = None
                 else:
@@ -263,7 +276,7 @@ class SiglusOriginal:
                         self.summary["native_proc1"] = actual
                     elif source is not None:
                         self.summary["native_proc1"] = dict(source)
-        self._proc_prior = key, proc["visit"], None if source is None else dict(source)
+        self._proc_prior = key, proc["visit"], None if source is None else dict(source), type20
 
     @staticmethod
     def _identity(v):

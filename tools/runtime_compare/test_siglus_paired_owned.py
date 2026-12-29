@@ -152,6 +152,30 @@ class PairControls(unittest.TestCase):
                     self.assertIn('semantic=diff', value)
                     self.assertTrue(pair_observed(value))
 
+    def test_original_type20_poll_only_adds_finite_technical_evidence(self):
+        reason = {"scope": "unobserved", "scope_settled": False, "enter_ready": False,
+                  "host_enter_available": False, "hover_observed": False,
+                  "gpu_composite_observed": True, "candidate_count": 0,
+                  "unmapped_slot_count": 0, "host_actions": 0, "native_proc1": None,
+                  "native_proc": {"type": 20, "origin": "unmapped", "generation_observed": False},
+                  "native_proc20": "ordinary_decide_poll"}
+        native = _native_report(reason)
+        before = ("semantic=not_run left=unobserved right=unobserved edges=0 closed=0 "
+                  "matched=0 differing=0 frontier=1 first=adapter_unavailable ")
+        after = (" original_phase=siglus_native_scope_unobserved port_phase=port_offer_runtime_proc_progress "
+                 "both_owned_live=1 visual=not_run audio=not_run")
+        value = before + native + after
+        self.assertTrue(valid_pair_result(value), value)
+        self.assertFalse(pair_observed(value))
+        self.assertIn("proc20_source=ordinary_decide_poll", value)
+        for invalid in (value.replace("proc_type=20", "proc_type=19"),
+                        value.replace("proc_origin=unmapped", "proc_origin=unwitnessed"),
+                        value.replace("ordinary_decide_poll", "arbitrary_pointer"),
+                        value.replace("ordinary_decide_poll", "ordinary_decide_poll=address")):
+            self.assertFalse(valid_pair_result(invalid))
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            _native_report({**reason, "native_proc20": {"address": 12}})
+
     def test_bounded_runtime_activity_is_never_a_closed_or_equal_pair(self):
         for phase in SIGLUS_RUNTIME_ACTIVITY_REFUSALS | {"port_offer_mwnd_unadmitted"}:
             value = ('semantic=not_run left=unobserved right=unobserved edges=0 closed=0 '

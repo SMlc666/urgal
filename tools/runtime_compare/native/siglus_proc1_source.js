@@ -65,7 +65,7 @@ const SiglusProcOneSource=(()=>{
                 if(!Number.isSafeInteger(limit)||b>at||limit<=at||limit>0x100000000)return null;
                 at=Math.min(limit,END);
             }
-            return {start,end};
+            return {start,end,rawAt,rawSize};
         }catch(_){}
         return null;
     }
@@ -81,7 +81,7 @@ const SiglusProcOneSource=(()=>{
                     ['source_header','source_image','source_section','source_raw'].includes(source.reason))
                 return refusal(source.reason);
             if(!source)return null;
-            if(Object.keys(source).sort().join(',')!=='code,end,start'||
+            if(!['code,end,start','code,end,raw,start'].includes(Object.keys(source).sort().join(','))||
                     !Number.isInteger(source.start)||!Number.isInteger(source.end)||
                     source.start<m.base.toUInt32()||source.start>START||
                     source.end<END||source.end>m.base.toUInt32()+m.size||
@@ -142,7 +142,10 @@ const SiglusProcOneSource=(()=>{
                     markerAllowed=live.length===source.code.length&&live.every((v,i)=>v===source.code[i]);
                 }catch(_){}
             }
-            return {decode,targetInText:a=>a>=source.start&&a<source.end,markerAllowed};
+            const raw=source.raw, callerLayout=markerAllowed&&raw&&
+                Object.keys(raw).sort().join(',')==='offset,size'&&
+                raw.offset===text.rawAt&&raw.size===text.rawSize?text:null;
+            return {decode,targetInText:a=>a>=source.start&&a<source.end,markerAllowed,callerLayout};
         }catch(_){return refusal('source_decode');}
     }
     // Cache original instructions before the dispatch-loop inline marker
@@ -165,7 +168,8 @@ const SiglusProcOneSource=(()=>{
         return map;
     }
     const numbers=f=>Array.from({length:53},(_,i)=>f(i)>>>0), all=()=>numbers(i=>i);
-    function resolve(map,seeds,targetInText,observed=null,witness=null,start=LOOP) {
+    function resolve(map,seeds,targetInText,observed=null,witness=null,start=LOOP,type=1) {
+        if(type!==1&&type!==20)throw Error();
         // All branches share the previous finite 96-instruction budget.
         // Unknown conditions are overapproximated, not guessed. A handler
         // survives only if every possible continuation proves the same
@@ -362,13 +366,13 @@ const SiglusProcOneSource=(()=>{
                 };
                 if(conditional(n)){
                     const choices=s.remaining.map(x=>s.flags?condition(s.flags[x],n):null);
-                    const actual=choices[s.remaining.indexOf(1)];
+                    const actual=choices[s.remaining.indexOf(type)];
                     const routes=actual===null?[false,true]:[actual];
                     const advance=take=>{
                         const at=take?direct(i):i.next;
                         const remaining=s.remaining.filter((_,j)=>choices[j]===null||choices[j]===take);
                         const next=clone(s,at,remaining);
-                        if(inCode(at)&&s.load&&remaining.length===1&&!next.handler){
+                        if(inCode(at)&&s.load&&remaining.length===1&&remaining[0]===type&&!next.handler){
                             next.branch=site;next.handler=at;
                         }
                         return next;
@@ -380,7 +384,7 @@ const SiglusProcOneSource=(()=>{
                     // One independently witnessed, same-visit ordinary
                     // pre-type branch can choose its actual continuation.
                     // It does NOT exclude a single possible proc value:
-                    // only later type-derived conditions may isolate type 1.
+                    // only later type-derived conditions may isolate the type.
                     if(allowObserved&&observed&&!observed.used&&!s.load&&!s.branch&&!s.handler&&
                             observed.site===site&&[i.next,direct(i)].includes(observed.successor)&&
                             inCode(observed.successor)){
@@ -519,7 +523,7 @@ const SiglusProcOneSource=(()=>{
     // than making every unrelated preamble condition part of the type
     // proof. A candidate's pointer role is still only proven when its
     // actual instruction executes with the current owned native pointer.
-    function directTypeCandidates(map,targetInText) {
+    function directTypeCandidates(map,targetInText,type=1,wantedTarget=0) {
         const result=[],occupied=[{start:START,end:START+16}];
         for(const [at,i] of map){
             if(result.length>=6)break;
@@ -534,8 +538,9 @@ const SiglusProcOneSource=(()=>{
                     !Array.isArray(e.written)||e.written.length!==1||e.written[0]!==dst.value)continue;
             const off=num(v.disp),role=off===0?'proc':off===OFFSET?'owner':null;
             if(!role)continue;
-            const flow=resolve(map,{[v.base]:role},targetInText,null,null,at);
-            if(flow.load!==at||!flow.branch||!flow.handler||!flow.target||flow.reason!=='call')continue;
+            const flow=resolve(map,{[v.base]:role},targetInText,null,null,at,type);
+            if(flow.load!==at||!flow.branch||!flow.handler||!flow.target||flow.reason!=='call'||
+                    wantedTarget&&flow.target!==wantedTarget)continue;
             const load=checkedMarkerSpan(map,at,occupied);
             if(!load)continue;
             const marker=checkedMarkerSpan(map,flow.site,[...occupied,load]);
@@ -545,6 +550,55 @@ const SiglusProcOneSource=(()=>{
         }
         return result;
     }
+    // Bounded exact structural proof, not a guess by original enum or
+    // an action name. The runtime still has to join the actual caller.
+    function type20Poll(plan,disk,source,path,push,poll) {
+        if(!disk.callerLayout)return null;
+        const staticFlow=resolve(plan.map,{},disk.targetInText,null,null,LOOP,20);
+        // An unknown pre-type condition must not be chosen or presumed.
+        // Independently decoded actual type-field roots can still prove a
+        // candidate site. The native return witnesses only that call site,
+        // not which predecessor, load or preamble ran before it.
+        const flows=[staticFlow,...directTypeCandidates(plan.map,disk.targetInText,20,poll).map(q=>q.flow)];
+        const returnSites=new Set();
+        for(const flow of flows){
+            const site=plan.map.get(flow.site);
+            if(flow.handler&&flow.reason==='call'&&flow.target===poll&&site&&
+                    site.address===flow.site&&site.next===site.address+5)returnSites.add(site.next);
+        }
+        if(!returnSites.size)return null;
+        const layout=disk.callerLayout;
+        let external=null;
+        const directPush=(bytes,start)=>bytes.length===5&&bytes[0]===0xe8&&
+            ((start+5+(bytes[1]|bytes[2]<<8|bytes[3]<<16|bytes[4]<<24))>>>0)===push;
+        return {returnSites, creator(returnSite) {
+            const start=returnSite-5;
+            if(!Number.isSafeInteger(start)||start<layout.start||returnSite>layout.end||
+                    returnSite-layout.start>layout.rawSize)return false;
+            const inside=start>=START&&returnSite<=END;
+            if(!inside&&(typeof File==='undefined'||external&&external.address!==start))return false;
+            try{
+                const r=Process.findRangeByAddress(ptr(start));
+                if(!r||r.protection!=='r-x'||r.base.toUInt32()>start||
+                        returnSite>r.base.toUInt32()+r.size)return false;
+                // At most one actually witnessed external caller instruction
+                // for this process. The host still holds its exact-image
+                // deny-write/delete lease; no raw bytes or address leave.
+                if(!inside&&!external)external={address:start,checked:false,ok:false};
+                if(!directPush(new Uint8Array(ptr(start).readByteArray(5)),start))return false;
+                if(inside)return directPush(source.code.slice(start-START,returnSite-START),start);
+                if(external.checked)return external.ok;
+                external.checked=true;
+                const image=new File(path,'rb');
+                let ok=false;
+                try{
+                    image.seek(layout.rawAt+start-layout.start,File.SEEK_SET);
+                    ok=directPush(new Uint8Array(image.readBytes(5)),start);
+                }finally{image.close();}
+                return external.ok=ok;
+            }catch(_){return false;}
+        }};
+    }
     return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve,effects,
-        branchWitness,sameWitness,checkedMarkerSpan,directTypeCandidates};
+        branchWitness,sameWitness,checkedMarkerSpan,directTypeCandidates,type20Poll};
 })();

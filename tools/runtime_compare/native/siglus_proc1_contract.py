@@ -85,7 +85,7 @@ def read_scheduler_source(image, file_size):
     except (OSError, ValueError, OverflowError):
         return refusal("source_raw")
     return {"start": _IMAGE_BASE + rva, "end": _IMAGE_BASE + rva + vsize,
-            "code": list(raw)}
+            "code": list(raw), "raw": {"offset": raw_at, "size": raw_size}}
 
 
 _FIELDS = ("load", "branch", "handler", "site", "target")

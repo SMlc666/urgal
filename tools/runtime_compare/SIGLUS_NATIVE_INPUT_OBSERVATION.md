@@ -204,6 +204,29 @@ overwrite a sampled actual hit with a later different static route.
 Both losses are independently reproduced by generated native/host
 controls. No stock hit is inferred from those controls.
 
+Actual #30 (52497004588) witnessed a new, still unadmitted stock
+procedure: type 20, a real but unmapped PUSH/COPY creation, generation
+zero, and no settled portable scope. Both normal players were live;
+the original submitted to its GPU backbuffer and the port progressed
+its native VM. This is not an action, visual or audio comparison.
+
+The optional type-20 source proof reuses the held scheduler window and
+the existing PUSH/COPY, scheduler and ordinary DECIDE input hooks. It
+requires an independently isolated type-20 dispatch to the known
+DECIDE call, an actual same-creation caller proven as CALL to PUSH,
+and the same owned native poll and key-list helper closing idle. If the
+earlier preamble is unknown, only an independently decoded proc-type
+field root can admit a candidate return site. The actual consumer
+return proves that site executed, not which predecessor ran.
+If that actual caller is outside the scheduler window but within the
+same raw-backed RX code section, the exact held executable is read
+in place for that single five-byte instruction, at one location per
+process. No resource, executable bytes or caller location is exported.
+The finite result is not a portable scope, host input, consumed action
+or successor proof; if any join is missing, it stays unverified.
+Generated tests exercise this proof and refusals, not its execution
+by the stock type-20 procedure.
+
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
 63a470…63b656 (4583 bytes). The section's arbitrary label is not a
