@@ -210,6 +210,13 @@ zero, and no settled portable scope. Both normal players were live;
 the original submitted to its GPU backbuffer and the port progressed
 its native VM. This is not an action, visual or audio comparison.
 
+Actual #31 (52520107403) after the first bounded type-20 consumer
+proof was accepted again observed both owned players, an original GPU
+submission, the same unmapped type 20 and right native VM progress,
+but no type-20 consumer marker, scope, action or edge. The original
+sample ended at the initial admission deadline. It does not establish
+the exact live consumer, an individual RPC stall, or equality.
+
 The optional type-20 source proof reuses the held scheduler window and
 the existing PUSH/COPY, scheduler and ordinary DECIDE input hooks. It
 requires an independently isolated type-20 dispatch to the known
@@ -226,6 +233,22 @@ The finite result is not a portable scope, host input, consumed action
 or successor proof; if any join is missing, it stays unverified.
 Generated tests exercise this proof and refusals, not its execution
 by the stock type-20 procedure.
+
+A first direct call in the isolated dispatch is not necessarily the
+consumer. When no first-call candidate exists, the existing cached
+scheduler CFG can admit a later direct DECIDE call reached after a
+qualified helper. This does not enlarge the source window or follow
+a callee: call continuation is only static possibility. A single
+isolated type-field handler is required, and a return site also
+reachable from a scheduler entry without that handler cannot borrow
+its proof. Unmapped local calls, out-of-window branches, incomplete
+control flow, or conflicting handler roots remain unknown. The same
+actual creation, exact native idle return, lower key helper, owner,
+thread and scheduler closure are still mandatory. Generated controls
+reproduce the old first-call omission and reject foreign, unreachable,
+ambiguous and wrong-return paths. The stock #31 marker absence has not
+been attributed to this omission: only a distinct real original
+consumer observation could establish that result.
 
 The exact hash/identity-verified read-only executable lease reads only
 PE technical headers and exactly the scheduler VA interval
