@@ -22,7 +22,7 @@ use storage::{HostResources, HostSaves};
 use urgal_core_host::{
     abi::*,
     instance::{OwnerInstance, check_struct},
-    render::RenderIrLease,
+    render::{RenderIrLease, TextureProvenanceMemo},
     vfs::{SaveWriterLease, UrgalVfsClient, VfsError},
 };
 
@@ -72,6 +72,7 @@ struct State {
     plan_host: Option<PlanHost>,
     latest_ir: Option<PlanFrame>,
     borrowed_ir: Option<RenderIrLease>,
+    texture_provenance: TextureProvenanceMemo,
     generation: u64,
     frame_index: u64,
     clock_ns: u64,
@@ -307,6 +308,7 @@ unsafe extern "C" fn create(
             plan_host,
             latest_ir: None,
             borrowed_ir: None,
+            texture_provenance: TextureProvenanceMemo::default(),
             generation: 0,
             frame_index: 0,
             clock_ns: 0,
@@ -454,8 +456,8 @@ unsafe extern "C" fn acquire_ir(
             }
             let frame = s.latest_ir.as_ref().ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
             s.generation = s.generation.checked_add(1).ok_or(URGAL_CORE_ERR_INTERNAL)?;
-            let lease = frame.acquire(s.generation)?;
-            out.write(lease.view);
+            let mut lease = frame.acquire(s.generation)?;
+            lease.write_view(out, &mut s.texture_provenance);
             s.borrowed_ir = Some(lease);
             Ok(())
         })

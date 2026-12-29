@@ -85,6 +85,9 @@ if(BUILD_TESTING AND NOT ANDROID)
     )
     target_include_directories(test_entis_codec PRIVATE include codecs/entis_gls)
 
+    add_executable(test_render_texture_provenance tests/test_render_texture_provenance.cpp)
+    target_include_directories(test_render_texture_provenance PRIVATE include src/gdext)
+
     add_executable(test_vfs_api
         tests/test_vfs_api.cpp
     )
@@ -131,7 +134,7 @@ if(BUILD_TESTING AND NOT ANDROID)
 
     # Release optimizations must not erase the generated coverage: these
     # fixture executables intentionally use C/C++ assertions as their oracle.
-    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read test_core_loader test_ethornell_core_bridge)
+    foreach(test_name test_hy_codec test_entis_codec test_mpeg1_codec test_vfs_api test_owned_read test_core_loader test_ethornell_core_bridge test_render_texture_provenance)
         if(MSVC)
             target_compile_options(${test_name} PRIVATE /UNDEBUG)
         else()
@@ -143,6 +146,7 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_test(NAME mpeg1_codec COMMAND test_mpeg1_codec)
     add_test(NAME vfs_api COMMAND test_vfs_api)
     add_test(NAME owned_read COMMAND test_owned_read)
+    add_test(NAME render_texture_provenance COMMAND test_render_texture_provenance)
     add_test(NAME core_loader COMMAND
         "${CMAKE_COMMAND}"
         "-DTEST_CORE_LOADER=$<TARGET_FILE:test_core_loader>"
@@ -155,6 +159,7 @@ if(BUILD_TESTING AND NOT ANDROID)
         endforeach()
         target_compile_options(urgal_mock_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
         target_compile_options(test_core_loader PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_compile_options(test_render_texture_provenance PRIVATE -Wall -Wextra -Wpedantic -Werror)
         target_compile_options(test_ethornell_core_bridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
 endif()

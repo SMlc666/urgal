@@ -25,6 +25,7 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "tests/test_native_render_texture_provenance.gd"
       - "tools/runtime_compare/compare.py"
       - "tools/runtime_compare/canvas_phase_window.py"
       - "tools/runtime_compare/owned_explorer_pipe.py"
@@ -91,6 +92,7 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "tests/test_native_render_texture_provenance.gd"
       - "tools/runtime_compare/compare.py"
       - "tools/runtime_compare/canvas_phase_window.py"
       - "tools/runtime_compare/owned_explorer_pipe.py"
@@ -765,6 +767,19 @@ jobs:
           grep -Fx '[FAIL] siglus_upstream_oracle: Frame 1: E-mote composition is not supported by this CPU oracle' "$TMP_DIR/emote_reference.log"
           test ! -e "$TMP_DIR/emote_reference/manifest.json"
           test ! -e "$TMP_DIR/emote_reference/frame_0_fb.rgba"
+
+      - name: Verify exact native texture provenance through the real Siglus packet consumer
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
+          "$CARGO_TARGET_DIR/release/siglus_fixture_gen" --out "$TMP_DIR/game" --engine siglus_explore_silent
+          timeout 45 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/test_native_render_texture_provenance.gd -- \
+            "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/game" siglus "$TMP_DIR/saves" \
+            | tee "$TMP_DIR/texture_provenance.log"
+          grep -Fx 'NATIVE_TEXTURE_PACKET_PROVENANCE=PASS ENGINE=siglus SAME_ALLOCATION_NO_REREAD EXACT_CHANGED_BYTES STALE_FOREIGN_REFUSED RESET_EPOCH' "$TMP_DIR/texture_provenance.log"
 
       - name: Compare generated raster files through physical and delegated VFS
         run: |

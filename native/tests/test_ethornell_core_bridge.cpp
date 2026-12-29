@@ -1,4 +1,5 @@
 // Source-authored BURIKO ARC20/BP, ordinary core loader and production VFS.
+#include "core_host_render_textures.hpp"
 #include "core_host_state.hpp"
 #include "urgal_core_loader.hpp"
 #include "urgal_local_vfs_path.hpp"
@@ -426,6 +427,35 @@ int main(int argc, char** argv) {
         assert((plan_step.flags & URGAL_STEP_FLAG_IR_DIRTY) != 0);
         assert((plan_step.flags & URGAL_STEP_FLAG_FRAME_DIRTY) == 0);
         auto red_cpu = cpu.acquire();
+        namespace texture = urgal::gdext::core_host::render_textures;
+        using Cache = std::vector<urgal::gdext::UrgalCoreHostInstance::CachedIrTexture>;
+        Cache current;
+        auto snapshots = [&](bool request_provenance, texture::CopyStats& stats) {
+            UrgalRenderIrWithProvenanceV1 output{};
+            output.base.struct_size = request_provenance
+                ? sizeof(output) : sizeof(UrgalRenderIrViewV1);
+            assert(api.acquire_render_ir(plan.host.core_instance,&output.base) == URGAL_CORE_OK);
+            assert(output.base.struct_size == (request_provenance ? sizeof(output) : sizeof(UrgalRenderIrViewV1)));
+            assert(output.base.texture_count == 1 && output.base.textures);
+            Cache prior = std::exchange(current,{});
+            assert(texture::snapshot(output,prior,current,&stats) == nullptr);
+            const std::string json(reinterpret_cast<const char*>(output.base.command_bytes),output.base.command_byte_len);
+            const uint64_t issued = output.base.generation;
+            api.release_render_ir(plan.host.core_instance,&output.base);
+            return std::pair(json,issued);
+        };
+        texture::CopyStats legacy_stats, first_stamped, repeated;
+        const auto legacy = snapshots(false,legacy_stats);
+        const auto legacy_pixels = current[0].rgba8;
+        const auto issued = snapshots(true,first_stamped);
+        const auto repeated_lease = snapshots(true,repeated);
+        assert(legacy.first == issued.first && issued.first == repeated_lease.first);
+        assert(legacy.second < issued.second && issued.second < repeated_lease.second);
+        assert(legacy_pixels == current[0].rgba8 && repeated.copied_bytes == 0 &&
+            repeated.legacy_compare_bytes == 0 && repeated.verified_reuse_bytes == red_cpu.byte_len &&
+            first_stamped.copied_bytes == red_cpu.byte_len && current[0].immutable_token != 0);
+        std::cout << "ETHORNELL_NATIVE_TEXTURE_PROVENANCE=PASS LEGACY_EXACT REUSED_BYTES="
+                  << repeated.verified_reuse_bytes << " REUSE_SCAN_BYTES=0\n";
         auto red_plan = acquire_ir(plan,plan_step.frame_index,200,0);
         assert(std::equal(red_cpu.pixels,red_cpu.pixels+red_cpu.byte_len,red_plan.textures[0].pixels));
         const auto first_pcm = cpu.pcm(1000);
