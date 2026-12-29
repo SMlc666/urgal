@@ -70,11 +70,12 @@ func _owns_main_graph() -> bool:
 		and _rd == RenderingServer.get_rendering_device()
 
 
-func initialize(device: RenderingDevice) -> Dictionary:
+func initialize(device: RenderingDevice, require_resolve := true) -> Dictionary:
 	if _rd != null or device == null or not RenderingServer.is_on_render_thread() \
 			or device != RenderingServer.get_rendering_device():
 		return {"ok": false, "error": "Resident targets require the owning main render thread"}
 	_rd = device
+	if not require_resolve: return {"ok": true}
 	var source := RDShaderSource.new()
 	source.source_compute = _RESOLVE
 	var spirv := _rd.shader_compile_spirv_from_source(source)
@@ -90,8 +91,8 @@ func initialize(device: RenderingDevice) -> Dictionary:
 	return {"ok": true}
 
 
-func allocate(size: Vector2i) -> RID:
-	if not _owns_main_graph() or not _pipeline.is_valid() or size.x <= 0 or size.y <= 0 \
+func allocate(size: Vector2i, color_attachment := false) -> RID:
+	if not _owns_main_graph() or (not color_attachment and not _pipeline.is_valid()) or size.x <= 0 or size.y <= 0 \
 			or size.x > 8192 or size.y > 8192 \
 			or size.x * size.y * 4 > _Batch.MAX_RETIRED_BYTES \
 			or _targets.size() >= MAX_LIVE_TARGETS:
@@ -101,11 +102,19 @@ func allocate(size: Vector2i) -> RID:
 	format.height = size.y
 	format.texture_type = RenderingDevice.TEXTURE_TYPE_2D
 	format.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
-	format.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT \
-		| RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT \
+	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT \
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
+	format.usage_bits |= RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT if color_attachment \
+		else RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	var rid := _rd.texture_create(format, RDTextureView.new())
-	if rid.is_valid(): _targets[rid] = {"size": size, "generation": 0}
+	if not rid.is_valid(): return RID()
+	var framebuffer := RID()
+	if color_attachment:
+		framebuffer = _rd.framebuffer_create([rid])
+		if not framebuffer.is_valid():
+			_rd.free_rid(rid)
+			return RID()
+	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer}
 	return rid
 
 
@@ -118,7 +127,7 @@ func accepts(target: RID, size: Vector2i, generation: int) -> bool:
 
 func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 		generation: int, batch: _Batch) -> bool:
-	if not accepts(target, size, generation) or not source.is_valid() \
+	if not accepts(target, size, generation) or _targets[target].framebuffer.is_valid() or not source.is_valid() \
 			or source_bytes != size.x * size.y * 4 or batch == null \
 			or not batch.owns_global_graph(_rd) or not batch.reserve_upload(0):
 		return false
@@ -144,6 +153,20 @@ func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 	_targets[target].generation = generation
 	return true
 
+
+
+## A color attachment is resolved by the actual closed hardware draw list,
+## not by a buffer-to-texture compute copy. Its RID stays owned by this target.
+func framebuffer(target: RID, size: Vector2i, generation: int) -> RID:
+	return _targets[target].framebuffer if accepts(target, size, generation) else RID()
+
+
+func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:
+	if not accepts(target, size, generation) or not _targets[target].framebuffer.is_valid() \
+			or batch == null or not batch.owns_global_graph(_rd) or not batch.has_recorded_draw_list(_targets[target].framebuffer):
+		return false
+	_targets[target].generation = generation
+	return true
 
 ## An explicit observer, not part of ordinary rendering. Godot records the
 ## request-time source copy and then completes from frame-owned staging in
@@ -172,7 +195,9 @@ func capture_async(target: RID, generation: int, callback: Callable) -> bool:
 
 func release(target: RID) -> bool:
 	if not _owns_main_graph() or not _targets.has(target): return false
+	var framebuffer: RID = _targets[target].framebuffer
 	_targets.erase(target)
+	if framebuffer.is_valid(): _rd.free_rid(framebuffer)
 	_rd.free_rid(target)
 	return true
 
@@ -180,6 +205,8 @@ func release(target: RID) -> bool:
 func dispose() -> void:
 	if not _owns_main_graph(): return
 	for rid: RID in _targets:
+		var framebuffer: RID = _targets[rid].framebuffer
+		if framebuffer.is_valid(): _rd.free_rid(framebuffer)
 		_rd.free_rid(rid)
 	_targets.clear()
 	for rid in [_pipeline, _shader]:

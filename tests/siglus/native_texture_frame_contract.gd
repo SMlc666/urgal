@@ -5,6 +5,7 @@ const EngineScript := preload("res://engines/siglus/siglus_engine.gd")
 const ReferenceRenderer := preload("res://tests/siglus/siglus_reference_renderer.gd")
 const TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const TexturePacket := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
+const Bindings := preload("res://addons/urgal_core/render/urgal_renderer_texture_bindings.gd")
 const ProductionRenderer := preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
 
 class FrameSource:
@@ -71,6 +72,101 @@ static func _plan(keys: Array, hash_hex: String) -> Dictionary:
 			"transform": {"fit": "FullScreen"}})
 	return {"schema_version": 1, "logical_size": [8, 4],
 		"passes": [{"name": "main", "render_target": "swapchain", "commands": commands}]}
+
+
+# Direct contract for the neutral device bindings, independent of any engine
+# compiler, shader, texture generator, or actual renderer device.
+static func _test_shared_bindings(check: Callable) -> void:
+	var a := Bindings.new()
+	var b := Bindings.new()
+	var dropped_a: Array[int] = []
+	var dropped_b: Array[int] = []
+	var retire_a := func(id: int) -> void: dropped_a.append(id)
+	var retire_b := func(id: int) -> void: dropped_b.append(id)
+	var a_table: Dictionary = a.render_entries()
+	var b_table: Dictionary = b.render_entries()
+	var auxiliary := a.create_auxiliary_table()
+	var source := PackedByteArray([10, 20, 30, 255])
+	check.call(a.register_texture("main", 1, 1, source, "alias", retire_a).ok
+		and b.register_texture("main", 1, 1, source, "", retire_b).ok,
+		"Shared device bindings admit ordinary independent renderer registrations")
+	var a_initial: Dictionary = a_table.main
+	var b_initial: Dictionary = b_table.main
+	source[0] = 90
+	check.call(a_initial.id == b_initial.id and not is_same(a_initial, b_initial)
+		and is_same(a_initial, a_table.alias) and a_initial.refs == 2 and b_initial.refs == 1
+		and a_initial.rgba8[0] == 10 and b_initial.rgba8[0] == 10,
+		"Device-local numeric IDs are independent, ordinary aliases share one detached local entry")
+	check.call(a.bind_owned_entry(auxiliary, "history", a_initial, retire_a)
+		and a.register_texture("main", 1, 1, source, "", retire_a).ok
+		and a.bind_owned_entry(a_table, "alias", {}, retire_a)
+		and a_initial.refs == 1 and dropped_a.is_empty() and dropped_b.is_empty(),
+		"Departing ordinary names cannot retire an entry still borrowed by auxiliary renderer history")
+	var held_main: Dictionary = a_table.main
+	check.call(not a.bind_owned_entry(auxiliary, "history", b_initial, retire_a)
+		and not b.bind_owned_entry(b_table, "foreign", a_initial, retire_b)
+		and not a.bind_owned_entry(b_table, "foreign_table", a_initial, retire_a)
+		and not a.bind_owned_entry({}, "unowned_table", a_initial, retire_a)
+		and not b.bind_owned_entry(auxiliary, "history", {}, retire_b)
+		and not a.register_texture("main", 1, 1, PackedByteArray([1]), "", retire_a).ok
+		and is_same(auxiliary.history, a_initial) and is_same(a_table.main, held_main)
+		and a_initial.refs == 1 and b_initial.refs == 1 and dropped_a.is_empty() and dropped_b.is_empty(),
+		"Foreign device source/destination entries and malformed ordinary registrations cannot mutate or retire bindings")
+	check.call(a.bind_owned_entry(auxiliary, "history", {}, retire_a)
+		and a_initial.refs == 0 and dropped_a == [a_initial.id] and dropped_b.is_empty()
+		and b_table.main.refs == 1,
+		"Only the last actual borrower retires the exact owning device entry")
+	# Full native packets keep one immutable source payload but separate device
+	# entries and independently retire native names, not manual registrations.
+	var host := IndexedFrameSource.new()
+	var row := _row(3)
+	var key: String = "img_" + row.hash
+	host.rows = [row]
+	var capture := TextureCapture.new()
+	var first := capture.capture(host, {row.hash: PackedStringArray(["native_alias"])}, 1)
+	check.call(first.ok and a.bind_native_texture_stream(capture.source())
+		and b.bind_native_texture_stream(capture.source())
+		and a.apply_native_texture_packet(first.packet, retire_a).ok
+		and b.apply_native_texture_packet(first.packet, retire_b).ok,
+		"Complete native packets can enter independent neutral binding owners")
+	if not first.ok or not a_table.has(key) or not b_table.has(key): return
+	var a_native: Dictionary = a_table[key]
+	var b_native: Dictionary = b_table[key]
+	check.call(host.reads == 1 and is_same(a.current_packet(), b.current_packet())
+		and not is_same(a_native, b_native) and is_same(a_native.packet_record, b_native.packet_record)
+		and is_same(a_native, a_table.native_alias) and is_same(b_native, b_table.native_alias)
+		and a_native.refs == 2 and b_native.refs == 2,
+		"One immutable native backing feeds separate local bindings and aliased names without another source transfer")
+	var other := TextureCapture.new()
+	var foreign := other.capture(host, {}, 1)
+	check.call(not a.apply_native_texture_packet(first.packet, retire_a).ok
+		and foreign.ok and not a.apply_native_texture_packet(foreign.packet, retire_a).ok
+		and not a.bind_native_texture_stream(other.source())
+		and is_same(a.current_packet(), first.packet) and a_native.refs == 2 and b_native.refs == 2
+		and dropped_a == [a_initial.id] and dropped_b.is_empty(),
+		"Stale or foreign source packets cannot replace a device's current complete frame")
+	host.rows = []
+	host.frame_index = 2
+	var empty := capture.capture(host, {}, 2)
+	check.call(empty.ok and a.apply_native_texture_packet(empty.packet, retire_a).ok
+		and a_table.keys() == ["main"] and is_same(a_table.main, held_main)
+		and a_native.refs == 0 and dropped_a == [a_initial.id, a_native.id]
+		and b_native.refs == 2 and b_table.has("native_alias") and dropped_b.is_empty(),
+		"Empty native frame retires only its device's native allocation after both aliases depart")
+	# A full device reset retires all its actual device resources as a group,
+	# rather than double-invoking callbacks; stale held entries cannot be rebound.
+	var borrowed := a.bind_owned_entry(auxiliary, "kept_history", held_main, retire_a)
+	a.reset_device_bindings()
+	check.call(borrowed and is_same(a_table, a.render_entries()) and a_table.is_empty() and auxiliary.is_empty()
+		and a.current_packet() == null and not a.apply_native_texture_packet(first.packet, retire_a).ok
+		and not a.bind_owned_entry(a_table, "stale", held_main, retire_a)
+		and not a.bind_owned_entry(a_table, "stale_native", a_native, retire_a)
+		and a.register_texture("fresh", 1, 1, source, "", retire_a).ok
+		and a_table.fresh.id > a_native.id
+		and a.bind_owned_entry(auxiliary, "new_history", a_table.fresh, retire_a)
+		and dropped_a == [a_initial.id, a_native.id]
+		and b_table.has(key) and dropped_b.is_empty(),
+		"Whole-device reset keeps the borrowed table, invalidates held entries/stream and never reuses numeric IDs")
 
 
 static func _test_packet_abi_budget(check: Callable) -> void:
@@ -180,6 +276,19 @@ static func _test_immutable_packet(check: Callable, vulkan: bool) -> void:
 		var now := a.execute_draw_plan(_plan(["current"], green.hash))
 		check.call(old.ok and old.rgba8 == red.pixels and now.ok and now.rgba8 == green.pixels,
 			"Both independent renderers consume their exact held frame after source advancement")
+		if vulkan and now.ok:
+			var previous_capture := a.get_last_frame_capture()
+			var previous_backend := a.get_last_execution_backend()
+			var foreign_plan := _plan(["current"], green.hash)
+			var wrong_thread := Thread.new()
+			var wrong_started := wrong_thread.start(func() -> bool:
+				return (not a.execute_draw_plan(foreign_plan).ok
+					and not a.register_texture("foreign_thread", 1, 1, PackedByteArray([1,2,3,255])).ok))
+			var wrong_denied: bool = wrong_thread.wait_to_finish() if wrong_started == OK else false
+			check.call(wrong_denied and is_same(a.get_last_frame_capture(), previous_capture)
+				and a.get_last_execution_backend() == previous_backend
+				and not a._textures.has("foreign_thread"),
+				"Real local renderer rejects foreign-thread draw before altering the accepted capture or device bindings")
 	# Truly independent second-thread CPU consumer can consume the same packet
 	# after source advancement, even when the original stream denies host access.
 	var delivery := Thread.new()
@@ -239,6 +348,7 @@ static func _test_immutable_packet(check: Callable, vulkan: bool) -> void:
 
 
 static func run(check: Callable, vulkan: bool) -> void:
+	_test_shared_bindings(check)
 	_test_packet_abi_budget(check)
 	_test_immutable_packet(check, vulkan)
 	var host := FrameSource.new()

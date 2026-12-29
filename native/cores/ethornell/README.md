@@ -58,7 +58,7 @@ input, synthetic PCM, independent saves and patch selection, and checks explicit
 no-provider/modal refusal. The same real authored interactive VM executes
 separately in CPU and native IR mode: complete source bitmap bytes, native PCM,
 actual accepted input/save/quit, immutable retained texture leases and denied
-wrong releases are compared. The upstream generated seven-case Vulkan oracle
+wrong releases are compared. The upstream generated eight-case independent WGPU oracle
 covers affine geometry, sampling, recovered blends and native styled text. No commercial game or extracted game audio is
 required. This test does not establish commercial-title compatibility,
 original-runtime parity, Android device compatibility or shared GPU parity.
@@ -67,3 +67,28 @@ The Android build uses the common native core cross-build helper:
 `bash native/cores/ethornell/build_android.sh` with the pinned Android NDK.
 See the CI workflow for the ARM64 library/export/16-KiB alignment checks;
 the library link alone is not an APK or an on-device test.
+
+## Shared hardware presentation gate
+
+A normal graphical Godot installation selects native RenderIR when an actual
+RenderingDevice and the native capability are present. A CPU-only host remains
+an explicit compatibility path. The hardware compositor lowers the typed
+native affine plan into one real ordered raster draw list, using the common
+immutable texture bindings, shared sampled texture cache, device command
+lifetimes and resident RGBA8 target owner. It does not materialize or submit a
+software framebuffer for ordinary frames. Unsupported native blend selectors
+are explicit failures, not a silent approximation.
+
+The Linux CI builds the real core once and exercises normal builtin launcher
+input, PCM, two patch configurations, retained save writer and quit on both
+CPU and real hardware modes (the hosted Vulkan software device is a real
+GPU API implementation, not a phone-performance measurement). Its independent
+WGPU job generates eight source-authored typed-plan cases, including native
+f32 fractional scissor edges, and actual WGPU reference pixels. The generated
+manifest records the actual independent WGPU backend; the runner then
+explicitly exercises the common
+Godot Vulkan hardware renderer with
+explicit resident captures and displayed canvas comparison. Both complete
+pixel stages are gated; unknown blend, wrong owner and headless GPU absence
+are failures rather than substitutes. Android still requires real device/SAF
+validation.

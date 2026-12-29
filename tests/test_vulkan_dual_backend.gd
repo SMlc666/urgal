@@ -75,6 +75,8 @@ func _run_all() -> void:
 	_test_render_backend_probe()
 	_test_production_shaders()
 	_test_siglus_dual_backend()
+	if DisplayServer.get_name() == "headless":
+		await preload("res://tests/siglus/resident_presentation_session_contract.gd").verify_headless_refusal(self, _check)
 	_test_mrt_parser_and_compute_transpiler()
 	preload("res://tests/fixture_rd_texture_versions.gd").verify_plan(_check)
 	if RenderBackend.supports_compute():
@@ -278,9 +280,9 @@ func _test_siglus_dual_backend() -> void:
 						var sync2 := e2e._sync_render_ir_textures(norm["plan"], owner_frame)
 						_check(bool(sync2.get("ok", false)) and int(sync2.get("uploaded", -1)) == 0,
 							"_sync_render_ir_textures caches unchanged content-addressed texture (0 re-uploads)")
-						_check(e2e.renderer._native_packet.native_frame_index() == owner_frame
+						_check(e2e.renderer.get_native_texture_packet().native_frame_index() == owner_frame
 							and not e2e._sync_render_ir_textures(norm["plan"], owner_frame + 1).ok
-							and e2e.renderer._native_packet.native_frame_index() == owner_frame,
+							and e2e.renderer.get_native_texture_packet().native_frame_index() == owner_frame,
 							"Real native GDExtension owner frame index must match the complete packet")
 						var fb := UrgalFramebuffer.new()
 						fb.configure(16, 16)

@@ -71,7 +71,7 @@ static func _delta(b: TraceBackend, earlier: Array, expected: Array) -> bool:
 static func run(check: Callable, vulkan: bool) -> void:
 	if not vulkan: return
 	var r := Renderer.new()
-	var trace := TraceBackend.new()
+	var trace := TraceBackend.new(r._texture_bindings)
 	r._rd_backend = trace
 	var ready := r.set_backend_mode("rd_vulkan")
 	check.call(ready.ok and _register(r), "Overlay lifecycle initializes real GPU textures")
@@ -127,7 +127,7 @@ static func run(check: Callable, vulkan: bool) -> void:
 	check.call(trace.live.is_empty() and _register(r), "Texture retirement clears no live Overlay allocation")
 	r.dispose_rd()
 	check.call(trace.live.is_empty() and not trace.is_ready(), "Disposal retains no unfreed Overlay snapshot")
-	var restored := TraceBackend.new()
+	var restored := TraceBackend.new(r._texture_bindings)
 	r._rd_backend = restored
 	var reopened := r.execute_draw_plan(_plan(size,[bg,a,b]))
 	check.call(reopened.ok and reopened.rgba8 == _fill(size,FIXED_RESULT) and _delta(restored,[0,0,0],[1,1,1]),
