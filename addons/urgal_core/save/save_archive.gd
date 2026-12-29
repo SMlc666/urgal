@@ -11,14 +11,21 @@ const MAX_FILES := 512
 const MAX_TOTAL_BYTES := 64 * 1024 * 1024 # 64 MiB uncompressed & archive safety cap
 
 
-static func summarize_sandbox(sandbox: UrgalSaveSandbox) -> Dictionary:
+static func summarize_sandbox(sandbox: UrgalSaveSandbox, exclude_destination := "") -> Dictionary:
 	if sandbox == null:
 		return {"file_count": 0, "total_bytes": 0, "files": PackedStringArray()}
 	var root := sandbox.get_game_dir()
-	var files := _collect_relative_files(root)
+	var files := PackedStringArray()
+	# A user may export into this sandbox. Exclude only the exact local
+	# destination (including lexical path aliases), before inventory and
+	# byte limits. Other ZIPs may be legitimate game saves.
+	var excluded := "" if UrgalResourcePath.is_saf(exclude_destination) else UrgalResourcePath.canonical(exclude_destination)
 	var total := 0
-	for rel: String in files:
+	for rel: String in _collect_relative_files(root):
 		var full := root.path_join(rel)
+		if not excluded.is_empty() and UrgalResourcePath.canonical(full) == excluded:
+			continue
+		files.append(rel)
 		var size := FileAccess.get_size(full)
 		if size > 0:
 			total += size
@@ -36,7 +43,7 @@ static func export_sandbox(
 	var max_files := maxi(1, int(limits.get("max_files", MAX_FILES)))
 	var max_bytes := maxi(1, int(limits.get("max_total_bytes", MAX_TOTAL_BYTES)))
 
-	var summary := summarize_sandbox(sandbox)
+	var summary := summarize_sandbox(sandbox, dest_zip_path)
 	var files: PackedStringArray = summary["files"]
 	if files.is_empty():
 		return _fail("当前游戏还没有可导出的本机存档。")

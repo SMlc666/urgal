@@ -42,6 +42,22 @@ func _test_save_archive(scope: String) -> void:
 	_check(DirAccess.make_dir_recursive_absolute(nested.get_base_dir()) == OK and _write(nested, "source options"),
 		"archive source nested entry")
 
+	# The Windows native save gate also exercises the ordinary repeated
+	# in-sandbox export using the same exclusive atomic replacement path.
+	var inside := src.get_game_dir().path_join("sub/current.zip")
+	var first := UrgalSaveArchive.export_sandbox(src, inside, {}, {"max_files": 2})
+	var second := UrgalSaveArchive.export_sandbox(src, inside, {}, {"max_files": 2})
+	_check(first.ok and second.ok and second.get("file_count", 0) == 2,
+		"repeat selected nested ZIP without archiving the previous output")
+	var repeat_reader := ZIPReader.new()
+	if repeat_reader.open(inside) == OK:
+		_check(repeat_reader.file_exists("sub/settings.dat") and not repeat_reader.file_exists("sub/current.zip"),
+			"repeated ZIP retains real nested save, not current destination")
+		repeat_reader.close()
+	else:
+		_check(false, "read repeated nested ZIP")
+	_check(DirAccess.remove_absolute(inside) == OK, "retire only generated repeated archive")
+
 	var target := scope.path_join("backup.zip")
 	var export_sibling := target + ".new"
 	var external_stage := scope.path_join(".urgal-save-existing/payload.tmp")
