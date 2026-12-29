@@ -274,7 +274,17 @@ def main(argv=None):
     import sys
 
     args = sys.argv[1:] if argv is None else argv
-    result = {"status": "unavailable", "reason": "staged_read_unavailable"}
+    # Internal fixed query of the same owner-only static profile, with the
+    # same immutable file lease. No new workflow input, caller range, or
+    # executable/text output. Keep historical worker verdict independent.
+    move_mode = len(args) == 2 and args[0] == "--move-return"
+    if move_mode:
+        from inspect_hy_move_return_static import inspect_move_return, _SITES, _START as MOVE_START, _STOP as MOVE_STOP
+        args = args[1:]
+        unknown_move = {name: "uuu" for _, name in _SITES}
+        result = unknown_move
+    else:
+        result = {"status": "unavailable", "reason": "staged_read_unavailable"}
     if len(args) == 1 and os.name == "nt":
         try:
             root = Path(args[0]).absolute()
@@ -283,28 +293,30 @@ def main(argv=None):
                 with path.open("rb") as stream:
                     image = stream.read(_MAX_FILE + 1)
 
-                def decode_fixed_worker():
+                def decode_fixed(start, stop):
                     tool = Path(r"C:\Program Files\LLVM\bin\llvm-objdump.exe")
                     if not tool.is_file():
                         raise OSError()
                     decoded = subprocess.run(
                         [str(tool), "-d", "-M", "intel", "--print-imm-hex", "--no-show-raw-insn",
-                         f"--start-address=0x{_BASE + _START:x}",
-                         f"--stop-address=0x{_BASE + _STOP:x}", str(path)],
+                         f"--start-address=0x{_BASE + start:x}",
+                         f"--stop-address=0x{_BASE + stop:x}", str(path)],
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3,
                     ).stdout
                     if len(decoded) > 0x20000:
                         raise ValueError()
                     return decoded.decode("utf-8", "strict")
 
-                result = inspect_worker(image, decode_fixed_worker)
+                result = (inspect_move_return(image, lambda: decode_fixed(MOVE_START, MOVE_STOP))
+                          if move_mode else inspect_worker(image, lambda: decode_fixed(_START, _STOP)))
                 with path.open("rb") as stream:
                     if stream.read(_MAX_FILE + 1) != image:
-                        result = {"status": "unavailable", "reason": "staged_source_changed"}
+                        result = unknown_move if move_mode else {"status": "unavailable", "reason": "staged_source_changed"}
         except (OSError, ValueError):
-            result = {"status": "unavailable", "reason": "staged_read_unavailable"}
+            result = unknown_move if move_mode else {"status": "unavailable", "reason": "staged_read_unavailable"}
     print(json.dumps(result, separators=(",", ":")))
-    return 0 if result["status"] == "static_review" else 2
+    return (0 if any(value != "uuu" for value in result.values()) else 2) if move_mode else (
+        0 if result["status"] == "static_review" else 2)
 
 
 if __name__ == "__main__":
