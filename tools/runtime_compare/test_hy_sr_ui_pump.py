@@ -4917,6 +4917,38 @@ class HyStoryCatalogTests(unittest.TestCase):
                 self.assertEqual(got["returns"][-5:-1],[False,None,None,None],got)
                 self.assertEqual(got["returns"][-1],receipt if case=="valid" else None,got)
 
+    def test_armed_story_rechecks_exact_wait_without_optional_hud_walk(self):
+        receipt = {"generation": 2, "status": "native_advance_observed",
+                   "host_attributed": False, "successor": "observed"}
+        for novel in (False, True):
+            identity = "tsubwinunit.novelwinmousedown" if novel else _STORY_ID
+            layout = self.novel_story_layout() if novel else []
+            for changed in (False, True):
+                with self.subTest(novel=novel, changed_wait=changed):
+                    # Only an optional generic walk would read the marker's
+                    # mouse flag. Ordinary queue ingress during that redundant
+                    # walk used to retire an otherwise unchanged owned WAIT.
+                    # A torn exact registered receiver still must refuse.
+                    addr = _STORY_PANEL + 0xe4 if changed else _STORY_MARKER + 0x27
+                    value = [(_STORY_PANEL + 0xe4, u32(0))] if changed else [(HYP+0x388, u32(1))]
+                    pulse = {**_ctl_pump(), "tear": {"at": addr, "n": 2 if changed else 1, "rows": value}}
+                    release = self.release_dispatch()
+                    if novel:
+                        call = release["storyReleases"][0]
+                        call["before"] += [(_STORY_STACK+8,u32(0x4377a6)),(_STORY_STACK+12,u32(0x4323dc))]
+                        call["between"] += [(_STORY_SUB+0x5a4,u32(0))]
+                        release["dispatches"][1]["between"] += [(_STORY_SUB+0x5a4,u32(1))]
+                    release["rows"] = [(HYP+0x388,u32(0)),(_STORY_PANEL+0xe4,u32(_STORY_SUB))]
+                    got = self.run_catalog(*self.title_to_story(*layout), *self.watch_story(identity),
+                        pulse, _ctl_rpc("controlClickResult",True), release,
+                        _ctl_pump(), _ctl_rpc("controlClickResult",True))
+                    expected_failure = {"id":identity,"generation":2,"refused":"story_watch_armed_binding_lost"}
+                    self.assertIs(got["returns"][10], True, got)
+                    self.assertEqual(got["returns"][-3], expected_failure if changed else None, got)
+                    self.assertEqual(got["returns"][-1], expected_failure if changed else {"id":identity,**receipt}, got)
+                    if changed:
+                        self.assertNotIn({"id":identity,**receipt}, got["returns"])
+
     @staticmethod
     def story_cleanup_up(*,point=(252,318),count=1,kind=2,edge=None,between=(),during=()):
         # Existing native FIFO ABI: type byte +0, client x/y +4/+8,
@@ -5117,9 +5149,9 @@ class HyStoryCatalogTests(unittest.TestCase):
         self.assertEqual(got["returns"][-2:],[None,{"generation":2,"id":_STORY_ID,
                          "refused":"story_release_hit_lost"}],got)
 
-    def test_novel_native_stack_uses_the_same_failed_receipt_contract(self):
-        avg,sub,panel,txt,marker,stack=(_STORY_AVG,_STORY_SUB,_STORY_PANEL,_STORY_TEXT,_STORY_MARKER,_STORY_STACK)
-        identity="tsubwinunit.novelwinmousedown"
+    @staticmethod
+    def novel_story_layout():
+        avg,sub,panel,txt,marker=(_STORY_AVG,_STORY_SUB,_STORY_PANEL,_STORY_TEXT,_STORY_MARKER)
         novel=[(0x5e13d4,[1]),(sub+0x238,[1]),(sub+0xa8,u32(panel)),(sub+0xac,u32(txt)),
                (sub+0xfc,u32(marker)),(sub+0x5a4,u32(1)),(sub+0x5b8,u32(0x437798)),
                (sub+0x5bc,u32(avg)),(panel+0xe0,u32(0x4323bc))]
@@ -5129,6 +5161,12 @@ class HyStoryCatalogTests(unittest.TestCase):
             (txt,panel,(7,208,420,180),(0,)),(marker,panel,(400,100,14,14),(0,))):
             novel+=component(node,0x5c9e94 if node==marker else 0x5c9d20,
                              parent,geometry,children=children)+[(node+0x28,[0]),(node+0x51,[0]),(node+0x58,u32(0))]
+        return novel
+
+    def test_novel_native_stack_uses_the_same_failed_receipt_contract(self):
+        identity="tsubwinunit.novelwinmousedown"
+        sub,stack=_STORY_SUB,_STORY_STACK
+        novel=self.novel_story_layout()
         for case in ("valid","stack","marker","cursor"):
             with self.subTest(case=case):
                 call=self.release_dispatch(stale=case=="cursor")

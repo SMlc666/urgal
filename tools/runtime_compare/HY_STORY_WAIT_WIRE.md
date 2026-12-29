@@ -142,6 +142,11 @@ is the existing exact disk executable and owned Windows x86 module, plus
   mouse-down callback must survive both samples. The candidate center
   comes from clipped live text geometry; that does not prove a hit.
   A cursor at or beyond the script span does not offer this continuation.
+  After arming, the same private watch checks two exact idle WAIT samples
+  with unchanged root membership, clipped point, marker and native binding.
+  It does not walk the unrelated optional read-only HUD tree between those
+  samples. A pending queue continues to require the existing prior closed
+  hit and exact same-WAIT route; it cannot create a public grant.
   The ordinary host must separately confirm the native hit route and own
   foreground client before placing its input. A transparent center may
   remain unknown; do not guess an alternate route or claim absence.
