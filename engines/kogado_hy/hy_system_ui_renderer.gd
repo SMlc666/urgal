@@ -162,15 +162,24 @@ func config_slider_value_at(id: String, logical_x: int) -> int:
 # 4. TSubWinUnit.NovelWin Backlog (BacklogBar/Up/Down/Pos)
 # ==============================================================================
 
-func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible_lines: int = 8,
-		native_history: PackedStringArray = PackedStringArray()) -> bool:
+func paint_backlog_backdrop() -> void:
 	if surface_renderer == null or surface_renderer.framebuffer == null or not backlog.uses_authored_form:
-		return false
+		return
 	var dst := surface_renderer.framebuffer.surface
-	# Dark translucent full-screen NovelWin backdrop
+	# The ordinary modal owner freezes the result of this fixed overlay
+	# with its paused AVG base, before any history or thumb is drawn.
 	if _backlog_dim_overlay == null:
 		_backlog_dim_overlay = UrgalSurface.new(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H, Color(0.02, 0.04, 0.08, 0.78))
 	dst.blit_alpha(_backlog_dim_overlay, Rect2i(0, 0, HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H), Vector2i.ZERO)
+
+
+func render_backlog(dialogue_log: Array[Dictionary], scroll_offset: int, visible_lines: int = 8,
+		native_history: PackedStringArray = PackedStringArray(), backdrop_prepared := false) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null or not backlog.uses_authored_form:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	if not backdrop_prepared:
+		paint_backlog_backdrop()
 
 	# Translate history text into the live NovelText drawing panel.
 	var total := native_history.size() + dialogue_log.size()

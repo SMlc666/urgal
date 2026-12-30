@@ -1831,10 +1831,11 @@ func _render_game_exit() -> void:
 		surface_renderer.render_map_exit(_forms._game_exit_hover, surface_renderer.captured_map_exit())
 
 
-# MenuWin and Backlog pause AVG. Keep one unshaded frame for that modal
-# lifetime only, so neither the novel film nor the dim layer accumulates.
-# Publish only after the overlay has been composed.
-func _paint_modal_backdrop() -> void:
+# MenuWin and Backlog pause AVG. Keep one completed underlay for that
+# modal lifetime only, before mutable controls or history text are painted.
+# A fixed backdrop effect belongs to this snapshot, not every scroll.
+# Publish only after the remaining overlay has been composed.
+func _paint_modal_backdrop(prepare: Callable = Callable()) -> void:
 	if _avg_modal_base == null:
 		var state := build_avg_render_state()
 		# Only the immediately preceding uncaptured AVG presentation can
@@ -1842,7 +1843,10 @@ func _paint_modal_backdrop() -> void:
 		var current := app_state == AppState.AVG and avg_menu_open and not avg_dirty \
 			and surface_renderer.menu_backdrop_matches(_presented_avg, state)
 		_presented_avg = {}
-		if current or surface_renderer.render_avg_frame(state, false):
+		var captured := current or surface_renderer.render_avg_frame(state, false)
+		if prepare.is_valid():
+			prepare.call()
+		if captured:
 			_avg_modal_base = framebuffer.surface.image.duplicate()
 	else:
 		framebuffer.surface.image.blit_rect(_avg_modal_base, Rect2i(Vector2i.ZERO, _avg_modal_base.get_size()), Vector2i.ZERO)
@@ -1887,9 +1891,9 @@ func _render_current_state() -> void:
 	elif app_state == AppState.CONFIG_MENU:
 		system_ui_renderer.render_config(config_state, cfg_hovered_id)
 	elif app_state == AppState.BACKLOG:
-		_paint_modal_backdrop()
+		_paint_modal_backdrop(system_ui_renderer.paint_backlog_backdrop)
 		system_ui_renderer.render_backlog(engine.vm.dialogue_log if engine.vm != null else [],
-			backlog_scroll, BACKLOG_ROWS, engine.vm.backlog_prefix() if engine.vm != null else PackedStringArray())
+			backlog_scroll, BACKLOG_ROWS, engine.vm.backlog_prefix() if engine.vm != null else PackedStringArray(), true)
 	elif app_state in [AppState.MAP_SELECT, AppState.MAP_EXIT]:
 		extra_ui_renderer.render_map(_map_mask(), map_hovered_place, _map_pressed, _map_preview)
 		if app_state == AppState.MAP_EXIT:
