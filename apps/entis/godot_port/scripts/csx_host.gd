@@ -288,11 +288,14 @@ class HostResource extends RefCounted:
 			var res := host.load_image(filename, archive_name)
 			if res.get("ok", false):
 				name = filename
-				image = NativeDecodedBitmap.owned_copy(res["image"])
+				var decoded_base: Image = res["image"]
+				image = NativeDecodedBitmap.owned_copy(decoded_base)
 				texture = ImageTexture.create_from_image(image)
 				image_frames.clear()
-				for frame in res.get("frames", [image]):
-					image_frames.append(NativeDecodedBitmap.owned_copy(frame))
+				for frame: Image in res.get("frames", [decoded_base]):
+					# Frame zero and GetPixel/SetPixelRect address one private
+					# mutable image; other frames keep independent copies.
+					image_frames.append(image if frame == decoded_base else NativeDecodedBitmap.owned_copy(frame))
 				# The decode cache shares its frame sequence across callers.
 				# Releasing this resource must not clear that shared Array.
 				var owned_sequence: Array[int] = []
@@ -1990,6 +1993,9 @@ class HostSprite extends RefCounted:
 				attached_resource = null
 				image = res["image"]
 				texture = res["texture"]
+				# The base image just changed; the old frame index is no longer
+				# a valid presentation receipt even when its numeric value fits.
+				animation_view_frame = -1
 				animation_frames = res.get("frames", [image]).duplicate()
 				animation_frame_sizes.clear()
 				for frame: Image in animation_frames:
@@ -2018,6 +2024,7 @@ class HostSprite extends RefCounted:
 				archive_hint = res.archive_name
 				image = res.image
 				texture = res.texture
+				animation_view_frame = -1
 				size = Vector2i(image.get_width(), image.get_height())
 				animation_frames = res.image_frames.duplicate()
 				animation_frame_sizes.clear()
@@ -2230,8 +2237,7 @@ class HostSprite extends RefCounted:
 		var sequence_length := animation_sequence.size()
 		if begin_sequence < 0:
 			begin_sequence = animation_begin_sequence
-		else:
-			begin_sequence = posmod(begin_sequence, sequence_length)
+		begin_sequence = posmod(begin_sequence, sequence_length)
 		animation_begin_sequence = begin_sequence
 		animation_start_sequence = begin_sequence
 		animation_elapsed_ms = 0.0
@@ -2292,7 +2298,15 @@ class HostSprite extends RefCounted:
 			return
 		animation_view_frame = frame_index
 		image = animation_frames[frame_index]
-		texture = ImageTexture.create_from_image(image)
+		texture = _texture_for_bitmap()
+
+	func _texture_for_bitmap(painted: bool = false) -> ImageTexture:
+		if attached_resource != null and image == attached_resource.image and attached_resource.texture != null:
+			# An explicit Resource attachment shares its private bitmap owner.
+			if painted:
+				attached_resource.texture.update(image)
+			return attached_resource.texture
+		return ImageTexture.create_from_image(image)
 
 	func set_effect_parameter(parameter: Variant, mask: Variant = null) -> int:
 		if parameter == null or not parameter is Object or not parameter.has_method("get_field") or str(parameter.get("type_name")) != "EffectParam":
@@ -2817,7 +2831,7 @@ class HostSprite extends RefCounted:
 		if destination != image:
 			animation_frames = NativeDecodedBitmap.replace_frame_refs(animation_frames, image, destination)
 			image = destination
-		texture = ImageTexture.create_from_image(image)
+		texture = _texture_for_bitmap(true)
 
 	func fill_rect(rect: Variant = null, color: int = 0, trans: int = 0, _flags: int = 0) -> int:
 		if image != null:
@@ -6901,6 +6915,10 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			sprite.alpha_resource = alpha as HostResource if alpha is HostResource else null
 			if data.get("alpha_resource") != null and not alpha is HostResource:
 				_set_restore_error(context, "HostSprite alpha_resource 不是 HostResource。")
+			# A failed nested resource already invalidates this staged graph.
+			# Further deserialize_value calls purposely return null on error.
+			if not str(context.get("error", "")).is_empty():
+				return null
 			sprite.alpha_range = int(data.get("alpha_range", 256))
 			sprite.animation_loop_count = int(data.get("animation_loop_count", 0))
 			sprite.animation_elapsed_ms = maxf(0.0, float(data.get("animation_elapsed_ms", 0.0)))
@@ -6962,6 +6980,8 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 					sprite.tone_filter.host = sprite.host
 			elif data.get("tone_filter") != null:
 				_set_restore_error(context, "HostSprite tone_filter 不是 HostToneFilter。")
+			if not str(context.get("error", "")).is_empty():
+				return null
 			if sprite.message_pending and sprite.host != null and not context.get("defer_runtime_bindings", false):
 				sprite.host.active_messages[sprite.get_instance_id()] = weakref(sprite)
 			sprite.fields = deserialize_value(data.get("fields", {}), vm, context) if data.get("fields", {}) is Dictionary else {}
@@ -7028,7 +7048,7 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			if sprite.animation_view_frame >= 0:
 				if sprite.animation_view_frame < sprite.animation_frames.size():
 					sprite.image = sprite.animation_frames[sprite.animation_view_frame]
-					sprite.texture = ImageTexture.create_from_image(sprite.image)
+					sprite.texture = sprite._texture_for_bitmap()
 				elif context.get("strict_resources", false):
 					_set_restore_error(context, "HostSprite 当前动画帧索引越界。")
 			if sprite.alpha_resource != null:

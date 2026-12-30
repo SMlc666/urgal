@@ -7,7 +7,7 @@ extends RefCounted
 const _Packet := preload("res://addons/urgal_core/render/urgal_render_texture_packet.gd")
 const _Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 const SCHEMA := "urgal.render.affine.v1"
-const BLENDS := ["replace", "source_over", "additive", "subtractive", "constant_interpolation", "legacy_rgb_alpha7", "legacy_rgbx_transition"]
+const BLENDS := ["replace", "source_over", "additive", "subtractive", "constant_interpolation", "legacy_rgb_alpha7", "legacy_rgbx_arithmetic", "legacy_rgbx_copy_interpolation", "legacy_rgbx_fade", "legacy_rgbx_mask_channel", "legacy_rgbx_transition"]
 
 
 static func _fail(message: String) -> Dictionary:
@@ -106,7 +106,7 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 	var descriptor := packet.entry(key)
 	if descriptor.is_empty() or descriptor.native_key != key:
 		return _fail("Declared affine texture is absent from exact native packet")
-	if mode in ["legacy_rgb_alpha7","legacy_rgbx_transition"]:
+	if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition"]:
 		return _compile_legacy_rgb_alpha7(command, descriptor, size, packet)
 	var quad: Variant = command.get("quad")
 	var points: Array[Vector2] = []
@@ -160,7 +160,12 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 ## The classic RGBX bitmap kernel clips integer, unscaled source pixels before
 ## grouping a row into pairs. No float UV filtering or generic blend is used.
 static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictionary, size: Vector2i, packet: _Packet) -> Dictionary:
-	if not _int(command.get("native_blend"),0,32) or int(command.native_blend) not in [0,1,0x20] \
+	var arithmetic: bool = command.blend=="legacy_rgbx_arithmetic"
+	var copy_interpolation: bool = command.blend=="legacy_rgbx_copy_interpolation"
+	var fade: bool = command.blend=="legacy_rgbx_fade"
+	var mask_channel: bool = command.blend=="legacy_rgbx_mask_channel"
+	var allowed: Array = [2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27] if arithmetic else ([0x80,0xf0] if copy_interpolation else ([0xc0,0xc1] if fade else ([0x40,0x41,0xff] if mask_channel else [0,1,0x20])))
+	if not _int(command.get("native_blend"),0,0xff) or int(command.native_blend) not in allowed \
 			or not _int(command.get("native_bitmap_format"),1,2) \
 			or command.ignore_source_alpha != (int(command.native_bitmap_format)==1) \
 			or command.get("rasterized_text") != false or command.get("quad") != null or float(command.rotation_degrees) != 0.0:
@@ -198,8 +203,16 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	if not _int(command.get("native_bitmap_parameter"),0,256) \
 			or float(command.opacity)*256.0!=256.0-float(command.native_bitmap_parameter):
 		return _fail("Legacy RGBX alpha requires the authoritative native integer parameter")
-	var coverage := 256 if int(command.native_blend)==0 else 256-int(command.native_bitmap_parameter)
-	if coverage == 0.0: return {"ok":true,"invisible":true}
+	# Arithmetic p is mode-specific intensity, including inverted aliases.
+	# Do not treat p=256 or its normalized opacity=0 as alpha disappearance.
+	var coverage := int(command.native_bitmap_parameter) if arithmetic or copy_interpolation or fade or mask_channel else (256 if int(command.native_blend)==0 else 256-int(command.native_bitmap_parameter))
+	if copy_interpolation and int(command.native_blend)==0xf0 and coverage==256:
+		return {"ok":true,"invisible":true}
+	if fade and int(command.native_blend)==0xc1 and int(command.native_bitmap_format)==2:
+		return {"ok":true,"invisible":true}
+	if mask_channel and int(command.native_blend)==0xff and int(command.native_bitmap_format)==1 and coverage==3:
+		return _fail("Native RGBX fourth-channel extraction requires source-byte provenance")
+	if not arithmetic and not copy_interpolation and not fade and not mask_channel and coverage == 0: return {"ok":true,"invisible":true}
 	var clipped_source := source_origin+dst.position-origin
 	var secondary_key: String = command.texture
 	var secondary_origin := Vector2i.ZERO
@@ -231,7 +244,8 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		mix=int(second.mix)
 	elif command.get("native_rgbx_secondary")!=null:
 		return _fail("Single bitmap draw cannot borrow a second source")
+	var operation := 2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct)
 	var constants := PackedInt32Array([dst.position.x,dst.position.y,dst.size.x,dst.size.y,
-		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,int(direct)])
+		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation])
 	return {"ok":true,"draw":{"key":command.texture,"secondary":secondary_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}}

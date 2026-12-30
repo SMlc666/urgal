@@ -48,6 +48,13 @@ void call_masked_crossfade_q7_rgba(void*, GDExtensionClassInstancePtr, const GDE
 }
 
 
+void call_rgba8_is_fully_opaque(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args,
+                                 GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    const auto rgba = variant_to_bytes(args[0], urgal::rgba::max_opacity_scan_bytes);
+    set_return_bool(r_ret, urgal::rgba::fully_opaque(rgba));
+}
+
 void call_partial_alpha_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto dst = variant_to_bytes(args[0]);
@@ -304,6 +311,8 @@ void register_hy_codec_bindings() {
             GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
              {"mask", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"weights", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
+        register_method(cls, "rgba8_is_fully_opaque", call_rgba8_is_fully_opaque, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
         register_method(cls, "partial_alpha_rgba", call_partial_alpha_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
              {"opacity", GDEXTENSION_VARIANT_TYPE_INT}});

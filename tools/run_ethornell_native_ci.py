@@ -20,7 +20,8 @@ TONE_SHA = "2fffea1406534113711883b13680a38218a3ee9d61d1ef34ebd42a3496914e99"
 WINDOWS_FONT_SHA = "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5"
 PASS = "ETHORNELL_NORMAL_LAUNCH=PASS"
 GPU_PASS = "ETHORNELL_NORMAL_GPU_LAUNCH=PASS"
-TIMED_ARC_SHA = "accd004b88ae2838505c5c8feb81e8287459676ef8dbcd47ea9602d324c1e620"
+TIMED_PORTABLE_ARC_SHA = "accd004b88ae2838505c5c8feb81e8287459676ef8dbcd47ea9602d324c1e620"
+TIMED_NATIVE_ARC_SHA = "7a6a7973d259ad489a25646c68627ec165458961c11828cc9e1b7acb008d49cc"
 TIMED_DIRTY = [1, 3, 4, 5, 6, 7, 8, 9, 10, 12]
 TIMED_FRAME_BYTES = 800 * 600 * 4
 WINDOWS = os.name == "nt"
@@ -110,16 +111,19 @@ def verify_writer_sessions(proof: Path, core: Path, game: Path, scratch: Path, e
 
 
 def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: dict[str, str],
-                                debug: bool) -> Path:
-    """The independent upstream WGPU HostRuntime consumes the same authored ARC."""
+                                debug: bool, profile: str) -> Path:
+    """Independent WGPU exact portable Raw128 and true native F0 timing controls."""
     arc = game / "system.arc"
-    if arc.is_symlink() or arc.stat().st_size != 262 or hashlib.sha256(arc.read_bytes()).hexdigest() != TIMED_ARC_SHA:
+    if profile not in ("portable-raw128","native-f0"):
+        raise RuntimeError("Unknown timed reference profile")
+    expected_sha = TIMED_NATIVE_ARC_SHA if profile=="native-f0" else TIMED_PORTABLE_ARC_SHA
+    if arc.is_symlink() or arc.stat().st_size != 262 or hashlib.sha256(arc.read_bytes()).hexdigest() != expected_sha:
         raise RuntimeError("Unexpected authored timed ARC identity")
-    output = scratch / "timed-wgpu-reference"
-    xdg = scratch / "timed-wgpu-xdg"
+    output = scratch / ("timed-wgpu-reference-" + profile)
+    xdg = scratch / ("timed-wgpu-xdg-" + profile)
     xdg.mkdir(mode=0o700)
     ref_env = dict(env, ETHORNELL_TIMED_VM_INPUT=str(arc),
-                   ETHORNELL_TIMED_VM_OUTPUT=str(output),
+                   ETHORNELL_TIMED_VM_OUTPUT=str(output), ETHORNELL_TIMED_VM_PROFILE=profile,
                    XDG_RUNTIME_DIR=str(xdg), WGPU_BACKEND="vulkan")
     receipt = run(["cargo", "test", "--locked", "--manifest-path",
                    ROOT / "third_party/ethornell-rs/Cargo.toml", "--target-dir", target,
@@ -128,7 +132,7 @@ def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: di
                    "authored_runtime_wgpu_timed_fixture", "--", "--ignored", "--exact", "--nocapture"],
                   env=ref_env, capture=True, timeout=1800)
     print(receipt, end="")
-    if "ETHORNELL_TIMED_RUNTIME_WGPU=PASS VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA VULKAN" not in receipt:
+    if f"ETHORNELL_TIMED_RUNTIME_WGPU=PASS VM_STEPS=13 DIRTY_FRAMES=10 EXACT_RGBA VULKAN PROFILE={profile}" not in receipt:
         raise RuntimeError("Missing independent upstream WGPU runtime receipt")
     expected_names = {"manifest.json", *(f"frame-{tick}.rgba" for tick in TIMED_DIRTY)}
     if output.is_symlink() or {p.name for p in output.iterdir()} != expected_names:
@@ -138,7 +142,7 @@ def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: di
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     if manifest != {
         "backend": "Vulkan", "source": "HostRuntime.render_to",
-        "archive_sha256": TIMED_ARC_SHA, "width": 800, "height": 600,
+        "archive_sha256": expected_sha, "width": 800, "height": 600,
         "step_ms": 16, "vm_steps": 13, "dirty_ticks": TIMED_DIRTY,
     }:
         raise RuntimeError("Independent WGPU provenance changed")
@@ -229,10 +233,15 @@ def main() -> None:
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
     verify_writer_sessions(proof, core, game, scratch, env)
     timed_game, slow_game = scratch / "timed-game", scratch / "timed-slow"
-    run([proof, "--timed-fixture", timed_game, "128"], env=env, timeout=60)
-    run([proof, "--timed-fixture", slow_game, "160"], env=env, timeout=60)
+    run([proof, "--timed-fixture", timed_game, "128", "native-f0"], env=env, timeout=60)
+    run([proof, "--timed-fixture", slow_game, "160", "native-f0"], env=env, timeout=60)
+    portable_timed = scratch / "timed-portable-raw128"
+    run([proof, "--timed-fixture", portable_timed, "128"], env=env, timeout=60)
     rgbx_game = scratch / "rgbx-game"
     run([proof, "--blend-selector-fixture", rgbx_game], env=env, timeout=60)
+    background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel")}
+    for family, background_game in background_games.items():
+        run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
     run([proof, "--fixture", touch_game, TONE, "touch"], env=env, timeout=60)
     patch = game / "patches/blue"
@@ -262,6 +271,15 @@ def main() -> None:
             "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in handoff
             or "SCRIPT ERROR" in handoff or "ObjectDB instance" in handoff):
         raise RuntimeError("Actual native affine admission failed")
+    for family, background_game in background_games.items():
+        background_handoff = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                                  "--script", "res://tests/ethornell/native_affine_handoff.gd", "--",
+                                  core, background_game], env=env, capture=True, timeout=30)
+        print(background_handoff,end="")
+        if ("ETHORNELL_NATIVE_AFFINE_HANDOFF=PASS ACTUAL_GDEXT_IR SAME_OWNER_GENERATION "
+                "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in background_handoff
+                or "SCRIPT ERROR" in background_handoff or "ObjectDB instance" in background_handoff):
+            raise RuntimeError(f"Actual {family} native mixed-format affine admission failed")
     provenance = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                       "--script", "res://tests/test_native_render_texture_provenance.gd", "--",
                       core, game, "ethornell", scratch / "provenance"], env=env, capture=True, timeout=45)
@@ -298,7 +316,10 @@ def main() -> None:
             raise RuntimeError("Ordinary native host message did not retain explicit response/owner")
     timed_args = [godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                   "--script", "res://tests/ethornell/timed_native_transition.gd", "--"]
-    reference_dir = verify_timed_wgpu_reference(timed_game, scratch, target, env, args.debug) if args.gpu_normal else None
+    reference_dir = None
+    if args.gpu_normal:
+        verify_timed_wgpu_reference(portable_timed,scratch,target,env,args.debug,"portable-raw128")
+        reference_dir = verify_timed_wgpu_reference(timed_game,scratch,target,env,args.debug,"native-f0")
     ref_args = [reference_dir] if reference_dir is not None else []
     timed = run([*timed_args, timed_game, scratch / "timed-save", launcher_core.parent, "cpu", *ref_args],
                 env=env, capture=True, timeout=120)
@@ -381,6 +402,18 @@ def main() -> None:
         if ("ETHORNELL_RGBX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 PLAIN_AND_DIRECT" not in rgbx_gpu or
                 "SCRIPT ERROR" in rgbx_gpu or "ObjectDB instance" in rgbx_gpu):
             raise RuntimeError("Actual ordinary RGBX native hardware fixture failed")
+        for family, background_game in background_games.items():
+            background_gpu = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                                  godot,"--rendering-method","mobile","--rendering-driver","vulkan",
+                                  "--audio-driver","Dummy","--path",ROOT,"--script",
+                                  "res://tests/ethornell/timed_native_transition.gd","--",
+                                  background_game,scratch/(family+"-gpu-save"),launcher_core.parent,family+"-vulkan"],
+                                 env=env,capture=True,timeout=120)
+            print(background_gpu,end="")
+            expected = (f"ETHORNELL_{family.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 "
+                        + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL"}[family])
+            if expected not in background_gpu or "SCRIPT ERROR" in background_gpu or "ObjectDB instance" in background_gpu:
+                raise RuntimeError(f"Actual ordinary {family} native hardware fixture failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 

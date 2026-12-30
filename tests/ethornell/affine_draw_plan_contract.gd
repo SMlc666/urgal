@@ -89,7 +89,7 @@ func _initialize() -> void:
 	assert(constants[12] == 0.0 and constants[13] == 0.25 and constants[14] == 1.0 and constants[15] == 0.75)
 	assert(constants[16] == 0.5 and constants[17] == 0.0)
 	for mode: String in Plan.BLENDS:
-		if mode in ["legacy_rgb_alpha7","legacy_rgbx_transition"]: continue # Proven integer path is tested separately below.
+		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition"]: continue # Proven integer path is tested separately below.
 		draw.blend = mode
 		var candidate := Plan.compile(plan,packet,11)
 		assert(candidate.ok)
@@ -130,6 +130,77 @@ func _initialize() -> void:
 	legacy_plan.commands[1] = xrgb
 	var zero_mode := Plan.compile(legacy_plan,packet,11)
 	assert(zero_mode.ok and zero_mode.draws[0].constants.to_int32_array()[8]==256)
+	for raw: int in [2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27]:
+		for sf: int in [1,2]:
+			for param: int in [0,1,27,128,255,256]:
+				var arithmetic := legacy.duplicate(true)
+				arithmetic.blend = "legacy_rgbx_arithmetic"
+				arithmetic.native_blend = raw
+				arithmetic.native_bitmap_parameter = param
+				arithmetic.native_bitmap_format = sf
+				arithmetic.ignore_source_alpha = sf==1
+				arithmetic.opacity = float(256-param)/256.0
+				legacy_plan.commands[1] = arithmetic
+				var converted := Plan.compile(legacy_plan,packet,11)
+				assert(converted.ok and converted.draws.size()==1)
+				assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+				arithmetic.native_blend = 0xc1 # wrong typed domain (fade is separate)
+				assert(not Plan.compile(legacy_plan,packet,11).ok)
+	# Copy ignores p, including 256, while F0 p256 is an exact no-op.
+	# Positive F0 interpolates raw channels regardless of source alpha.
+	for raw: int in [0x80,0xf0]:
+		for sf: int in [1,2]:
+			for param: int in [0,1,27,128,255,256]:
+				var copy_interpolation := legacy.duplicate(true)
+				copy_interpolation.blend = "legacy_rgbx_copy_interpolation"
+				copy_interpolation.native_blend = raw
+				copy_interpolation.native_bitmap_parameter = param
+				copy_interpolation.native_bitmap_format = sf
+				copy_interpolation.ignore_source_alpha = sf==1
+				copy_interpolation.opacity = float(256-param)/256.0
+				legacy_plan.commands[1]=copy_interpolation
+				var converted:=Plan.compile(legacy_plan,packet,11)
+				assert(converted.ok and converted.draws.size()==(0 if raw==0xf0 and param==256 else 1))
+				if not converted.draws.is_empty():
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+				copy_interpolation.native_blend=0xc0
+				assert(not Plan.compile(legacy_plan,packet,11).ok)
+	for raw: int in [0xc0,0xc1]:
+		for sf: int in [1,2]:
+			for param: int in [0,1,27,128,255,256]:
+				var fade := legacy.duplicate(true)
+				fade.blend = "legacy_rgbx_fade"
+				fade.native_blend=raw
+				fade.native_bitmap_parameter=param
+				fade.native_bitmap_format=sf
+				fade.ignore_source_alpha=sf==1
+				fade.opacity=float(256-param)/256.0
+				legacy_plan.commands[1]=fade
+				var converted:=Plan.compile(legacy_plan,packet,11)
+				assert(converted.ok and converted.draws.size()==(0 if raw==0xc1 and sf==2 else 1))
+				if not converted.draws.is_empty():
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+				fade.native_blend=0xf0
+				assert(not Plan.compile(legacy_plan,packet,11).ok)
+	for raw: int in [0x40,0x41,0xff]:
+		for sf: int in [1,2]:
+			for param: int in [0,1,2,3,4,27,128,255,256]:
+				var mask_channel := legacy.duplicate(true)
+				mask_channel.blend="legacy_rgbx_mask_channel"
+				mask_channel.native_blend=raw
+				mask_channel.native_bitmap_parameter=param
+				mask_channel.native_bitmap_format=sf
+				mask_channel.ignore_source_alpha=sf==1
+				mask_channel.opacity=float(256-param)/256.0
+				legacy_plan.commands[1]=mask_channel
+				var converted:=Plan.compile(legacy_plan,packet,11)
+				if raw==0xff and sf==1 and param==3:
+					assert(not converted.ok)
+				else:
+					assert(converted.ok and converted.draws.size()==1)
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+				mask_channel.native_blend=0xc1
+				assert(not Plan.compile(legacy_plan,packet,11).ok)
 	var transition := legacy.duplicate(true)
 	transition.blend = "legacy_rgbx_transition"
 	transition.native_rgbx_secondary = {"texture":legacy.texture,"texture_id":1,"revision":"9","src":[0,0,1,1],"mix":128}

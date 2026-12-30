@@ -53,6 +53,9 @@ on:
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
       - "tools/android_saf_probe/**"
+      - "tools/run_siglus_mpeg_fixture.sh"
+      - "tools/run_siglus_omv_fixture.sh"
+      - "tools/write_generated_omv_fixture.py"
       - "tools/checkout_siglus_ci_source.sh"
       - "tools/checkout_engine_ci_source.sh"
       - "tools/ci_signed_apt_cache.py"
@@ -121,6 +124,9 @@ on:
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
       - "tools/android_saf_probe/**"
+      - "tools/run_siglus_mpeg_fixture.sh"
+      - "tools/run_siglus_omv_fixture.sh"
+      - "tools/write_generated_omv_fixture.py"
       - "tools/checkout_siglus_ci_source.sh"
       - "tools/checkout_engine_ci_source.sh"
       - "tools/ci_signed_apt_cache.py"
@@ -524,6 +530,13 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
             cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
             -p siglus_scene_vm --no-default-features --features embedded --test embedded
+          # Compare authored native source clipping under the real CPU and
+          # WGPU paths and verify native group hit-testing on the same VM.
+          env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo test --locked --manifest-path native/cores/siglus/Cargo.toml \
+            --features wgpu-oracle --lib \
+            authored_src_clip_keeps_visible_pixels_and_native_group_hits_aligned \
+            -- --nocapture --test-threads=1
           # Exercise detached resource ownership and real movie teardown
           # independently of the host's ordinary launcher/mixer acceptance.
           cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
@@ -699,6 +712,22 @@ jobs:
           install -m 755 "$CORE_DIR/liburgal_siglus_core.so" native/bin/linux/
           # Ordinary MOV playback uses the existing host VFS and PCM mixer.
           bash tools/run_siglus_mpeg_fixture.sh "$RELEASE_DIR/siglus_fixture_gen" "$GODOT_BIN" "$TMP_DIR/mpeg"
+          bash tools/run_siglus_omv_fixture.sh "$RELEASE_DIR/siglus_fixture_gen" "$GODOT_BIN" "$TMP_DIR/omv"
+          # Reuse the exact same authored movies in the normal Vulkan launcher;
+          # fixed IR mode, actual RD receipts, and zero CPU frames are required.
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          timeout --kill-after=5s 120s env VK_DRIVER_FILES="$LVP_ICD" \
+            VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_movie_playback.gd -- --require-vulkan \
+            "$TMP_DIR/omv/audible" "$TMP_DIR/omv/silent" "$TMP_DIR/omv-vulkan-saves" \
+            "$TMP_DIR/omv/short-audio" 20000 1 "$TMP_DIR/omv/long-audio" 76000 1 \
+            "$TMP_DIR/omv/restart" 110000 2
+          URGAL_AUTHORED_OMV_FIXTURE="$TMP_DIR/omv/audible/mov/generated-cue.omv" \
+            cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
+              -p siglus_scene_vm --no-default-features --features virtual-clock,pull-audio --lib \
+              movie::omv_source::tests::generated_owned_vorbis_seek_loop -- --exact --ignored
           # The ordinary audio sink must keep consuming fades and never leak READY into playback.
           for mode in se-fade silent pcm-ready bgm-ready; do
             "$RELEASE_DIR/siglus_fixture_gen" --engine "siglus-audio-$mode" --out "$TMP_DIR/audio-transition/$mode"

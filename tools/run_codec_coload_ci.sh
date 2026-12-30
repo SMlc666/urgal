@@ -95,6 +95,18 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
     timeout --kill-after=5s 120s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_recorded_named_modal_scope
 
+# Real authored Resource pixel arrays and attached animation must share only
+# their own authoritative private frame0 image and texture.
+resource_frame_log="$run/entis-resource-frame0-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_resource_frame0_owner.gd >"$resource_frame_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$resource_frame_log" ||
+    ! grep -Fxq 'PASS entis_resource_frame0_owner: actual mutable Resource pixels, default/explicit DrawImage, attached animation and independent decode owners' "$resource_frame_log"; then
+    cat "$resource_frame_log" >&2
+    exit 1
+fi
+cat "$resource_frame_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.
@@ -107,6 +119,18 @@ for method in test_named_modal_discovered_buttons_consume_actual_command_fields 
     URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
         timeout --kill-after=5s 120s python3 -B -m unittest -v "test_compare.EntisGeneratedPortChannelTests.$method"
 done
+
+# A source replacement must not retain the prior frame's numeric identity.
+# The independently generated colored pixels make save/restore observable.
+animation_log="$run/entis-animation-source-identity.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_animation_source_identity.gd >"$animation_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$animation_log" ||
+    ! grep -Fxq 'PASS entis_animation_source_identity: actual distinct colored frames, source replacement, same-slice save/restore and re-entry' "$animation_log"; then
+    cat "$animation_log" >&2
+    exit 1
+fi
+cat "$animation_log"
 
 # The owned Start/continuation successors use real generated CSX, message
 # projection and negative controls. Each test method has its own deadline:
@@ -186,6 +210,18 @@ PYCODE
 )"
 [[ -n "$choice_methods" ]] || { echo 'No generated Entis choice tests' >&2; exit 1; }
 run_codec_batch choice 120 "$choice_methods"
+
+# Missing nested image media must fail cleanly: Godot can return zero
+# after logging a script exception even if ordinary backup recovery succeeds.
+restore_log="$run/entis-bitmap-restore-recovery.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_bitmap_restore_recovery.gd >"$restore_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$restore_log" ||
+    ! grep -Fxq 'PASS entis_bitmap_restore_recovery: actual file save, strict rejection, untouched live target, backup and later valid restore' "$restore_log"; then
+    cat "$restore_log" >&2
+    exit 1
+fi
+cat "$restore_log"
 
 # The full Runtime lane already provides the same isolated Xvfb/llvmpipe
 # setup as the standalone native font pixel test. Keep CLI headless by default.

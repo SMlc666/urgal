@@ -136,7 +136,18 @@ func _scroll_limits(p: KogadoHyMainPlayer) -> void:
 	var fb := p.framebuffer
 	var prior_sample := fb.perf_sample
 	fb.perf_sample = true
+	# The paused AVG painter is the source. Its one fixed NovelWin dim
+	# layer must be frozen before text/controls, not recomposited per drag.
+	_check(p.surface_renderer.render_avg_frame(p.build_avg_render_state(), false), "prepare history source")
+	var undimmed := fb.surface.image.duplicate()
+	var expected := undimmed.duplicate()
+	var dim := UrgalSurface.new(640, 480, Color(0.02, 0.04, 0.08, 0.78))
+	expected.blend_rect(dim.image, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
 	p.open_backlog()
+	var frozen := p._avg_modal_base
+	_check(frozen != null and frozen.get_data() == expected.get_data()
+		and frozen.get_data() != undimmed.get_data() and frozen != fb.surface.image,
+		"modal snapshot owns the exact prepared base without history/controls")
 	var bar := ui.tree.rect("BacklogBar")
 	for latest: bool in [false, true]:
 		var end := 37 if latest else 0
@@ -160,9 +171,15 @@ func _scroll_limits(p: KogadoHyMainPlayer) -> void:
 		_check(p.backlog_scroll == end and fb.perf_submit_sequence == seq and fb.surface.image.get_data() == pixels,
 			"unheld clamped wheel, key and direct actions don't present at %d" % end)
 
+		# Mutation of the mutable drawing canvas cannot affect the frozen
+		# underlay, even outside history text and visible controls.
+		fb.surface.image.set_pixel(0, 0, Color.MAGENTA)
 		_wheel(inward)
 		_check(p.backlog_scroll == adjacent and fb.perf_submit_sequence == seq + 1,
 			"actual wheel scroll presents once away from %d" % end)
+		_check(p._avg_modal_base == frozen and frozen.get_data() == expected.get_data()
+			and fb.surface.image.get_pixel(0, 0) == expected.get_pixel(0, 0),
+			"repaint restores the same unmutated prepared base")
 		_wheel(wheel)
 		_check(p.backlog_scroll == end and fb.perf_submit_sequence == seq + 2 and fb.surface.image.get_data() == pixels,
 			"wheel returning to %d presents same pixels" % end)
@@ -189,6 +206,21 @@ func _scroll_limits(p: KogadoHyMainPlayer) -> void:
 		_check(not ui.has_capture() and p.backlog_scroll == end and fb.perf_submit_sequence == seq + 7
 			and fb.surface.image.get_data() == pixels, "clamped wheel cancels bar drag without moving thumb")
 	p.close_system_screen()
+	_check(p._avg_modal_base == null, "closing history retires its prepared image")
+	# A direct renderer caller still applies the original fixed dim layer,
+	# including alpha on a destination without the ordinary opaque stage.
+	var saved := fb.surface.image.duplicate()
+	var original := Image.create(640, 480, false, Image.FORMAT_RGBA8)
+	original.fill(Color8(60, 120, 180, 97))
+	original.fill_rect(Rect2i(320, 0, 320, 30), Color8(190, 30, 80, 0))
+	fb.surface.image.blit_rect(original, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
+	var direct := original.duplicate()
+	direct.blend_rect(dim.image, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
+	_check(p.system_ui_renderer.render_backlog([], 0) and
+		fb.surface.image.get_region(Rect2i(0, 0, 640, 30)).get_data() ==
+		direct.get_region(Rect2i(0, 0, 640, 30)).get_data(),
+		"standalone render preserves the original dim alpha math")
+	fb.surface.image.blit_rect(saved, Rect2i(0, 0, 640, 480), Vector2i.ZERO)
 	fb.perf_sample = prior_sample
 
 

@@ -68,8 +68,15 @@ void main() {
 	ivec2 target=p.dest.xy+local;
 	uvec4 s=uvec4(floor(texelFetch(source_image,source,0)*255.0+0.5));
 	uint coverage=uint(p.level.x);
+	int operation=p.level.w;
+	// FF p>=4 delegates to native mode0, not a fractional opacity.
+	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.
+	if(operation==2+0xff && p.level.x>=4) {
+		operation=0;
+		coverage=256u;
+	}
 	uvec4 d=uvec4(floor(imageLoad(target_image,target)*255.0+0.5));
-	if(p.level.w==1) {
+	if(operation==1) {
 		// Native direct mode-1 two-ARGB source composition (40CE20). Both
 		// source premultiplications truncate BEFORE mixing. Reconstructing
 		// a straight-alpha cache here would change actual native RGB bytes.
@@ -83,6 +90,95 @@ void main() {
 			d.rgb=uvec3(clamp(((ivec3(d.rgb)*(256-mixed.a))>>8)+mixed.rgb,ivec3(0),ivec3(255)));
 			imageStore(target_image,target,vec4(d)/255.0);
 		}
+		return;
+	}
+	if(operation>=2) {
+		// Exact mode-specific bitmap router, straight native integer RGBX.
+		// Alias selectors invert the parameter before reaching the same kernel.
+		int mode=operation-2;
+		int intensity=p.level.x;
+		if(mode==0x40 || mode==0x41) {
+			// Source-qualified mask or unconditional covered-rectangle
+			// clear. The display's fourth byte is not coverage.
+			bool clear_pixel=mode==0x41 || (p.level.y==1 ? any(notEqual(s.rgb,uvec3(0))) :
+				(intensity==0 ? s.a==255u : s.a!=0u));
+			if(clear_pixel) {
+				d.rgb=uvec3(0);
+				imageStore(target_image,target,vec4(d)/255.0);
+			}
+			return;
+		}
+		if(mode==0xff) {
+			if(intensity==0) d.rgb=uvec3(0,0,s.b);
+			else if(intensity==1) d.rgb=uvec3(0,s.g,0);
+			else if(intensity==2) d.rgb=uvec3(s.r,0,0);
+			else if(intensity==3 && p.level.y==2) d.rgb=uvec3(s.a);
+			else return; // format-1 fourth byte is not qualified
+			imageStore(target_image,target,vec4(d)/255.0);
+			return;
+		}
+		if(mode==0x80 || ((mode==0xf0 || mode==0xc0) && intensity==0)) {
+			// The native copy router ignores object p. 2->RGBX copies
+			// seven-bit premultiplied RGB, not source-over. The target's
+			// fourth byte is unused; retain opaque presentation alpha.
+			d.rgb=p.level.y==1 ? s.rgb : (s.rgb*(s.a>>1u))>>7u;
+			imageStore(target_image,target,vec4(d)/255.0);
+			return;
+		}
+		if(mode==0xc0 || mode==0xc1) {
+			// C0 source1 fades RGB toward black. Source2 first fades
+			// the source RGB, then composites with signed Q7 alpha.
+			// C1 (literal white colour) requires equal bitmap formats
+			// and shifts only AFTER adding the full white contribution.
+			if(mode==0xc1) {
+				if(p.level.y!=1) return;
+				d.rgb=(s.rgb*uint(256-intensity)+uvec3(255*intensity))>>8u;
+			} else {
+				uvec3 faded=(s.rgb*uint(256-intensity))>>8u;
+				if(p.level.y==1) d.rgb=faded;
+				else {
+					if(s.a<2u) return;
+					ivec3 dv=ivec3(d.rgb);
+					d.rgb=uvec3(dv+(((ivec3(faded)-dv)*int(s.a>>1u))>>7));
+				}
+			}
+			imageStore(target_image,target,vec4(d)/255.0);
+			return;
+		}
+		if(mode==0xf0) {
+			// p0 used native copy above; p256 does nothing. Positive p
+			// interpolates raw channels (even for ARGB) with signed Q7.
+			if(intensity>=256) return;
+			ivec3 sv=ivec3(s.rgb), dv=ivec3(d.rgb);
+			d.rgb=uvec3(clamp(sv+(((dv-sv)*(intensity>>1))>>7),ivec3(0),ivec3(255)));
+			imageStore(target_image,target,vec4(d)/255.0);
+			return;
+		}
+		if(mode>=0x21 && mode<=0x27) {
+			const int aliases[7]=int[7](2,3,4,6,7,8,9);
+			mode=aliases[mode-0x21];intensity=256-intensity;
+		}
+		bool rgb=p.level.y==1;
+		if(intensity==0 || (!rgb && s.a<2u && mode!=7)) return;
+		int k=rgb ? intensity>>1 : (int(s.a>>1u)*intensity)>>8;
+		ivec3 sv=ivec3(s.rgb), dv=ivec3(d.rgb), out_rgb=dv;
+		ivec3 weighted=rgb ? (sv*intensity)>>8 : (sv*k)>>7;
+		if(mode==2) out_rgb=dv+weighted;
+		else if(mode==3 && !rgb) out_rgb=dv-weighted;
+		else if(mode==4) {
+			if(rgb) out_rgb=dv+(((sv-ivec3(256))*k*(dv*2))>>16);
+			else out_rgb=dv+((((sv*dv)>>8)-dv)*k>>7);
+		} else if(mode==6) out_rgb=dv+weighted-((dv*weighted)>>8);
+		else if(mode==7 && !rgb) out_rgb=(dv*(256-((int(s.a)*intensity)>>8)))>>8;
+		else if(mode==8 || mode==9) {
+			ivec3 mask=mode==8 ? dv : sv;
+			ivec3 low=(sv*dv)>>7;
+			ivec3 high=ivec3(255)-(((ivec3(256)-sv)*(ivec3(256)-dv))>>7);
+			ivec3 overlay=clamp(mix(low,high,greaterThan(mask,ivec3(127))),ivec3(0),ivec3(255));
+			out_rgb=dv+(((overlay-dv)*k)>>7);
+		}
+		d.rgb=uvec3(clamp(out_rgb,ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
 	if(p.level.y==1) {
@@ -256,7 +352,7 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 
 
 static func _is_legacy(draw: Dictionary) -> bool:
-	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_transition"]
+	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition"]
 
 
 func _initialize_legacy_pipeline() -> bool:

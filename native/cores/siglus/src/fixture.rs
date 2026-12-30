@@ -515,6 +515,20 @@ pub fn write_siglus_group_startup_fixture(
     single: bool,
     overlap: bool,
 ) -> io::Result<()> {
+    write_siglus_group_startup_fixture_impl(dir, single, overlap, false)
+}
+
+#[cfg(test)]
+pub(crate) fn write_siglus_clipped_group_startup_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_group_startup_fixture_impl(dir, false, false, true)
+}
+
+fn write_siglus_group_startup_fixture_impl(
+    dir: &Path,
+    single: bool,
+    overlap: bool,
+    clip_first: bool,
+) -> io::Result<()> {
     use codes::*;
     fs::create_dir_all(dir)?;
     let mut code = Code::default();
@@ -537,6 +551,20 @@ pub fn write_siglus_group_startup_fixture(
             2,
             &[0, 0, 80, 40, 200, 170, 30, 255, 1, x, 20].map(|v| (FM_INT, v)),
         );
+        if clip_first && slot == 0 {
+            // Native authored (use, left, top, right, bottom) local clip;
+            // retain only first half of this 80x40 button, not a stretched crop.
+            code.command(
+                &[
+                    ELM_GLOBAL_FRONT,
+                    ELM_STAGE_OBJECT,
+                    ELM_ARRAY,
+                    slot,
+                    ELM_OBJECT_SET_SRC_CLIP,
+                ],
+                &[1, 0, 0, 40, 40],
+            );
+        }
         code.typed_command_overload(
             &[
                 ELM_GLOBAL_FRONT,
@@ -634,10 +662,19 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
 /// A normal MOV.PLAY_WAIT followed by a forced key wait. The test runner
 /// creates its own mathematical color video (with or without a test tone).
 pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_movie_fixture(dir, 1)
+}
+
+pub fn write_siglus_movie_repeat_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_movie_fixture(dir, 2)
+}
+
+fn write_siglus_movie_fixture(dir: &Path, repeats: usize) -> io::Result<()> {
     write_siglus_fixture(dir, 320, 240)?;
-    let start = Code::default()
-        .line(1)
-        .typed_command(
+    let mut code = Code::default();
+    code.line(1);
+    for _ in 0..repeats {
+        code.typed_command(
             &[codes::ELM_GLOBAL_MOV, codes::ELM_MOV_PLAY_WAIT],
             &[
                 (codes::FM_STR, 0),
@@ -646,7 +683,9 @@ pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
                 (codes::FM_INT, 160),
                 (codes::FM_INT, 120),
             ],
-        )
+        );
+    }
+    let start = code
         .command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[])
         .eof();
     let menu = Code::default().line(7).eof();

@@ -60,6 +60,10 @@ const CASES: &[(i32, &[i32])] = &[
     (215, &[1, 0, 5, 8, 40, 30]),
     (215, &[2, 1, 8, 4, 55, 35]),
     (215, &[0, 0, -5, 2, 80, 47]),
+    // Both existing logical viewports have inclusive top=0.5 at the
+    // exact middle VM tick. The old normalized reference lost row zero.
+    (215, &[0, 0, 0, 1, 65, 8]),
+    (215, &[2, 1, 0, 1, 65, 8]),
     (900, &[0]),
     (900, &[1]),
     (901, &[0, 16000, 1, 0, 0]),

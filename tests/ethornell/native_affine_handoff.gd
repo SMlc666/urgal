@@ -4,6 +4,7 @@ extends SceneTree
 ## from its real C ABI/GDExtension snapshot, not from a dictionary authored
 ## by a Godot fixture. This admission test never asserts headless GPU pixels.
 const NativeEngine := preload("res://engines/ethornell/ethornell_engine.gd")
+const Plan := preload("res://addons/urgal_core/render/urgal_affine_draw_plan.gd")
 const Capture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const Session := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
 const Framebuffer := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
@@ -57,6 +58,9 @@ func _run() -> void:
 			and engine._capture_generation==generation and packet!=null \
 			and packet.native_frame_index()==generation and packet.belongs_to(engine._texture_capture.source()) \
 			and plan.get("logical_size")==[800,600] and plan.is_read_only()
+		# Compile the actual immutable native packet independently of a
+		# display or fake renderer; ordinary hardware proof remains separate.
+		ok=ok and Plan.compile(plan,packet,generation).ok
 		if ok:
 			var rejected_display := Framebuffer.new()
 			root.add_child(rejected_display)

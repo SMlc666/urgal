@@ -176,7 +176,7 @@ void host_message_fixture(const fs::path& root, int form, bool default_first) {
     write_bp_archive(root,bp,nullptr);
 }
 
-void timed_fixture(const fs::path& root, int32_t duration) {
+void timed_fixture(const fs::path& root, int32_t duration, bool native_f0 = false) {
     assert(duration == 128 || duration == 160);
     Bytes bp;
     const auto push = [&](int32_t value) {
@@ -206,7 +206,10 @@ void timed_fixture(const fs::path& root, int32_t duration) {
     // first operand to :56. Its initial transparency is 256 (hidden).
     constexpr int32_t sprite = std::numeric_limits<int32_t>::min();
     call(0x90,0x50);
-    call(0x90,0x56,{0,0,11,128,256,100});
+    // Original plain copy (0x80) ignores p. Keep the prior generated
+    // portable WGPU fade as an independent control; the real native
+    // timed fade uses F0, whose integer p=256 endpoint is a no-op.
+    call(0x90,0x56,{0,0,11,native_f0 ? 0xf0 : 128,256,100});
     call(0x90,0x54,{sprite,1});
     // :22 owns a real CProcCtrlDspObj wait; linear alpha 256→0,
     // duration in ms, numerator=0 samples elapsed host clock.
@@ -224,7 +227,7 @@ void timed_fixture(const fs::path& root, int32_t duration) {
 // Same actual native authored Graph90 calls as the timed fixture. At the
 // third frame a plain Sprite and a real Window's retained private bitmap
 // use the recovered RGBX selector at the exact native 27/256 coverage.
-void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t format=2) {
+void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t format=2, int32_t arithmetic_parameter=-1) {
     Bytes bp;
     const auto push = [&](int32_t value) {
         if (value >= -128 && value <= 127) {
@@ -258,8 +261,17 @@ void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t fo
     call(0x90,0x56,{30,40,12,128,128,200});
     call(0x90,0x54,{second,1});
     yield();yield();
-    call(0x90,0x56,{second,760,550,12,selector,229,200});
+    call(0x90,0x56,{second,760,550,12,selector,arithmetic_parameter<0?229:arithmetic_parameter,200});
     call(0x90,0x54,{second,1});
+    if(arithmetic_parameter>=0) {
+        // The exact plain Sprite arithmetic path is distinct from Window
+        // backing, masks and transformed modes. Exercise real native
+        // clipping and hold the object using the existing clock procedure.
+        call(0x90,0x22,{second,arithmetic_parameter,64,128,0,0,0});
+        yield();yield();
+        call(0x90,0x51,{first});call(0x90,0x51,{second});
+        yield();yield();bp.push_back(0x17);write_bp_archive(root,bp,nullptr);return;
+    }
     constexpr int32_t window=static_cast<int32_t>(0xb0000000u);
     call(0x90,0x80,{40,22});
     call(0x90,0x86,{0,0,12}); // actual window result + three source operands
@@ -282,6 +294,57 @@ void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t fo
     call(0x90,0x81,{window});
     call(0x90,0x51,{first});call(0x90,0x51,{second});
     yield();yield();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+// Genuine native BackB configuration sequence. The independent ordinary
+// resident test computes every full RGBA frame from these authored colors,
+// not from portable CPU/WGPU compositing or a hand-authored fake plan.
+struct BackgroundPhase {int primary,secondary,parameter,primary_format,secondary_format;int px=0,py=0,sx=0,sy=0;};
+constexpr std::array<BackgroundPhase,8> BACKB_PHASES{{
+    {11,12,27,1,2}, {13,14,27,2,1},
+    {13,0x7000,27,2,0}, {11,0x7001,27,1,0},
+    {13,0x7001,0,2,0}, {11,0x7000,256,1,0},
+    {13,14,256,2,1}, {11,12,0,1,2}
+}};
+constexpr std::array<BackgroundPhase,8> BACKF_PHASES{{
+    {11,12,27,1,2,1,0,0,1}, {13,14,27,2,1,0,1,1,0},
+    {11,14,1,1,1,2,0,0,0}, {13,12,0,2,2,0,0,0,0},
+    {11,12,256,1,2,0,0,1,1}, {13,14,256,2,1,0,0,0,0},
+    {11,11,128,1,1,1,0,0,1}, {13,13,128,2,2,0,1,1,0}
+}};
+constexpr std::array<BackgroundPhase,8> BACKF_SENTINEL_PHASES{{
+    {11,0x7001,1,1,0}, {13,0x7001,27,2,0},
+    {13,0x7001,27,2,0,1,0,0,0}, {13,0x7000,27,2,0},
+    {11,0x7000,256,1,0,1,0,0,0}, {11,0x7001,128,1,0,1,0,0,0},
+    {13,-1,0,2,0}, {11,0x7fff,128,1,0,0,1,0,0}
+}};
+enum class BackgroundFixture {BackB,BackF,BackFSentinel};
+const std::array<BackgroundPhase,8>& background_phases(BackgroundFixture fixture) {
+    return fixture==BackgroundFixture::BackB?BACKB_PHASES:
+        fixture==BackgroundFixture::BackF?BACKF_PHASES:BACKF_SENTINEL_PHASES;
+}
+void background_fixture(const fs::path& root,BackgroundFixture fixture=BackgroundFixture::BackB) {
+    Bytes bp;
+    const auto push=[&](int32_t value) {
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else {bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}) {
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    call(0x90,0x11,{11,800,600,1});call(0x90,0x13,{11,0x00be0b50});
+    call(0x90,0x11,{12,800,600,2});call(0x90,0x13,{12,static_cast<int32_t>(0x80146e28u)});
+    call(0x90,0x11,{13,800,600,2});call(0x90,0x13,{13,static_cast<int32_t>(0xc8c80000u)});
+    call(0x90,0x11,{14,800,600,1});call(0x90,0x13,{14,0x0000c80a});
+    call(0x90,0x4c,{1,1});
+    for(const auto& phase:background_phases(fixture)) {
+        if(fixture!=BackgroundFixture::BackB)call(0x90,0x43,{phase.px,phase.py,phase.primary,phase.sx,phase.sy,phase.secondary,-1,0,phase.parameter});
+        else call(0x90,0x41,{phase.primary,phase.secondary,phase.parameter});
+        call(0x80,0x5f);call(0x80,0x5f);
+    }
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
@@ -352,12 +415,22 @@ int main(int argc, char** argv) {
         host_message_fixture(argv[2],0,def=="first");
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--timed-fixture") {
+    if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--timed-fixture") {
         const fs::path root(argv[2]);
         assert(fs::create_directory(root));
         const auto duration = std::string_view(argv[3]);
         assert(duration == "128" || duration == "160");
-        timed_fixture(root, duration == "128" ? 128 : 160);
+        assert(argc == 4 || std::string_view(argv[4]) == "native-f0");
+        timed_fixture(root, duration == "128" ? 128 : 160, argc == 5);
+        return 0;
+    }
+    if (argc == 3 && (std::string_view(argv[1]) == "--backb-fixture" || std::string_view(argv[1]) == "--backf-fixture"
+            || std::string_view(argv[1]) == "--backf-sentinel-fixture")) {
+        const fs::path root(argv[2]);
+        assert(fs::create_directory(root));
+        const auto mode=std::string_view(argv[1]);
+        background_fixture(root,mode=="--backb-fixture"?BackgroundFixture::BackB:
+            mode=="--backf-fixture"?BackgroundFixture::BackF:BackgroundFixture::BackFSentinel);
         return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--blend-selector-fixture") {
@@ -775,7 +848,7 @@ int main(int argc, char** argv) {
         // Real authored timed CProcCtrlDspObj lifecycle. CPU comparison is
         // independent analytic pixels, not agreement with its own texture.
         const auto game = root / "timed";
-        timed_fixture(game,128);
+        timed_fixture(game,128,true);
         Session cpu(api,game,root/"timed-cpu");
         Session ir(api,game,root/"timed-ir",URGAL_RENDER_MODE_RENDER_IR);
         assert(cpu.create()==0 && ir.create()==0);
@@ -804,6 +877,12 @@ int main(int argc, char** argv) {
             const bool sprite=tick>=3 && tick<=10;
             assert(plan.ir_version==2 && plan.command_count==static_cast<uint32_t>(sprite?3:2) &&
                    plan.texture_count==static_cast<uint32_t>(sprite?2:1));
+            const std::string_view json(reinterpret_cast<const char*>(plan.command_bytes),plan.command_byte_len);
+            assert((json.find(R"("blend":"legacy_rgbx_copy_interpolation")")!=std::string_view::npos)==sprite);
+            if(sprite) {
+                assert(json.find(R"("native_blend":240,)")!=std::string_view::npos);
+                assert(json.find(std::string(R"("native_bitmap_parameter":)")+std::to_string(256-32*(tick-2))+",")!=std::string_view::npos);
+            }
             bool red=false,green=false;
             for (uint32_t i=0;i<plan.texture_count;++i) {
                 const auto& texture=plan.textures[i];
@@ -824,7 +903,7 @@ int main(int argc, char** argv) {
         // Actually change the native procedure duration. Independent
         // expected full-color comparison must first differ at tick 3.
         const auto slow_game=root/"timed-slow";
-        timed_fixture(slow_game,160);
+        timed_fixture(slow_game,160,true);
         Session slow(api,slow_game,root/"timed-slow-save");
         assert(slow.create()==0);
         int first_difference=0;
@@ -967,6 +1046,183 @@ int main(int argc, char** argv) {
             }
             assert(witnessed&&witnessed_window_copy&&quit);
             if(selector==1 && format==2) assert(witnessed_direct);
+        }
+        // Exercise every selector through its real authored Sprite fixture.
+        // One lease/command witness protects all native integer families;
+        // the independent GPU matrix checks full pixels separately.
+        const auto exercise_native_family=[&](const std::string& family,int selector,int format,int parameter,bool expected) {
+            const auto tag=family+"-"+std::to_string(selector)+"-"+std::to_string(format)+"-"+std::to_string(parameter);
+            const auto game=root/tag;
+            blend_selector_fixture(game,selector,format,parameter);
+            Session strict(api,game,root/("save-"+tag),URGAL_RENDER_MODE_RENDER_IR);
+            assert(strict.create()==0);
+            bool witnessed=false,quit=false;
+            const auto marker=std::string(R"("blend":"legacy_rgbx_)")+family+"\"";
+            for(int tick=0;tick<24&&!quit;++tick) {
+                const auto step=strict.step(16000);
+                if(step.flags&URGAL_STEP_FLAG_IR_DIRTY) {
+                    UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);
+                    assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                    const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                    size_t pos=0;
+                    while((pos=json.find(marker,pos))!=std::string_view::npos) {
+                        const auto start=json.rfind('{',pos),end=json.find('}',pos);
+                        assert(start!=std::string_view::npos&&end!=std::string_view::npos);
+                        const auto command=json.substr(start,end-start+1);
+                        if(command.find(R"("rect":[760.0,550.0)")!=std::string_view::npos) {
+                            assert(command.find(std::string(R"("native_blend":)")+std::to_string(selector)+",")!=std::string_view::npos);
+                            assert(command.find(std::string(R"("native_bitmap_parameter":)")+std::to_string(parameter)+",")!=std::string_view::npos);
+                            assert(command.find(std::string(R"("native_bitmap_format":)")+std::to_string(format)+",")!=std::string_view::npos);
+                            witnessed=true;
+                        }
+                        pos=end+1;
+                    }
+                    api.release_render_ir(strict.host.core_instance,&view);
+                }
+                quit=bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED);
+            }
+            assert(quit&&witnessed==expected);
+        };
+        int native_arithmetic_cases=0;
+        for(const int selector:{2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27}) for(const int format:{1,2})
+            for(const int parameter:{27,selector>=0x21?0:256}) {
+                exercise_native_family("arithmetic",selector,format,parameter,true);++native_arithmetic_cases;
+            }
+        assert(native_arithmetic_cases==56);
+        std::puts("ETHORNELL_NATIVE_RGBX_ARITHMETIC=PASS 56_REAL_NATIVE_SPRITE_FORMATS_AND_ENDPOINTS");
+        int native_copy_cases=0;
+        for(const int selector:{0x80,0xf0}) for(const int format:{1,2}) for(const int parameter:{0,1,27,128,255,256}) {
+            exercise_native_family("copy_interpolation",selector,format,parameter,!(selector==0xf0&&parameter==256));++native_copy_cases;
+        }
+        assert(native_copy_cases==24);
+        std::puts("ETHORNELL_NATIVE_RGBX_COPY_INTERPOLATION=PASS 24_REAL_NATIVE_FORMATS_AND_ENDPOINTS");
+        int native_fade_cases=0;
+        for(const int selector:{0xc0,0xc1}) for(const int format:{1,2}) for(const int parameter:{0,1,27,128,255,256}) {
+            exercise_native_family("fade",selector,format,parameter,true);++native_fade_cases;
+        }
+        assert(native_fade_cases==24);
+        std::puts("ETHORNELL_NATIVE_RGBX_FADE=PASS 24_REAL_NATIVE_FORMATS_AND_ENDPOINTS");
+        int native_mask_channel_cases=0;
+        for(const int selector:{0x40,0x41,0xff}) for(const int format:{1,2}) for(const int parameter:{0,1,2,3,4,27,128,255,256}) {
+            if(selector==0xff&&format==1&&parameter==3)continue;
+            exercise_native_family("mask_channel",selector,format,parameter,true);++native_mask_channel_cases;
+        }
+        assert(native_mask_channel_cases==53);
+        std::puts("ETHORNELL_NATIVE_RGBX_MASK_CHANNEL=PASS 53_REAL_NATIVE_FORMATS_AND_ENDPOINTS");
+        {
+            const auto game=root/"mask-channel-unqualified-fourth-byte";
+            blend_selector_fixture(game,0xff,1,3);
+            Session strict(api,game,root/"mask-channel-unqualified-save",URGAL_RENDER_MODE_RENDER_IR);
+            assert(strict.create()==0);
+            assert(strict.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+            assert(strict.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+            UrgalRenderIrViewV1 prior{};prior.struct_size=sizeof(prior);
+            assert(api.acquire_render_ir(strict.host.core_instance,&prior)==0);
+            const Bytes exact(prior.command_bytes,prior.command_bytes+prior.command_byte_len);
+            UrgalStepResultV1 refused{sizeof(refused),0,0,0,0};
+            int32_t status=0;
+            for(int tick=0;tick<16&&status==0;++tick)status=api.step(strict.host.core_instance,16000,&refused);
+            assert(status==URGAL_CORE_ERR_UNSUPPORTED);
+            const std::string_view reason(api.last_error(strict.host.core_instance));
+            assert(reason.find("unrecovered native blend selector 255 (draw ")!=std::string_view::npos);
+            assert(std::equal(exact.begin(),exact.end(),prior.command_bytes));
+            api.release_render_ir(strict.host.core_instance,&prior);
+        }
+        for(const auto fixture:{BackgroundFixture::BackB,BackgroundFixture::BackF,BackgroundFixture::BackFSentinel}) {
+            const bool backf=fixture!=BackgroundFixture::BackB;
+            const bool sentinel=fixture==BackgroundFixture::BackFSentinel;
+            const auto family=sentinel?"backf-sentinel":backf?"backf":"backb";
+            const auto game=root/(std::string("native-")+family);
+            background_fixture(game,fixture);
+            const auto& phases=background_phases(fixture);
+            Session strict(api,game,root/(std::string("native-save-")+family),URGAL_RENDER_MODE_RENDER_IR);
+            assert(strict.create()==0);
+            size_t phase_index=0;
+            bool quit=false;
+            for(int tick=1;tick<=17&&!quit;++tick) {
+                const auto step=strict.step(16000);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==(tick<17&&tick%2==1));
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==17));
+                if(step.flags&URGAL_STEP_FLAG_IR_DIRTY) {
+                    UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);
+                    assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                    assert(phase_index<phases.size());
+                    const auto phase=phases[phase_index++];
+                    const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                    std::vector<std::array<int,4>> expected;
+                    if(phase.secondary_format)expected.push_back({0x80,phase.secondary_format,0,phase.secondary});
+                    if(sentinel&&(phase.secondary==0x7000||phase.secondary==0x7001)&&(phase.px||phase.py))
+                        expected.push_back({0x80,0,0,phase.secondary});
+                    if(!phase.secondary_format || phase.parameter!=256) {
+                        const auto primary_mode=sentinel?(phase.secondary==0x7001?0xc1:(phase.secondary==0x7000||phase.parameter!=0?0xc0:0x80)):
+                            backf?1:(phase.secondary_format?0xf0:(phase.secondary==0x7000?0xc0:0xc1));
+                        expected.push_back({primary_mode,phase.primary_format,phase.parameter,phase.primary});
+                    }
+                    size_t pos=0,draw=0;
+                    while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos) {
+                        assert(draw<expected.size());
+                        const auto start=json.rfind('{',pos),end=json.find('}',pos);
+                        assert(start!=std::string_view::npos&&end!=std::string_view::npos);
+                        const auto command=json.substr(start,end-start+1);
+                        const auto exp=expected[draw++];
+                        assert(command.find(std::string(R"("native_blend":)")+std::to_string(exp[0])+",")!=std::string_view::npos);
+                        if(exp[1]) {
+                            assert(command.find(std::string(R"("native_bitmap_format":)")+std::to_string(exp[1])+",")!=std::string_view::npos);
+                            assert(command.find(std::string(R"("native_bitmap_parameter":)")+std::to_string(exp[2])+",")!=std::string_view::npos);
+                            assert(command.find(exp[0]==0x80||exp[0]==0xf0?"legacy_rgbx_copy_interpolation":
+                                exp[0]==1?"legacy_rgb_alpha7":"legacy_rgbx_fade")!=std::string_view::npos);
+                        } else {
+                            assert(command.find(R"("native_bitmap_format":null)")!=std::string_view::npos);
+                            assert(command.find(R"("blend":"replace")")!=std::string_view::npos);
+                        }
+                        if(backf&&exp[1]) {
+                            const auto x=exp[0]==0x80&&!sentinel?phase.sx:phase.px;
+                            const auto y=exp[0]==0x80&&!sentinel?phase.sy:phase.py;
+                            // Both fields refer to actual clipped source geometry;
+                            // negative zeros are also valid JSON float zeros.
+                            if(x)assert(command.find(std::string(R"("rect":[)")+std::to_string(-x)+".0,")!=std::string_view::npos);
+                            if(y) {
+                                const auto rect=command.find(R"("rect":[)");
+                                const auto comma=command.find(',',rect);
+                                assert(comma!=std::string_view::npos&&command.substr(comma+1).starts_with(std::to_string(-y)+".0,"));
+                            }
+                        }
+                        constexpr std::string_view texture_field=R"("texture_id":)";
+                        const auto field=command.find(texture_field);
+                        assert(field!=std::string_view::npos);
+                        const auto texture_id=static_cast<uint32_t>(std::stoul(std::string(command.substr(field+texture_field.size()))));
+                        const auto* texture=std::find_if(view.textures,view.textures+view.texture_count,
+                            [&](const auto& candidate){return candidate.texture_id==texture_id;});
+                        assert(texture!=view.textures+view.texture_count&&texture->byte_len==(exp[1]?800*600*4:4));
+                        if(!exp[1]) {
+                            const uint8_t channel=exp[3]==0x7001?255:0;
+                            assert(texture->width==1&&texture->height==1&&texture->pixels[0]==channel&&texture->pixels[1]==channel&&texture->pixels[2]==channel&&texture->pixels[3]==255);
+                            pos=end+1;continue;
+                        }
+                        const std::array<uint8_t,4> color=exp[3]==11?std::array<uint8_t,4>{190,11,80,0}:
+                            exp[3]==12?std::array<uint8_t,4>{20,110,40,128}:
+                            exp[3]==13?std::array<uint8_t,4>{200,0,0,200}:std::array<uint8_t,4>{0,200,10,0};
+                        for(size_t at=0;at<texture->byte_len;at+=4) {
+                            const auto* pixels=texture->pixels+at;
+                            assert(std::equal(color.begin(),color.begin()+(exp[1]==1?3:4),pixels));
+                        }
+                        pos=end+1;
+                    }
+                    assert(draw==expected.size());
+                    for(uint32_t i=0;i<view.texture_count;++i) {
+                        const auto& tex=view.textures[i];
+                        assert((tex.width==800&&tex.height==600&&tex.byte_len==800*600*4)||(sentinel&&tex.width==1&&tex.height==1&&tex.byte_len==4));
+                    }
+
+                    api.release_render_ir(strict.host.core_instance,&view);
+                }
+                quit=bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED);
+            }
+            assert(quit&&phase_index==phases.size());
+            std::puts(sentinel?"ETHORNELL_NATIVE_BACKF_SENTINEL=PASS REAL_VM_EIGHT_PHASES CONDITIONAL_1PX_FILL_RAW_SOURCE":
+                backf?"ETHORNELL_NATIVE_BACKF=PASS REAL_VM_EIGHT_PHASES UNMASKED_RAW1_CLIPPED_SOURCE_ROLES":
+                "ETHORNELL_NATIVE_BACKB=PASS REAL_VM_EIGHT_PHASES MIXED_FORMAT_SOURCE_ROLES_ORDERED");
         }
         const auto game=root/"unrecovered-blend";
         blend_selector_fixture(game,4,2);

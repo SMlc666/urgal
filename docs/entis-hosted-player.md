@@ -21,12 +21,35 @@ overlay; all changes go in the original sources and require restaging and
 reimporting. Generated files with local edits are not overwritten. Run with
 the editor closed. The shared CP932 table stays at its normal root path.
 
+An explicitly loaded Resource owns one private mutable base image, also
+used by its frame zero; other frames and independently loaded Resources
+do not share this mutable ownership. Sprite animation and restoration reuse
+that Resource's existing texture only when displaying its exact base image.
+An authored Sprite.FillRect or DrawImage into that same explicitly attached
+base updates the Resource texture and its attached readers, while unrelated
+sprites and animation frames retain their independent texture publication.
+The generated real-codec test uses actual CSX pixel arrays, GetPixelRect /
+SetPixelRect, default/explicit and rotated DrawImage, two attached readers,
+and a real saved/restored shared Resource/Sprite graph. It checks logical
+pixels, texture identities and newly created texture readback, not display
+scanout or preservation of mutable resource bytes in save documents.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
 This stages the checksum-verified Linux YzkCodec, not the UrgalEntisCodec
 metadata probe. The latter alone cannot decode ERI/MIO/MEI. The asset-free
 test does not require the native Entis codec.
+
+Strict restore first validates and hydrates an isolated saved object graph.
+If a nested sprite image or alpha resource is missing or malformed, hydration
+stops before later typed fields or runtime registrations. The existing primary
+and backup selection remains unchanged: a valid backup can recover the
+saved state, otherwise the live destination is untouched. The real-codec
+generated recovery test creates its own authored File.SaveObject documents,
+varies only their generated media descriptor and verifies ordinary
+File.LoadObject refusal, valid backup, and later successful restore without
+Godot script exceptions.
 
 After preparation, run `godot --path .` and use **Open game folder…** to
 choose the desktop game directory. Canceling or picking an unrecognized folder
@@ -35,6 +58,16 @@ leaves the launcher available for another attempt. To launch directly:
 ```sh
 godot --path . -- --game-dir=/absolute/path/to/your/game
 ```
+
+Successful LoadImage and AttachImage replace the displayed bitmap and
+invalidate the previous animation frame index, including when both files
+reuse that numeric index. Existing loop timing is retained; the next tick
+selects its frame in the current source, and inherited BeginAnimation
+sequence indices are normalized to that source's sequence. A failed load
+does not change the live animation. Generated colored ERI sessions save
+in the same authored slice as a replacement, before another tick, and
+verify that actual File.LoadObject restores exactly the visible frame.
+These checks do not assert original-game timing semantics.
 
 The launcher mounts the actual AdvPlayer, which owns CSX loading, entry
 selection, VM time slices, input, audio and shutdown. Successful detection or

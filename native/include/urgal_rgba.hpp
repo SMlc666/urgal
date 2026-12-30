@@ -6,6 +6,20 @@
 
 namespace urgal::rgba {
 
+// A fully opaque RGBA8 image can replace its destination without blending.
+// Image::detect_alpha may classify near-opaque bytes as opaque; reject every
+// alpha other than 255, including malformed or empty input.
+inline constexpr size_t max_opacity_scan_bytes = 64 * 1024 * 1024;
+inline bool fully_opaque(std::span<const uint8_t> rgba) {
+    if (rgba.empty() || rgba.size() > max_opacity_scan_bytes || rgba.size() % 4 != 0)
+        return false;
+    for (size_t i = 3; i < rgba.size(); i += 4) {
+        if (rgba[i] != 255)
+            return false;
+    }
+    return true;
+}
+
 // Match the existing RGBA8 Image.get_pixel -> GDScript (double) -> Color
 // (float) -> Image.set_pixel (truncation) path, NOT source-over alpha.
 // Split the product to prevent arm64 FMA changing boundary pixels.
