@@ -283,6 +283,59 @@ func _check_novel_coverage_index() -> void:
 		"unverified atlas format stays on dense traversal")
 
 
+func _check_wrapped_coverage_index() -> void:
+	# Indexed and dense controls own independent atlas crops with the same
+	# low-alpha samples, overlapping positions and proportional advances.
+	var indexed := HyBitmapFont.new(20, [])
+	var dense := HyBitmapFont.new(20, [])
+	var sample := "雨Aあ中文Я Ａ𠀀"
+	for i in sample.length():
+		var cp := sample.unicode_at(i)
+		var fmt := Image.FORMAT_LA8 if i % 2 == 0 else Image.FORMAT_RGBA8
+		var atlas := Image.create_empty(32, 28, false, fmt)
+		for y: int in [1, 4, 8, 18, 22]:
+			var opacities := [1, 2, 3, 4, 8, 127, 255]
+			for x in opacities.size():
+				atlas.set_pixel(x * 3 + 3, y, Color8(255, 255, 255, opacities[x]))
+		# get_region owns the crop; later changes to the atlas cannot
+		# mutate the glyph record or its future sparse index.
+		var glyph := atlas.get_region(Rect2i(2, 1, 25, 23))
+		indexed._glyph_cache[cp] = {"img": glyph, "off": Vector2i(-3, -17), "adv": 5 + i,
+			"coverage_runs": null}
+		dense._glyph_cache[cp] = {"img": glyph.duplicate(), "off": Vector2i(-3, -17), "adv": 5 + i}
+		atlas.fill(Color.WHITE)
+	var first: Dictionary = indexed._glyph_cache[sample.unicode_at(0)]
+	for pass_index in 6:
+		var text := sample.substr(0, 1) if pass_index < 2 else (sample + "\r\n" + sample).repeat(2)
+		var rect := Rect2i(-2, -4, 46, 73) if pass_index % 2 == 1 else Rect2i(4, 3, 55, 75)
+		var a := UrgalSurface.new(67, 68, Color8(91, 121, 151, 97))
+		var b := UrgalSurface.from_image(a.image)
+		var tint: Color = [Color.WHITE, Color8(255, 32, 170, 127), Color8(18, 210, 156, 3)][pass_index % 3]
+		var shade := Color(0, 0, 0, 0.85) if pass_index % 2 else Color.TRANSPARENT
+		var limit := 12 if pass_index == 5 else -1
+		var count := indexed.draw_text_wrapped(a, text, rect, tint, shade, 20, limit)
+		var reference_count := dense.draw_text_wrapped(b, text, rect, tint, shade, 20, limit)
+		check(count == reference_count and a.image.get_data() == b.image.get_data(),
+			"wrapped cold/warm glyph order, alpha threshold, clipping and advance %d" % pass_index)
+		if pass_index == 0:
+			check(first.coverage_runs == null, "one cold wrapped glyph does not scan an index")
+		elif pass_index == 1:
+			check(first.coverage_runs is PackedByteArray and not first.coverage_runs.is_empty(),
+				"repeat prepares one bounded existing atlas coverage index")
+	# Fixed and wrapped ink use the same glyph record. The font revision
+	# clears snapshots rather than reusing an index after face changes.
+	var old_index: Variant = first.coverage_runs
+	var cells := UrgalSurface.new(40, 40, Color.BLACK)
+	indexed.draw_text_cells(cells, sample.substr(0, 1), Rect2i(0, 0, 40, 40), Vector2i(20, 20))
+	check(first.coverage_runs == old_index, "fixed cells reuse the same wrapped glyph index")
+	var revision := indexed.glyph_revision()
+	indexed._on_face_changed()
+	indexed.draw_text_wrapped(cells, sample.substr(0, 1), Rect2i(0, 0, 40, 40))
+	check(indexed.glyph_revision() == revision + 1 and indexed._glyph_cache[sample.unicode_at(0)] != first
+		and not indexed._glyph_cache[sample.unicode_at(0)].has("coverage_runs"),
+		"face refresh cannot reuse retired atlas coverage")
+
+
 func _wait_timeline(novel: bool, variant: String) -> void:
 	var p := _open("あい" if novel else "AB", novel)
 	if p == null:
@@ -492,6 +545,7 @@ func _run() -> void:
 	_check_mes_next_ink_boundaries()
 	_check_novel_submission()
 	_check_novel_coverage_index()
+	_check_wrapped_coverage_index()
 	for is_novel: bool in [false, true]:
 		for variant: String in ["cycle", "single", "missing", "bad"]:
 			_wait_timeline(is_novel, variant)
