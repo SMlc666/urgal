@@ -189,7 +189,15 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine) -> boo
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0: return _fail(tick,"RGBX ordinary render copied or fenced")
-		if actual!=_rgbx_expected(tick): return _fail(tick,"full resident RGBA differs from independent native pixel oracle")
+		var expected := _rgbx_expected(tick)
+		if actual!=expected:
+			# Generated-only oracle failure: retain the first exact pixel so
+			# a source texture error cannot be mistaken for GPU rounding.
+			for at in actual.size():
+				if actual[at]!=expected[at]:
+					var pixel := at>>2
+					var begin := pixel*4
+					return _fail(tick,"full resident RGBA differs from independent native pixel oracle at (%d,%d): actual=%s expected=%s" % [pixel%SIZE.x,floori(float(pixel)/SIZE.x),str(Array(actual.slice(begin,begin+4))),str(Array(expected.slice(begin,begin+4)))])
 		accepted=tick
 	return true
 

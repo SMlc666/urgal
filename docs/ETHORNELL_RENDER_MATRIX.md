@@ -204,6 +204,22 @@ handset playability. No approximate retry option was added. A runtime
 render failure now retains the precise engine error on an authorized
 bookshelf instead of reporting a verified SAF grant as revoked.
 
+The first hosted correction run proved all eight prior WGPU cases and all
+six new RGBX integer cases exactly on the actual shared Godot Vulkan device
+(Stage 2 and Stage 3 had zero unequal bytes). Its ordinary generated native
+launcher exposed a **different real source materialization defect at tick 3**:
+Graph90:86 retained ARGB as `[0,0,157,200]` instead of the authored
+`[0,0,200,200]` when the same source was cropped into the Window. The
+source helper performed generic alpha-over on a transparent canvas only
+when dimensions differed. The original Window method clears its format-2
+backing and invokes native bitmap copy selector 0x80 at (0,0), which copies
+format2 straight RGBA (including hidden RGB) or converts format1 to opaque
+RGBA. The corrected producer now uses that exact native copy with crop/pad;
+unqualified conversions do not gain strict provenance. Ten actual Graph90:86
+format/dimension controls and the real native IR texture proof now pass with
+the independent analytic full-frame expectation **unchanged**. The actual
+ordinary Vulkan 13-frame rerun remains required on the corrected pin.
+
 The independent generated official Vulkan gate now requires all six
 integer RGBX cases (format1/2, alias, clipping, parameter extremes,
 pair/tail, ordered mixed raster/compute, direct two-source crop/mix),

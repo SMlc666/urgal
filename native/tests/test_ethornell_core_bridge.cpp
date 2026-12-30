@@ -802,7 +802,7 @@ int main(int argc, char** argv) {
             blend_selector_fixture(game,selector,format);
             Session strict(api,game,root/("blend-strict-"+suffix),URGAL_RENDER_MODE_RENDER_IR);
             assert(strict.create()==0);
-            bool witnessed=false,witnessed_direct=false,quit=false;
+            bool witnessed=false,witnessed_direct=false,witnessed_window_copy=false,quit=false;
             for (int tick=0;tick<32 && !quit;++tick) {
                 const auto step=strict.step(16000);
                 if(step.flags&URGAL_STEP_FLAG_IR_DIRTY) {
@@ -822,12 +822,24 @@ int main(int argc, char** argv) {
                         }
                         assert(actual.command_count==5 && json.find("\"native_bitmap_format\":2")!=std::string_view::npos);
                         if(format==1) assert(json.find("\"native_bitmap_format\":1")!=std::string_view::npos);
+                        // The source authored 80x60 bitmap is copied into
+                        // the smaller native Window backing. It must not
+                        // be premultiplied by a generic canvas fitting
+                        // helper before the recovered final RGBX blend.
+                        for(uint32_t i=0;i<actual.texture_count;++i) {
+                            const auto& tex=actual.textures[i];
+                            if(tex.width!=40 || tex.height!=22) continue;
+                            const std::array<uint8_t,4> rgba{0,0,200,static_cast<uint8_t>(format==1?255:200)};
+                            assert(tex.byte_len==40u*22u*4u);
+                            for(size_t at=0;at<tex.byte_len;at+=4) assert(std::equal(rgba.begin(),rgba.end(),tex.pixels+at));
+                            witnessed_window_copy=true;
+                        }
                     }
                     api.release_render_ir(strict.host.core_instance,&actual);
                 }
                 quit=bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED);
             }
-            assert(witnessed&&quit);
+            assert(witnessed&&witnessed_window_copy&&quit);
             if(selector==1 && format==2) assert(witnessed_direct);
         }
         const auto game=root/"unrecovered-blend";
