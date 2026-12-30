@@ -433,3 +433,96 @@ one-flight, old canvas retained while pending, two exact distinct target
 bindings, same-size reuse, actual render refusal, independently rendered
 resize, and close during binding. This verifies presentation ownership,
 not yet default native VM/input/audio pacing or a commercial game claim.
+
+
+### Strict sampled RGBA8 transition attachments (validation scope)
+
+The existing compositor wrote the current/next scene into packed storage
+buffers, then manually interpolated four texels for warped lookup. Independent
+native sampler isolation over the actual authored move/scale/raster matrix
+reproduced eleven of the twelve prior one-LSB temporal signatures by changing
+only this lookup. This is not evidence all previous failures had one cause.
+
+The new opt-in **validation** path makes the two mutable scene attachments
+RGBA8 storage-and-sampled images. It writes directly to the same physical
+image through the existing sprite compute shader, and the existing WIPE
+shader reads that image through the shared base-level linear clamp sampler.
+No packed-scene-to-image copy, CPU intermediate readback, second device,
+or duplicate immutable texture cache is involved. Clear commands are
+quantized before Color conversion and count against the existing command
+batch; image owner, exact extent, active frame epoch, exact cache incarnation,
+linear sampling format support, and delayed physical retirement are checked
+separately. Prior-frame mutable targets cannot be borrowed merely because
+the device/batch pointer remains live. Allocation accounting includes
+early-retired images in the same frame, not only the live RID table.
+
+Qualification initially covers the three full-size independent cleared
+scenes, fixed-front/basic WIPE (0–2), and move/scale/raster families
+(200, 210–215, 220–221), with an optional actual draw continuation onto the
+completed output. The existing sprite, mesh and E-mote compute producers
+share the same typed target access. Overlay has an explicit copy-source
+capability and takes exactly one same-format pre-group snapshot when the
+established group semantics require it: this necessary snapshot is not a
+packed-scene conversion. The shared command batch tracks image snapshots
+as a subset of copies.
+
+Versioned E-mote prepasses use the same TargetFrame transaction for fresh,
+same-version, replacement, feedback and failed-frame semantics. A completed
+typed image is sealed (no more writable access), with an exact immutable
+device lease separate from immutable CPU texture uploads. Same-frame
+sources borrow the actual image. Prior accepted versions can be borrowed
+only through their exact owner/lease; new candidate versions are published
+only after the whole accepted frame/fence. A failed frame drops provisional
+leases without replacing committed prior versions, and inactive/replaced
+versions retire through the existing command batch. Existing source shader
+sampling arithmetic stays identical; there is no intermediate CPU readback
+or upload of a completed E-mote image. CPU history is explicitly not
+promoted into a typed version.
+
+Incomplete/aliased bindings, unsupported source/mip/effect scope, missing
+explicit version or clear, unavailable storage/sampling/clear capability,
+or failed pipeline/command execution refuse this required validation path.
+It is not the current default, main-graph presentation qualification, or
+a claim the other effects are complete.
+
+Local independent source proof: glslang/spirv-val validated fourteen exact
+GLSL variants (ordinary and typed producers, typed source/Overlay bindings,
+and WIPE compositor). Actual offscreen Vulkan on Mesa executed the exact
+typed sprite/WIPE SPIR-V modules, real production-packer authored
+parameters and fresh RGBA8 transfer clears. Both 64×48 and 65×49 generated
+move/scale/raster VM sequences matched independent native WGPU **135/135
+byte-exact** (270 frames, all 54 complete temporal sequences); separate
+producer/native sampling checked 540 exact intermediate images. The
+existing basic WIPE0/1/2 sequences additionally matched native CPU and
+independent WGPU exactly in all 36 frames at the two extents.
+
+The same actual local device then ran the exact established packed-buffer
+and typed SPIR-V producer variants over 28 existing rich controls: seven
+mesh, four E-mote versions with actual stencil and feedback, two real
+WIPE1 Overlay/OVER plans, and all other selected Overlay groups. For
+ordinary main-scene controls, a fixed-front endpoint wraps the already
+generated source plan for typed destination comparison; the two real WIPE
+plans remain unmodified. All 28 new/established shader A/B frames were
+byte-exact; all 28 retain the existing native WGPU comparison limits (19
+byte-exact to that independent reference; remaining prior mesh/E-mote
+max 3 LSB). Exactly 23 necessary pre-group snapshots (21 image→image and
+2 unchanged output-buffer copies), no conversion copies. Actual typed
+feedback used the previous version image; all four same-version reruns
+reused that exact physical image without re-rendering the prepass and
+matched pixels. A late failure after actual staged feedback producer
+dispatch discarded its new backing with no final readback and preserved
+the accepted prior texture until successful replacement. These are local
+shader/driver/fixture proofs, not actual Godot integration certification.
+
+The existing hosted Vulkan matrix reuses its independently verified
+generated WGPU and ordinary Godot references. It runs the unchanged full
+matrix first, then strictly compares all 270 selected move/scale/raster
+frames with the same Stage 1/2 limits and strict Stage 3, all 36 basic
+WIPE controls byte-exact, and all 28 rich producer frames byte-exact
+against the existing qualified ordinary Godot output. Typed receipts
+enforce exact necessary snapshots, explicitly qualified image versions,
+same-version/replacement/failed-feedback rollback, one final readback,
+one aggregate fence and no outstanding transient targets. Unknown paths
+are not counted. Real Godot RD integration and physical Android storage
+image read/write, sampling and lifetime behavior remain mandatory before
+production promotion; headless checks never report GPU success.

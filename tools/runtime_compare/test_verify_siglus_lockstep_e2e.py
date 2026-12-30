@@ -533,5 +533,40 @@ class TestIndependentRectangleReference(unittest.TestCase):
             global_wipe.verify_rectangle_pixels(expected, plus, minus, 1, 1, 0)
 
 
+class TestTypedSampledCoverage(unittest.TestCase):
+    def test_all_sequence_families_and_progress_required(self):
+        from fractions import Fraction
+        plans = []
+        for kind,count in global_wipe.SAMPLED_CASE_COUNTS.items():
+            for opt in range(count):
+                for i in range(1,6):
+                    plans.append({"passes":[{"commands":[{"kind":"wipe_composite", "uniforms":{
+                        "wipe_type":kind, "option":[opt], "random_seed":opt,
+                        "progress":global_wipe.wipe_clock_ticks(Fraction(i,6))}}]}]})
+        self.assertEqual(len(plans),135)
+        self.assertEqual(len(global_wipe._sampled_series(plans)),27)
+        with self.assertRaisesRegex(ValueError,"incomplete|missing or reordered"):
+            global_wipe._sampled_series(plans[:-1])
+        reordered = list(plans)
+        reordered[1],reordered[2] = reordered[2],reordered[1]
+        with self.assertRaisesRegex(ValueError,"missing or reordered"):
+            global_wipe._sampled_series(reordered)
+
+    def test_receipt_does_not_count_copies_fallback_or_extra_boundary(self):
+        plan = {"passes":[{"commands":[{"kind":"sprite_2d"}]*8+[{"kind":"wipe_composite"}]}]}
+        # This literal is a unit-test receipt, not an actual GPU result.
+        good = {"sampled_wipe_targets":2,"typed_emote_targets":0,"retained_image_versions":0,"clears":2,"copies":0,"image_copies":0,"readbacks":1,"submits":1,
+                "syncs":1,"active":False,"pending":0,"deferred":0,"dispatches":9}
+        self.assertTrue(global_wipe._sampled_batch_matches(plan,good))
+        for k,v in (("sampled_wipe_targets",0),("copies",1),("clears",0),("syncs",2),
+                    ("readbacks",3),("deferred",1),("active",True),("pending",1),
+                    ("copies",False),("active",0)):
+            with self.subTest(key=k,value=v):
+                self.assertFalse(global_wipe._sampled_batch_matches(plan,dict(good,**{k:v})))
+        without = dict(good)
+        del without["sampled_wipe_targets"]
+        self.assertFalse(global_wipe._sampled_batch_matches(plan,without))
+
+
 if __name__ == "__main__":
     unittest.main()

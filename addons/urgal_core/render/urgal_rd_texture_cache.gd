@@ -213,6 +213,19 @@ func sampled_base_uniform(binding: int, key: String, textures: Dictionary, linea
 		var texture := _rd.texture_create(format,RDTextureView.new(),[entry.rgba8])
 		if not texture.is_valid(): return null
 		_base_tex_rids[id] = texture
+	var sampler := borrow_base_sampler(_rd, _batch, linear)
+	if not sampler.is_valid(): return null
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(sampler)
+	uniform.add_id(_base_tex_rids[id])
+	return uniform
+
+## The same base-level clamp sampler can be borrowed by a frame-owned
+## image without registering mutable render contents as immutable textures.
+func borrow_base_sampler(device: RenderingDevice, batch: _CommandBatch, linear: bool) -> RID:
+	if borrow_context(device, batch) == null: return RID()
 	if not _base_samplers.has(linear):
 		var state := RDSamplerState.new()
 		state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR if linear else RenderingDevice.SAMPLER_FILTER_NEAREST
@@ -223,14 +236,10 @@ func sampled_base_uniform(binding: int, key: String, textures: Dictionary, linea
 		state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 		state.max_lod = 0.0
 		var sampler := _rd.sampler_create(state)
-		if not sampler.is_valid(): return null
+		if not sampler.is_valid(): return RID()
 		_base_samplers[linear] = sampler
-	var uniform := RDUniform.new()
-	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-	uniform.binding = binding
-	uniform.add_id(_base_samplers[linear])
-	uniform.add_id(_base_tex_rids[id])
-	return uniform
+	return _base_samplers[linear]
+
 
 ## The logical owner uses monotonically allocated entry IDs. Only this
 ## device's current caches can retire a matching RID; an old ID after reset

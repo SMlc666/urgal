@@ -161,6 +161,7 @@ func _test_production_shaders() -> void:
 func _test_siglus_dual_backend() -> void:
 	var eng := SiglusEngine.new()
 	var real_has_rd := RenderBackend.supports_compute()
+	preload("res://tests/siglus/sampled_wipe_target_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/frame_presentation_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/sprite_affine_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/overlay_backdrop_contract.gd").run(_check, real_has_rd)

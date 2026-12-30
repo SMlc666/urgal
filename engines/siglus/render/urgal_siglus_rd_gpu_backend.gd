@@ -61,17 +61,68 @@ vec4 alpha_over_rgba(vec4 under_c, vec4 over_c) {
 }
 """
 
+## Target access is identical across all compute producers. The storage
+## buffer remains the established path; the typed variant only changes the
+## physical target binding, preserving the existing RGBA8 rounding.
+const _GLSL_TARGET_BINDING := """
+#ifdef URGAL_IMAGE_TARGET
+layout(set = 0, binding = 0, rgba8) uniform image2D target_image;
+#else
+layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
+#endif
+"""
+
+const _GLSL_TARGET_ACCESS := """
+uint target_read(int idx, int width) {
+#ifdef URGAL_IMAGE_TARGET
+	return pack_rgba8(imageLoad(target_image, ivec2(idx % width, idx / width)));
+#else
+	return target_px[idx];
+#endif
+}
+
+void target_write(int idx, int width, uint pixel) {
+#ifdef URGAL_IMAGE_TARGET
+	imageStore(target_image, ivec2(idx % width, idx / width), unpack_rgba8(pixel));
+#else
+	target_px[idx] = pixel;
+#endif
+}
+
+"""
+
+const _GLSL_SOURCE_BINDING := """
+#ifdef URGAL_IMAGE_SOURCE
+layout(set = 0, binding = 1, rgba8) readonly uniform image2D source_image;
+#else
+layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
+#endif
+"""
+
+const _GLSL_SOURCE_ACCESS := """
+uint source_pixel(int x, int y, int width) {
+#ifdef URGAL_IMAGE_SOURCE
+	return pack_rgba8(imageLoad(source_image, ivec2(x,y)));
+#else
+	return tex_px[y * width + x];
+#endif
+}
+"""
+
 const _GLSL_SPRITE_2D := """#version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
-layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
+""" + _GLSL_TARGET_BINDING + """
+""" + _GLSL_SOURCE_BINDING + """
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
+#ifdef URGAL_IMAGE_OVERLAY
+layout(set = 0, binding = 4, rgba8) readonly uniform image2D backdrop_image;
+#else
 layout(set = 0, binding = 4, std430) readonly buffer OverlayBackdropBuf { uint backdrop_px[]; };
+#endif
 
-""" + _GLSL_COMMON + """
-
+""" + _GLSL_COMMON + _GLSL_TARGET_ACCESS + _GLSL_SOURCE_ACCESS + """
 vec4 sample_tex(int tw, int th, float u, float v) {
 	float fx = clamp(u, 0.0, 1.0) * float(tw) - 0.5;
 	float fy = clamp(v, 0.0, 1.0) * float(th) - 0.5;
@@ -83,10 +134,10 @@ vec4 sample_tex(int tw, int th, float u, float v) {
 	int cy0 = clamp(y0, 0, th - 1);
 	int cx1 = clamp(x0 + 1, 0, tw - 1);
 	int cy1 = clamp(y0 + 1, 0, th - 1);
-	vec4 c00 = unpack_rgba8(tex_px[cy0 * tw + cx0]);
-	vec4 c10 = unpack_rgba8(tex_px[cy0 * tw + cx1]);
-	vec4 c01 = unpack_rgba8(tex_px[cy1 * tw + cx0]);
-	vec4 c11 = unpack_rgba8(tex_px[cy1 * tw + cx1]);
+	vec4 c00 = unpack_rgba8(source_pixel(cx0, cy0, tw));
+	vec4 c10 = unpack_rgba8(source_pixel(cx1, cy0, tw));
+	vec4 c01 = unpack_rgba8(source_pixel(cx0, cy1, tw));
+	vec4 c11 = unpack_rgba8(source_pixel(cx1, cy1, tw));
 	vec4 top = mix(c00, c10, tx);
 	vec4 bot = mix(c01, c11, tx);
 	return mix(top, bot, ty);
@@ -238,19 +289,23 @@ void main() {
 	// Overlay has its own source shader: read the fixed pre-group backdrop
 	// and write an opaque result, independent of the raw alpha-blend switch.
 	if (blend_code == 5) {
+		#ifdef URGAL_IMAGE_OVERLAY
+		vec3 backdrop = unpack_rgba8(pack_rgba8(imageLoad(backdrop_image, ivec2(px, py)))).rgb;
+#else
 		vec3 backdrop = unpack_rgba8(backdrop_px[didx]).rgb;
+#endif
 		vec3 low = 2.0 * backdrop * c_xf;
 		vec3 high = 1.0 - 2.0 * (1.0 - backdrop) * (1.0 - c_xf);
 		vec3 ov = mix(high, low, lessThan(backdrop, vec3(0.5)));
-		target_px[didx] = pack_rgba8(vec4(mix(backdrop, ov, sa), 1.0));
+		target_write(didx, fb_w, pack_rgba8(vec4(mix(backdrop, ov, sa), 1.0)));
 		return;
 	}
 	if (!alpha_blend) {
-		target_px[didx] = pack_rgba8(vec4(c_xf, sa));
+		target_write(didx, fb_w, pack_rgba8(vec4(c_xf, sa)));
 		return;
 	}
 
-	vec4 dc = unpack_rgba8(target_px[didx]);
+	vec4 dc = unpack_rgba8(target_read(didx, fb_w));
 	vec3 out_rgb;
 	if (blend_code == 1) { // Add
 		out_rgb = min(vec3(1.0), dc.rgb + c_xf * sa);
@@ -270,7 +325,7 @@ void main() {
 		out_rgb = dc.rgb * (1.0 - sa) + c_xf * sa;
 	}
 	float out_a = clamp(sa + dc.a * (1.0 - sa), 0.0, 1.0);
-	target_px[didx] = pack_rgba8(vec4(out_rgb, out_a));
+	target_write(didx, fb_w, pack_rgba8(vec4(out_rgb, out_a)));
 }
 """
 
@@ -279,8 +334,13 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer UnderBuf { uint under_px[]; };
+#ifdef URGAL_SAMPLED_SCENES
+layout(set = 0, binding = 2) uniform sampler2D curr_texture;
+layout(set = 0, binding = 3) uniform sampler2D next_texture;
+#else
 layout(set = 0, binding = 2, std430) readonly buffer CurrBuf { uint curr_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer NextBuf { uint next_px[]; };
+#endif
 layout(set = 0, binding = 4) uniform sampler2D mask_texture;
 layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[]; };
 
@@ -298,12 +358,21 @@ vec4 sample_mask(vec2 uv, vec2 dx, vec2 dy) {
 float wipe_option(int i) { return p[2 + i / 4][i % 4]; }
 
 vec4 scene_px(bool current, int idx) {
+	#ifdef URGAL_SAMPLED_SCENES
+	int width = int(p[0].x);
+	ivec2 xy = ivec2(idx % width, idx / width);
+	return current ? texelFetch(curr_texture, xy, 0) : texelFetch(next_texture, xy, 0);
+#else
 	return unpack_rgba8(current ? curr_px[idx] : next_px[idx]);
+#endif
 }
 
 vec4 sample_scene(bool current, vec2 uv, bool zero_outside) {
 	if (zero_outside && (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))))
 		return vec4(0.0);
+#ifdef URGAL_SAMPLED_SCENES
+	return current ? textureLod(curr_texture, uv, 0.0) : textureLod(next_texture, uv, 0.0);
+#else
 	ivec2 dims = ivec2(p[0].xy);
 	vec2 f = clamp(uv, vec2(0.0), vec2(1.0)) * vec2(dims) - 0.5;
 	ivec2 base = ivec2(floor(f));
@@ -315,6 +384,7 @@ vec4 sample_scene(bool current, vec2 uv, bool zero_outside) {
 	vec4 c01 = scene_px(current, hi.y * dims.x + lo.x);
 	vec4 c11 = scene_px(current, hi.y * dims.x + hi.x);
 	return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+#endif
 }
 
 float page_cross(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
@@ -662,8 +732,8 @@ void main() {
 
 	int idx = py * fb_w + px;
 	vec4 under_c = unpack_rgba8(under_px[idx]);
-	vec4 curr_c = unpack_rgba8(curr_px[idx]);
-	vec4 next_c = unpack_rgba8(next_px[idx]);
+	vec4 curr_c = scene_px(true, idx);
+	vec4 next_c = scene_px(false, idx);
 
 	vec4 out_c;
 	if ((wipe_type == 300 || wipe_type == 301) && p[1].w >= 0.0) {
@@ -715,12 +785,12 @@ void main() {
 const _GLSL_MESH_3D := """#version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
+""" + _GLSL_TARGET_BINDING + """
 layout(set = 0, binding = 1) uniform sampler2D mesh_texture;
 layout(set = 0, binding = 2, std430) readonly buffer VertsBuf { float vdata[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[10]; };
 
-""" + _GLSL_COMMON + """
+""" + _GLSL_COMMON + _GLSL_TARGET_ACCESS + """
 
 vec4 project_world(vec3 world, vec3 cam_eye, vec3 cam_right, vec3 cam_up, vec3 cam_fwd, vec2 tan_hv) {
 	vec3 rel = world - cam_eye;
@@ -845,7 +915,7 @@ void main() {
 	}
 
 	if (hit) {
-		target_px[py * fb_w + px] = pack_rgba8(best_color);
+		target_write(py * fb_w + px, fb_w, pack_rgba8(best_color));
 	}
 }
 """
@@ -853,13 +923,13 @@ void main() {
 const _GLSL_EMOTE_SPRITE := """#version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
-layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
+""" + _GLSL_TARGET_BINDING + """
+""" + _GLSL_SOURCE_BINDING + """
 layout(set = 0, binding = 2, std430) readonly buffer VertsBuf { float vdata[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[4]; };
 layout(set = 0, binding = 4, std430) buffer StencilBuf { uint stencil_px[]; };
 
-""" + _GLSL_COMMON + """
+""" + _GLSL_COMMON + _GLSL_TARGET_ACCESS + _GLSL_SOURCE_ACCESS + """
 
 vec4 sample_tex(int tw, int th, float u, float v) {
 	float fx = clamp(u, 0.0, 1.0) * float(tw) - 0.5;
@@ -872,10 +942,10 @@ vec4 sample_tex(int tw, int th, float u, float v) {
 	int cy0 = clamp(y0, 0, th - 1);
 	int cx1 = clamp(x0 + 1, 0, tw - 1);
 	int cy1 = clamp(y0 + 1, 0, th - 1);
-	vec4 c00 = unpack_rgba8(tex_px[cy0 * tw + cx0]);
-	vec4 c10 = unpack_rgba8(tex_px[cy0 * tw + cx1]);
-	vec4 c01 = unpack_rgba8(tex_px[cy1 * tw + cx0]);
-	vec4 c11 = unpack_rgba8(tex_px[cy1 * tw + cx1]);
+	vec4 c00 = unpack_rgba8(source_pixel(cx0, cy0, tw));
+	vec4 c10 = unpack_rgba8(source_pixel(cx1, cy0, tw));
+	vec4 c01 = unpack_rgba8(source_pixel(cx0, cy1, tw));
+	vec4 c11 = unpack_rgba8(source_pixel(cx1, cy1, tw));
 	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
@@ -947,7 +1017,7 @@ void main() {
 
 	vec2 sample_pt = vec2(float(px) + 0.5, float(py) + 0.5);
 	int didx = py * fb_w + px;
-	vec4 dst_c = unpack_rgba8(target_px[didx]);
+	vec4 dst_c = unpack_rgba8(target_read(didx, fb_w));
 	uint st_val = (stencil_mode != 0) ? stencil_px[didx] : 0u;
 
 	if (stencil_mode == 3 && st_val != stencil_ref) {
@@ -1025,7 +1095,7 @@ void main() {
 	if (stencil_mode == 1 || stencil_mode == 2) {
 		stencil_px[didx] = st_val;
 	} else {
-		target_px[didx] = pack_rgba8(dst_c);
+		target_write(didx, fb_w, pack_rgba8(dst_c));
 	}
 }
 """
@@ -1040,6 +1110,10 @@ var _device_thread := 0
 var _global_graph := false
 var _resident: _ResidentTargets
 var _batch: _CommandBatch
+const _ImageTargets := preload("res://addons/urgal_core/render/urgal_rd_transient_image_targets.gd")
+var _image_targets: _ImageTargets
+var _image_producers: Dictionary[String, Dictionary] = {}
+var _sampled_wipe: Dictionary = {}
 var _rt_bytes: Dictionary = {}
 var _device_name: String = ""
 var _init_error: String = ""
@@ -1185,7 +1259,81 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 	return {"ok": true, "shader": shader_rid, "pipeline": pipe_rid}
 
 
+## Explicit local validation path: no fallback on unsupported image formats.
+## All work still uses the existing device, cache and command batch.
+func enable_sampled_wipe_targets() -> Dictionary:
+	if not is_ready() or _global_graph or not on_device_owner_thread():
+		return {"ok": false, "error": "Sampled WIPE requires owned local Vulkan"}
+	if not _sampled_wipe.is_empty(): return {"ok": true}
+	_image_targets = _ImageTargets.new(_rd, _batch, _texture_cache)
+	if not _image_targets.supported():
+		return {"ok": false, "error": "RGBA8 storage/linear-sampling/clear unsupported"}
+	var sprite := _producer_variant("sprite", _GLSL_SPRITE_2D)
+	if not sprite.ok: return sprite
+	var wipe := _compile_compute(_GLSL_WIPE_COMPOSITE.replace("#version 450", "#version 450\n#define URGAL_SAMPLED_SCENES"), "sampled wipe")
+	if not wipe.ok:
+		return wipe
+	_sampled_wipe = wipe
+	return {"ok": true}
+
+
+func _producer_variant(kind: String, source: String, image_target := true, image_source := false, image_overlay := false) -> Dictionary:
+	var defines := ("\n#define URGAL_IMAGE_TARGET" if image_target else "") \
+		+ ("\n#define URGAL_IMAGE_SOURCE" if image_source else "") \
+		+ ("\n#define URGAL_IMAGE_OVERLAY" if image_overlay else "")
+	var key := "%s/%d/%d/%d" % [kind, int(image_target), int(image_source), int(image_overlay)]
+	if not _image_producers.has(key):
+		var variant := _compile_compute(source.replace("#version 450", "#version 450" + defines), "image " + key)
+		if not variant.ok: return variant
+		_image_producers[key] = variant
+	return _image_producers[key]
+
+
+func create_rt_image(size: Vector2i, clear: Color, copy_source := false) -> RID:
+	return _image_targets.create_cleared(size, clear, copy_source) if not _sampled_wipe.is_empty() else RID()
+
+
+func _is_rt_image(rid: RID) -> bool:
+	return _image_targets != null and _image_targets.owns(rid)
+
+
+func seal_image_version(target: RID) -> RefCounted:
+	return _image_targets.seal(target) if _image_targets != null else null
+
+
+func can_publish_image_version(lease: RefCounted) -> bool:
+	return _image_targets != null and _image_targets.can_publish(lease)
+
+
+func publish_image_version(lease: RefCounted) -> bool:
+	return _image_targets != null and _image_targets.publish(lease)
+
+
+func owns_image_version(lease: RefCounted) -> bool:
+	return _image_targets != null and _image_targets.owns_version(lease)
+
+
+func retire_image_version(lease: RefCounted) -> bool:
+	return _image_targets != null and _image_targets.retire_version(lease)
+
+
+func image_version_count() -> int:
+	return _image_targets.version_count() if _image_targets != null else 0
+
+
+func _is_image_source(key: String, textures: Dictionary) -> bool:
+	return textures.get(key, {}) is Dictionary and textures.get(key, {}).has("image_lease")
+
+
+func _image_source(key: String, textures: Dictionary, size: Vector2i) -> RDUniform:
+	if _image_targets == null or not _is_image_source(key,textures): return null
+	var entry: Dictionary = textures[key]
+	if not entry.get("image_lease") is RefCounted or Vector2i(int(entry.width),int(entry.height)) != size: return null
+	return _image_targets.version_uniform(1,entry.image_lease,size)
+
+
 func clear_textures() -> void:
+	if _image_targets != null: _image_targets.dispose()
 	_texture_cache.clear()
 
 
@@ -1233,7 +1381,10 @@ func create_rt_buffer(rgba8: PackedByteArray) -> RID:
 ## Copy a writable target on the GPU before an Overlay group. The caller
 ## owns the returned buffer and may reuse it at the next group on this pass.
 func snapshot_overlay_backdrop(source_rid: RID, width: int, height: int, reuse: RID = RID()) -> Dictionary:
-	if not is_ready() or not source_rid.is_valid() or source_rid == reuse or _batch.is_retired(source_rid) or _batch.is_retired(reuse) or width <= 0 or height <= 0 or width > 16384 or height > 16384:
+	if _is_rt_image(source_rid):
+		var snapshot := _image_targets.snapshot(source_rid, Vector2i(width,height), reuse)
+		return {"ok": true, "rid": snapshot} if snapshot.is_valid() else {"ok": false, "error": "Typed Overlay snapshot failed"}
+	if not is_ready() or _is_rt_image(reuse) or not source_rid.is_valid() or source_rid == reuse or _batch.is_retired(source_rid) or _batch.is_retired(reuse) or width <= 0 or height <= 0 or width > 16384 or height > 16384:
 		return {"ok": false, "error": "Invalid Overlay backdrop copy"}
 	if not _batch.reserve_upload(0):
 		return {"ok": false, "error": "Resident frame command budget exhausted"}
@@ -1251,7 +1402,7 @@ func snapshot_overlay_backdrop(source_rid: RID, width: int, height: int, reuse: 
 
 
 func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
-	if not rt_rid.is_valid() or _batch.is_retired(rt_rid):
+	if not rt_rid.is_valid() or _is_rt_image(rt_rid) or _batch.is_retired(rt_rid):
 		return PackedByteArray()
 	# This is a real CPU observation (including E-mote target materialization).
 	if not _batch.readback_boundary(): return PackedByteArray()
@@ -1259,6 +1410,9 @@ func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
 
 
 func free_rt_buffer(rt_rid: RID) -> void:
+	if _is_rt_image(rt_rid):
+		_image_targets.retire(rt_rid)
+		return
 	if _rd != null and rt_rid.is_valid():
 		var size := int(_rt_bytes.get(rt_rid, -1))
 		_rt_bytes.erase(rt_rid)
@@ -1276,11 +1430,21 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 	for i in bindings.size():
 		var binding: Variant = bindings[i]
 		if binding is RID:
-			if not binding.is_valid() or _batch.is_retired(binding):
+			if not binding.is_valid() or _batch.is_retired(binding) or _is_rt_image(binding):
 				return {"ok": false, "error": "Missing compute storage buffer"}
 		elif binding is RDUniform:
 			var ids: Array[RID] = binding.get_ids()
-			if binding.binding != i or binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
+			if binding.binding != i:
+				return {"ok": false, "error": "Invalid compute binding index"}
+			if binding.uniform_type == RenderingDevice.UNIFORM_TYPE_IMAGE:
+				if ids.size() != 1 or not _is_rt_image(ids[0]):
+					return {"ok": false, "error": "Invalid owned compute image binding"}
+				if i == 1:
+					if not _image_targets.version_binding_valid(ids[0]):
+						return {"ok": false, "error": "Unsealed or stale image source"}
+				elif i not in [0,4] or not _image_targets.matches(ids[0], Vector2i(fb_w, fb_h)):
+					return {"ok": false, "error": "Invalid writable image or snapshot extent"}
+			elif binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
 					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid() \
 					or _batch.is_retired(ids[0]) or _batch.is_retired(ids[1]):
 				return {"ok": false, "error": "Invalid sampled texture binding"}
@@ -1343,6 +1507,24 @@ func dispatch_sprite_2d(
 	var overlay := int(params_f32[32]) == 5
 	if overlay and (not overlay_backdrop.is_valid() or overlay_backdrop == target_rid):
 		return {"ok": false, "error": "Overlay requires a separate pre-group backdrop"}
+	var image_target := _is_rt_image(target_rid)
+	var image_source := _is_image_source(tex_key,textures)
+	if _is_image_source(mask_key,textures):
+		return {"ok": false, "error": "Typed mask source not yet qualified"}
+	if image_target or image_source:
+		if _sampled_wipe.is_empty(): return {"ok": false, "error": "Typed image path not enabled"}
+		var size := Vector2i(fb_w, fb_h)
+		var target: Variant = _image_targets.storage_uniform(0,target_rid,size) if image_target else target_rid
+		var source: Variant = _image_source(tex_key,textures,Vector2i(int(params_f32[2]),int(params_f32[3]))) if image_source else _ensure_tex_rid(tex_key,textures)
+		if target == null or source == null: return {"ok": false, "error": "Invalid image target or source version"}
+		var variant := _producer_variant("sprite", _GLSL_SPRITE_2D, image_target, image_source, overlay and image_target)
+		if not variant.ok: return variant
+		var backdrop: Variant = overlay_backdrop if overlay else _dummy_rid
+		if overlay and image_target:
+			backdrop = _image_targets.storage_uniform(4,overlay_backdrop,size)
+			if backdrop == null: return {"ok": false, "error": "Invalid typed Overlay backdrop"}
+		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
+			target, source, _ensure_tex_rid(mask_key,textures), params_f32.to_byte_array(), backdrop])
 	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 		overlay_backdrop if overlay else _dummy_rid,
@@ -1376,6 +1558,15 @@ func dispatch_wipe_composite(
 	var uniform := _sampled_uniform(4, mask_key, textures)
 	if uniform == null:
 		return {"ok": false, "error": "Wipe mask sampled texture creation failed"}
+	if _is_rt_image(curr_rid) or _is_rt_image(next_rid):
+		var size := Vector2i(fb_w, fb_h)
+		if _sampled_wipe.is_empty() or curr_rid == next_rid or not _image_targets.matches(curr_rid, size) or not _image_targets.matches(next_rid, size):
+			return {"ok": false, "error": "Invalid sampled scene pair"}
+		var curr := _image_targets.sampled_uniform(2, curr_rid, size, true)
+		var next := _image_targets.sampled_uniform(3, next_rid, size, true)
+		if curr == null or next == null: return {"ok": false, "error": "Sampled scene ownership invalid"}
+		return _dispatch_compute(_sampled_wipe.shader, _sampled_wipe.pipeline, fb_w, fb_h, [
+			target_rid, under_rid, curr, next, uniform, params_f32.to_byte_array()])
 	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
 		target_rid, under_rid, curr_rid, next_rid, uniform, params_f32.to_byte_array(),
 	])
@@ -1396,9 +1587,18 @@ func dispatch_mesh_3d(
 		return {"ok": true}
 	if not tex_key.is_empty() and not textures.has(tex_key):
 		return {"ok": false, "error": "Mesh diffuse texture is not registered"}
+	if _is_image_source(tex_key,textures):
+		return {"ok": false, "error": "Typed mesh mipmapped source not yet qualified"}
 	var uniform := _sampled_uniform(1, tex_key, textures)
 	if uniform == null:
 		return {"ok": false, "error": "Mesh sampled texture creation failed"}
+	if _is_rt_image(target_rid):
+		var writable := _image_targets.storage_uniform(0, target_rid, Vector2i(fb_w, fb_h))
+		if writable == null: return {"ok": false, "error": "Invalid mesh image target"}
+		var variant := _producer_variant("mesh", _GLSL_MESH_3D)
+		if not variant.ok: return variant
+		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
+			writable, uniform, verts_f32.to_byte_array(), params_f32.to_byte_array()])
 	return _dispatch_compute(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
 		target_rid, uniform, verts_f32.to_byte_array(), params_f32.to_byte_array(),
 	])
@@ -1443,6 +1643,16 @@ func dispatch_emote_sprite(
 	elif params_f32.size() != 16:
 		return {"ok": false, "error": "Invalid E-mote parameter block"}
 	var stencil := stencil_rid if stencil_rid.is_valid() else _dummy_rid
+	var image_target := _is_rt_image(target_rid)
+	var image_source := _is_image_source(tex_key,textures)
+	if image_target or image_source:
+		var target: Variant = _image_targets.storage_uniform(0,target_rid,Vector2i(fb_w,fb_h)) if image_target else target_rid
+		var source: Variant = _image_source(tex_key,textures,Vector2i(int(params_f32[2]),int(params_f32[3]))) if image_source else _ensure_tex_rid(tex_key,textures)
+		if target == null or source == null: return {"ok": false, "error": "Invalid E-mote image target or source lease"}
+		var variant := _producer_variant("emote", _GLSL_EMOTE_SPRITE, image_target, image_source)
+		if not variant.ok: return variant
+		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
+			target, source, verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil])
 	return _dispatch_compute(_emote_shader, _emote_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil,
 	])
@@ -1476,6 +1686,17 @@ func dispose() -> void:
 		push_error("Renderer disposal must run on its device owner thread")
 		return
 	finish_frame_batch()
+	if _image_targets != null:
+		_image_targets.dispose()
+		_image_targets = null
+	var variants := _image_producers.values()
+	variants.append(_sampled_wipe)
+	for variant: Dictionary in variants:
+		if not variant.is_empty():
+			_rd.free_rid(variant.pipeline)
+			_rd.free_rid(variant.shader)
+	_image_producers.clear()
+	_sampled_wipe.clear()
 	_texture_cache.dispose()
 	# All normal frame temporaries have already been retired. A global
 	# owner also closes any exceptional remaining tracked target here.
