@@ -2746,11 +2746,7 @@ class HostSprite extends RefCounted:
 				child.parent_sprite = null
 		children.clear()
 
-	func release() -> int:
-		is_activating = false
-		if host != null:
-			host.flush_sprite_commands(get_instance_id())
-			host.active_sprites.erase(get_instance_id())
+	func _retire_bitmap_source() -> void:
 		end_animation()
 		animation_frames.clear()
 		animation_frame_sizes.clear()
@@ -2763,10 +2759,17 @@ class HostSprite extends RefCounted:
 		animation_turn_sequence = -1
 		animation_rewind_sequence = 0
 		animation_view_frame = -1
-		is_visible = false
 		filename = ""
 		archive_hint = ""
 		attached_resource = null
+
+	func release() -> int:
+		is_activating = false
+		if host != null:
+			host.flush_sprite_commands(get_instance_id())
+			host.active_sprites.erase(get_instance_id())
+		_retire_bitmap_source()
+		is_visible = false
 		image = null
 		texture = null
 		alpha_resource = null
@@ -2776,12 +2779,13 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func create_sprite(_format: int, w: int, h: int) -> int:
-		var cw := maxi(1, w)
-		var ch := maxi(1, h)
-		image = Image.create(cw, ch, false, Image.FORMAT_RGBA8)
-		image.fill(Color(0, 0, 0, 0))
-		texture = ImageTexture.create_from_image(image)
-		size = Vector2i(cw, ch)
+		var replacement := NativeDecodedBitmap.create_transparent(w, h)
+		if replacement.is_empty():
+			return 1
+		_retire_bitmap_source()
+		image = replacement["image"]
+		texture = replacement["texture"]
+		size = image.get_size()
 		return 0
 
 	func has_visible_back_fill() -> bool:

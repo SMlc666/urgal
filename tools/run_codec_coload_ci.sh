@@ -83,6 +83,18 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
     timeout --kill-after=5s 150s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_authored_input_port_keeps_live_title_and_modal_owners
 
+# Actual CreateSprite must not let an old decoded animation overwrite its
+# new procedural surface. Invalid-size creation must preserve the old owner.
+created_bitmap_log="$run/entis-created-bitmap-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_created_bitmap_owner.gd >"$created_bitmap_log" 2>&1 ||
+    grep -Eiq '^ERROR:|SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$created_bitmap_log" ||
+    ! grep -Fxq 'PASS entis_created_bitmap_owner: actual procedural creation retires old source, animation, restore descriptor and failed-create control' "$created_bitmap_log"; then
+    cat "$created_bitmap_log" >&2
+    exit 1
+fi
+cat "$created_bitmap_log"
+
 # The same normal input factory must also follow a bounded independent
 # semantic recording, without treating its end as full-game coverage.
 URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
