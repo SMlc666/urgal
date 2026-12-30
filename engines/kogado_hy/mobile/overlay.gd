@@ -5,12 +5,14 @@ const Recovery := preload("res://engines/kogado_hy/mobile/rhythm_recovery.gd")
 const State := KogadoHyMainPlayer.AppState
 
 var keys := Keys.new()
-var recovery := Recovery.new()
+var recovery: Recovery
 var _player: KogadoHyMainPlayer
 var _engine: UrgalEngine
 var _perf: Variant
 var _paused_here := false
 var _was_rhythm := false
+var _was_recovery := false
+var _recovery_layout_queued := false
 
 
 func bind_player(player: KogadoHyMainPlayer, engine: UrgalEngine, perf: Variant) -> void:
@@ -28,24 +30,49 @@ func _ready() -> void:
 	keys.hide()
 	keys.key_pressed.connect(_send_key)
 	add_child(keys)
-	add_child(recovery)
-	recovery.chosen.connect(_recover)
+	if not is_instance_valid(_player):
+		return
+	recovery = _player._forms.claim_mobile_rhythm_recovery(self) as Recovery
+	if recovery != null:
+		recovery.chosen.connect(_recover)
+		recovery.minimum_size_changed.connect(_recovery_minimum_changed)
+
+
+func _recovery_minimum_changed() -> void:
+	if _recovery_layout_queued or not is_instance_valid(recovery) or not recovery.visible or not _was_rhythm:
+		return
+	_recovery_layout_queued = true
+	call_deferred("_reflow_recovery")
+
+
+func _reflow_recovery() -> void:
+	_recovery_layout_queued = false
+	if is_instance_valid(recovery) and recovery.visible and _was_rhythm:
+		layout_changed.emit()
 
 
 func _process(_delta: float) -> void:
+	if not is_instance_valid(recovery):
+		keys.hide()
+		return
 	var player := _active_player()
 	var rhythm := player != null and player.app_state == State.MUSICU
 	recovery.sync(player if rhythm else null)
 	keys.visible = rhythm and not recovery.visible and not player._performance.pending
-	if rhythm != _was_rhythm:
+	if rhythm != _was_rhythm or recovery.visible != _was_recovery:
 		_was_rhythm = rhythm
+		_was_recovery = recovery.visible
 		layout_changed.emit()
 
 
 func adjust_game_bounds(bounds: Rect2) -> Rect2:
-	if not _was_rhythm:
+	if not _was_rhythm or not is_instance_valid(recovery):
 		return bounds
 	var height := minf(252, bounds.size.y * 0.37)
+	if is_instance_valid(recovery) and recovery.visible:
+		# Keep generous touch targets plus a wrapping reason even in
+		# landscape; the normal rhythm-key layout is unchanged.
+		height = minf(252, maxf(height, minf(160, bounds.size.y * 0.5)))
 	bounds.size.y -= height
 	keys.position = Vector2(bounds.position.x, bounds.end.y)
 	keys.size = Vector2(bounds.size.x, height)
@@ -104,6 +131,14 @@ func retire() -> void:
 		get_tree().paused = false
 		_paused_here = false
 	keys.hide()
-	recovery.hide()
+	if is_instance_valid(recovery):
+		recovery.sync(null)
+		if recovery.chosen.is_connected(_recover):
+			recovery.chosen.disconnect(_recover)
+		if recovery.minimum_size_changed.is_connected(_recovery_minimum_changed):
+			recovery.minimum_size_changed.disconnect(_recovery_minimum_changed)
+		if is_instance_valid(_player):
+			_player._forms.release_mobile_rhythm_recovery(self)
+		recovery = null
 	_player = null
 	_engine = null

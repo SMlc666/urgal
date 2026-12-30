@@ -463,6 +463,68 @@ func _initialize() -> void:
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,vector_packet.packet,11).ok)
 	print("NATIVE_VECTOR_SAMPLE_PLAN=PASS SAME_FORMAT EXACT_MAP_AND_WAVE_EXTENT OWNER_NEGATIVES")
+	var ripple:=vector_command.duplicate(true)
+	ripple.blend="legacy_rgbx_copy_interpolation"
+	ripple.native_blend=0x80
+	ripple.native_bitmap_format=1
+	ripple.native_bitmap_parameter=0
+	ripple.ignore_source_alpha=true
+	ripple.opacity=1.0
+	ripple.rect=[0,0,2,2]
+	ripple.clip=[1,0,1,2]
+	ripple.native_rgbx_vector_sample.kind="background_vector"
+	ripple.native_rgbx_vector_sample.map_extent=[2,2]
+	ripple.native_rgbx_vector_sample.source_translation=[1,0]
+	ripple.native_rgbx_vector_sample.filter="nearest"
+	var ripple_plan:=legacy_plan.duplicate(true)
+	ripple_plan.logical_width=2
+	ripple_plan.logical_height=2
+	ripple_plan.commands[1]=ripple
+	var compiled_ripple:=Plan.compile(ripple_plan,vector_packet.packet,11)
+	assert(compiled_ripple.ok and compiled_ripple.draws.size()==1)
+	assert(compiled_ripple.draws[0].constants.to_int32_array()==PackedInt32Array([1,0,1,2,0,0,1,0,0,1,0,130,1,4,0,0,1,0,2,2,2,2,0,7]))
+	ripple.native_rgbx_vector_sample.filter="bilinear_q4"
+	assert(Plan.compile(ripple_plan,vector_packet.packet,11).draws[0].constants.to_int32_array()[14]==1)
+	for invalid:Array in [["source_translation",[0.5,0]],["source_translation",[8193,0]],["map_extent",[1,2]],["map_extent",[3,2]],["filter","linear"]]:
+		var changed:=ripple.duplicate(true)
+		changed.native_rgbx_vector_sample[invalid[0]]=invalid[1]
+		ripple_plan.commands[1]=changed
+		assert(not Plan.compile(ripple_plan,vector_packet.packet,11).ok)
+	for invalid:Array in [["native_bitmap_format",2],["rect",[1,0,2,2]],["native_bitmap_parameter",1],["native_blend",0xf0]]:
+		var changed:=ripple.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		ripple_plan.commands[1]=changed
+		assert(not Plan.compile(ripple_plan,vector_packet.packet,11).ok)
+	print("NATIVE_BACKRPL_PLAN=PASS DIRECT_RGBX_TWO_DESCRIPTOR_CLIPS_NEAREST_Q4_NEGATIVES")
+	var gradation:=legacy.duplicate(true)
+	gradation.blend="legacy_rgbx_copy_interpolation"
+	gradation.native_blend=0x80
+	gradation.native_bitmap_format=1
+	gradation.native_bitmap_parameter=0
+	gradation.opacity=1.0
+	gradation.ignore_source_alpha=true
+	gradation.sampling="nearest"
+	gradation.native_rgbx_horizontal_filter={"kind":"horizontal_q16","level":255,"clamp_edges":true}
+	legacy_plan.commands[1]=gradation
+	var horizontal:=Plan.compile(legacy_plan,packet,11)
+	assert(horizontal.ok and horizontal.draws.size()==1 and horizontal.draws[0].compute_span==64)
+	assert(horizontal.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,0,1,0,260,255,1,258,0,0,0,0,0,0,0,0,0]))
+	gradation.native_rgbx_horizontal_filter.level=256
+	assert(Plan.compile(legacy_plan,packet,11).draws[0].constants.to_int32_array()[12]==255)
+	gradation.native_rgbx_horizontal_filter.level=1
+	assert(Plan.compile(legacy_plan,packet,11).draws[0].constants.to_int32_array()[14]==43692)
+	for invalid:Array in [["level",0],["level",257],["level",1.5],["clamp_edges",1],["kind","linear"]]:
+		var changed:=gradation.duplicate(true)
+		changed.native_rgbx_horizontal_filter[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	for invalid:Array in [["native_bitmap_format",2],["native_blend",0xf0],["native_bitmap_parameter",1],
+		["sampling","linear"],["native_rgbx_vector_sample",vector_command.native_rgbx_vector_sample]]:
+		var changed:=gradation.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	print("NATIVE_HORIZONTAL_Q16_PLAN=PASS DESCRIPTOR_LOCAL_CLIP_UNSIGNED_RECIPROCAL_BOUNDED_SEGMENTS_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

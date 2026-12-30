@@ -108,7 +108,7 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 		return _fail("Declared affine texture is absent from exact native packet")
 	if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]:
 		return _compile_legacy_rgb_alpha7(command, descriptor, size, packet)
-	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null:
+	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null:
 		return _fail("Native nearest axes require the exact legacy RGBX router")
 	var quad: Variant = command.get("quad")
 	var points: Array[Vector2] = []
@@ -217,7 +217,9 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 			for v: Variant in pair:
 				if not _int(v,-2147483648,2147483647): return _fail("Native fixed16 coordinate is not a signed integer")
 	elif source_extent!=extent:
-		return _fail("Legacy RGBX alpha source and destination differ")
+		var raw_vector: Variant=command.get("native_rgbx_vector_sample")
+		if not raw_vector is Dictionary or raw_vector.get("kind")!="background_vector":
+			return _fail("Legacy RGBX alpha source and destination differ")
 	if source_extent.x<=0 or source_extent.y<=0 or source_origin.x<0 or source_origin.y<0 or source_origin.x+source_extent.x>tex_size.x or source_origin.y+source_extent.y>tex_size.y:
 		return _fail("Legacy RGBX source exceeds exact allocation")
 
@@ -307,10 +309,26 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var vector: Variant=command.get("native_rgbx_vector_sample")
 	if vector!=null:
 		if axis!=null or sprite or masked or direct or command.get("native_rgbx_secondary")!=null \
-				or command.blend!="legacy_rgb_alpha7" or int(command.native_blend)!=1 or command.sampling!="nearest" \
-				or not vector is Dictionary or vector.get("kind")!="vector_q16_q4" \
+				or command.sampling!="nearest" or not vector is Dictionary \
+				or vector.get("kind") not in ["vector_q16_q4","background_vector"] \
 				or not vector.get("clip_xy") is bool or not _int(vector.get("wave_count"),1,65536):
 			return _fail("Unqualified native vector sampling")
+		var background_vector: bool=vector.kind=="background_vector"
+		var map_extent:=source_extent
+		if background_vector:
+			if command.blend!="legacy_rgbx_copy_interpolation" or int(command.native_blend)!=0x80 \
+					or int(command.native_bitmap_format)!=1 or coverage!=0 or origin!=Vector2i.ZERO or extent!=size \
+					or not _vec(vector.get("source_translation"),2) or not _vec(vector.get("map_extent"),2) \
+					or vector.get("filter") not in ["nearest","bilinear_q4"]:
+				return _fail("Unqualified native background vector target")
+			for v: Variant in vector.source_translation:
+				if not _int(v,-8192,8192):return _fail("Native background vector source translation exceeds bounds")
+			for v: Variant in vector.map_extent:
+				if not _int(v,1,8192):return _fail("Native background vector map extent exceeds bounds")
+			map_extent=Vector2i(int(vector.map_extent[0]),int(vector.map_extent[1]))
+			if map_extent.x<size.x or map_extent.y<size.y:return _fail("Native background vector map does not cover target")
+		elif command.blend!="legacy_rgb_alpha7" or int(command.native_blend)!=1:
+			return _fail("Unqualified native Sprite vector target")
 		var map_source: Variant=vector.get("map")
 		var waves: Variant=vector.get("waves")
 		for input: Variant in [map_source,waves]:
@@ -323,7 +341,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		coefficient_key=waves.texture
 		var map_desc:=packet.entry(secondary_key)
 		var wave_desc:=packet.entry(coefficient_key)
-		var map_pixels:=source_extent.x*source_extent.y*2
+		var map_pixels:=map_extent.x*map_extent.y*2
 		var map_width:=mini(map_pixels,8192)
 		var map_height:=ceili(float(map_pixels)/map_width)
 		var wave_width:=mini(int(vector.wave_count),256)
@@ -338,6 +356,30 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		secondary_origin=dst.position-origin
 		axis_constants=Vector4i(int(vector.clip_xy),int(vector.wave_count),0,0)
 		axis_bounds=Vector4i(source_extent.x,source_extent.y,0,5)
+		if background_vector:
+			# Native 409C00 clips a descriptor against a local rect twice;
+			# an empty intersection leaves that descriptor unmodified.
+			var shifted:=Rect2i(Vector2i(int(vector.source_translation[0]),int(vector.source_translation[1])),source_extent)
+			var first:=_vector_descriptor_clip(Rect2i(Vector2i.ZERO,source_extent),shifted)
+			var second:=_vector_descriptor_clip(first,dst)
+			axis_steps=Vector4i(second.position.x,second.position.y,map_extent.x,map_extent.y)
+			axis_constants.z=int(vector.filter=="bilinear_q4")
+			axis_bounds.w=7
+	var horizontal: Variant=command.get("native_rgbx_horizontal_filter")
+	if horizontal!=null:
+		if not copy_interpolation or int(command.native_blend)!=0x80 or not command.ignore_source_alpha \
+				or int(command.native_bitmap_format)!=1 or coverage!=0 or float(command.opacity)!=1.0 \
+				or command.sampling!="nearest" or axis!=null or vector!=null or sprite or masked or direct \
+				or command.get("native_rgbx_secondary")!=null or not horizontal is Dictionary \
+				or horizontal.get("kind")!="horizontal_q16" or not _int(horizontal.get("level"),1,256) \
+				or not horizontal.get("clamp_edges") is bool:
+			return _fail("Unqualified native horizontal RGBX filter")
+		var radius:=mini(int(horizontal.level),255)
+		# Integer period and reciprocal are source-native, not a
+		# floating average. Each shader lane is bounded by 511*127.
+		@warning_ignore("integer_division")
+		var reciprocal:=((131072/(2*radius+1))+2)&65535
+		axis_constants=Vector4i(radius,int(horizontal.clamp_edges),reciprocal,0)
 	var virtual_mix: Variant=axis.get("source_mix") if axis!=null else null
 	if virtual_mix!=null:
 		if direct or masked or int(axis.source_format)!=1 or not virtual_mix is Dictionary \
@@ -427,9 +469,18 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	elif command.get("native_rgbx_secondary")!=null:
 		return _fail("Single bitmap draw cannot borrow a second source")
 	if masked and (dst.size.x<=0 or dst.size.y<=0): return {"ok":true,"invisible":true}
-	var operation := 259 if sprite_direct else (258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct)))
+	var operation := 260 if horizontal!=null else (259 if sprite_direct else (258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct))))
 	var constants := PackedInt32Array([dst.position.x,dst.position.y,dst.size.x,dst.size.y,
 		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation,
 		axis_constants.x,axis_constants.y,axis_constants.z,axis_constants.w,axis_steps.x,axis_steps.y,axis_steps.z,axis_steps.w,axis_bounds.x,axis_bounds.y,axis_bounds.z,axis_bounds.w])
-	return {"ok":true,"draw":{"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
-		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}}
+	var draw: Dictionary={"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
+		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
+	if horizontal!=null:draw.compute_span=64
+	return {"ok":true,"draw":draw}
+
+
+## Original descriptor-local inclusive clip converted to half-open geometry.
+static func _vector_descriptor_clip(original: Rect2i, clip: Rect2i) -> Rect2i:
+	var local:=Rect2i(Vector2i.ZERO,original.size).intersection(clip)
+	if not local.has_area():return original
+	return Rect2i(original.position+local.position,local.size)

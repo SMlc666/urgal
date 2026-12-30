@@ -304,8 +304,41 @@ func _play_case(game: String, save: String, variant: String, story: bool, enable
 			label + " explicit unsupported program without fake static ready")
 		if story:
 			check(p.engine.vm.waiting_rhythm, label + " failed dynamic program never invents story result")
+		# Actual ordinary desktop failure must not strand a blank Wait
+		# or only expose a private error field. The same recovery view
+		# used by mobile carries the finite error and a real return action.
+		await process_frame
+		await process_frame
+		var view := p.get_node_or_null("Recovery") as Control
+		var reason := view.get_node_or_null("Reason") as Label if view != null else null
+		var leave := view.get_node_or_null("Buttons/Return") as Button if view != null else null
+		if check(view != null and reason != null and leave != null and view == p._forms.get("_rhythm_recovery_view")
+				and reason.is_visible_in_tree() and reason.text == p._performance.error
+				and reason.accessibility_name == p._performance.error,
+				label + " desktop shows exact current failure reason"):
+			check(view.call("public_reason", "Audio unavailable: /private/unknown.bin") == "Song preparation failed",
+				label + " unexpected raw path never displayed")
+			check(p.get_global_rect().encloses(view.get_global_rect())
+				and view.get_global_rect().encloses(reason.get_global_rect())
+				and view.get_global_rect().encloses(leave.get_global_rect()) and leave.size.y >= 48,
+				label + " usable desktop recovery bounds")
+			var request: int = p._performance._request
+			p._forms.call("_recover_desktop_rhythm", false, p.get_instance_id(), request - 1)
+			check(p.app_state == p.AppState.MUSICU and p._performance._request == request,
+				label + " stale desktop failure return refused")
+			for down: bool in [true, false]:
+				var event := InputEventMouseButton.new()
+				event.button_index = MOUSE_BUTTON_LEFT
+				event.pressed = down
+				event.position = leave.get_global_rect().get_center()
+				root.push_input(event, true)
+			await process_frame
+			check(p.app_state == (p.AppState.TITLE if story else p.AppState.SONG_SELECT)
+				and reason.text.is_empty() and not view.visible and not p.audio_mgr.bgm_player.playing,
+				label + " actual desktop recovery return clears old reason without fabricated result")
 	else:
 		if check(p._performance.can_judge() and p._performance.error.is_empty(), label + " ordinary owned transport"):
+			check(p.get_node_or_null("Recovery") == null, label + " no desktop recovery UI during normal Play")
 			p.set_process(false)
 			check(p._performance._track.data.count(0) == p._performance._track.data.size()
 				and p.config_state.timing_mode == 1 and not p.engine.musicu.full_auto,
@@ -387,6 +420,7 @@ func _cancel_preparation(game: String, save: String) -> void:
 
 func _run() -> void:
 	root.size = Vector2i(640, 480)
+
 	Engine.max_fps = 60
 	var temp := DirAccess.create_temp("urgal-generated-anime-zero")
 	var base := temp.get_current_dir()

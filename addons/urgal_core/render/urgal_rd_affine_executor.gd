@@ -105,7 +105,9 @@ ivec4 native_vector_texel(ivec2 at){
 int native_signed_word(uint lo,uint hi){return int((lo|(hi<<8))<<16)>>16;}
 uvec4 native_vector_sample(ivec2 local){
 	ivec2 point=p.src.zw+local;
-	int at=(point.y*p.axis_bounds.x+point.x)*2;
+	bool background=p.axis_bounds.w==7;
+	int map_extent_x=background?p.axis_steps.z:p.axis_bounds.x;
+	int at=(point.y*map_extent_x+point.x)*2;
 	int map_width=textureSize(secondary_image,0).x;
 	uvec4 xy=uvec4(floor(texelFetch(secondary_image,ivec2(at%map_width,at/map_width),0)*255.0+0.5));
 	at++;
@@ -116,14 +118,15 @@ uvec4 native_vector_sample(ivec2 local){
 	uvec2 wave_bytes=uvec2(floor(texelFetch(coefficient_image,ivec2(phase%wave_width,phase/wave_width),0).rg*255.0+0.5));
 	int wave=native_signed_word(wave_bytes.r,wave_bytes.g);
 	ivec2 q=ivec2(native_signed_word(xy.r,xy.g),native_signed_word(xy.b,xy.a))*wave;
-	ivec2 pos=point+(q>>16);
+	ivec2 pos=(background?p.axis_steps.xy+local:point)+(q>>16);
+	if(background&&p.axis.z==0) return uvec4(native_vector_texel(pos+((q>>15)&ivec2(1))));
 	ivec2 f=(q>>12)&ivec2(15);
 	ivec4 top=native_q4_lerp(native_vector_texel(pos),native_vector_texel(pos+ivec2(1,0)),f.x);
 	ivec4 bottom=native_q4_lerp(native_vector_texel(pos+ivec2(0,1)),native_vector_texel(pos+ivec2(1,1)),f.x);
 	return uvec4(native_q4_lerp(top,bottom,f.y));
 }
 uvec4 native_rgbx_sample(ivec2 local) {
-	if(p.axis_bounds.w==5)return native_vector_sample(local);
+	if(p.axis_bounds.w==5||p.axis_bounds.w==7)return native_vector_sample(local);
 	if(p.axis_bounds.w==6){
 		// 40D2C0 same-format RGB1 cache, before the original final
 		// bitmap mode. Both clip-aligned source receipts remain live.
@@ -154,8 +157,34 @@ uvec4 native_rgbx_sample(ivec2 local) {
 	// Native nearest 41C410/41AE80: +0x8000 then signed shift.
 	return uvec4(native_axis_texel((q+ivec2(32768))>>16));
 }
+uvec3 native_horizontal_tap(int x,int y){
+	if(p.axis.y!=0)x=clamp(x,0,p.dest.z-1);
+	else if(x<0||x>=p.dest.z)return uvec3(0);
+	return uvec3(floor(texelFetch(source_image,p.src.xy+ivec2(x,y),0).rgb*255.0+0.5))>>1u;
+}
+void native_horizontal_filter(ivec2 lane){
+	// Bounded 64-pixel row segments. Seed the exact sliding window
+	// once, then add/remove one tap per subsequent pixel. No
+	// secondary device, intermediate texture or per-pixel O(radius).
+	int start=lane.x*64;
+	if(start>=p.dest.z||lane.y>=p.dest.w)return;
+	int radius=p.axis.x;
+	uvec3 sum=uvec3(0);
+	for(int i=-radius;i<=radius;i++)sum+=native_horizontal_tap(start+i,lane.y);
+	int end=min(start+64,p.dest.z);
+	for(int x=start;x<end;x++){
+		ivec2 target=p.dest.xy+ivec2(x,lane.y);
+		uvec4 d=uvec4(floor(imageLoad(target_image,target)*255.0+0.5));
+		// Native unsigned high16 multiply then PACKUSWB.
+		d.rgb=min(uvec3(255),((sum&uvec3(65535))*uint(p.axis.z))>>16u);
+		imageStore(target_image,target,vec4(d)/255.0);
+		sum-=native_horizontal_tap(x-radius,lane.y);
+		sum+=native_horizontal_tap(x+radius+1,lane.y);
+	}
+}
 void main() {
 	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
+	if(p.level.w==260){native_horizontal_filter(local);return;}
 	if(any(greaterThanEqual(local,p.dest.zw))) return;
 	ivec2 target=p.dest.xy+local;
 	uvec4 s=native_rgbx_sample(local);
@@ -574,7 +603,8 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			_rd.compute_list_bind_uniform_set(commands,prepared[index],0)
 			_rd.compute_list_set_push_constant(commands,draw.constants,draw.constants.size())
 			var extent: Vector2i = draw.scissor.size
-			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/8.0),ceili(float(extent.y)/8.0),1)
+			var span: int=draw.get("compute_span",1)
+			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/float(8*span)),ceili(float(extent.y)/8.0),1)
 			_rd.compute_list_end()
 			var uploads: Array[RID] = []
 			_batch.recorded_dispatch(prepared[index],uploads,0)

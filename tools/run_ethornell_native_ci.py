@@ -415,6 +415,12 @@ def main() -> None:
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
     sprite_mode1_game = scratch / "sprite-mode1-game"
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    backgrd_game = scratch / "backgrd-game"
+    run([proof,"--backgrd-fixture",backgrd_game],env=env,timeout=60)
+    backd_game = scratch / "backd-game"
+    run([proof,"--backd-fixture",backd_game],env=env,timeout=60)
+    backrpl_game = scratch / "backrpl-game"
+    run([proof,"--backrpl-fixture",backrpl_game],env=env,timeout=60)
     sprite_vector_game = scratch / "sprite-vector-game"
     run([proof,"--sprite-vector-fixture",sprite_vector_game],env=env,timeout=60)
     sprite_mask_game = scratch / "sprite-mask-game"
@@ -727,6 +733,30 @@ def main() -> None:
         if ("ETHORNELL_SPRITE_MASK_NORMAL=PASS BACKEND=VULKAN VM_STEPS=44 DIRTY_FRAMES=22 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q12_AND_FORMAT2_INTERMEDIATE" not in sprite_mask_gpu
                 or "SCRIPT ERROR" in sprite_mask_gpu or "ObjectDB instance" in sprite_mask_gpu):
             raise RuntimeError("Actual ordinary native Sprite mode3 mask failed")
+        backgrd_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backgrd_game,scratch/"backgrd-gpu-save",
+                               launcher_core.parent,"backgrd-vulkan"],env=env,capture=True,timeout=120)
+        print(backgrd_gpu,end="")
+        if ("ETHORNELL_BACKGRD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=29 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 UNSIGNED_Q16_EFFECTIVE_PARAMETER" not in backgrd_gpu
+                or "SCRIPT ERROR" in backgrd_gpu or "ObjectDB instance" in backgrd_gpu):
+            raise RuntimeError("ordinary native BackGRD Vulkan comparison failed")
+        backd_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backd_game,scratch/"backd-gpu-save",
+                               launcher_core.parent,"backd-vulkan"],env=env,capture=True,timeout=120)
+        print(backd_gpu,end="")
+        if ("ETHORNELL_BACKD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=18 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 SELECTED_GENERATION_RAW_RGBX" not in backd_gpu
+                or "SCRIPT ERROR" in backd_gpu or "ObjectDB instance" in backd_gpu):
+            raise RuntimeError("ordinary native BackD Vulkan comparison failed")
+        backrpl_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backrpl_game,scratch/"backrpl-gpu-save",
+                               launcher_core.parent,"backrpl-vulkan"],env=env,capture=True,timeout=120)
+        print(backrpl_gpu,end="")
+        if ("ETHORNELL_BACKRPL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_RGBX_VECTOR_NEAREST_Q4" not in backrpl_gpu
+                or "SCRIPT ERROR" in backrpl_gpu or "ObjectDB instance" in backrpl_gpu):
+            raise RuntimeError("ordinary native BackRPL Vulkan comparison failed")
         sprite_vector_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                                godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
                                "--script","res://tests/ethornell/timed_native_transition.gd","--",sprite_vector_game,scratch/"sprite-vector-gpu-save",

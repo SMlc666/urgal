@@ -830,6 +830,117 @@ void sprite_vector_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+// Actual BackGRD native source: eight full-height RGBX stripes with
+// odd byte values, including boundaries across 64-pixel shader blocks.
+constexpr std::array<std::array<uint8_t,3>,8> BACKGRD_COLORS{{
+    {1,200,255},{17,211,93},{90,3,241},{255,35,99},{7,150,64},{201,120,5},{111,111,199},{251,19,37}
+}};
+constexpr std::array<int32_t,6> BACKGRD_LEVELS{0,1,31,64,255,256};
+void backgrd_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x11,{11,100,600,1});
+    for(size_t i=0;i<BACKGRD_COLORS.size();++i){
+        const auto& rgb=BACKGRD_COLORS[i];
+        const uint32_t color=0x99000000u|(uint32_t(rgb[0])<<16)|(uint32_t(rgb[1])<<8)|uint32_t(rgb[2]);
+        call(0x90,0x13,{11,static_cast<int32_t>(color)});call(0x90,0x18,{10,static_cast<int32_t>(i)*100,0,11,128,0});
+    }
+    call(0x90,0x4c,{1,1});
+    for(int32_t edge:{0,1}){
+        call(0x90,0x46,{10,edge,0});wait();
+        for(const auto level:BACKGRD_LEVELS){if(level==0)continue;call(0x90,0x32,{0,level});wait();}
+    }
+    // Original 420810 effective parameter, independent of final RGBX.
+    call(0x90,0x38,{0,1,1,0});call(0x90,0x32,{0,27});call(0x90,0x34,{0,64});call(0x90,0x39,{0,128});wait();
+    call(0x90,0x38,{0,1,2,0});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+// Real BP pointer table passed to Graph90:44. Select only the active
+// frame's generation; a stale unselected entry must not blank it.
+void backd_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    std::vector<size_t> tables;
+    const auto configure=[&](int32_t index){
+        push(3);tables.push_back(bp.size());bp.insert(bp.end(),{0x05,0,0});push(index);bp.insert(bp.end(),{0x90,0x44});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    const std::array<int32_t,4> colors{0x00a0141e,0x001ea014,0x00141ea0,0x0050b432};
+    for(size_t i=0;i<colors.size();++i){const int32_t id=static_cast<int32_t>(10+i);call(0x90,0x11,{id,800,600,1});call(0x90,0x13,{id,colors[i]});}
+    call(0x90,0x50);call(0x90,0x56,{0,0,13,128,0,10});call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
+    call(0x90,0x09,{100});configure(0);call(0x90,0x4c,{1,1});wait();
+    call(0x90,0x32,{0,1});wait();
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x00dcaa0a});wait(); // unselected replacement keeps frame1
+    call(0x90,0x32,{0,0});wait(); // stale selected: black
+    call(0x90,0x32,{0,2});wait();
+    call(0x90,0x32,{0,3});wait(); // out of range: black
+    call(0x90,0x32,{0,2});call(0x90,0x4c,{1,0});wait(); // inactive: black
+    call(0x90,0x4c,{0,1});wait(); // draw disabled: reveal lower solid
+    configure(0);call(0x90,0x4c,{1,1});wait(); // new table acquires new generation
+    bp.push_back(0x17);
+    const size_t table=bp.size();
+    for(uint32_t id:{10u,11u,12u})for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(id>>(8*i)));
+    for(const size_t at:tables){
+        const size_t relative=table-at;assert(relative<32768);
+        bp[at+1]=static_cast<uint8_t>(relative);bp[at+2]=static_cast<uint8_t>(relative>>8);
+    }
+    write_bp_archive(root,bp,nullptr);
+}
+
+// Actual main-display direct BackRPL with a larger retained format6
+// vector map, much smaller full primary, native shift and filter controls.
+constexpr std::array<std::array<int32_t,7>,8> BACKRPL_PHASES{{
+    {0,0,0,0,0,256,0},{0,1,1,2,1,128,1},{1,0,0,-2,1,256,0},{1,1,1,-2,-1,128,1},
+    {2,0,1,7,0,27,0},{2,1,0,1,3,256,1},{3,0,0,1,-4,256,0},{3,1,1,2,1,0,1}
+}};
+void backrpl_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    call(0x90,0x11,{10,6,4,1});call(0x90,0x11,{11,1,1,1});
+    for(int32_t i=0;i<24;++i){
+        const uint32_t color=(uint32_t((20+13*i)&255)<<24)|(uint32_t((17*i+1)&255)<<16)|(uint32_t((200-7*i)&255)<<8)|uint32_t((3+11*i)&255);
+        call(0x90,0x13,{11,static_cast<int32_t>(color)});call(0x90,0x18,{10,i%6,i/6,11,128,0});
+    }
+    call(0x90,0x11,{20,802,602,6});call(0x92,0x00,{0,4,6,1,204});call(0x92,0x11,{20,0});
+    call(0x90,0x47,{10,20,802,0,256});call(0x90,0x4c,{1,1});
+    int32_t previous=0;
+    for(const auto& q:BACKRPL_PHASES){
+        if(q[0]!=previous)call(0x92,0x11,{20,q[0]});
+        previous=q[0];
+        call(0x91,0x0a,{static_cast<int32_t>(0x80111600u),q[1]});
+        call(0x90,0x38,{0,256,q[5],q[6]});call(0x90,0x38,{0,255,q[2],0});
+        call(0x90,0x33,{0,q[3],q[4]});
+        call(0x80,0x5f);call(0x80,0x5f);
+    }
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
 // first/second native format families: 0=A RGB, 1=B RGB, 2=A ARGB,
 // 3=B ARGB; raw, transition mix and actual object parameter.
 constexpr std::array<std::array<int32_t,5>,16> SPRITE_MODE1_PHASES{{
@@ -971,6 +1082,15 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-mode1-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_mode1_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backgrd-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backgrd_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backd-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backd_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backrpl-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backrpl_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-vector-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_vector_fixture(root);return 0;
@@ -2052,6 +2172,133 @@ int main(int argc, char** argv) {
             }
             assert(phase==12);
             std::puts("ETHORNELL_NATIVE_SPRITE_VECTOR=PASS TWELVE_ACTUAL_PHASES RETAINED_MAP_AND_WAVE_Q16_Q4_EXACT_FORMAT_FLAG_CLIP");
+        }
+        {
+            const auto game=root/"backgrd";backgrd_fixture(game);
+            Session strict(api,game,root/"backgrd-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phases=0;
+            for(int tick=1;tick<=29;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick%2==1&&tick<29;
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==29));
+                if(!dirty)continue;
+                const auto phase=phases++;
+                const int32_t level=phase==12?171:phase==13?10:BACKGRD_LEVELS.at(phase%6);
+                const bool edge=phase>=6;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find("\"native_blend\":128")!=std::string_view::npos);
+                if(level==0){
+                    assert(json.find("\"blend\":\"replace\"")!=std::string_view::npos&&json.find("\"native_rgbx_horizontal_filter\":null")!=std::string_view::npos);
+                }else{
+                    const auto value="\"level\":"+std::to_string(level);
+                    assert(json.find("\"kind\":\"horizontal_q16\"")!=std::string_view::npos&&json.find(value)!=std::string_view::npos);
+                    assert(json.find(edge?"\"clamp_edges\":true":"\"clamp_edges\":false")!=std::string_view::npos);
+                    assert(json.find("\"native_bitmap_parameter\":0")!=std::string_view::npos);
+                }
+                assert(view.texture_count==1);const auto& tex=view.textures[0];
+                assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4);
+                for(size_t y=0;y<600;++y)for(size_t x=0;x<800;++x){
+                    const auto& rgb=BACKGRD_COLORS.at(x/100);const size_t at=(y*800+x)*4;
+                    assert(tex.pixels[at]==rgb[0]&&tex.pixels[at+1]==rgb[1]&&tex.pixels[at+2]==rgb[2]);
+                }
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==14);
+            std::puts("ETHORNELL_NATIVE_BACKGRD=PASS FOURTEEN_ACTUAL_PHASES RAW_RGBX_UNSIGNED_Q16_EFFECTIVE_PARAMETER");
+        }
+        {
+            const auto game=root/"backd";backd_fixture(game);
+            Session strict(api,game,root/"backd-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,8> dirty_ticks{1,2,6,8,10,12,14,16};size_t phase=0;
+            constexpr std::array<std::array<uint8_t,3>,8> actual{{
+                {160,20,30},{30,160,20},{0,0,0},{20,30,160},{0,0,0},{0,0,0},{80,180,50},{220,170,10}
+            }};
+            for(int tick=1;tick<=18;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=std::find(dirty_ticks.begin(),dirty_ticks.end(),tick)!=dirty_ticks.end();
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==18));
+                if(!dirty)continue;
+                const auto i=phase++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool fill=i==2||i==4||i==5,disabled=i==6;
+                size_t draws=0,pos=0;while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos){++draws;++pos;}
+                assert(draws==static_cast<size_t>(disabled?1:2));size_t lower=0,selected=0,black=0;
+                for(uint32_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];
+                    if(tex.width==1&&tex.height==1){
+                        assert(fill&&tex.byte_len==4&&tex.pixels[0]==0&&tex.pixels[1]==0&&tex.pixels[2]==0&&tex.pixels[3]==255);++black;continue;
+                    }
+                    assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4);
+                    const std::array<uint8_t,3> color{tex.pixels[0],tex.pixels[1],tex.pixels[2]};
+                    for(size_t at=0;at<tex.byte_len;at+=4){assert(tex.pixels[at]==color[0]&&tex.pixels[at+1]==color[1]&&tex.pixels[at+2]==color[2]);}
+                    if(color==std::array<uint8_t,3>{80,180,50})++lower;
+                    else{assert(!fill&&!disabled&&color==actual.at(i));++selected;}
+                }
+                assert(lower==1&&selected==static_cast<size_t>(!fill&&!disabled)&&black==static_cast<size_t>(fill));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==8);
+            std::puts("ETHORNELL_NATIVE_BACKD=PASS EIGHT_ACTUAL_PHASES POINTER_TABLE_SELECTED_GENERATION_UNSELECTED_STALE_QUIET");
+        }
+        {
+            const auto game=root/"backrpl";backrpl_fixture(game);
+            Session strict(api,game,root/"backrpl-save",URGAL_RENDER_MODE_RENDER_IR);
+            assert(strict.create()==0);size_t phase=0;
+            for(size_t tick=1;tick<=17;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick%2==1&&tick<17;
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==17));
+                if(!dirty)continue;
+                const auto& q=BACKRPL_PHASES.at(phase++);
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find("\"kind\":\"background_vector\"")!=std::string_view::npos);
+                assert(json.find(q[1]?"\"clip_xy\":true":"\"clip_xy\":false")!=std::string_view::npos);
+                assert(json.find(q[2]?"\"filter\":\"bilinear_q4\"":"\"filter\":\"nearest\"")!=std::string_view::npos);
+                const auto origin="\"source_translation\":["+std::to_string(q[3])+","+std::to_string(q[4])+"]";
+                assert(json.find(origin)!=std::string_view::npos);
+                assert(json.find("\"map_extent\":[802,602]")!=std::string_view::npos&&json.find("\"wave_count\":3208")!=std::string_view::npos);
+                assert(json.find("\"native_blend\":128")!=std::string_view::npos&&json.find("\"native_bitmap_parameter\":0")!=std::string_view::npos);
+                size_t raw=0,maps=0,waves=0;
+                for(uint32_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];
+                    if(tex.width==6&&tex.height==4){
+                        assert(tex.byte_len==96);
+                        for(size_t i=0;i<24;++i){
+                            assert(tex.pixels[i*4]==static_cast<uint8_t>(17*i+1)&&tex.pixels[i*4+1]==static_cast<uint8_t>(200-7*i)&&tex.pixels[i*4+2]==static_cast<uint8_t>(3+11*i));
+                        }
+                        ++raw;
+                    }else if(tex.width==8192&&tex.height==118){
+                        for(size_t i:{size_t(0),size_t(802),size_t(5*802+7),size_t(802*602-1)}){
+                            const int x=(q[0]==0||q[0]==2)?32767:0,y=(q[0]==1||q[0]==3)?32767:0;
+                            const auto value=((q[0]==0||q[0]==3)?i/802:i%802)*4;
+                            assert(tex.pixels[i*8]==static_cast<uint8_t>(x)&&tex.pixels[i*8+1]==static_cast<uint8_t>(x>>8));
+                            assert(tex.pixels[i*8+2]==static_cast<uint8_t>(y)&&tex.pixels[i*8+3]==static_cast<uint8_t>(y>>8));
+                            assert(tex.pixels[i*8+4]==static_cast<uint8_t>(value)&&tex.pixels[i*8+5]==static_cast<uint8_t>(value>>8));
+                        }
+                        ++maps;
+                    }else if(tex.width==256&&tex.height==13){
+                        for(size_t i=0;i<3208;i+=4){
+                            const int sine[4]{0,6,0,-6};
+                            const int value=(sine[(i/4+4-static_cast<size_t>(q[6]))%4]*q[5])>>8;
+                            assert(tex.pixels[i*4]==static_cast<uint8_t>(value)&&tex.pixels[i*4+1]==static_cast<uint8_t>(value>>8));
+                        }
+                        ++waves;
+                    }
+                }
+                assert(raw==1&&maps==1&&waves==1);
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==8);
+            std::puts("ETHORNELL_NATIVE_BACKRPL=PASS EIGHT_ACTUAL_PHASES DIRECT_RGBX_NEAREST_Q4_SOURCE_TRANSLATION_RETAINED_OWNER");
         }
         {
             const auto game=root/"sprite-mode1";sprite_mode1_fixture(game);

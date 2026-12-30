@@ -414,6 +414,104 @@ func _sprite_vector_expected(phase:int)->PackedByteArray:
 	return image.get_data()
 
 
+# Independent stripe-overlap integer sum for each row. It has no
+# shader-style sliding segment and no dependence on captured pixels.
+func _backgrd_expected(phase:int)->PackedByteArray:
+	var colors: Array=[[1,200,255],[17,211,93],[90,3,241],[255,35,99],[7,150,64],[201,120,5],[111,111,199],[251,19,37]]
+	var levels: Array[int]=[0,1,31,64,255,256]
+	var level:=171 if phase==12 else (10 if phase==13 else levels[phase%6])
+	var edge:=phase>=6
+	var radius:=mini(level,255)
+	@warning_ignore("integer_division")
+	var reciprocal:=((131072/(2*radius+1))+2)&65535
+	var row:=PackedByteArray()
+	row.resize(SIZE.x*4)
+	for x in SIZE.x:
+		var lo:=x-radius
+		var hi:=x+radius
+		for channel in range(3):
+			var value: int=0
+			if level==0:
+				value=int(colors[floori(float(x)/100.0)][channel])
+			else:
+				var sum:=0
+				for stripe in range(colors.size()):
+					var count:=maxi(0,mini(hi,(stripe+1)*100-1)-maxi(lo,stripe*100)+1)
+					sum+=count*(int(colors[stripe][channel])>>1)
+				if edge:
+					sum+=maxi(-lo,0)*(int(colors[0][channel])>>1)
+					sum+=maxi(hi-SIZE.x+1,0)*(int(colors.back()[channel])>>1)
+				value=mini(255,((sum&65535)*reciprocal)>>16)
+			row[x*4+channel]=value
+		row[x*4+3]=255
+	var expected:=PackedByteArray()
+	for y in SIZE.y:expected.append_array(row)
+	return expected
+
+
+# Actual BackD table index chooses native RGBX copy; unselected
+# replacement is quiet, stale selected/invalid/inactive clear, and
+# disabled drawing preserves the previous lower ordinary Sprite.
+static func _backd_expected(phase:int)->PackedByteArray:
+	var colors: Array[Color]=[Color8(160,20,30),Color8(30,160,20),Color.BLACK,Color8(20,30,160),
+		Color.BLACK,Color.BLACK,Color8(80,180,50),Color8(220,170,10)]
+	var image:=Image.create(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
+	image.fill(colors[phase])
+	return image.get_data()
+
+
+# Actual direct BackRPL is not the mode4 intermediate blend. The
+# independently recovered source descriptor gets clipped twice, while
+# the original allocation bounds each native nearest/Q4 tap.
+func _backrpl_expected(phase:int)->PackedByteArray:
+	var phases: Array=[[0,0,0,0,0,256,0],[0,1,1,2,1,128,1],[1,0,0,-2,1,256,0],[1,1,1,-2,-1,128,1],
+		[2,0,1,7,0,27,0],[2,1,0,1,3,256,1],[3,0,0,1,-4,256,0],[3,1,1,2,1,0,1]]
+	var q: Array=phases[phase]
+	var source: Array=[]
+	for i in range(24):source.append([(17*i+1)&255,(200-7*i)&255,(3+11*i)&255])
+	var image:=Image.create(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
+	image.fill(Color.BLACK)
+	var logical:=Rect2i(0,0,6,4)
+	var shifted:=logical.intersection(Rect2i(int(q[3]),int(q[4]),6,4))
+	if shifted.has_area():logical=shifted
+	# The second clip is the full target and preserves the smaller
+	# clipped descriptor. The full 6x4 source still bounds each tap.
+	var sample_at:=func(x:int,y:int)->Array:
+		if int(q[1])!=0 and (x<0 or x>=6 or y<0 or y>=4):return [0,0,0]
+		var index:=y*6+x
+		return source[index] if index>=0 and index<24 else [0,0,0]
+	var lerp_q4:=func(a:int,b:int,f:int)->int:return a+(((b-a)*f)>>4)
+	# Every wave is at most +/-6; signed displacement/tap reaches
+	# no farther than four pixels. Even FLAT addressing of 24
+	# source pixels cannot reach outside this conservative rectangle.
+	for y in range(16):
+		for x in range(64):
+			var axis_phase:=y if int(q[0]) in [0,3] else x
+			var wave:=int([0,6,0,-6][posmod(axis_phase-int(q[6]),4)])*int(q[5])>>8
+			var displacement:=wave*32767
+			var horizontal: bool=int(q[0]) in [0,2]
+			var qx:=displacement if horizontal else 0
+			var qy:=0 if horizontal else displacement
+			var sx:=logical.position.x+x+(qx>>16)
+			var sy:=logical.position.y+y+(qy>>16)
+			var pixel: Array[int]=[0,0,0]
+			if int(q[2])==0:
+				pixel.assign(sample_at.call(sx+((qx>>15)&1),sy+((qy>>15)&1)))
+			else:
+				var fx: int=(qx>>12)&15
+				var fy: int=(qy>>12)&15
+				var a: Array=sample_at.call(sx,sy)
+				var b: Array=sample_at.call(sx+1,sy)
+				var c: Array=sample_at.call(sx,sy+1)
+				var d: Array=sample_at.call(sx+1,sy+1)
+				for i in range(3):
+					var t:int=lerp_q4.call(int(a[i]),int(b[i]),fx)
+					var u:int=lerp_q4.call(int(c[i]),int(d[i]),fx)
+					pixel[i]=lerp_q4.call(t,u,fy)
+			image.set_pixel(x,y,Color8(pixel[0],pixel[1],pixel[2]))
+	return image.get_data()
+
+
 # The real BP has two independently owned mode1 Sprites, with the same
 # primary bitmap on RGB1 phases but different secondary roles. Every
 # phase compares the complete ordinary resident frame.
@@ -489,6 +587,20 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		background_dispatches.resize(12)
 		background_dispatches.fill(1)
 		last_tick=24
+	if background=="backgrd":
+		dirty_ticks=[1,3,5,7,9,11,13,15,17,19,21,23,25,27]
+		background_dispatches.assign([0,1,1,1,1,1,0,1,1,1,1,1,1,1])
+		last_tick=29
+	if background=="backd":
+		dirty_ticks=[1,2,6,8,10,12,14,16]
+		background_dispatches.resize(8)
+		background_dispatches.fill(1)
+		last_tick=18
+	if background=="backrpl":
+		dirty_ticks=[1,3,5,7,9,11,13,15]
+		background_dispatches.resize(8)
+		background_dispatches.fill(1)
+		last_tick=17
 	if background=="sprite-mode1":
 		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30]
 		background_dispatches.assign([1,2,1,2,1,2,2,2,2,2,2,2,2,2,2,2])
@@ -547,13 +659,28 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			return _fail(tick,"RGBX hardware frame absent or CPU fallback")
 		var stats: Dictionary=engine.get_runtime_status().resident_submission_stats
 		var dispatches := background_dispatches[reference_phase_ticks.find(tick) if native_reference else dirty_ticks.find(tick)] if background_mode else (3 if (tick>=3 and tick<=7) or (tick>=9 and tick<=13) else (2 if tick==2 else 0))
-		var expected_lists:=2 if background=="backn" and dirty_ticks.find(tick) in [0,3,5,7] else 1
+		var expected_lists:=2 if ((background=="backn" and dirty_ticks.find(tick) in [0,3,5,7]) or
+			(background=="backd" and dirty_ticks.find(tick)!=6)) else 1
 		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0: return _fail(tick,"RGBX ordinary render copied or fenced")
-		var expected := PackedByteArray() if native_reference else (_sprite_mode1_expected(dirty_ticks.find(tick)) if background=="sprite-mode1" else (_sprite_vector_expected(dirty_ticks.find(tick)) if background=="sprite-vector" else (_sprite_mask_expected(dirty_ticks.find(tick)) if background=="sprite-mask" else (_backn_expected(dirty_ticks.find(tick)) if background=="backn" else (_backf_masked_expected(tick) if background=="backf-masked" else (_backf_sentinel_expected(tick) if background=="backf-sentinel" else (
-			_backf_expected(tick) if background=="backf" else (_backb_expected(tick) if background=="backb" else _rgbx_expected(tick)))))))))
+		var expected:=PackedByteArray()
+		if not native_reference:
+			var phase:=dirty_ticks.find(tick)
+			match background:
+				"backgrd":expected=_backgrd_expected(phase)
+				"backd":expected=_backd_expected(phase)
+				"backrpl":expected=_backrpl_expected(phase)
+				"sprite-mode1":expected=_sprite_mode1_expected(phase)
+				"sprite-vector":expected=_sprite_vector_expected(phase)
+				"sprite-mask":expected=_sprite_mask_expected(phase)
+				"backn":expected=_backn_expected(phase)
+				"backf-masked":expected=_backf_masked_expected(tick)
+				"backf-sentinel":expected=_backf_sentinel_expected(tick)
+				"backf":expected=_backf_expected(tick)
+				"backb":expected=_backb_expected(tick)
+				_:expected=_rgbx_expected(tick)
 		if native_reference:
 			var phase:=reference_phase_ticks.find(tick)
 			expected=FileAccess.get_file_as_bytes(reference_dir.path_join(String(reference_cases[phase].file)))
@@ -573,8 +700,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
@@ -588,8 +715,11 @@ func _run() -> void:
 	if args[3]=="sprite-mask-vulkan": background="sprite-mask"
 	if args[3]=="sprite-vector-vulkan": background="sprite-vector"
 	if args[3]=="sprite-mode1-vulkan": background="sprite-mode1"
+	if args[3]=="backrpl-vulkan": background="backrpl"
+	if args[3]=="backd-vulkan": background="backd"
+	if args[3]=="backgrd-vulkan": background="backgrd"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -631,7 +761,13 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	if background=="sprite-mode1":
+	if background=="backgrd":
+		print("ETHORNELL_BACKGRD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=29 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 UNSIGNED_Q16_EFFECTIVE_PARAMETER")
+	elif background=="backd":
+		print("ETHORNELL_BACKD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=18 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 SELECTED_GENERATION_RAW_RGBX")
+	elif background=="backrpl":
+		print("ETHORNELL_BACKRPL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_RGBX_VECTOR_NEAREST_Q4")
+	elif background=="sprite-mode1":
 		print("ETHORNELL_SPRITE_MODE1_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=16 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_ARGB_RGB1_CACHE_NOOP_INDEPENDENT_OWNERS")
 	elif background=="sprite-vector":
 		print("ETHORNELL_SPRITE_VECTOR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=24 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 SAME_FORMAT_VECTOR_Q16_Q4_FLAT_AND_XY")

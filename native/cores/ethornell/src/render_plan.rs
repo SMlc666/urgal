@@ -261,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample, ..
+                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample,native_rgbx_horizontal_filter, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -324,10 +324,17 @@ impl PlanHost {
                     let vector=native_rgbx_vector_sample.map(|vector|{
                         let map=by_id.get(&vector.map_texture).ok_or(BAD)?;
                         let waves=by_id.get(&vector.wave_texture).ok_or(BAD)?;
-                        Ok::<_,(Cow<'static,str>,i32)>(json!({"kind":"vector_q16_q4","clip_xy":vector.clip_xy,
+                        let mut value=json!({"kind":"vector_q16_q4","clip_xy":vector.clip_xy,
                             "wave_count":vector.wave_count,
                             "map":{"texture":map.frame().key(),"texture_id":map.info().id,"revision":map.info().revision.to_string()},
-                            "waves":{"texture":waves.frame().key(),"texture_id":waves.info().id,"revision":waves.info().revision.to_string()}}))
+                            "waves":{"texture":waves.frame().key(),"texture_id":waves.info().id,"revision":waves.info().revision.to_string()}});
+                        if let Some(bg)=vector.background{
+                            value["kind"]=json!("background_vector");
+                            value["source_translation"]=json!(bg.source_translation);
+                            value["map_extent"]=json!(bg.map_extent);
+                            value["filter"]=json!(if bg.bilinear{"bilinear_q4"}else{"nearest"});
+                        }
+                        Ok::<_,(Cow<'static,str>,i32)>(value)
                     }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,
@@ -342,6 +349,8 @@ impl PlanHost {
                         "native_rgbx_mask":mask,
                         "native_rgbx_fixed16_sample":fixed16,
                         "native_rgbx_vector_sample":vector,
+                        "native_rgbx_horizontal_filter":native_rgbx_horizontal_filter.map(|filter|json!({
+                            "kind":"horizontal_q16","level":filter.level,"clamp_edges":filter.clamp_edges})) ,
                         "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*native_rgbx_parameter),
                     })
                 }

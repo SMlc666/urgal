@@ -745,7 +745,7 @@ owner/extent/parameter negatives. The local full embedded library 1255
 plus 3 host integration tests, wrapper Clippy and native bridge passed.
 **Actual ordinary Vulkan full comparison of all 12 generated frames
 remains an official required gate, not local hardware or phone proof.**
-BackRPL, arbitrary auxiliary effects, private destination surface
+Arbitrary auxiliary effects, private destination surface
 compositing and unsupported source/phase contexts remain separate.
 
 ### Held native Sprite mode1 direct and retained RGB1 cache
@@ -782,6 +782,116 @@ comparison of all 16 remains required.** The separate ARGB2 cache
 reciprocal kernel is hardware-profile dependent; mixed non-direct
 formats, auxiliary/filter variants and unknown source geometry remain
 explicitly unqualified. No ordinary CPU fallback is introduced.
+
+### Held native BackRPL direct vector target
+
+BackRPL's draw 424210 -> 414900 passes the original full source, a
+twice-clipped source descriptor, and the destination-clipped format6
+map. The initial source rectangle is translated by the native source
+position; 409C00 leaves its descriptor unchanged on an empty clip.
+A later clip uses the actual destination coordinate against that
+descriptor. The raw full source remains the boundary for every tap.
+The map may exceed the screen extent. Caller property 255 only selects
+nearest or Q4; native nearest rounds via high16 plus bit15 in **both**
+flat-address and XY-bound modes. This is a direct same-format write,
+not the Sprite mode4 intermediate plus raw1 alpha blend.
+
+800 independently generated original descriptor/kernel cases agreed on
+all bytes: both flags, nearest/Q4, odd/extreme dimensions, shifted
+source, clipped vector and destination, and the mismatched-format
+low-level no-op. That no-op is not an admitted main-display
+configuration: original primary setter 423EC0 -> 424100 requires the
+actual target's format, so ordinary RGBX only accepts format1. A
+rejected primary does not replace the old valid source generation.
+
+Configure/alpha-wave setter owns its wave allocation; source-position
+423E80 and filter 424130 never refill it. Global wave redefinition alone
+does not change the retained private waves. Map mutation renews only
+the packed map receipt. Source mutation follows the bound resource;
+reallocation invalidates it, and the native background failure/active
+gate clears black while draw-disabled remains distinct. The existing
+shared RGBX executor directly reads the three owned input textures
+(raw primary, packed map and waves), with literal RGBX copy and the
+original signed nearest/Q4 sampling. No CPU scene raster is submitted.
+
+Eight actual native authored phases pass the small Graph91 independent
+pixel reference, ordinary 800x600 VM native C ABI source/map/wave and
+Godot typed packet checks. Follow-up descriptor polling initially
+requested an unnecessary repeated frame; the corrected actual 17-step
+run has exactly eight dirty frames (every authored change once, all
+intervening waits quiet). Strict plan checks include the actual second
+descriptor clip, oversized/foreign map, translation/filter/format and
+target-geometry negatives. Local full library 1257 tests plus 3 host
+integration tests, wrapper Clippy and native bridge passed. **Actual
+ordinary Vulkan full-frame comparison remains required.** Nonzero-origin
+or larger-than-display explicit Graph91 capture geometry and other
+background/private-target effects remain separate rather than guessed.
+
+### Held native BackD frame table
+
+The actual Graph90:44 pointer table copies 2..32 native bitmap handles
+and their generations. Original Draw 421F60 uses the unsigned current
+alpha parameter as a table index, validates **only the selected
+allocation** generation, clips its descriptor, then calls literal
+raw128/p0. A stale unselected entry does not affect the live selected
+frame. Initial configuration 4215B0 validates each bitmap's exact
+screen extent and native format; the main RGBX route rejects ARGB2 and
+nonmatching sizes rather than inventing an alpha composite.
+
+The strict host uses the selected raw immutable texture and existing
+shared opaque-copy route, not the previous materialized full background
+image. Invalid selected/out-of-range or inactive draw clears black;
+draw-disabled shows the underlying ordinary Sprite. Reconfiguring the
+pointer table acquires the current generations. Source mutation with the
+same generation resolves the new raw source bytes. Explicit Graph91
+capture copies the actual selected image on demand.
+
+Small authored Graph91 controls pass all full pixels and format/size
+refusal. An authored BP program actually passes a native pointer to its
+three-frame table, and the 800x600 normal native C ABI and typed Godot
+packet run 18 VM steps with eight dirty frames. The replacement of an
+unselected allocation is an actual quiet wait; stale selected and
+out-of-range frames clear the lower Sprite, draw suppression preserves
+it, and the new bound generation succeeds. Local full 1258 library
+plus 3 host integration tests, bridge, wrapper Clippy and plan contracts
+are green. **Actual ordinary Vulkan full pixels remain required.**
+
+### Held native BackGRD horizontal effect
+
+The native draw path uses its mode-dependent effective integer parameter,
+then clips the source descriptor. Parameter zero is a literal RGBX copy.
+For nonzero values the horizontal radius is min(p,255); each unsigned
+eight-bit tap truncates its low bit, the bounded sum is multiplied by the
+original unsigned Q16 reciprocal (131072 / (2r+1) + 2), then high16 and
+saturation. Mode zero pads outside the clipped descriptor with zero; mode
+one clamps to its edges, not the full allocation. 1,200 independent
+generated original descriptor cases matched all bytes; the former
+portable blur differed in 827. The native configuration requires exact
+screen size and format1; malformed parameters/foreign destinations are
+not admitted merely because the arithmetic exists.
+
+The retained source and effective parameter are emitted through the
+existing shared image executor, with one owned dispatch and no CPU
+full-frame intermediate. Each invocation initializes a bounded sum then
+advances through up to 64 contiguous row pixels by subtracting and adding
+one tap. Level zero takes the existing opaque-copy path. Shared GLSL
+compiled successfully; the original sliding arithmetic and clipping are
+also implemented for explicit Graph91 capture, not a fallback presenter.
+Other unaudited uses of the portable blur are intentionally unchanged.
+
+48 authored full-pixel Graph91 controls cover both edge modes,
+p0/1/31/32/63/64/127/128/255/256 and blend-dependent effective parameter,
+odd and 64-pixel-crossing widths, and format/stale-source refusals.
+The actual ordinary 800x600 authored VM has 14 dirty images in 29 ticks,
+with exactly current raw source receipts and no duplicate idle frames.
+Source property/multiplier updates refresh in the same native step.
+C ABI and Godot packet/plan checks, full 1259 library and 3 host
+integration tests, native bridge and wrapper Clippy passed locally.
+The existing hosted Vulkan job adds four independent Stage2/Stage3
+unsigned-Q16 clipped-edge cases and fourteen ordinary full RGBA reference
+frames. **Actual hosted hardware acceptance remains required.** Other
+private target layouts and unbounded native parameter flags remain
+separately unqualified.
 
 Mode6's original projective kernel 42BBB4 -> 4103A0 uses packed RCPPS,
 a Newton step, four-lane accumulated floating-point coordinates and Q15

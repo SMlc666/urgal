@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key].
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--moving-wait].
 """
+import math
 import pathlib
 import shutil
 import struct
 import sys
+import wave
 
 def word(n):
     return struct.pack("<i", n)
@@ -66,11 +68,27 @@ def pack_scene(code, names):
 
 
 
-if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] != "--message-key":
-    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [--message-key]")
-message_key = len(sys.argv) == 4
+modes = ("--message-key", "--message-auto", "--message-audio", "--moving-wait")
+if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in modes:
+    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [" + "|".join(modes) + "]")
+mode = sys.argv[3] if len(sys.argv) == 4 else ""
+message_key = mode in ("--message-key", "--message-auto", "--message-audio")
+moving_wait = mode == "--moving-wait"
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
+if moving_wait:
+    # Same public Code operation descriptors as fixture.rs's authored
+    # rect/hard wait: FRONT.OBJECT[0].CREATE_RECT then real X_EVE.SET
+    # (value, duration, delay, speed) before independent KEYLIST.WAIT_FORCE.
+    code = bytearray(b"\x01" + word(10))
+    code += command([38, 2, -1, 0, 40], 0, [(10, x) for x in (0, 0, 64, 64, 224, 32, 64, 255, 1)])
+    code += command([38, 2, -1, 0, 51, 0], 0, [(10, x) for x in (48, 96, 0, 0)])
+    code += command([24, 1], 0, [])
+    code += b"\x16"
+    (root / "Scene.pck").write_bytes(pack_scene(code, []))
+    (root / "Gameexe.ini").write_bytes(b'#SCREEN_SIZE=160,120\r\n#START_SCENE="start",0\r\n')
+    print("Generated true native moving rectangle during hard WAIT")
+    raise SystemExit(0)
 font = root / "font"
 font.mkdir(exist_ok=True)
 shutil.copyfile(sys.argv[2], font / "AuditSans.ttf")
@@ -91,6 +109,28 @@ code += command([59], 0, [])
 code += command([84], 0, [])
 if message_key:
     code += command([64, 21], 0, [])  # Actual SCRIPT.SET_MSG_ASYNC_MODE_ON.
+if mode == "--message-auto":
+    # Actual temporary SCRIPT auto mode. Native key-wait activity remains
+    # visible, but native input observation must offer no manual wait.
+    code += command([64, 0], 0, [])
+    code += command([64, 60], 0, [(10, 0)])
+    code += command([64, 61], 0, [(10, 4096)])
+if mode == "--message-audio":
+    # Isolated generated non-musical test tone, standard SE filename
+    # command, no source game audio. Native audio work must be visible.
+    names.append("urgal-text-calibration")
+    code += command([45, 5], 0, [(20, 3)])
+    audio = root / "wav"
+    audio.mkdir(exist_ok=True)
+    with wave.open(str(audio / "urgal-text-calibration.wav"), "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        pcm = bytearray()
+        for frame in range(48000 * 2):
+            sample = int(9500 * math.sin(2 * math.pi * 440 * frame / 48000))
+            pcm.extend(struct.pack("<hh", sample, sample))
+        wav.writeframes(pcm)
 code += command([12], 0, [(20, 1)]) + word(0)
 if message_key:
     code += command([14], 0, [])  # Native R: reveal, message-key wait, then clear.

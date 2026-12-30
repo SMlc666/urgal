@@ -214,6 +214,13 @@ func _legacy_direct(primary: String, secondary: String, rect: Array, coverage: i
 	return draw
 
 
+func _horizontal_draw(key:String,id:int,rect:Array,clip:Variant,level:int,edge:bool)->Dictionary:
+	var draw:=_legacy_draw(key,id,rect,clip,256,false,1,128)
+	draw.blend="legacy_rgbx_copy_interpolation"
+	draw.native_rgbx_horizontal_filter={"kind":"horizontal_q16","level":level,"clamp_edges":edge}
+	return draw
+
+
 func _legacy_expected(base: PackedByteArray, commands: Array, rows: Dictionary) -> PackedByteArray:
 	var result := base.duplicate()
 	for draw: Dictionary in commands.slice(1):
@@ -233,6 +240,23 @@ func _legacy_expected(base: PackedByteArray, commands: Array, rows: Dictionary) 
 				var sy := y-origin.y+roundi(float(draw.src[1])*3.0)
 				var src := (sy*7+sx)*4
 				var dst := (y*64+x)*4
+				if draw.get("native_rgbx_horizontal_filter") is Dictionary:
+					var filter: Dictionary=draw.native_rgbx_horizontal_filter
+					var radius:=mini(int(filter.level),255)
+					@warning_ignore("integer_division")
+					var reciprocal:=((131072/(2*radius+1))+2)&65535
+					for c in 3:
+						var sum:=0
+						# Direct independent per-tap sum, not the shader's
+						# 64-pixel sliding-window implementation.
+						for dx in range(-radius,radius+1):
+							var xx:=x+dx
+							if bool(filter.clamp_edges):xx=clampi(xx,actual.position.x,actual.end.x-1)
+							elif xx<actual.position.x or xx>=actual.end.x:continue
+							var from_at: int=(sy*7+sx+xx-x)*4+c
+							sum+=int(source[from_at])>>1
+						result[dst+c]=mini(255,((sum&65535)*reciprocal)>>16)
+					continue
 				if draw.blend == "replace":
 					for c in 4: result[dst+c]=source[src+c]
 					continue
@@ -311,6 +335,14 @@ func _exercise_legacy_rgbx() -> bool:
 	cases[4].commands[3].clip = [6,4,1,3]
 	cases[4].lists = 3
 	cases[4].draws = 3
+	# Four new independent direct filter controls on odd clipped rows,
+	# mixed hidden alpha, extreme native levels and both edge modes.
+	cases.append_array([
+		{"name":"horizontal_zero_pad_1_clipped","commands":[base,_horizontal_draw(key_a,1,[-2,4,7,3],[0,4,5,3],1,false)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"horizontal_clamp_255_odd","commands":[base,_horizontal_draw(key_b,2,[4,2,7,3],null,255,true)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"horizontal_zero_pad_256_tail","commands":[base,_horizontal_draw(key_a,1,[6,6,7,3],[7,6,5,3],256,false)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"horizontal_clamp_63_crop","commands":[base,_horizontal_draw(key_b,2,[2,1,7,3],[3,2,3,2],63,true)],"dispatches":1,"lists":1,"draws":0},
+	])
 	var good := true
 	for i in cases.size():
 		var case: Dictionary = cases[i]
@@ -344,7 +376,9 @@ func _exercise_legacy_rgbx() -> bool:
 	var receipt := await _wait(session,"close") if closed else {"ok":false}
 	actual.viewport.queue_free()
 	reference.viewport.queue_free()
-	if good and receipt.ok: print("ETHORNELL_LEGACY_RGBX_GPU=PASS CASES=6 INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ORDERED_MIXED")
+	if good and receipt.ok:
+		print("ETHORNELL_LEGACY_RGBX_GPU=PASS CASES=6 INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ORDERED_MIXED")
+		print("ETHORNELL_NATIVE_HORIZONTAL_GPU=PASS CASES=4 UNSIGNED_Q16_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME CLIPPED_EDGES")
 	return good and receipt.ok
 
 
