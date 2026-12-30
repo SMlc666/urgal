@@ -207,6 +207,7 @@ jobs:
           test -s "$ETHORNELL_HOST_PLAN_FIXTURE_DIR/matrix.json"
           test -s "$ETHORNELL_NATIVE_RGBX_FIXTURE_DIR/arithmetic_matrix.json"
           test -s "$ETHORNELL_NATIVE_RGBX_FIXTURE_DIR/copy_interpolation_matrix.json"
+          test -s "$ETHORNELL_NATIVE_RGBX_FIXTURE_DIR/masked_matrix.json"
       - name: Install pinned Godot 4.7 for independent hardware oracle
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
       - name: Compare generated actual WGPU and Godot hardware affine pixels plus resident presentation
@@ -225,8 +226,9 @@ jobs:
           grep -Fx 'ETHORNELL_LEGACY_RGBX_GPU=PASS CASES=6 INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ORDERED_MIXED' "$RUNNER_TEMP/ethornell-affine-matrix.log"
           grep -Fx 'ETHORNELL_NATIVE_RGBX_ARITHMETIC_GPU=PASS CASES=14 NATIVE_INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
           grep -Fx 'ETHORNELL_NATIVE_RGBX_COPY_INTERPOLATION_GPU=PASS CASES=2 NATIVE_INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
-          grep -Fx 'ETHORNELL_NATIVE_RGBX_FADE_GPU=PASS CASES=2 NATIVE_DISPLAY_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
+          grep -Fx 'ETHORNELL_NATIVE_RGBX_FADE_GPU=PASS CASES=3 NATIVE_DISPLAY_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
           grep -Fx 'ETHORNELL_NATIVE_RGBX_MASK_CHANNEL_GPU=PASS CASES=3 NATIVE_INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
+          grep -Fx 'ETHORNELL_NATIVE_RGBX_MASKED_GPU=PASS CASES=4 NATIVE_Q7_Q8_Q12_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME' "$RUNNER_TEMP/ethornell-affine-matrix.log"
       - run: bash tools/asset_free_ci_guard.sh --after-build
 
   android-core:

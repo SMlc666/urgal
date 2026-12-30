@@ -155,6 +155,47 @@ def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: di
     return output
 
 
+def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, str], debug: bool) -> Path:
+    """Exact source-format and parameter oracle; the normal GPU never supplies expected bytes."""
+    output = scratch / "window-native-reference"
+    receipt = run(["cargo", "test", "--locked", "--manifest-path",
+                   ROOT / "third_party/ethornell-rs/Cargo.toml", "--target-dir", target,
+                   "-p", "ethornell-vm", "--no-default-features", "--features", "embedded",
+                   "--lib", *([] if debug else ["--release"]),
+                   "authored_window_rgbx_reference_matrix", "--", "--nocapture"],
+                  env=dict(env, ETHORNELL_WINDOW_REFERENCE_DIR=str(output)), capture=True, timeout=1800)
+    print(receipt, end="")
+    expected_names = {"manifest.json", *(f"frame-{i}.rgba" for i in range(1, 86))}
+    if output.is_symlink() or {p.name for p in output.iterdir()} != expected_names:
+        raise RuntimeError("Window independent reference set differs")
+    if any(p.is_symlink() or not p.is_file() for p in output.iterdir()):
+        raise RuntimeError("Invalid Window independent reference files")
+    phases = [(raw, own, global_p, x, y, True, False, 0, 256)
+              for raw in (*range(10), *range(0x20, 0x28), 0x40, 0x41, 0x80, 0xc0, 0xc1, 0xf0, 0xff)
+              for own, global_p, x, y in ((0,0,8,12),(27,64,-3,20),(256,0,781,590))]
+    phases += [(0xff,p,0,6,6,True,False,0,256) for p in (1,2,3,4)]
+    phases += [(5,128,32,5,4,True,False,64,128),(0xc0,128,32,5,4,True,False,64,128),
+               (5,128,0,5,4,True,False,256,256),(5,128,0,5,4,True,False,0,0),
+               (0x80,0,0,10,10,False,False,0,256),(0x80,128,256,3,5,True,True,0,256)]
+    records = []
+    for i,(raw,own,global_p,x,y,enabled,opaque,mask,multiplier) in enumerate(phases,1):
+        native_own = (256 - ((multiplier*(256-own)*(256-mask)) >> 16)
+                      if raw == 1 or 0x20 <= raw <= 0x24 else
+                      (own*multiplier*(256-mask)) >> 16 if raw in (2,3,4,0xc0,0xc1) else own)
+        file = f"frame-{i}.rgba"
+        if (output / file).stat().st_size != 800*600*4:
+            raise RuntimeError("Window independent frame byte length differs")
+        records.append(dict(mode=raw,own=own,global_p=global_p,x=x,y=y,enabled=enabled,opaque=opaque,
+                            mask=mask,multiplier=multiplier,effective=256-(((256-global_p)*(256-native_own))>>8),
+                            visible=enabled and mask<256 and multiplier!=0,file=file))
+        records[-1]["global"]=records[-1].pop("global_p")
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    if manifest != dict(schema="ethornell.native-window-oracle.v1",reference_backend="native_bitmap_blend",
+                        width=800,height=600,cases=records):
+        raise RuntimeError("Window independent reference source/parameter manifest changed")
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", type=Path, required=True)
@@ -239,9 +280,11 @@ def main() -> None:
     run([proof, "--timed-fixture", portable_timed, "128"], env=env, timeout=60)
     rgbx_game = scratch / "rgbx-game"
     run([proof, "--blend-selector-fixture", rgbx_game], env=env, timeout=60)
-    background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel")}
+    background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel", "backf-masked", "backn")}
     for family, background_game in background_games.items():
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
+    window_game = scratch / "window-game"
+    run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
     run([proof, "--fixture", touch_game, TONE, "touch"], env=env, timeout=60)
     patch = game / "patches/blue"
@@ -402,6 +445,15 @@ def main() -> None:
         if ("ETHORNELL_RGBX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 PLAIN_AND_DIRECT" not in rgbx_gpu or
                 "SCRIPT ERROR" in rgbx_gpu or "ObjectDB instance" in rgbx_gpu):
             raise RuntimeError("Actual ordinary RGBX native hardware fixture failed")
+        window_reference = verify_window_native_reference(scratch,target,env,args.debug)
+        window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",window_game,scratch/"window-gpu-save",
+                        launcher_core.parent,"window-vulkan",window_reference],env=env,capture=True,timeout=250)
+        print(window_gpu,end="")
+        if ("ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER" not in window_gpu
+                or "SCRIPT ERROR" in window_gpu or "ObjectDB instance" in window_gpu):
+            raise RuntimeError("Actual ordinary native Window matrix failed")
         for family, background_game in background_games.items():
             background_gpu = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                                   godot,"--rendering-method","mobile","--rendering-driver","vulkan",
@@ -410,8 +462,8 @@ def main() -> None:
                                   background_game,scratch/(family+"-gpu-save"),launcher_core.parent,family+"-vulkan"],
                                  env=env,capture=True,timeout=120)
             print(background_gpu,end="")
-            expected = (f"ETHORNELL_{family.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 "
-                        + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL"}[family])
+            expected = (f"ETHORNELL_{family.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={16 if family == 'backn' else 17} DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 "
+                        + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL","backf-masked":"Q7_Q8_Q12_NATIVE_NOOP","backn":"LITERAL_COPY_STALE_BLACK"}[family])
             if expected not in background_gpu or "SCRIPT ERROR" in background_gpu or "ObjectDB instance" in background_gpu:
                 raise RuntimeError(f"Actual ordinary {family} native hardware fixture failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")

@@ -426,11 +426,15 @@ func _run() -> void:
 	if not await _execute_native_family(native_directory,"copy_interpolation_matrix.json","copy-interpolation","native_bitmap_blend",[0x80,0xf0],[13,11]):
 		quit(1);return
 	print("ETHORNELL_NATIVE_RGBX_COPY_INTERPOLATION_GPU=PASS CASES=2 NATIVE_INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
-	if not await _execute_native_family(native_directory,"fade_matrix.json","fade","native_display_router_math",[0xc0,0xc1],[13,6]):
+	if not await _execute_native_family(native_directory,"fade_matrix.json","fade","native_display_router_math",[5,0xc0,0xc1],[13,13,6]):
 		quit(1);return
-	print("ETHORNELL_NATIVE_RGBX_FADE_GPU=PASS CASES=2 NATIVE_DISPLAY_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+	print("ETHORNELL_NATIVE_RGBX_FADE_GPU=PASS CASES=3 NATIVE_DISPLAY_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 	if not await _execute_native_family(native_directory,"mask_channel_matrix.json","mask-channel","native_bitmap_blend",[0x40,0x41,0xff],[13,13,18]):
 		quit(1);return
 	print("ETHORNELL_NATIVE_RGBX_MASK_CHANNEL_GPU=PASS CASES=3 NATIVE_INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+
+	if not await _execute_native_family(native_directory,"masked_matrix.json","masked","native_mask_display_math",[0,1,2,3],[2,2,2,2]):
+		quit(1);return
+	print("ETHORNELL_NATIVE_RGBX_MASKED_GPU=PASS CASES=4 NATIVE_Q7_Q8_Q12_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 
 	quit(0)

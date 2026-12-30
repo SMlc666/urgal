@@ -262,14 +262,93 @@ static func _backf_sentinel_expected(tick: int) -> PackedByteArray:
 	return image.get_data()
 
 
-func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,background: String="") -> bool:
+# Independent native SSE display coefficients. No renderer-generated alpha
+# image is used as an expected reference. The active LUT's Q12 factor is
+# applied to RGB only; native format-3 is the red byte of decoded storage.
+static func _masked_coefficient(m: int,q: int,p: int,c: int) -> int:
+	if q<8:
+		var value:=256-p*((1<<q)+1)+(m<<q)
+		if value<=0: return 0
+		var k:=mini(value,256)>>1
+		return (k*(256-c))>>3 if c!=0 else k*32
+	var value:=256-2*p+m
+	if value<=0: return 0
+	if value>=256 and c==0: return 4096
+	var index:=float(mini(value,256))
+	var lobes:=float(2*(q&7)+1)
+	var scale:=lobes/256.0
+	var interval:=256.0/lobes
+	var lobe:=int(index*scale)
+	var remainder:=index-float(lobe)*interval
+	var triangle:=interval-remainder if lobe&1 else remainder
+	return int(triangle*256.0*float(c)*scale)>>4 if c!=0 else int(triangle*256.0*scale)*16
+
+
+static func _backf_masked_expected(tick: int) -> PackedByteArray:
+	var phases := [[11,12,128,1,0,0,1,0,86,0], [11,14,128,-1,-1,0,0,9,86,0],
+		[11,0x7001,128,0,0,0,0,9,86,128], [11,0x7000,27,-2,0,0,0,2,193,229],
+		[13,14,128,0,0,0,0,15,144,0], [13,0x7001,0,0,0,0,0,0,255,0],
+		[11,12,255,0,0,0,0,0,0,0], [11,0x7000,0,0,0,0,0,15,255,256]]
+	var phase: Array=phases[(tick-1)>>1]
+	var id:=int(phase[0]);var second:=int(phase[1]);var p:=int(phase[2])
+	var primary_offset:=Vector2i(int(phase[3]),int(phase[4]))
+	var secondary_offset:=Vector2i(int(phase[5]),int(phase[6]))
+	var image:=Image.create(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
+	var fill:=Vector3i(255,255,255) if second==0x7001 else Vector3i.ZERO
+	image.fill(Color8(fill.x,fill.y,fill.z))
+	if second<0x7000:
+		var value:=_backf_copy(second)
+		image.fill_rect(Rect2i(-secondary_offset,SIZE).intersection(Rect2i(Vector2i.ZERO,SIZE)),Color8(value.x,value.y,value.z))
+	if id==13: return image.get_data() # native format mismatch is no-op, not alpha blending
+	var coefficient:=_masked_coefficient(int(phase[8]),int(phase[7]),p,int(phase[9]))
+	var source:=_backf_color(id)
+	var rect:=Rect2i(-primary_offset,SIZE).intersection(Rect2i(Vector2i.ZERO,Vector2i(5,3)))
+	for y in range(rect.position.y,rect.end.y):
+		for x in range(rect.position.x,rect.end.x):
+			var d:=image.get_pixel(x,y)
+			var value:=Vector3i(d.r8,d.g8,d.b8)
+			for lane in 3: value[lane]+=((source[lane]-value[lane])*coefficient)>>12
+			image.set_pixel(x,y,Color8(value.x,value.y,value.z))
+	return image.get_data()
+
+
+static func _backn_expected(phase: int) -> PackedByteArray:
+	# Literal raw128 copies RGBX, premultiplies ARGB by Q7, and does
+	# not blend with the preceding green sprite. Stale/inactive clear
+	# it, whereas format3 and draw-disabled correctly leave it visible.
+	var colors := [Color8(200,0,0),Color8(0,0,100),Color8(0,200,0),Color8(0,0,0),
+		Color8(50,0,0),Color8(0,0,0),Color8(0,200,0),Color8(200,0,0)]
+	var image:=Image.create(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
+	image.fill(colors[phase])
+	return image.get_data()
+
+
+func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,background: String="",reference_dir: String="") -> bool:
 	engine.framebuffer.canvas_submitted.connect(_submitted)
 	var background_mode:=not background.is_empty()
-	var dirty_ticks := [1,3,5,7,9,11,13,15] if background_mode else [1,2,3,4,5,6,7,9,10,11,12,13,15]
+	var dirty_ticks := [1,2,4,6,8,10,12,14] if background=="backn" else ([1,3,5,7,9,11,13,15] if background_mode else [1,2,3,4,5,6,7,9,10,11,12,13,15])
 	var background_dispatches: Array[int]=[]
-	background_dispatches.assign([1,0,0,1,1,1,1,1] if background=="backf-sentinel" else (
-		[2,2,2,2,1,1,2,2] if background=="backf" else [2,2,1,1,0,1,1,2]))
-	var last_tick := 17 if background_mode else 16
+	background_dispatches.assign([1,2,1,1,2,1,1,1] if background=="backn" else ([2,2,1,1,1,0,2,1] if background=="backf-masked" else (
+		[1,0,0,1,1,1,1,1] if background=="backf-sentinel" else (
+		[2,2,2,2,1,1,2,2] if background=="backf" else [2,2,1,1,0,1,1,2]))))
+	var last_tick := 17 if background_mode and background!="backn" else 16
+	var window_cases: Array=[]
+	if background=="window":
+		if reference_dir.is_empty(): return _fail(0,"Window independent native reference is missing")
+		var manifest: Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
+		if not manifest is Dictionary or manifest.get("schema")!="ethornell.native-window-oracle.v1" or not manifest.get("cases") is Array or manifest.cases.size()!=85:
+			return _fail(0,"Window independent native reference is malformed")
+		window_cases=manifest.cases
+		dirty_ticks=[1]
+		background_dispatches.clear()
+		for i in window_cases.size():
+			if i>0: dirty_ticks.append(i*2)
+			var row: Dictionary=window_cases[i]
+			var mode:=int(row.mode)
+			var p:=int(row.effective)
+			var dispatch: bool=row.visible and mode!=0xc1 and not (p==256 and mode in [1,0x20,0xf0])
+			background_dispatches.append(int(dispatch))
+		last_tick=170
 	var accepted := 0
 	for tick in range(1,last_tick+1):
 		if launcher.active_engine!=engine: return _fail(tick,"native RGBX owner retired early")
@@ -292,13 +371,18 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		if actual.size()!=FRAME_BYTES or engine.framebuffer.surface!=null or not engine.framebuffer.texture is Texture2DRD or _cpu_frames!=0:
 			return _fail(tick,"RGBX hardware frame absent or CPU fallback")
 		var stats: Dictionary=engine.get_runtime_status().resident_submission_stats
-		var dispatches := background_dispatches[(tick-1)>>1] if background_mode else (3 if (tick>=3 and tick<=7) or (tick>=9 and tick<=13) else (2 if tick==2 else 0))
-		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=1:
+		var dispatches := background_dispatches[dirty_ticks.find(tick)] if background_mode else (3 if (tick>=3 and tick<=7) or (tick>=9 and tick<=13) else (2 if tick==2 else 0))
+		var expected_lists:=2 if background=="backn" and dirty_ticks.find(tick) in [0,3,5,7] else 1
+		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0: return _fail(tick,"RGBX ordinary render copied or fenced")
-		var expected := _backf_sentinel_expected(tick) if background=="backf-sentinel" else (
-			_backf_expected(tick) if background=="backf" else (_backb_expected(tick) if background=="backb" else _rgbx_expected(tick)))
+		var expected := PackedByteArray() if background=="window" else (_backn_expected(dirty_ticks.find(tick)) if background=="backn" else (_backf_masked_expected(tick) if background=="backf-masked" else (_backf_sentinel_expected(tick) if background=="backf-sentinel" else (
+			_backf_expected(tick) if background=="backf" else (_backb_expected(tick) if background=="backb" else _rgbx_expected(tick))))))
+		if background=="window":
+			var phase:=dirty_ticks.find(tick)+1
+			expected=FileAccess.get_file_as_bytes(reference_dir.path_join("frame-%d.rgba"%phase))
+		if expected.size()!=FRAME_BYTES: return _fail(tick,"Independent reference byte length differs")
 		if actual!=expected:
 			# Generated-only oracle failure: retain the first exact pixel so
 			# a source texture error cannot be mistaken for GPU rounding.
@@ -313,14 +397,15 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan [WGPU reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan [independent reference directory]")
 		quit(2)
 		return
-	create_timer(100.0).timeout.connect(_deadline)
-	var background: String="backf-sentinel" if args[3]=="backf-sentinel-vulkan" else ("backb" if args[3]=="backb-vulkan" else ("backf" if args[3]=="backf-vulkan" else ""))
+	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
+	var background: String="backn" if args[3]=="backn-vulkan" else ("backf-masked" if args[3]=="backf-masked-vulkan" else ("backf-sentinel" if args[3]=="backf-sentinel-vulkan" else ("backb" if args[3]=="backb-vulkan" else ("backf" if args[3]=="backf-vulkan" else ""))))
+	if args[3]=="window-vulkan": background="window"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -345,7 +430,7 @@ func _run() -> void:
 			if node is AudioStreamPlayer: retirement.watch(node)
 		if engine._resident!=null: resident_ref=weakref(engine._resident)
 		await process_frame
-		ok=ok and (await _exercise_rgbx(launcher,engine,background) if rgbx else await _exercise(launcher,engine,hardware,reference_dir))
+		ok=ok and (await _exercise_rgbx(launcher,engine,background,reference_dir) if rgbx else await _exercise(launcher,engine,hardware,reference_dir))
 	else:
 		_reason=String(result.get("message","ordinary native boot failed"))
 	launcher.stop_game()
@@ -362,7 +447,13 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	if background=="backf-sentinel":
+	if background=="window":
+		print("ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER")
+	elif background=="backn":
+		print("ETHORNELL_BACKN_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 LITERAL_COPY_STALE_BLACK")
+	elif background=="backf-masked":
+		print("ETHORNELL_BACKF_MASKED_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 Q7_Q8_Q12_NATIVE_NOOP")
+	elif background=="backf-sentinel":
 		print("ETHORNELL_BACKF_SENTINEL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 CONDITIONAL_1PX_FILL")
 	elif background=="backf":
 		print("ETHORNELL_BACKF_NORMAL=PASS BACKEND=VULKAN VM_STEPS=17 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 UNMASKED_RAW1_CLIPPED")

@@ -2764,6 +2764,8 @@ class HostSprite extends RefCounted:
 		animation_rewind_sequence = 0
 		animation_view_frame = -1
 		is_visible = false
+		filename = ""
+		archive_hint = ""
 		attached_resource = null
 		image = null
 		texture = null

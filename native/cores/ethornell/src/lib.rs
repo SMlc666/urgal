@@ -427,9 +427,21 @@ unsafe extern "C" fn step(
                 .clock_ns
                 .checked_add(dt_us * 1000)
                 .ok_or(URGAL_CORE_ERR_INTERNAL)?;
-            s.runtime
-                .step(next)
-                .map_err(|e| s.fail(&e.to_string(), URGAL_CORE_ERR_IO))?;
+            if let Err(error) = s.runtime.step(next) {
+                let code = if matches!(
+                    &error,
+                    ethornell_vm::core::EthornellError::UnsupportedFormat(_)
+                ) && s.plan_host.is_some()
+                {
+                    if let Some(plan) = s.plan_host.as_mut() {
+                        plan.failed = true;
+                    }
+                    URGAL_CORE_ERR_UNSUPPORTED
+                } else {
+                    URGAL_CORE_ERR_IO
+                };
+                return Err(s.fail(&error.to_string(), code));
+            }
             s.clock_ns = next;
             s.frame_index = s
                 .frame_index

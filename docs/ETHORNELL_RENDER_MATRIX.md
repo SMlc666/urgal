@@ -346,7 +346,7 @@ format2/C1 case demonstrably returned an incorrect white base. The
 new direct producer retains the original source bitmap, exposes
 exact raw C0/C1/128, and conditionally emits one immutable **1×1**
 solid texture scaled to current screen. Same sentinel reuse does not
-create a new texture revision. Masked draw branch remains separate.
+create a new texture revision. Masked draw is a different specialized operation described below.
 Graph91:05 explicitly requires RGBX destination; its existing CPU
 capture materializes the exact source operation only when invoked,
 including larger actual destination descriptor fill, crop and source
@@ -365,6 +365,85 @@ existing main-device Vulkan gate independently compares all eight
 full resident frames with ordered dispatches 1/0/0/1/1/1/1/1 and
 zero CPU submission/copy/sync. Actual hosted GPU gate still pending.
 
+### Held exact masked BackF native display
+
+The specialized original Draw branch 0x4186E0 checks the real mask
+format3 descriptor, current resources, and intersects destination,
+primary and destination-anchored mask geometry. Its distinct 0x418890
+and 0x418C10 native source-format dispatchers operate on equal-format
+RGBX1 only for the main display; format2→RGBX is an exact no-op after
+its normal secondary copy or sentinel fill. The native format3 byte
+is the decoded **R** lane (archive grayscale and Graph90:13 low byte),
+not the portable RGBA alpha lane. The old baked mask was not exact.
+
+The four original kernel branches (0x4188E0, 0x418A00, 0x418C80,
+0x418E50) use signed interpolation with Q7/Q8/Q12 coefficients. The
+current native double triangular LUT truncates intermediate results:
+q1/index86 gives 253 (not the exact-rational 254), and enabled control
+uses Q12 rather than rounded 8-bit alpha. The strict host retains the
+actual bitmap and mask textures and a single immutable **256×1, 1 KiB**
+coefficient operand generated from native p/parameter/control. The
+shared main-device mixed compute dispatch applies the exact coefficient
+to destination RGB, retains presentation alpha, uses source generations
+and real clip, and never creates a CPU-combined full-size mask texture.
+Only the existing non-strict standalone renderer still owns its older
+portable bake; it is not strict Urgal acceptance or a fallback.
+
+Actual eight-phase authored BP Graph90:43/38 (17 VM steps, eight dirty
+leases) verifies raw 5×3 format3 bytes, every one of 256 LUT entries in
+each admitted phase, clipped source binding, positive/negative positions,
+normal copy and white/black sentinel, control on/off and format2 no-op.
+Actual Graph91:05 captures exact on-demand RGBX bytes into the real larger
+script destination, rejects stale mask generations, preserves source
+pixels and never reads the resident display or manufactures a CPU frame.
+Ordinary native GDExt packet compilation and strict malformed mask/table
+negatives pass locally. Four independent generated 64×64 full-RGBA
+oracles cover every mask value, all four coefficient branches, overlap,
+signed channel deltas and clipped second draw; existing shared actual
+Vulkan Stage2/Stage3 and normal eight-phase native GPU gates are required
+before hardware acceptance. GLSL SPIR-V compile passed; this is not
+stock game verification or proof of other mask, filter or ARGB target paths.
+
+### Held exact BackN and direct Window own-buffer display
+
+Actual BackN subclass Draw (0x423CE0) calls the native clipped RGBX router
+with literal 0x80/p0/option1, independently of stored selector/p. It checks
+the source generation: format1 is opaque replace; format2 is Q7
+premultiplied copy (not alpha-over); known formats0/3–6 are no-ops.
+The native base draw clears the whole display black when this subclass
+is inactive or a stale/missing source fails. Draw-disabled is different:
+it leaves other ordered display objects intact. The strict producer emits
+an immutable one-pixel black fill for actual failure only; no source
+reconstruction or full-screen CPU allocation. Eight real authored VM
+phases compare the lower neighboring sprite, source1/2, source3 no-op,
+stale-replaced generation, rebind, inactive clear, draw-disabled and
+reactivation. Actual C++ and owning GDExt plan checks are green; the
+ordinary full resident 800×600 pixels are a required hosted gate.
+
+The direct root CDspObjWindow::Draw (0x42FF80) own-buffer branch uses the
+actual retained format2 bitmap and native router source2→RGBX, quantized
+p_eff = 256 - (((256-global)*(256-own)) >> 8). The native drawable
+predicate is independent of p_eff; p256 can be full intensity or an
+ignored parameter, not an unconditional skip. Mask256/multiplier0 and
+global disabled suppress the draw. Raw5 and C0 share router arithmetic
+but **do not share GetMaskAlpha parameter rules**; raw5 stores raw p,
+C0 multiplies p by the mask/multiplier. Graph90:86's real source1→own
+format2 copy gives alpha255, whereas source2 keeps all four original bytes.
+
+85 actual authored normal VM phases exercise all 25 qualified raw
+selectors (0–9, 20–27, 40,41,80,C0,C1,F0,FF in hex), integral odd left/right
+clipping, p0/85/256, channel endpoints, actual global/mask/multiplier,
+raw5-vs-C0, disabled/masked controls, source1→owned format2 and final
+raw80 p256. All 85 native IR releases and actual Godot plan compilations
+pass locally; wrong transformed Sprite mode2 remains explicitly unsupported
+and preserves the prior immutable lease. The independent native bitmap
+router generates all 85 exact full RGBA frames for existing ordinary
+Godot Vulkan CI; no resident readback is used as its oracle.
+Actual hosted hardware acceptance for this held revision remains pending.
+Child Window/Virtual render targets, controls, text, rotation/transforms,
+effects and non-display destinations are not implied by these two
+qualified branches.
+
 Remaining final-presentation matrix work is not “one missing selector”.
 Keep source-qualified modes distinct across:
 
@@ -372,9 +451,10 @@ Keep source-qualified modes distinct across:
   masked mode3, vector mode4, mode5/6 projected quad and native clip/sampling;
   direct and cache conditions, integer effective parameters and source formats.
 - BackB direct current display source producer now qualified; clip/target
-  history and stock fidelity still open. BackF unmasked normal pair and sentinel now qualified. Masked
-  composition, baked coverage, generated effect data and target-history
-  behavior remain separate.
+  history and stock fidelity still open. BackN literal/raw copy plus native
+  inactive/stale black fill, BackF unmasked normal pair, sentinel and strict main-display format3 mask now
+  qualified in source; actual newest GPU acceptance pending. Other mask, baked
+  effect data and target-history behavior remain separate.
 - Parent/child/window valid-region clipping, controls, text planes, priority
   sort and source revision changes; destination identity and generation for
   offscreen bitmap/snapshot/capture/read-modify-write paths; exact format2

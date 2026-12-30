@@ -19,6 +19,22 @@ class GeneratedHost extends RefCounted:
 		return PackedByteArray([255,0,0,255,0,255,0,128,0,0,255,255,255,255,0,255])
 
 
+class GeneratedMaskHost extends GeneratedHost:
+	func get_render_ir_texture_count() -> int: return 3
+	func get_render_ir_texture_key(index: int) -> String:
+		return ["img_0123456789abcdef","img_aaaaaaaaaaaaaaaa","img_bbbbbbbbbbbbbbbb"][index]
+	func get_render_ir_texture_hash(index: int) -> String: return get_render_ir_texture_key(index).substr(4)
+	func get_render_ir_texture_width(index: int) -> int: return 256 if index==2 else 2
+	func get_render_ir_texture_height(index: int) -> int: return 1 if index==2 else 2
+	func get_render_ir_texture_rgba8(index: int) -> PackedByteArray:
+		if index==0: return super.get_render_ir_texture_rgba8(index)
+		if index==1: return PackedByteArray([0,0,0,255,86,0,0,255,128,0,0,255,255,0,0,255])
+		var coeff := PackedByteArray()
+		coeff.resize(1024)
+		for i in range(3,1024,4): coeff[i]=255
+		return coeff
+
+
 # Command lifetime recorder only, never evidence of actual GPU pixels.
 class LifetimeRecorder extends RefCounted:
 	var frees: Array[RID] = []
@@ -89,7 +105,7 @@ func _initialize() -> void:
 	assert(constants[12] == 0.0 and constants[13] == 0.25 and constants[14] == 1.0 and constants[15] == 0.75)
 	assert(constants[16] == 0.5 and constants[17] == 0.0)
 	for mode: String in Plan.BLENDS:
-		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition"]: continue # Proven integer path is tested separately below.
+		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked"]: continue # Proven integer path is tested separately below.
 		draw.blend = mode
 		var candidate := Plan.compile(plan,packet,11)
 		assert(candidate.ok)
@@ -165,7 +181,7 @@ func _initialize() -> void:
 					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
 				copy_interpolation.native_blend=0xc0
 				assert(not Plan.compile(legacy_plan,packet,11).ok)
-	for raw: int in [0xc0,0xc1]:
+	for raw: int in [5,0xc0,0xc1]:
 		for sf: int in [1,2]:
 			for param: int in [0,1,27,128,255,256]:
 				var fade := legacy.duplicate(true)
@@ -212,6 +228,33 @@ func _initialize() -> void:
 		changed.native_rgbx_secondary[invalid[0]]=invalid[1]
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,packet,11).ok,"Direct native second source must be exact")
+	var mask_capture := Capture.new().capture(GeneratedMaskHost.new(),{},11)
+	assert(mask_capture.ok)
+	var masked := legacy.duplicate(true)
+	masked.blend = "legacy_rgbx_masked"
+	masked.native_bitmap_format = 1
+	masked.ignore_source_alpha = true
+	masked.native_bitmap_parameter = null
+	masked.opacity = 1.0
+	masked.native_rgbx_mask = {"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2","src":[0,0,1,1],"format":3,
+		"coefficients":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3"}}
+	legacy_plan.commands[1] = masked
+	var admitted := Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(admitted.ok and admitted.draws.size()==1)
+	assert(admitted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,0,1,0,258]))
+	assert(admitted.draws[0].secondary=="img_aaaaaaaaaaaaaaaa" and admitted.draws[0].coefficient=="img_bbbbbbbbbbbbbbbb")
+	for invalid: Array in [["format",2],["src",[0,0,0.5,1]],["texture","img_9999999999999999"],
+		["coefficients",{"texture":"img_0123456789abcdef","texture_id":1,"revision":"1"}]]:
+		var changed := masked.duplicate(true)
+		changed.native_rgbx_mask[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	for invalid: Array in [["native_bitmap_parameter",128],["native_bitmap_format",2],["opacity",0.5],["rotation_degrees",10]]:
+		var changed := masked.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256
 	legacy_plan.commands[1] = legacy

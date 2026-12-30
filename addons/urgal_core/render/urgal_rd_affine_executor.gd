@@ -60,6 +60,7 @@ layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
 layout(set=0,binding=0) uniform sampler2D source_image;
 layout(rgba8,set=0,binding=1) uniform image2D target_image;
 layout(set=0,binding=2) uniform sampler2D secondary_image;
+layout(set=0,binding=3) uniform sampler2D coefficient_image;
 layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; } p;
 void main() {
 	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
@@ -92,10 +93,24 @@ void main() {
 		}
 		return;
 	}
+	if(operation==258) {
+		// Original destination-anchored format-3 mask, source1→RGBX.
+		// The immutable 256-entry table captures the native signed Q7,
+		// Q8 and controlled Q12 coefficient quantization, including
+		// double triangular table truncation. No pre-baked alpha image.
+		uint mask_byte=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
+		uvec2 encoded_coeff=uvec2(floor(texelFetch(coefficient_image,ivec2(mask_byte,0),0).rg*255.0+0.5));
+		int coeff=int(encoded_coeff.r+encoded_coeff.g*256u);
+		if(coeff>4096) return;
+		d.rgb=uvec3(clamp(ivec3(d.rgb)+(((ivec3(s.rgb)-ivec3(d.rgb))*coeff)>>12),ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
+		return;
+	}
 	if(operation>=2) {
 		// Exact mode-specific bitmap router, straight native integer RGBX.
 		// Alias selectors invert the parameter before reaching the same kernel.
 		int mode=operation-2;
+		if(mode==5) mode=0xc0; // exact native dispatch alias, p already authoritative
 		int intensity=p.level.x;
 		if(mode==0x40 || mode==0x41) {
 			// Source-qualified mask or unconditional covered-rectangle
@@ -352,7 +367,7 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 
 
 static func _is_legacy(draw: Dictionary) -> bool:
-	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition"]
+	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked"]
 
 
 func _initialize_legacy_pipeline() -> bool:
@@ -396,6 +411,11 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 					_retire_unused_uniforms(prepared)
 					return _fail("Exact RGBX second source unavailable")
 				descriptors.append(second)
+				var coefficients: RDUniform = _cache.sampled_base_uniform(3,draw.get("coefficient",draw.key),textures,false)
+				if coefficients == null:
+					_retire_unused_uniforms(prepared)
+					return _fail("Exact RGBX coefficient source unavailable")
+				descriptors.append(coefficients)
 			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
 		if not uniform.is_valid():
 			_retire_unused_uniforms(prepared)

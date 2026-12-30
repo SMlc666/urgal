@@ -152,12 +152,18 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 				if ink.size.y <= line_height:
 					gy = clampi(gy, top - ink.position.y, top + line_height - ink.end.y)
 			var coverage: PackedByteArray
-			if fixed_cell_width > 0 and g.has("coverage_runs"):
-				# The atlas crop is an owned, immutable glyph snapshot.
-				# Keep a single lazy coverage index in the existing record.
+			if g.has("coverage_runs"):
+				# Atlas crops are owned, immutable glyph snapshots. A wrapped
+				# glyph seen only once stays on the original traversal; on a
+				# repeat, share the existing bounded index with fixed cells.
 				if g.coverage_runs == null:
-					g.coverage_runs = _fixed_cell_coverage_runs(g_img)
-				coverage = g.coverage_runs
+					if fixed_cell_width > 0 or g.get("wrapped_seen", false):
+						g.coverage_runs = _fixed_cell_coverage_runs(g_img)
+						g.erase("wrapped_seen")
+					else:
+						g.wrapped_seen = true
+				if g.coverage_runs != null:
+					coverage = g.coverage_runs
 			if shadow_color.a > 0.01:
 				_blit_glyph_tinted(dst.image, g_img, gx + 1, gy + 1, shadow_color, rect, coverage)
 			_blit_glyph_tinted(dst.image, g_img, gx, gy, color, rect, coverage)
