@@ -36,8 +36,20 @@ built="$target_dir/aarch64-linux-android/release/liburgal_${core}_core.so"
 test -f "$built"
 
 # Validate the new build before placing it at the inspected export path.
+# The independent message query is implemented only by Ethornell; a
+# future accidental export must remain a build failure for every core.
 "$toolchain/llvm-nm" -D --defined-only "$built" |
-  awk '$NF=="urgal_core_get_api"{found=1} $NF ~ /^urgal_/ && $NF!="urgal_core_get_api"{bad=1} END{exit (!found || bad)}'
+  awk -v core="$core" '
+    $NF=="urgal_core_get_api" { base++ }
+    $NF=="urgal_core_get_host_interaction_api" && core=="ethornell" { interaction++ }
+    $NF ~ /^urgal_/ && $NF!="urgal_core_get_api" && !($NF=="urgal_core_get_host_interaction_api" && core=="ethornell") { bad=1 }
+    END {
+      if (base!=1 || interaction!=(core=="ethornell" ? 1 : 0) || bad) {
+        print "Unexpected/missing Android core C ABI exports for " core > "/dev/stderr"
+        exit 1
+      }
+      printf "ANDROID_NATIVE_CORE_EXPORTS=PASS core=%s base=%d host_interaction=%d\n",core,base,interaction
+    }'
 dynamic="$("$toolchain/llvm-readelf" -d "$built")"
 if grep -Eq 'lib(c\+\+_shared|stdc\+\+|c\.so\.6|asound|pulse|jack|vulkan|X11|wayland|EGL|GL\.so)' <<<"$dynamic"; then
   echo "Unexpected host or C++ shared library dependency in Android ${core} core" >&2
