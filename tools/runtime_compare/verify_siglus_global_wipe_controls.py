@@ -229,12 +229,26 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
         cr = move_rect(opt[0] % 4, opt[1], p, True, w, h)
         nr = move_rect(opt[0] % 4, opt[2], p, False, w, h)
         edges = (cr, nr)
+    elif kind == 215:
+        # Authored coordinates are clamped in logical pixels. Reversed
+        # endpoints and a one-pixel minimum still define a real rectangle.
+        sx, ex = sorted((min(w, max(0, opt[2])), min(w, max(0, opt[4]))))
+        sy, ey = sorted((min(h, max(0, opt[3])), min(h, max(0, opt[5]))))
+        specified = (sx, sy, max(1, ex - sx), max(1, ey - sy))
+        whole = (0, 0, w, h)
+        incoming = opt[1] == 0
+        start, end = (specified, whole) if incoming else (whole, specified)
+        mr = tuple(a * (1 - p) + b * p for a, b in zip(start, end))
+        edges = (mr,)
+        base, moving = (nxt, curr) if incoming else (curr, nxt)
+        alpha = (Fraction(1), p, 1 - p)[opt[0]]
     else:
         incoming = kind == 210
         amount = p if incoming else 1 - p
         mr = scale_rect(opt[0], amount, opt, w, h)
         edges = (mr,)
         base, moving = (nxt, curr) if incoming else (curr, nxt)
+        alpha = amount if opt[1] == 1 else Fraction(1)
     output = bytearray()
     for yi in range(h):
         y = Fraction(2 * yi + 1, 2)
@@ -244,7 +258,7 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
                 c, n = rect_pixel(curr, x, y, cr, Fraction(1), w, h), rect_pixel(nxt, x, y, nr, Fraction(1), w, h)
                 v = over(c, n) if opt[1] == 0 else over(n, c)
             else:
-                v = over(base[yi * w + xi], rect_pixel(moving, x, y, mr, amount if opt[1] == 1 else Fraction(1), w, h))
+                v = over(base[yi * w + xi], rect_pixel(moving, x, y, mr, alpha, w, h))
             output.extend(round(c) for c in over([0, 0, 0, 255], v))
     return bytes(output), edges
 
@@ -395,7 +409,7 @@ def verify(ref: Path, cand: Path) -> None:
             if expected != cp:
                 raise ValueError(f"frame {i}: mathematically exact mosaic candidate failed")
             analytic += 1
-        if kind in (200, 210, 211):
+        if kind in (200, 210, 211, 215):
             expected, _ = moving_rect_pixels(r, u, textures, w, h)
             verify_rectangle_pixels(expected, rp, cp, w, h, i)
             rect_analytic += 1
@@ -421,7 +435,7 @@ def verify(ref: Path, cand: Path) -> None:
                                 "max_abs_diff": result.max_abs_diff})
 
     failed_temporal = []
-    if (len(sequences) != 124 or analytic != 30 or rect_analytic != 50 or masks != 25
+    if (len(sequences) != 126 or analytic != 30 or rect_analytic != 75 or masks != 25
             or generated_frames != 306 or len(generated_masks) != 61
             or len({kind for kind, _, _ in generated_masks}) != 59
             or page_frames != 50 or page_analytic != 6 or endpoint_records != 1
