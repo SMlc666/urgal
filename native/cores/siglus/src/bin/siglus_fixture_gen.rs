@@ -78,6 +78,8 @@ fn run() -> Result<(), String> {
             .map_err(|err| format!("failed to write Siglus fixture: {err}"))?,
         "siglus_mpeg_movie" => urgal_siglus_core::fixture::write_siglus_mpeg_movie_fixture(&dir)
             .map_err(|err| format!("failed to write Siglus MPEG movie fixture: {err}"))?,
+        "siglus_movie_twice" => urgal_siglus_core::fixture::write_siglus_movie_repeat_fixture(&dir)
+            .map_err(|err| format!("failed to write Siglus repeated movie fixture: {err}"))?,
         "siglus_boot_menu" => {
             let ini = format!(
                 "#SCREEN_SIZE={width},{height}\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",1\n"
@@ -200,7 +202,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_mpeg_movie|siglus-audio-{{se-fade,silent,pcm-ready,ready-overlap,bgm-ready,bgm-ready-overlap}}|siglus_boot_menu|siglus_returnmenu_startup|siglus_mwnd_choice[_single]|siglus_activity_progress|siglus_activity_omitted_wait|siglus_activity_warning|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit|_startup_gap]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_mpeg_movie|siglus_movie_twice|siglus-audio-{{se-fade,silent,pcm-ready,ready-overlap,bgm-ready,bgm-ready-overlap}}|siglus_boot_menu|siglus_returnmenu_startup|siglus_mwnd_choice[_single]|siglus_activity_progress|siglus_activity_omitted_wait|siglus_activity_warning|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit|_startup_gap]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

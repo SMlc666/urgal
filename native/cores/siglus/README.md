@@ -58,6 +58,11 @@ configuration are still required.
   logical cursors. Legacy/non-detaching providers refuse MPEG explicitly;
   native WMV/AVI, native-only OVK/OWP path readers, and multi-file save slot
   swaps remain unsupported rather than reopening undeclared disk paths.
+  Scoped OMV video/preview also reuses the detached resource when available.
+  Embedded Vorbis in an ordinary hosted GLOBAL.MOV uses the same resource and
+  indexed video lifetime, with an independently seekable incremental decoder
+  and verified audio EOS. Legacy scoped OMV remains video-only; standalone
+  and native OBJECT movie embedded-audio behavior is deliberately unchanged.
   These restrictions do not change the standalone native players. No authored
   commercial media or audio device output is covered by the generated acceptance
   fixtures.
