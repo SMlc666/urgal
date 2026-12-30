@@ -858,6 +858,7 @@ struct CpuSpriteGeometry {
     scale_x: f32,
     scale_y: f32,
     src_clip: Option<ClipRect>,
+    src_clip_center: [f32; 2],
     dst_clip: Option<ClipRect>,
     blend: SpriteBlend,
 }
@@ -875,6 +876,20 @@ impl From<&Sprite> for CpuSpriteGeometry {
             scale_x: sprite.scale_x,
             scale_y: sprite.scale_y,
             src_clip: sprite.src_clip,
+            src_clip_center: [
+                sprite.pivot_x
+                    + if sprite.object_anchor {
+                        sprite.texture_center_x
+                    } else {
+                        0.0
+                    },
+                sprite.pivot_y
+                    + if sprite.object_anchor {
+                        sprite.texture_center_y
+                    } else {
+                        0.0
+                    },
+            ],
             dst_clip: sprite.dst_clip,
             blend: sprite.blend,
         }
@@ -915,6 +930,32 @@ fn composite_siglus_sprite_rows(
     composite_cpu_sprite_rows(fb, fb_w, fb_h, rows, &sprite.into(), img, opacity_scale);
 }
 
+// SRC_CLIP for a PixelRect is an intersection in center-relative logical
+// coordinates, not a cropped texture stretched over the whole destination.
+// Map that intersection to the current CPU rectangle's pixel-center interval;
+// the original destination and full texture UV mapping remain unchanged.
+fn pixel_rect_clip_axis(
+    start: i32,
+    end: i32,
+    center: f32,
+    logical: u32,
+    scaled: u32,
+) -> Option<(i32, i32)> {
+    if logical == 0 || scaled == 0 || !center.is_finite() {
+        return None;
+    }
+    let extent = f64::from(logical);
+    let left = (f64::from(start) + f64::from(center)).clamp(0.0, extent);
+    let right = (f64::from(end) + f64::from(center)).clamp(0.0, extent);
+    if right <= left {
+        return None;
+    }
+    let scale = f64::from(scaled) / extent;
+    let boundary = |value: f64| (value * scale - 0.5).ceil().clamp(0.0, f64::from(scaled)) as i32;
+    let (lo, hi) = (boundary(left), boundary(right));
+    (lo < hi).then_some((lo, hi))
+}
+
 // The ordinary sprite operates in the full logical canvas's coordinates.
 // Only the destination storage is a contiguous range of rows; source UVs,
 // fit, scaling and clipping never restart at a strip boundary.
@@ -947,8 +988,8 @@ fn composite_cpu_sprite_rows(
         return;
     }
 
-    let (base_x, base_y, dst_w_u, dst_h_u) = match sprite.fit {
-        SpriteFit::FullScreen => (0i32, 0i32, fb_w, fb_h),
+    let (base_x, base_y, dst_w_u, dst_h_u, logical_w, logical_h) = match sprite.fit {
+        SpriteFit::FullScreen => (0i32, 0i32, fb_w, fb_h, fb_w, fb_h),
         SpriteFit::PixelRect => {
             let (raw_w, raw_h) = match sprite.size_mode {
                 SpriteSizeMode::Intrinsic => (img.width, img.height),
@@ -966,31 +1007,59 @@ fn composite_cpu_sprite_rows(
             };
             let sw = ((raw_w as f32) * sx).round().max(0.0) as u32;
             let sh = ((raw_h as f32) * sy).round().max(0.0) as u32;
-            (sprite.x, sprite.y, sw, sh)
+            (sprite.x, sprite.y, sw, sh, raw_w, raw_h)
         }
     };
     if dst_w_u == 0 || dst_h_u == 0 {
         return;
     }
 
-    let (src_l, src_t, src_w, src_h) = match sprite.src_clip {
-        Some(c) => {
+    // Fullscreen presentation keeps the original source-pixel crop/stretch
+    // contract. Ordinary object source clips only restrict drawn geometry.
+    let (src_l, src_t, src_w, src_h) = match (sprite.fit, sprite.src_clip) {
+        (SpriteFit::FullScreen, Some(c)) => {
             let l = c.left.clamp(0, img.width as i32) as u32;
             let t = c.top.clamp(0, img.height as i32) as u32;
             let r = c.right.clamp(l as i32, img.width as i32) as u32;
             let b = c.bottom.clamp(t as i32, img.height as i32) as u32;
             (l, t, r.saturating_sub(l), b.saturating_sub(t))
         }
-        None => (0, 0, img.width, img.height),
+        _ => (0, 0, img.width, img.height),
     };
     if src_w == 0 || src_h == 0 {
         return;
     }
 
-    let x0 = base_x.max(0);
-    let y0 = base_y.max(0);
-    let x1 = base_x.saturating_add(dst_w_u as i32).min(fb_w as i32);
-    let y1 = base_y.saturating_add(dst_h_u as i32).min(fb_h as i32);
+    let mut x0 = base_x.max(0);
+    let mut y0 = base_y.max(0);
+    let mut x1 = base_x.saturating_add(dst_w_u as i32).min(fb_w as i32);
+    let mut y1 = base_y.saturating_add(dst_h_u as i32).min(fb_h as i32);
+    if sprite.fit == SpriteFit::PixelRect
+        && let Some(c) = sprite.src_clip
+    {
+        let Some((left, right)) = pixel_rect_clip_axis(
+            c.left,
+            c.right,
+            sprite.src_clip_center[0],
+            logical_w,
+            dst_w_u,
+        ) else {
+            return;
+        };
+        let Some((top, bottom)) = pixel_rect_clip_axis(
+            c.top,
+            c.bottom,
+            sprite.src_clip_center[1],
+            logical_h,
+            dst_h_u,
+        ) else {
+            return;
+        };
+        x0 = x0.max(base_x.saturating_add(left));
+        y0 = y0.max(base_y.saturating_add(top));
+        x1 = x1.min(base_x.saturating_add(right));
+        y1 = y1.min(base_y.saturating_add(bottom));
+    }
     let (cx0, cy0, cx1, cy1) = match sprite.dst_clip {
         Some(c) => (
             x0.max(c.left),
@@ -2012,6 +2081,127 @@ mod tests {
     }
 
     #[test]
+    fn pixel_rect_source_clip_keeps_full_uv_and_fullscreen_crop_unchanged() {
+        let black = [0, 0, 0, 255];
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let yellow = [255, 255, 0, 255];
+        let img = RgbaImage {
+            width: 4,
+            height: 2,
+            center_x: 0,
+            center_y: 0,
+            rgba: [red, green, blue, yellow]
+                .repeat(2)
+                .into_iter()
+                .flatten()
+                .collect(),
+        };
+        let sprite = Sprite {
+            visible: true,
+            fit: SpriteFit::PixelRect,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 8,
+                height: 2,
+            },
+            src_clip: Some(ClipRect {
+                left: 2,
+                top: 0,
+                right: 6,
+                bottom: 2,
+            }),
+            ..Sprite::default()
+        };
+        let mut cpu = black.repeat(16);
+        composite_siglus_sprite(&mut cpu, 8, 2, &sprite, &img, 255);
+        assert_eq!(
+            cpu,
+            [black, black, green, green, blue, blue, black, black]
+                .repeat(2)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        // The old source-pixel crop clamped [2, 6) to texture [2, 4),
+        // then stretched blue/yellow across all eight destination pixels.
+        // It cannot satisfy the authored logical intersection above.
+        let old_stretched = [blue, blue, blue, blue, yellow, yellow, yellow, yellow]
+            .repeat(2)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_ne!(cpu, old_stretched);
+        // Destination scissor and row-strip storage cannot rebase clipped UVs.
+        let scissored = Sprite {
+            dst_clip: Some(ClipRect {
+                left: 3,
+                top: 0,
+                right: 5,
+                bottom: 2,
+            }),
+            ..sprite.clone()
+        };
+        let mut cpu_rows = black.repeat(16);
+        for row in 0..2 {
+            composite_siglus_sprite_rows(
+                &mut cpu_rows[row as usize * 32..(row as usize + 1) * 32],
+                8,
+                2,
+                row..row + 1,
+                &scissored,
+                &img,
+                255,
+            );
+        }
+        assert_eq!(
+            cpu_rows,
+            [black, black, black, green, blue, black, black, black]
+                .repeat(2)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        let fullscreen = Sprite {
+            fit: SpriteFit::FullScreen,
+            src_clip: Some(ClipRect {
+                left: 1,
+                top: 0,
+                right: 3,
+                bottom: 2,
+            }),
+            ..sprite.clone()
+        };
+        let mut cropped = black.repeat(16);
+        composite_siglus_sprite(&mut cropped, 8, 2, &fullscreen, &img, 255);
+        assert_eq!(
+            cropped,
+            [green, green, green, green, blue, blue, blue, blue]
+                .repeat(2)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        let empty = Sprite {
+            src_clip: Some(ClipRect {
+                left: -10,
+                top: 0,
+                right: -1,
+                bottom: 2,
+            }),
+            ..sprite
+        };
+        let mut empty_frame = black.repeat(16);
+        composite_siglus_sprite(&mut empty_frame, 8, 2, &empty, &img, 255);
+        assert_eq!(empty_frame, black.repeat(16));
+        // Center-relative translation and fractional boundaries are handled
+        // before sampling, independent of the texture's own dimensions.
+        assert_eq!(pixel_rect_clip_axis(-1, 1, 2.0, 4, 8), Some((2, 6)));
+        assert_eq!(pixel_rect_clip_axis(0, 1, 0.0, 2, 3), Some((0, 1)));
+        assert_eq!(pixel_rect_clip_axis(-10, -1, 0.0, 4, 4), None);
+    }
+
+    #[test]
     fn basic_wipe_row_strips_keep_full_canvas_sampling_and_clip() {
         let (width, height) = (1025u32, 517u32);
         let stride = width as usize * 4;
@@ -2283,11 +2473,13 @@ mod tests {
         let sprite = Sprite {
             visible: true,
             fit: SpriteFit::PixelRect,
+            // An unscaled object retains its full native logical extent;
+            // source clipping intersects that rectangle instead of resizing.
             size_mode: SpriteSizeMode::Explicit {
-                width: 3,
+                width: 4,
                 height: 3,
             },
-            x: -1,
+            x: -2,
             y: 1,
             src_clip: Some(ClipRect {
                 left: 1,
@@ -2339,11 +2531,13 @@ mod tests {
         };
         let sprite = Sprite {
             visible: true,
-            x: -5,
-            y: 2,
+            // Keep the full unscaled source and intersect at the same
+            // destination/texels as the byte-exact span controls below.
+            x: -8,
+            y: 1,
             size_mode: SpriteSizeMode::Explicit {
-                width: 89,
-                height: 5,
+                width: 97,
+                height: 6,
             },
             src_clip: Some(ClipRect {
                 left: 3,

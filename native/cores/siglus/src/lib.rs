@@ -1032,6 +1032,166 @@ mod tests {
     }
 
     #[test]
+    fn authored_src_clip_keeps_visible_pixels_and_native_group_hits_aligned() {
+        use crate::abi::{
+            URGAL_GROUP_SCOPE_OFFERS, URGAL_MOUSE_BUTTON_LEFT, URGAL_POINTER_DOWN,
+            URGAL_POINTER_MOVE, URGAL_POINTER_UP, URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+        };
+        use crate::engine_host::InputEvent;
+        let game = TempDir::new("ordinary-clipped-group");
+        crate::fixture::write_siglus_clipped_group_startup_fixture(&game.0).unwrap();
+        let root = CString::new(game.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        let step = host.step(16_000).unwrap();
+        let initial = host.observe_group(true).unwrap();
+        assert_eq!(initial.scope, URGAL_GROUP_SCOPE_OFFERS);
+        assert_eq!(initial.choice_count, 2);
+        let fb = host.framebuffer_lease(step.frame_index);
+        assert_eq!((fb.view.width, fb.view.height), (320, 240));
+        let cpu = unsafe { core::slice::from_raw_parts(fb.view.pixels, fb.view.byte_len) }.to_vec();
+        drop(fb);
+        let ir = host.render_ir_lease(step.frame_index).unwrap();
+        let bytes =
+            unsafe { core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len) };
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains("\"src_clip\":{\"bottom\":40,\"left\":0,\"right\":40,\"top\":0}"),
+            "actual native clip absent"
+        );
+        drop(ir);
+        let expected: Vec<u8> = (0..240)
+            .flat_map(|y| {
+                (0..320).flat_map(move |x| {
+                    if (20..60).contains(&y) && ((20..60).contains(&x) || (140..220).contains(&x)) {
+                        [200, 170, 30, 255]
+                    } else {
+                        [0, 0, 0, 255]
+                    }
+                })
+            })
+            .collect();
+        #[cfg(feature = "wgpu-oracle")]
+        {
+            // Borrow upstream's real embedded renderer on an offscreen Vulkan
+            // attachment, same ordinary authored VM state as the CPU frame.
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle().with_env(),
+            );
+            let adapter = pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+            )
+            .expect("native WGPU adapter");
+            let info = adapter.get_info();
+            println!(
+                "AUTHORED_SRC_CLIP_WGPU_ADAPTER={:?} {}",
+                info.backend, info.name
+            );
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                    .unwrap();
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ordinary clipped group target"),
+                size: wgpu::Extent3d {
+                    width: 320,
+                    height: 240,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let mut renderer = siglus_scene_vm::render::Renderer::for_host(
+                &instance, &adapter, &device, &queue, &view, format, 320, 240,
+            )
+            .unwrap();
+            renderer.resize_with_logical_viewport(320, 240, 1.0, 320, 240, 0, 0, 320, 240);
+            let gpu = host.siglus_test_capture_wgpu(&mut renderer);
+            assert_eq!((gpu.width, gpu.height), (320, 240));
+            assert_eq!(gpu.rgba.len(), expected.len());
+            let gpu_diffs = gpu
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                gpu_diffs, 0,
+                "independent actual WGPU clip geometry differs at {gpu_diffs} pixels"
+            );
+            println!("AUTHORED_SRC_CLIP_WGPU=PASS ALL_76800_PIXELS");
+        }
+        let press = |host: &mut EngineHost, kind, x| {
+            host.push_input(InputEvent::Pointer {
+                kind,
+                x,
+                y: 40.0,
+                button: URGAL_MOUSE_BUTTON_LEFT,
+                wheel_delta_x: 0.0,
+                wheel_delta_y: 0.0,
+                modifiers: 0,
+            })
+            .unwrap();
+        };
+        press(&mut host, URGAL_POINTER_MOVE, 80.0);
+        host.step(16_000).unwrap();
+        let outside = host.observe_group(true).unwrap();
+        assert_eq!(outside.hovered_valid, 0, "clipped-out pixel must not hit");
+        press(&mut host, URGAL_POINTER_DOWN, 80.0);
+        press(&mut host, URGAL_POINTER_UP, 80.0);
+        host.step(16_000).unwrap();
+        let outside_release = host.observe_group(true).unwrap();
+        assert_eq!(
+            (
+                outside_release.wait_sequence,
+                outside_release.delivered_sequence,
+                outside_release.consumed_sequence
+            ),
+            (initial.wait_sequence, 0, 0)
+        );
+        press(&mut host, URGAL_POINTER_MOVE, 40.0);
+        host.step(16_000).unwrap();
+        let inside = host.observe_group(true).unwrap();
+        assert_eq!((inside.hovered_valid, inside.hovered_number), (1, 7));
+        press(&mut host, URGAL_POINTER_DOWN, 40.0);
+        host.step(16_000).unwrap();
+        press(&mut host, URGAL_POINTER_UP, 40.0);
+        host.step(16_000).unwrap();
+        let accepted = host.observe_group(true).unwrap();
+        assert_eq!(
+            (
+                accepted.delivered_sequence,
+                accepted.consumed_sequence,
+                accepted.delivered_number,
+                accepted.consumed_number
+            ),
+            (initial.wait_sequence, initial.wait_sequence, 7, 7)
+        );
+        println!("AUTHORED_SRC_CLIP_INPUT=PASS OUTSIDE_REFUSED_INSIDE_REAL_7");
+        assert_eq!(cpu.len(), expected.len());
+        let diffs = cpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(
+            diffs, 0,
+            "ordinary CPU clip geometry differs at {diffs} pixels"
+        );
+    }
+
+    #[test]
     fn vfs_bridge_security_and_raii() {
         let mut store = MockVfsStore {
             files: BTreeMap::from([("Scene.pck".to_string(), b"SIGLUS_PCK".to_vec())]),
