@@ -220,6 +220,59 @@ class DispatchBatchEvidenceTests(unittest.TestCase):
             self.assertEqual(e2e.verify_dispatch_batch_sequences(sync,batch)["exact_frames"],2)
 
 
+    def test_compute_only_rejects_nonzero_or_incomplete_typed_image_counters(self) -> None:
+        # Exact #887 command batch snapshot schema. Legacy compute comparison
+        # may neither silently drop new counters nor count image work as SSBO
+        # operations. The producer's complete two extra fields must be zero.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync, batch = root / "sync", root / "batch"
+            manifests = []
+            for directory, mode in ((sync, "synchronous"), (batch, "batch")):
+                _write_sequence(directory, 2, 2, 2)
+                data = json.loads((directory / "manifest.json").read_text())
+                fences = 3 if mode == "synchronous" else 1
+                data.update(capture_origin="reference_plan_replay", execution_backend="rd_vulkan",
+                            rd_device_name="generated counter evidence", rd_dispatch_mode=mode)
+                data["rd_batch_frames"] = [dict(dispatches=2, copies=1, image_copies=0, clears=0,
+                    draw_lists=0, draw_calls=0, raster_commands=0, submits=fences, syncs=fences,
+                    readbacks=1, peak_upload_bytes=8, peak_retired_bytes=0,
+                    elapsed_us=0, pending=0, deferred=0, active=False) for _ in range(2)]
+                manifests.append(data)
+
+            def verify():
+                for directory, data in zip((sync, batch), manifests):
+                    (directory / "manifest.json").write_text(json.dumps(data))
+                return e2e.verify_dispatch_batch_sequences(sync, batch)
+
+            self.assertEqual(verify()["explicit_syncs"], {"synchronous": 6, "batch": 2})
+            exact = copy.deepcopy(manifests)
+            for key in ("image_copies", "clears"):
+                for value in (1, -1, False, 0.0, None):
+                    with self.subTest(key=key, value=value):
+                        # Even if both A/B sides add the same image operation,
+                        # this particular compute-only experiment must refuse.
+                        for data in manifests:
+                            data["rd_batch_frames"][1][key] = value
+                        with self.assertRaisesRegex(ValueError, "fence evidence"):
+                            verify()
+                        manifests[:] = copy.deepcopy(exact)
+                del manifests[0]["rd_batch_frames"][0][key]
+                with self.assertRaisesRegex(ValueError, "fence evidence"):
+                    verify()
+                manifests[:] = copy.deepcopy(exact)
+            # Mixing individually known complete schemas is also invalid.
+            for row in manifests[1]["rd_batch_frames"]:
+                del row["image_copies"]
+                del row["clears"]
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                verify()
+            manifests[:] = copy.deepcopy(exact)
+            manifests[0]["rd_batch_frames"][0]["unmeasured_operation"] = 0
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                verify()
+
+
     def test_balanced_same_device_full_replay_order_and_warm_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
