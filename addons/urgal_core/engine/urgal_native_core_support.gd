@@ -86,3 +86,26 @@ static func core_search_paths(overrides: PackedStringArray) -> PackedStringArray
 			"macOS": out.append(root.path_join("native/bin/macos"))
 		out.append(root.path_join("native/build"))
 	return out
+
+
+# Query only the exact owner and immediately copy its bounded message.
+static func read_host_interaction(core_host: Object, required: bool) -> Dictionary:
+	if core_host == null or not core_host.has_method("host_interaction_json"): return {"ok":false}
+	var encoded := String(core_host.call("host_interaction_json"))
+	if encoded.is_empty():
+		return {"ok":not required,"message":{}}
+	var raw: Variant = JSON.parse_string(encoded)
+	if not raw is Dictionary or raw.size() != 6:
+		return {"ok":false}
+	for key: String in ["request_id","generation","caption","text"]:
+		if not raw.get(key) is String: return {"ok":false}
+	var id := String(raw["request_id"])
+	var generation := String(raw["generation"])
+	if not id.is_valid_int() or not generation.is_valid_int() or id.to_int() <= 0 or generation.to_int() <= 0 or str(id.to_int()) != id or str(generation.to_int()) != generation:
+		return {"ok":false}
+	var kind: Variant = raw.get("kind")
+	if (not kind is float and not kind is int) or float(kind) not in [1.0,2.0,3.0] or not raw.get("default_first") is bool:
+		return {"ok":false}
+	if int(kind) == 1 and not raw["default_first"]: return {"ok":false}
+	return {"ok":true,"message":{"request_id":id.to_int(),"generation":generation.to_int(),"kind":int(kind),
+		"default_first":raw["default_first"],"text":raw["text"],"caption":raw["caption"]}}

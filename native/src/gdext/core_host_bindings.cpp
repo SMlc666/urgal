@@ -75,6 +75,7 @@ void complete_core_load(UrgalCoreHostInstance& host, const urgal::CoreLoadResult
     if (host.api != loaded.api) {
         host.destroy_instance();
         host.api = loaded.api;
+        host.interaction_api = loaded.host_interaction;
     }
     host.last_error.clear();
     set_return_bool(result, true);
@@ -386,6 +387,11 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
         return;
     }
 
+    if (inst->interaction_pending) {
+        set_return_int(r_ret, URGAL_STEP_FLAG_HOST_INTERACTION_PENDING);
+        return;
+    }
+
     int64_t dt_ms = variant_to_int64(args[0]);
     int64_t virtual_clock_ms = variant_to_int64(args[1]);
     uint64_t dt_us = 0, next_clock_us = 0;
@@ -419,10 +425,103 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
         set_return_int(r_ret, URGAL_CORE_ERR_INTERNAL);
         return;
     }
+    if ((res.flags & URGAL_STEP_FLAG_HOST_INTERACTION_PENDING) != 0) {
+        if (!inst->interactions_enabled) {
+            inst->last_error = "step: unnegotiated host interaction";
+            set_return_int(r_ret, URGAL_CORE_ERR_UNSUPPORTED);
+            return;
+        }
+        inst->interaction_pending = true;
+    }
     inst->frame_index = res.frame_index;
     inst->last_error.clear();
     committed = true;
     set_return_int(r_ret, static_cast<int64_t>(res.flags));
+}
+
+void call_core_host_enable_interactions(void*, GDExtensionClassInstancePtr instance,
+        const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const bool enabled = can_enter_core(*inst) && inst->core_instance && inst->interaction_api &&
+        inst->frame_index == 0 && inst->interaction_api->enable(inst->core_instance) == URGAL_CORE_OK;
+    if (enabled) inst->interactions_enabled = true;
+    set_return_bool(r_ret, enabled);
+}
+
+bool read_interaction(UrgalCoreHostInstance& inst, UrgalHostInteractionViewV1& v) {
+    if (!can_enter_core(inst) || !inst.core_instance || !inst.interactions_enabled || !inst.interaction_api) return false;
+    v = {};
+    v.struct_size = static_cast<uint32_t>(sizeof(v));
+    if (inst.interaction_api->peek(inst.core_instance, &v) != URGAL_CORE_OK ||
+        v.struct_size < sizeof(v) || v.reserved || v.default_first > 1) return false;
+    if (v.kind == URGAL_HOST_INTERACTION_NONE)
+        return v.request_id == 0 && v.generation == 0 && v.default_first == 0 && v.text_len == 0 && v.caption_len == 0;
+    return v.kind >= URGAL_HOST_INTERACTION_ACK && v.kind <= URGAL_HOST_INTERACTION_OK_CANCEL &&
+        (v.kind != URGAL_HOST_INTERACTION_ACK || v.default_first == 1) &&
+        v.request_id > 0 && v.generation > 0 && std::in_range<int64_t>(v.request_id) && std::in_range<int64_t>(v.generation) &&
+        v.text_len <= URGAL_HOST_INTERACTION_TEXT_MAX && v.caption_len <= URGAL_HOST_INTERACTION_TEXT_MAX &&
+        (v.text_len == 0 || v.text_utf8) && (v.caption_len == 0 || v.caption_utf8);
+}
+std::string quote_interaction_text(const char* raw, size_t len) {
+    std::string text = "\"";
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; ++i) {
+        const auto c = static_cast<unsigned char>(raw[i]);
+        if (c == '"' || c == '\\') {
+            text += '\\';
+            text += static_cast<char>(c);
+        } else if (c < 32) {
+            text += "\\u00";
+            text += hex[c >> 4];
+            text += hex[c & 15];
+        } else {
+            text += static_cast<char>(c);
+        }
+    }
+    text += '"';
+    return text;
+}
+void call_core_host_interaction(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*,
+        GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    UrgalHostInteractionViewV1 v{};
+    if (!read_interaction(*inst,v) || v.kind == URGAL_HOST_INTERACTION_NONE) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    // Message bytes are only shown to the owning player UI, never logged.
+    const auto json = std::string("{\"request_id\":\"") + std::to_string(v.request_id) +
+        "\",\"generation\":\"" + std::to_string(v.generation) + "\",\"kind\":" + std::to_string(v.kind) +
+        ",\"default_first\":" + (v.default_first ? "true" : "false") +
+        ",\"text\":" + quote_interaction_text(v.text_utf8,v.text_len) +
+        ",\"caption\":" + quote_interaction_text(v.caption_utf8,v.caption_len) + "}";
+    set_return_string(r_ret,json);
+}
+void call_core_host_respond_interaction(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args,
+        GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_enter_core(*inst) || !inst->core_instance || !inst->interaction_api ||
+        !inst->interactions_enabled || !inst->interaction_pending) {
+        set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG);
+        return;
+    }
+    const auto id = variant_to_int64(args[0]), generation = variant_to_int64(args[1]), action = variant_to_int64(args[2]);
+    if (id <= 0 || generation <= 0 || action < 0 || action > 1) {
+        set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG);
+        return;
+    }
+    const auto rc = inst->interaction_api->respond(inst->core_instance,static_cast<uint64_t>(id),
+        static_cast<uint64_t>(generation),static_cast<int32_t>(action));
+    if (rc == URGAL_CORE_OK) {
+        UrgalHostInteractionViewV1 next{};
+        if (!read_interaction(*inst,next)) {
+            set_return_int(r_ret, URGAL_CORE_ERR_INTERNAL);
+            return;
+        }
+        inst->interaction_pending = next.kind != URGAL_HOST_INTERACTION_NONE;
+    }
+    set_return_int(r_ret,rc);
 }
 
 void call_core_host_get_frame_index(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -968,6 +1067,10 @@ void register_core_host_bindings() {
         register_method(cls, "is_instance_active", call_core_host_is_instance_active, GDEXTENSION_VARIANT_TYPE_BOOL, {});
         register_method(cls, "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,
             {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "enable_host_interactions", call_core_host_enable_interactions, GDEXTENSION_VARIANT_TYPE_BOOL, {});
+        register_method(cls, "host_interaction_json", call_core_host_interaction, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "respond_host_interaction", call_core_host_respond_interaction, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"request_id", GDEXTENSION_VARIANT_TYPE_INT}, {"generation", GDEXTENSION_VARIANT_TYPE_INT}, {"action", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "observe_input_json", call_core_host_observe_input, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "observe_selbtn_json", call_core_host_observe_selbtn, GDEXTENSION_VARIANT_TYPE_STRING, {});

@@ -134,6 +134,48 @@ void fixture(const fs::path& root, uint8_t first_call, const Bytes* tone = nullp
     write_bp_archive(root, bp, tone);
 }
 
+// Real authored BP/User message opcodes, with script-visible response
+// selecting independently colored branch and save. No stock resources.
+void host_message_fixture(const fs::path& root, int form, bool default_first) {
+    assert(form >= 0 && form <= 4);
+    Bytes bp{0x00, 10, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 1, 0x90, 0x11,
+             0x00, 10, 0x02, 0x00, 0x00, 0xc8, 0x00, 0x90, 0x13,
+             0x00, 10, 0x90, 0x40, 0x00, 1, 0x00, 1, 0x90, 0x4c,0x80,0x5f};
+    const auto message = bp.size();
+    bp.insert(bp.end(),{0x05,0,0});
+    const auto def = static_cast<uint8_t>(default_first);
+    bool ack = false;
+    switch (form) {
+    case 0: bp.insert(bp.end(),{0x00,def,0x78}); break; // BP Yes/No
+    case 1: bp.push_back(0x79); ack=true; break;       // BP acknowledgement
+    case 2: bp.insert(bp.end(),{0xb0,0x80}); ack=true; break;
+    case 3: bp.insert(bp.end(),{0x00,def,0xb0,0x81}); break;
+    case 4: bp.insert(bp.end(),{0x00,1,0x00,def,0xb0,0x82}); break;
+    }
+    const auto branch=bp.size();
+    if (!ack) bp.insert(bp.end(),{0x15,0x09,0,0});
+    const auto paint = [&](uint8_t blue,uint8_t green,uint8_t red) {
+        bp.insert(bp.end(),{0x00,10,0x02,blue,green,red,0,0x90,0x13,
+            0x00,10,0x90,0x40,0x00,1,0x90,0x00,0x80,0x5f});
+    };
+    paint(0,200,0);
+    bp.insert(bp.end(),{0x80,0x81,0x80,0x5f,0x17});
+    if (!ack) {
+        const auto relative=static_cast<uint16_t>(bp.size()-branch);
+        bp[branch+2]=static_cast<uint8_t>(relative);
+        bp[branch+3]=static_cast<uint8_t>(relative>>8);
+        paint(200,0,0);
+        bp.insert(bp.end(),{0x80,0x5f,0x17});
+    }
+    const auto relative=static_cast<uint16_t>(bp.size()-message);
+    bp[message+1]=static_cast<uint8_t>(relative);
+    bp[message+2]=static_cast<uint8_t>(relative>>8);
+    const std::string text = "Generated \"message\"\nLiteral [b] plain text";
+    bp.insert(bp.end(),text.begin(),text.end());
+    bp.push_back(0);
+    write_bp_archive(root,bp,nullptr);
+}
+
 void timed_fixture(const fs::path& root, int32_t duration) {
     assert(duration == 128 || duration == 160);
     Bytes bp;
@@ -303,6 +345,13 @@ int main(int argc, char** argv) {
         fixture(root, 0x81, &tone, true, mode == "blue", false, mode == "touch");
         return 0;
     }
+    if (argc == 4 && std::string_view(argv[1]) == "--host-message-fixture") {
+        fs::create_directories(argv[2]);
+        const auto def=std::string_view(argv[3]);
+        assert(def=="first" || def=="second");
+        host_message_fixture(argv[2],0,def=="first");
+        return 0;
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--timed-fixture") {
         const fs::path root(argv[2]);
         assert(fs::create_directory(root));
@@ -467,6 +516,83 @@ int main(int argc, char** argv) {
         assert(std::string(api.last_error(modal.host.core_instance)).find("response capability") != std::string::npos);
         assert(api.step(modal.host.core_instance, 16000, &result) == URGAL_CORE_ERR_UNSUPPORTED);
         assert(!fs::exists(root / "modal_save" / "BGI.gdb"));
+    }
+    {
+        // Exact originating BP78/BP79/UserB0 forms and genuine native
+        // continuation branches. Pending idle steps retain frame/clock;
+        // no prior input, duplicate response or foreign request advances.
+        const auto* interaction=loaded.host_interaction;
+        assert(interaction && interaction->enable && interaction->peek && interaction->respond);
+        assert(urgal::UrgalCoreLoader::instance().load(argv[1]).host_interaction==interaction);
+        unsigned tested=0;
+        for (int form=0;form<=4;++form) for (int def=0;def<=1;++def) {
+            const bool ack=form==1 || form==2;
+            for (int answer=ack?1:0;answer<=1;++answer) {
+                const auto tag=std::to_string(form)+"-"+std::to_string(def)+"-"+std::to_string(answer);
+                const auto game=root / ("message-"+tag), save=root / ("message-save-"+tag);
+                fs::create_directories(game);
+                host_message_fixture(game,form,def!=0);
+                Session message(api,game,save);
+                assert(message.create()==0);
+                auto* instance=message.host.core_instance;
+                assert(interaction->enable(instance)==0);
+                UrgalHostInteractionViewV1 before{};before.struct_size=sizeof(before);
+                assert(interaction->peek(instance,&before)==0 && before.kind==0);
+                assert(interaction->respond(instance,1,1,1)!=0);
+                UrgalStepResultV1 step{};
+                for(int i=0;i<30;++i) {step=message.step(16000);if(step.flags&URGAL_STEP_FLAG_HOST_INTERACTION_PENDING)break;}
+                assert(step.flags&URGAL_STEP_FLAG_HOST_INTERACTION_PENDING);
+                UrgalHostInteractionViewV1 view{};view.struct_size=sizeof(view);
+                assert(interaction->peek(instance,&view)==0 && view.request_id>0 && view.generation>0 &&
+                    view.kind==(ack?URGAL_HOST_INTERACTION_ACK:form==4?URGAL_HOST_INTERACTION_OK_CANCEL:URGAL_HOST_INTERACTION_YES_NO) &&
+                    view.default_first==static_cast<uint32_t>(ack||def!=0));
+                assert((view.caption_len>0)==(form>=2));
+                assert(std::string_view(view.text_utf8,view.text_len)=="Generated \"message\"\nLiteral [b] plain text");
+                const auto id=view.request_id,generation=view.generation,frame=step.frame_index;
+                auto retained=message.acquire();
+                const Bytes initial(retained.pixels,retained.pixels+retained.byte_len);
+                assert(initial[0]==200 && initial[1]==0 && initial[2]==0);
+                assert(interaction->respond(instance,id,generation,answer)!=0); // borrowed frame
+                message.release(retained);
+                for(int i=0;i<5;++i) {
+                    const auto paused=message.step(1'000'000);
+                    assert(paused.flags==URGAL_STEP_FLAG_HOST_INTERACTION_PENDING && paused.frame_index==frame);
+                }
+                auto stable=message.acquire();
+                assert(std::equal(initial.begin(),initial.end(),stable.pixels));
+                message.release(stable);
+                assert(api.on_key(instance,URGAL_KEY_DOWN,13,0,0,0)!=0);
+                assert(api.on_pointer(instance,URGAL_POINTER_DOWN,400,300,URGAL_MOUSE_BUTTON_LEFT,0,0,0)!=0);
+                assert(interaction->respond(instance,id+1,generation,answer)!=0);
+                assert(interaction->respond(instance,id,generation+1,answer)!=0);
+                assert(interaction->respond(instance,id,generation,2)!=0);
+                if(ack) assert(interaction->respond(instance,id,generation,0)!=0);
+                std::thread foreign([&]{
+                    UrgalHostInteractionViewV1 bad{};bad.struct_size=sizeof(bad);
+                    assert(interaction->peek(instance,&bad)!=0);
+                    assert(interaction->respond(instance,id,generation,answer)!=0);
+                });
+                foreign.join();
+                assert(!fs::exists(save/"BGI.gdb"));
+                assert(interaction->respond(instance,id,generation,answer)==0);
+                assert(interaction->respond(instance,id,generation,answer)!=0);
+                bool colored=false;
+                for(int i=0;i<30;++i) {
+                    const auto result=message.step(16000);
+                    if(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY) {
+                        auto pixels=message.acquire();
+                        if((answer==1 && pixels.pixels[0]==0 && pixels.pixels[1]==200 && pixels.pixels[2]==0) ||
+                           (answer==0 && pixels.pixels[0]==0 && pixels.pixels[1]==0 && pixels.pixels[2]==200)) colored=true;
+                        message.release(pixels);
+                    }
+                    if(result.flags&URGAL_STEP_FLAG_QUIT_REQUESTED) break;
+                }
+                assert(colored && fs::exists(save/"BGI.gdb")==bool(answer));
+                ++tested;
+            }
+        }
+        assert(tested==16);
+        std::puts("ETHORNELL_HOST_MESSAGES=PASS FORMS=5 CASES=16 EXACT_BRANCH_AND_SAVE PAUSED_CLOCK_OWNER");
     }
     // A fresh session restores the existing save from the same explicit root.
     {

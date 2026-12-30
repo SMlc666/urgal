@@ -401,6 +401,7 @@ int main(int argc, char** argv) {
     URGAL_CHECK(loaded.api->abi_version == URGAL_CORE_ABI_VERSION_1);
     URGAL_CHECK(loaded.api->struct_size >= sizeof(UrgalCoreApiV1));
     URGAL_CHECK(loaded.api->engine_kind == URGAL_ENGINE_MOCK);
+    URGAL_CHECK(loaded.host_interaction == nullptr); // old V1 module has no optional message table
     URGAL_CHECK(std::strcmp(loaded.api->core_name_utf8, "urgal_mock_core") == 0);
     URGAL_CHECK(loader.is_loaded(mock_path));
     URGAL_CHECK(loader.cached_count() == 1u);
@@ -422,6 +423,7 @@ int main(int argc, char** argv) {
         URGAL_CHECK(cached.ok());
         URGAL_CHECK(cached.from_cache);
         URGAL_CHECK(cached.api == loaded.api);
+        URGAL_CHECK(cached.host_interaction == nullptr);
         URGAL_CHECK(loader.cached_count() == 1u);
 
         std::string alt_path = mock_dir + "/./" +

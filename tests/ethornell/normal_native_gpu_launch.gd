@@ -166,6 +166,87 @@ func _exercise(launcher: UrgalLauncher,engine: UrgalEthornellEngine,args: Packed
 	return _check(launcher.active_engine==null,"native quit retired ordinary launcher owner")
 
 
+func _exercise_host_message(launcher: UrgalLauncher,engine: UrgalEthornellEngine,args: PackedStringArray) -> bool:
+	var default_first := args[2]=="message-first"
+	var affirmative := not default_first
+	var save_file := launcher.save_sandbox.get_game_dir().path_join("BGI.gdb")
+	engine.framebuffer.canvas_submitted.connect(func(_i,_t,_image): _cpu_frames += 1)
+	_phase = "first host message resident"
+	if not _check(engine.request_native_frame_capture(),"capture exact authored red"):
+		return false
+	launcher._process(0.016)
+	var first := await _frame(launcher,engine,0)
+	if not _check(_color(first,Color8(200,0,0)),"exact red GPU scene before authored prompt"):
+		return false
+	_phase = "ordinary visible modal"
+	var deadline := Time.get_ticks_msec()+12000
+	while not launcher.has_host_interaction() and launcher.active_engine==engine and Time.get_ticks_msec()<deadline:
+		await process_frame
+		launcher._process(0.016)
+	if not _check(launcher.active_engine==engine and launcher.has_host_interaction() and
+			engine._resident!=null and not engine._resident.is_pending(),"native modal only after accepted resident"):
+		return false
+	await process_frame
+	await process_frame
+	var modal := launcher.get_node_or_null("NativeHostInteraction") as UrgalHostInteractionModal
+	if not _check(modal!=null,"ordinary shared actual modal is mounted"):
+		return false
+	var first_button := modal.find_child("Affirmative",true,false) as Button
+	var second_button := modal.find_child("Negative",true,false) as Button
+	if not _check(first_button!=null and second_button!=null and
+			root.gui_get_focus_owner()==(first_button if default_first else second_button),"exact native default focus"):
+		return false
+	var clock := engine.virtual_clock_ms
+	var frame := int(engine.core_host.call("get_frame_index"))
+	var owner := int(engine.get_runtime_status().resident_generation)
+	var retained_texture_id := engine.framebuffer.texture.get_instance_id()
+	for i in 6:
+		launcher._process(0.5)
+		await process_frame
+	if not _check(launcher.has_host_interaction() and int(engine.get_runtime_status().resident_generation)==owner and
+			engine.framebuffer.texture!=null and engine.framebuffer.texture.get_instance_id()==retained_texture_id and int(engine.core_host.call("get_frame_index"))==frame and
+			engine.virtual_clock_ms==clock and not FileAccess.file_exists(save_file) and _cpu_frames==0,
+			"paused native and exact retained ordinary hardware generation; no CPU fallback"):
+		return false
+	_phase = "explicit real viewport choice"
+	if not _check(engine.request_native_frame_capture(),"capture actual post-response branch"):
+		return false
+	var chosen := first_button if affirmative else second_button
+	var position := chosen.get_global_rect().get_center()
+	var motion := InputEventMouseMotion.new()
+	motion.position=position
+	motion.global_position=position
+	root.push_input(motion,true)
+	for down: bool in [true,false]:
+		var event:=InputEventMouseButton.new()
+		event.button_index=MOUSE_BUTTON_LEFT
+		event.button_mask=MOUSE_BUTTON_MASK_LEFT if down else 0
+		event.position=position
+		event.global_position=position
+		event.pressed=down
+		root.push_input(event,true)
+	if not _check(not launcher.has_host_interaction() and launcher.active_engine==engine,"explicit actual visible button responded"):
+		return false
+	# First resumed HostRuntime call establishes its new clock origin;
+	# allow bounded ordinary 16ms steps until a fresh capture is queued.
+	deadline = Time.get_ticks_msec()+12000
+	while launcher.active_engine==engine and engine._resident!=null and not engine._resident.is_pending() and Time.get_ticks_msec()<deadline:
+		await process_frame
+		launcher._process(0.016)
+		if int(engine.get_runtime_status().resident_generation)>owner: break
+	var branch := await _frame(launcher,engine,owner)
+	if not _check(_color(branch,Color8(0,200,0) if affirmative else Color8(0,0,200)),
+			"full ordinary GPU response branch exact, not CPU approximation"):
+		return false
+	_phase = "native branch quit"
+	deadline = Time.get_ticks_msec()+12000
+	while launcher.active_engine!=null and Time.get_ticks_msec()<deadline:
+		await process_frame
+		launcher._process(0.016)
+	return _check(launcher.active_engine==null and FileAccess.file_exists(save_file)==affirmative and _cpu_frames==0,
+		"exact actual branch save and owner retirement")
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.size()!=3 or RenderingServer.get_rendering_device()==null:
@@ -192,7 +273,9 @@ func _run() -> void:
 		if node is AudioStreamPlayer and retirement.watch(node): watched+=1
 	_check(watched==1,"actual native PCM player owner")
 	if not _failed:
-		if not await _exercise(launcher,engine,args,patches): _failed=true
+		if mode.begins_with("message-"):
+			if not await _exercise_host_message(launcher,engine,args): _failed=true
+		elif not await _exercise(launcher,engine,args,patches): _failed=true
 	_phase = "owner retirement"
 	if launcher.active_engine!=null: launcher.stop_game()
 	engine=null
@@ -202,6 +285,9 @@ func _run() -> void:
 	while root.has_node("UrgalResidentRetirement") and Time.get_ticks_msec()<deadline:
 		await process_frame
 	_check(not root.has_node("UrgalResidentRetirement"),"actual resident close acknowledged")
-	if not _failed:
+	if not _failed and mode.begins_with("message-"):
+		print("ETHORNELL_NORMAL_GPU_HOST_MESSAGE=PASS DEFAULT=%s ANSWER=%s EXACT_RGBA CPU_SUBMISSIONS=0 OWNER_RETIRED" %
+			["YES" if mode=="message-first" else "NO","NO" if mode=="message-first" else "YES"])
+	elif not _failed:
 		print("ETHORNELL_NORMAL_GPU_LAUNCH=PASS ENGINE=BUILTIN NATIVE_VM=REAL_AUTHORED GPU_EXACT CPU_SUBMISSIONS=0 AUDIO=NONZERO INPUT=ESC_NEGATIVE_ENTER_GREEN SAVE=ISOLATED SAME_ROOT_RETAINED=PASS QUIT=OWNED")
 	quit(1 if _failed else 0)

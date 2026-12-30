@@ -118,6 +118,8 @@ typedef enum UrgalKeyEventKind {
 #define URGAL_STEP_FLAG_QUIT_REQUESTED (1u << 3)
 /* The CPU framebuffer omitted at least one visible E-mote draw; it is not full visual evidence. */
 #define URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE (1u << 4)
+/* Negotiated host message pauses the native clock; no response is implied. */
+#define URGAL_STEP_FLAG_HOST_INTERACTION_PENDING (1u << 6)
 
 typedef struct UrgalCoreInstance UrgalCoreInstance;
 
@@ -300,6 +302,50 @@ typedef struct UrgalCoreApiV1 {
      */
     const char* (*last_error)(UrgalCoreInstance* instance);
 } UrgalCoreApiV1;
+
+/* Independent optional capability from the SAME loaded core module. Do not
+ * reinterpret any V1/observation tail. The host explicitly enables this once
+ * before the first step. Without negotiation, a pending native prompt must
+ * remain an explicit unsupported condition rather than a fabricated answer.
+ *
+ * The host must present the prompt and stop ordinary game input/ticks while
+ * pending. A repeated poll has the same request/generation; a response is
+ * accepted once, on the creating thread, with the exact identity. It is not
+ * a game action or permission to perform an external operation.
+ */
+#define URGAL_HOST_INTERACTION_EXPORT_SYMBOL "urgal_core_get_host_interaction_api"
+#define URGAL_HOST_INTERACTION_VERSION_1 1u
+#define URGAL_HOST_INTERACTION_NONE 0u
+#define URGAL_HOST_INTERACTION_ACK 1u
+#define URGAL_HOST_INTERACTION_YES_NO 2u
+#define URGAL_HOST_INTERACTION_OK_CANCEL 3u
+#define URGAL_HOST_INTERACTION_TEXT_MAX (64u * 1024u)
+
+typedef struct UrgalHostInteractionViewV1 {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t default_first;       /* 0 or 1; focus only, never an automatic answer */
+    uint32_t reserved;
+    uint64_t request_id;
+    uint64_t generation;
+    /* UTF-8 borrowed until the next core call; copy immediately. */
+    const char* text_utf8;
+    size_t text_len;
+    const char* caption_utf8;
+    size_t caption_len;
+} UrgalHostInteractionViewV1;
+
+typedef struct UrgalHostInteractionApiV1 {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    int32_t (*enable)(UrgalCoreInstance* instance);
+    int32_t (*peek)(UrgalCoreInstance* instance, UrgalHostInteractionViewV1* out_view);
+    /* action=1 first/affirmative, 0 second/negative; ACK permits only 1. */
+    int32_t (*respond)(UrgalCoreInstance* instance, uint64_t request_id,
+                       uint64_t generation, int32_t action);
+} UrgalHostInteractionApiV1;
+typedef const UrgalHostInteractionApiV1* (*UrgalHostInteractionGetApiFn)(uint32_t version);
+
 
 /* Optional input observation, independent of rendering and frame leases.
  * State 0 means no admitted action scope, not terminal. The consumed fields

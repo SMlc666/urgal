@@ -17,6 +17,7 @@ struct CoreLoadResult {
     std::string resolved_path;
     std::string error;
     bool from_cache = false;
+    const UrgalHostInteractionApiV1* host_interaction = nullptr;
 
     bool ok() const noexcept {
         return api != nullptr && error.empty();

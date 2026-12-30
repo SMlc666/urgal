@@ -6,6 +6,7 @@ extends Control
 
 const PostFilterHost := preload("res://addons/urgal_core/render/filters/post_filter_host.gd")
 const PostFilterChain := preload("res://addons/urgal_core/render/filters/post_filter_chain.gd")
+const HostInteractionModal := preload("res://addons/urgal_core/engine/host_interaction_modal.gd")
 const DesktopMode := preload("res://addons/urgal_core/platform/desktop_window_mode.gd")
 
 # One owner from staging to retirement. Cleanup can synchronously launch
@@ -15,8 +16,15 @@ class HostedSession:
 	var compositor: UrgalLayerCompositor
 	var filters: UrgalPostFilterHost
 	var patches: Array[UrgalPatchManifest] = []
+	var interaction: Control
+
+	func retire_interaction() -> void:
+		var old := interaction
+		interaction = null
+		UrgalEngine.retire_hosted_player(old)
 
 	func retire() -> void:
+		retire_interaction()
 		engine.shutdown()
 		if filters != null:
 			filters.detach()
@@ -293,6 +301,42 @@ func _process(delta: float) -> void:
 			status_label.text = problem
 	elif bool(step.get("quit", false)):
 		stop_game()
+	elif step.get("interaction") is Dictionary:
+		_present_host_interaction(ticked,step["interaction"])
+
+
+func _present_host_interaction(owner: HostedSession, message: Dictionary) -> void:
+	if _session != owner or message.is_empty(): return
+	if is_instance_valid(owner.interaction) and owner.interaction.request_id == message.get("request_id") and \
+			owner.interaction.generation == message.get("generation"):
+		# The leased prompt is immutable until a new identity; retain its
+		# mounted UI without repeated UTF-8 allocations on every idle tick.
+		return
+	if not HostInteractionModal.valid_message(message):
+		stop_game("Invalid native host message")
+		return
+	if is_instance_valid(owner.interaction):
+		owner.retire_interaction()
+	var modal := HostInteractionModal.new()
+	owner.interaction = modal
+	add_child(modal)
+	modal.configure(message)
+	modal.answered.connect(_answer_host_interaction.bind(owner,modal))
+
+
+func _answer_host_interaction(request_id: int, generation: int, action: int, owner: HostedSession, modal: Control) -> void:
+	if _session != owner or owner.interaction != modal: return
+	var result := owner.engine.host_respond_interaction(request_id,generation,action)
+	if _session != owner: return
+	if not bool(result.get("ok",false)):
+		stop_game(String(result.get("error","Native host message failed")))
+		return
+	owner.retire_interaction()
+
+
+func has_host_interaction() -> bool:
+	return _session != null and is_instance_valid(_session.interaction)
+
 
 
 func get_post_filter_status() -> Dictionary:
@@ -311,6 +355,9 @@ func layout_post_filters(bounds: Rect2) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if has_host_interaction():
+		get_viewport().set_input_as_handled()
+		return
 	if active_engine == null:
 		return
 	var forwarded := post_filter_host.transform_host_input(event) if post_filter_host != null else event

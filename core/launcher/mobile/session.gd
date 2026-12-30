@@ -271,6 +271,7 @@ func _notification(what: int) -> void:
 	if not is_node_ready() or not is_inside_tree():
 		return
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if host.has_host_interaction(): return # Require an explicit visible choice.
 		if host.active_engine != null:
 			_back_dispatch_frame = Engine.get_process_frames()
 			if overlay != null:

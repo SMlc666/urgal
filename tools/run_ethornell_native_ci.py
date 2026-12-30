@@ -220,7 +220,10 @@ def main() -> None:
     core.parent.mkdir()
     shutil.copy2(target / profile / core_name, core)
     proof = build / ("Release/test_ethornell_core_bridge.exe" if WINDOWS else "test_ethornell_core_bridge")
-    run([proof, core, TONE], env=env, timeout=60)
+    native = run([proof, core, TONE], env=env, capture=True, timeout=90)
+    print(native,end="")
+    if "ETHORNELL_HOST_MESSAGES=PASS FORMS=5 CASES=16 EXACT_BRANCH_AND_SAVE PAUSED_CLOCK_OWNER" not in native:
+        raise RuntimeError("Native host message contract not witnessed")
     # Same exact authored fixture for normal launcher, two patch conditions.
     game = scratch / "game"
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
@@ -281,6 +284,18 @@ def main() -> None:
             raise RuntimeError(f"Native BGI {mode} launcher acceptance failed")
         if mode == "touch" and "INPUT=ENTER_NEGATIVE_VIEWPORT_POINTER_GREEN" not in receipt:
             raise RuntimeError("Ordinary native pointer path was not witnessed")
+    for default in ("first", "second"):
+        message_game = scratch / ("message-" + default)
+        run([proof, "--host-message-fixture", message_game, default], env=env, timeout=60)
+        receipt = run([godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
+                       "--script", "res://tests/ethornell/normal_native_launch.gd", "--",
+                       message_game, scratch / ("message-save-" + default), "message-" + default, launcher_core.parent],
+                      env=env,capture=True,timeout=60)
+        print(receipt,end="")
+        marker = ("ETHORNELL_NORMAL_HOST_MESSAGE=PASS DEFAULT=YES ANSWER=NO" if default == "first"
+                  else "ETHORNELL_NORMAL_HOST_MESSAGE=PASS DEFAULT=NO ANSWER=YES")
+        if marker not in receipt or "ERROR:" in receipt or "SCRIPT ERROR" in receipt or "ObjectDB instance" in receipt:
+            raise RuntimeError("Ordinary native host message did not retain explicit response/owner")
     timed_args = [godot, "--headless", "--audio-driver", "Dummy", "--path", ROOT,
                   "--script", "res://tests/ethornell/timed_native_transition.gd", "--"]
     reference_dir = verify_timed_wgpu_reference(timed_game, scratch, target, env, args.debug) if args.gpu_normal else None
@@ -334,6 +349,18 @@ def main() -> None:
                 raise RuntimeError(f"Native BGI {mode} hardware launcher acceptance failed")
             if "ObjectDB instance" in receipt or "SCRIPT ERROR" in receipt:
                 raise RuntimeError("Native BGI hardware launcher leaked or failed")
+        for default in ("first","second"):
+            receipt = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                           godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy",
+                           "--path",ROOT,"--script","res://tests/ethornell/normal_native_gpu_launch.gd","--",
+                           scratch / ("message-" + default),scratch / ("gpu-message-save-" + default),"message-" + default],
+                          env=env,capture=True,timeout=120)
+            print(receipt,end="")
+            marker = ("ETHORNELL_NORMAL_GPU_HOST_MESSAGE=PASS DEFAULT=YES ANSWER=NO" if default=="first"
+                      else "ETHORNELL_NORMAL_GPU_HOST_MESSAGE=PASS DEFAULT=NO ANSWER=YES")
+            if (marker not in receipt or "EXACT_RGBA CPU_SUBMISSIONS=0 OWNER_RETIRED" not in receipt or
+                    "SCRIPT ERROR" in receipt or "ERROR:" in receipt or "ObjectDB instance" in receipt):
+                raise RuntimeError("Actual ordinary GPU native host message acceptance failed")
         timed_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                        godot,"--rendering-method","mobile","--rendering-driver","vulkan",
                        "--audio-driver","Dummy","--path",ROOT,"--script",

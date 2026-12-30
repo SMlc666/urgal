@@ -77,6 +77,9 @@ void init_host_tables(UrgalCoreHostInstance* host);
 // is copied and released inside its native method; no view escapes to Godot.
 struct UrgalCoreHostInstance {
     const UrgalCoreApiV1* api = nullptr;
+    const UrgalHostInteractionApiV1* interaction_api = nullptr;
+    bool interactions_enabled = false;
+    bool interaction_pending = false;
     UrgalCoreInstance* core_instance = nullptr;
     std::string last_error;
     std::string game_dir;

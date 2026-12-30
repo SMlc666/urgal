@@ -64,6 +64,14 @@ struct BorrowedFrame {
     view: UrgalFramebufferViewV1,
     _lease: HostFrameLease,
 }
+struct PendingMessage {
+    id: u64,
+    generation: u64,
+    kind: u32,
+    default_first: bool,
+    text: String,
+    caption: String,
+}
 struct State {
     runtime: HostRuntime,
     callbacks: Option<UrgalHostCallbacksV1>,
@@ -77,7 +85,10 @@ struct State {
     frame_index: u64,
     clock_ns: u64,
     error: CString,
-    pending_interaction: bool,
+    pending_interaction: bool, // terminal, unsupported/unnegotiated interaction
+    interactions_enabled: bool,
+    message_generation: u64,
+    pending_message: Option<PendingMessage>,
     // Runtime precedes the lease, so its final store callbacks remain
     // exclusive through all VM teardown.
     _save_writer: Option<SaveWriterLease>,
@@ -172,11 +183,45 @@ impl State {
                     }
                 }
                 2 | 5 => {
-                    // The base host ABI has no confirmation/dialog response
-                    // capability. Never fabricate a response or advance.
+                    // Structured dialogs and file retries are independent
+                    // capabilities, not implicit Yes/No messages.
+                    if self.interactions_enabled
+                        && event.kind == 2
+                        && let Some(prompt) = self.runtime.message_prompt(event.request_id)
+                        && self.pending_message.is_none()
+                        && event.request_id > 0
+                        && prompt.caption.len() <= URGAL_HOST_INTERACTION_TEXT_MAX
+                        && event.text.len() <= URGAL_HOST_INTERACTION_TEXT_MAX
+                        && !prompt.caption.contains('\0')
+                        && !event.text.contains('\0')
+                    {
+                        use ethornell_vm::HostMessageKind;
+                        let kind = match prompt.kind {
+                            HostMessageKind::Acknowledge => URGAL_HOST_INTERACTION_ACK,
+                            HostMessageKind::YesNo => URGAL_HOST_INTERACTION_YES_NO,
+                            HostMessageKind::OkCancel => URGAL_HOST_INTERACTION_OK_CANCEL,
+                        };
+                        if event.code == i32::from(kind != URGAL_HOST_INTERACTION_ACK) {
+                            self.message_generation = self
+                                .message_generation
+                                .checked_add(1)
+                                .ok_or(URGAL_CORE_ERR_INTERNAL)?;
+                            self.pending_message = Some(PendingMessage {
+                                id: event.request_id,
+                                generation: self.message_generation,
+                                kind,
+                                default_first: prompt.default_first,
+                                text: event.text,
+                                caption: prompt.caption.clone(),
+                            });
+                            // Do not consume a later queued request until this
+                            // exact owner acknowledges the current one.
+                            return Ok(());
+                        }
+                    }
                     self.pending_interaction = true;
                     return Err(self.fail(
-                        "native host interaction requires a response capability",
+                        "native host interaction requires a supported negotiated response capability",
                         URGAL_CORE_ERR_UNSUPPORTED,
                     ));
                 }
@@ -314,6 +359,9 @@ unsafe extern "C" fn create(
             clock_ns: 0,
             error: CString::default(),
             pending_interaction: false,
+            interactions_enabled: false,
+            message_generation: 0,
+            pending_message: None,
             _save_writer: save_writer,
         };
         unsafe { out.write(Instance::into_raw(state, AudioQueue::new())) };
@@ -359,6 +407,16 @@ unsafe extern "C" fn step(
                     URGAL_CORE_ERR_UNSUPPORTED,
                 ));
             }
+            if s.pending_message.is_some() {
+                out.write(UrgalStepResultV1 {
+                    struct_size: size_of::<UrgalStepResultV1>() as u32,
+                    flags: URGAL_STEP_FLAG_HOST_INTERACTION_PENDING,
+                    frame_index: s.frame_index,
+                    next_poll_hint_ms: 0,
+                    exit_code: 0,
+                });
+                return Ok(());
+            }
             let audio = Instance::audio_ref(instance)?;
             // Bound queue before mutating the VM or its clock.
             let max_pcm = ((dt_us * SAMPLE_RATE as u64).div_ceil(1_000_000)) as usize;
@@ -400,6 +458,9 @@ unsafe extern "C" fn step(
                 flags |= URGAL_STEP_FLAG_QUIT_REQUESTED;
             }
             s.deliver_events()?;
+            if s.pending_message.is_some() {
+                flags |= URGAL_STEP_FLAG_HOST_INTERACTION_PENDING;
+            }
             s.error = CString::default();
             out.write(UrgalStepResultV1 {
                 struct_size: size_of::<UrgalStepResultV1>() as u32,
@@ -533,6 +594,9 @@ unsafe extern "C" fn pointer(
 ) -> i32 {
     unsafe {
         Instance::owner_call(instance, |s| {
+            if s.pending_message.is_some() || s.pending_interaction {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
             if ![x, y, dx, dy].iter().all(|v| v.is_finite()) {
                 return Err(URGAL_CORE_ERR_INVALID_ARG);
             }
@@ -562,6 +626,9 @@ unsafe extern "C" fn key(
 ) -> i32 {
     unsafe {
         Instance::owner_call(instance, |s| {
+            if s.pending_message.is_some() || s.pending_interaction {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
             if code == 0 || code > 255 {
                 return Err(URGAL_CORE_ERR_UNSUPPORTED);
             }
@@ -604,6 +671,113 @@ unsafe extern "C" fn last_error(instance: *mut UrgalCoreInstance) -> *const c_ch
         })
     }))
     .unwrap_or(c"".as_ptr())
+}
+
+unsafe extern "C" fn enable_interactions(instance: *mut UrgalCoreInstance) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            if s.frame_index != 0 || s.pending_interaction || s.pending_message.is_some() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            s.interactions_enabled = true;
+            Ok(())
+        })
+    }
+}
+unsafe extern "C" fn peek_interaction(
+    instance: *mut UrgalCoreInstance,
+    out: *mut UrgalHostInteractionViewV1,
+) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            check_struct(out)?;
+            if !s.interactions_enabled || s.pending_interaction {
+                return Err(URGAL_CORE_ERR_UNSUPPORTED);
+            }
+            let view = if let Some(message) = s.pending_message.as_ref() {
+                UrgalHostInteractionViewV1 {
+                    struct_size: size_of::<UrgalHostInteractionViewV1>() as u32,
+                    kind: message.kind,
+                    default_first: u32::from(message.default_first),
+                    reserved: 0,
+                    request_id: message.id,
+                    generation: message.generation,
+                    text_utf8: message.text.as_ptr().cast(),
+                    text_len: message.text.len(),
+                    caption_utf8: message.caption.as_ptr().cast(),
+                    caption_len: message.caption.len(),
+                }
+            } else {
+                UrgalHostInteractionViewV1 {
+                    struct_size: size_of::<UrgalHostInteractionViewV1>() as u32,
+                    kind: URGAL_HOST_INTERACTION_NONE,
+                    default_first: 0,
+                    reserved: 0,
+                    request_id: 0,
+                    generation: 0,
+                    text_utf8: core::ptr::null(),
+                    text_len: 0,
+                    caption_utf8: core::ptr::null(),
+                    caption_len: 0,
+                }
+            };
+            out.write(view);
+            Ok(())
+        })
+    }
+}
+unsafe extern "C" fn respond_interaction(
+    instance: *mut UrgalCoreInstance,
+    id: u64,
+    generation: u64,
+    action: i32,
+) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            if !s.interactions_enabled
+                || s.pending_interaction
+                || s.borrowed.is_some()
+                || s.borrowed_ir.is_some()
+            {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let Some(message) = s.pending_message.as_ref() else {
+                return Err(URGAL_CORE_ERR_NOT_FOUND);
+            };
+            if id != message.id
+                || generation != message.generation
+                || !matches!(action, 0 | 1)
+                || (message.kind == URGAL_HOST_INTERACTION_ACK && action != 1)
+            {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            // Never re-deliver a response if the runtime fails during completion.
+            s.pending_message = None;
+            if s.runtime.complete_request(id, action).is_err() {
+                s.pending_interaction = true;
+                return Err(s.fail("native host message response failed", URGAL_CORE_ERR_IO));
+            }
+            s.error = CString::default();
+            s.deliver_events()
+        })
+    }
+}
+static INTERACTION_API: UrgalHostInteractionApiV1 = UrgalHostInteractionApiV1 {
+    abi_version: URGAL_HOST_INTERACTION_VERSION_1,
+    struct_size: size_of::<UrgalHostInteractionApiV1>() as u32,
+    enable: Some(enable_interactions),
+    peek: Some(peek_interaction),
+    respond: Some(respond_interaction),
+};
+#[unsafe(no_mangle)]
+pub extern "C" fn urgal_core_get_host_interaction_api(
+    version: u32,
+) -> *const UrgalHostInteractionApiV1 {
+    if version == URGAL_HOST_INTERACTION_VERSION_1 {
+        &INTERACTION_API
+    } else {
+        core::ptr::null()
+    }
 }
 
 static API: UrgalCoreApiV1 = UrgalCoreApiV1 {

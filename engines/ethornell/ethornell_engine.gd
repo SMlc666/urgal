@@ -10,6 +10,7 @@ const FRAME_DIRTY := 1 << 0
 const IR_DIRTY := 1 << 1
 const AUDIO_ACTIVE := 1 << 2
 const QUIT_REQUESTED := 1 << 3
+const HOST_INTERACTION_PENDING := 1 << 6
 const _AffinePlan := preload("res://addons/urgal_core/render/urgal_affine_draw_plan.gd")
 const _AffineRenderer := preload("res://addons/urgal_core/render/urgal_affine_rd_renderer.gd")
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
@@ -33,6 +34,7 @@ var _resident: _ResidentSession
 var _resident_generation := 0
 var _resident_submission_stats: Dictionary = {}
 var _pending_quit := false
+var _interaction: Dictionary = {}
 var _capture_requested := false
 var _capture_generation := 0
 var _player: Control
@@ -200,6 +202,10 @@ func boot(path: String) -> Error:
 		last_error = String(core_host.call("get_last_error"))
 		core_host = null
 		return ERR_INVALID_DATA
+	# Optional capability: a pre-existing V1 core/host remains usable, and
+	# still explicitly refuses any host request it cannot negotiate.
+	if core_host.has_method("enable_host_interactions"):
+		core_host.call("enable_host_interactions")
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true
@@ -290,10 +296,29 @@ func take_native_frame_capture(generation: int) -> Dictionary:
 	return result
 
 
+func host_respond_interaction(request_id: int, generation: int, action: int) -> Dictionary:
+	if core_host == null or _interaction.is_empty() or _interaction["request_id"] != request_id or \
+			_interaction["generation"] != generation or action not in [0,1] or (_interaction["kind"] == 1 and action != 1):
+		return {"ok":false,"error":"Native host message response is stale or invalid"}
+	if _resident != null and _resident.is_pending():
+		return {"ok":false,"error":"Native host message presentation is not retired"}
+	if int(core_host.call("respond_host_interaction",request_id,generation,action)) != 0:
+		return {"ok":false,"error":"Native host message response failed"}
+	# HostRuntime completed the exact continuation and cleared native input.
+	_input.clear_pointer_latches()
+	_fractional_ms = 0.0
+	var next := UrgalNativeCoreSupport.read_host_interaction(core_host,false)
+	if not next.ok:
+		return {"ok":false,"error":"Native host message continuation is invalid"}
+	_interaction = next.message
+	return {"ok":true}
+
+
 func host_tick(delta: float) -> Dictionary:
 	if not is_booted or core_host == null or not bool(core_host.call("is_instance_active")):
 		return {"error": "Native BGI core stopped unexpectedly"}
-	_fractional_ms += maxf(0.0, delta) * 1000.0
+	if _interaction.is_empty():
+		_fractional_ms += maxf(0.0, delta) * 1000.0
 	if _resident != null:
 		var was_pending := _resident.is_pending()
 		var receipt := _resident.poll()
@@ -307,7 +332,7 @@ func host_tick(delta: float) -> Dictionary:
 			# scene callback. A following frame may execute another VM step.
 			var ready_audio := _pump_native_audio()
 			if not ready_audio.ok: return {"error":ready_audio.get("error","Native audio output failed")}
-			return {"quit":_pending_quit}
+			return {"interaction":_interaction} if not _interaction.is_empty() else {"quit":_pending_quit}
 		elif was_pending:
 			# Preserve elapsed time while an exact render owner is in flight.
 			# Do not step the mutable native graph behind its packet or invent
@@ -318,6 +343,8 @@ func host_tick(delta: float) -> Dictionary:
 			var pending_audio := _pump_native_audio()
 			if not pending_audio.ok: return {"error":pending_audio.get("error","Native audio output failed")}
 			return {"quit":false}
+	if not _interaction.is_empty():
+		return {"interaction":_interaction}
 	if _fractional_ms > 1000.0:
 		last_error = "Native BGI presentation was not retired within one second"
 		return {"error":last_error}
@@ -328,6 +355,12 @@ func host_tick(delta: float) -> Dictionary:
 	if last_step_flags < 0:
 		last_error = String(core_host.call("get_last_error"))
 		return {"error": last_error}
+	if last_step_flags & HOST_INTERACTION_PENDING:
+		var pending := UrgalNativeCoreSupport.read_host_interaction(core_host,true)
+		if not pending.ok or (last_step_flags & QUIT_REQUESTED) != 0:
+			return {"error":"Native host message is unavailable or inconsistent"}
+		_interaction = pending.message
+		_fractional_ms = 0.0
 	if last_step_flags & FRAME_DIRTY:
 		if _render_mode != 0:
 			return {"error":"Native BGI hardware mode unexpectedly produced a CPU frame"}
@@ -347,9 +380,12 @@ func host_tick(delta: float) -> Dictionary:
 		last_error = String(audio_result.get("error","Native audio output failed"))
 		return {"error":last_error}
 	_pending_quit = bool(last_step_flags & QUIT_REQUESTED)
+	if not _interaction.is_empty() and (_resident == null or not _resident.is_pending()):
+		return {"interaction":_interaction}
 	return {"quit":_pending_quit and (_resident == null or not _resident.is_pending())}
 
 func host_input(event: InputEvent) -> bool:
+	if not _interaction.is_empty(): return true
 	if not is_booted or core_host == null or framebuffer == null \
 			or (_render_mode == 0 and framebuffer.surface == null) \
 			or (_render_mode == 1 and _resident_generation <= 0):
@@ -380,6 +416,7 @@ func get_runtime_status() -> Dictionary:
 
 
 func shutdown() -> void:
+	_interaction.clear()
 	_audio.detach_player(_audio_player)
 	_audio_player = null
 	if _resident != null:
