@@ -56,3 +56,14 @@ without changing its phase counter and skipping just one reopen submission
 each fail independently. The opt-in `hy-sr-port-authored-smoke` profile
 requires the 6+6 receipt, not just exit status or a final hidden state.
 Any actual scanout cadence or Android stutter remains unmeasured.
+
+The port's input-owner lifecycle also retires incomplete pointer gestures
+on host application/SceneTree suspension (even without focus-out). The
+same existing owner cancellation used by focus loss is applied after
+clearing the held Ctrl latch, with no synthetic Up or change to an
+already-owned script wait. `test_hy_pointer_suspend.gd` exercises ordinary
+generated launcher title/Config/Free Play/dialogue X with Window mouse and
+actual Godot touch emulation through its production mobile overlay pause;
+stale release/drag and lost Up cannot dispatch after resume, while fresh
+gestures still work. This is host input ownership, not a claim about
+native original or Android device timing.
