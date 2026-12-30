@@ -46,6 +46,16 @@ leaves the launcher available for another attempt. To launch directly:
 godot --path . -- --game-dir=/absolute/path/to/your/game
 ```
 
+Successful LoadImage and AttachImage replace the displayed bitmap and
+invalidate the previous animation frame index, including when both files
+reuse that numeric index. Existing loop timing is retained; the next tick
+selects its frame in the current source, and inherited BeginAnimation
+sequence indices are normalized to that source's sequence. A failed load
+does not change the live animation. Generated colored ERI sessions save
+in the same authored slice as a replacement, before another tick, and
+verify that actual File.LoadObject restores exactly the visible frame.
+These checks do not assert original-game timing semantics.
+
 The launcher mounts the actual AdvPlayer, which owns CSX loading, entry
 selection, VM time slices, input, audio and shutdown. Successful detection or
 loading does not count as VM execution: `get_runtime_status()` reports
