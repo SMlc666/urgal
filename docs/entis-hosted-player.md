@@ -92,6 +92,19 @@ that does not acquire a separate ordinary source receipt), source retirement
 and failed restore into a live target. This reconstructs authored bitmap art, not mutable paint bytes
 or a previously held ResourceManager object.
 
+Successfully loaded ordinary direct Sprite images and Resource images/sounds
+retain an optional decoded `media_kind` (`eri` or `mio`) in the existing save
+object schema. Its authored raw filename/name remains intact, including bare,
+dotted and misleading suffixes. Restore uses this verified kind with the
+existing typed mounted-resource loader; attachment remains the image owner's
+explicit role, not an unrelated audio guess. Failed decoding retains the
+previous source receipt; Release clears it, and direct movie or other image
+source transitions do not retain a stale receipt. Legacy explicit-extension
+saves still work without the optional field. Strict restore refuses malformed,
+missing or conflicting typed sources before replacing a live target. The
+ordinary generated fixture exercises actual CSX image, sound and attachment
+loads, save/load, released bare names, prior live targets and later recovery.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
