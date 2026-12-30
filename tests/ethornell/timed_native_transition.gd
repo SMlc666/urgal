@@ -335,12 +335,12 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	var reference_cases: Array=[]
 	var reference_phase_ticks: Array[int]=[]
 	var prior_exact_pixels:=PackedByteArray()
-	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip"]
+	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual"]
 	if native_reference:
 		if reference_dir.is_empty(): return _fail(0,"Independent native reference is missing")
 		var manifest: Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
-		var expected_schema: String="ethornell.native-window-oracle.v1" if background=="window" else ("ethornell.native-mode5-raw-oracle.v1" if background=="mode5-raw" else ("ethornell.native-mode5-mip-oracle.v1" if background=="mode5-mip" else "ethornell.native-mode2-axis-oracle.v1"))
-		var expected_cases:=85 if background=="window" else (15 if background=="mode5-raw" else (8 if background=="mode5-mip" else 91))
+		var expected_schema: String="ethornell.native-window-oracle.v1" if background=="window" else ("ethornell.native-mode5-raw-oracle.v1" if background=="mode5-raw" else ("ethornell.native-mode5-mip-oracle.v1" if background=="mode5-mip" else ("ethornell.native-mode5-deform-oracle.v1" if background=="mode5-deform" else ("ethornell.native-mode5-dual-oracle.v1" if background=="mode5-dual" else "ethornell.native-mode2-axis-oracle.v1"))))
+		var expected_cases:=85 if background=="window" else (15 if background=="mode5-raw" else (8 if background in ["mode5-mip","mode5-dual"] else (12 if background=="mode5-deform" else 91)))
 		if not manifest is Dictionary or manifest.get("schema")!=expected_schema or not manifest.get("cases") is Array or manifest.cases.size()!=expected_cases:
 			return _fail(0,"Independent native reference is malformed")
 		reference_cases=manifest.cases
@@ -412,8 +412,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
@@ -422,8 +422,10 @@ func _run() -> void:
 	if args[3]=="mode2-nearest-vulkan": background="mode2-nearest"
 	if args[3]=="mode5-raw-vulkan": background="mode5-raw"
 	if args[3]=="mode5-mip-vulkan": background="mode5-mip"
+	if args[3]=="mode5-deform-vulkan": background="mode5-deform"
+	if args[3]=="mode5-dual-vulkan": background="mode5-dual"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -465,7 +467,11 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	if background=="mode5-mip":
+	if background=="mode5-dual":
+		print("ETHORNELL_MODE5_DUAL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_RETAINED_RGB_SOURCES_PRE_ROW")
+	elif background=="mode5-deform":
+		print("ETHORNELL_MODE5_DEFORM_NORMAL=PASS BACKEND=VULKAN VM_STEPS=24 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 SIGNED_ROW_Q16_TWO_STAGE")
+	elif background=="mode5-mip":
 		print("ETHORNELL_MODE5_MIP_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 FOUR_ODD_NATIVE_LEVELS_PAVGB")
 	elif background=="mode5-raw":
 		print("ETHORNELL_MODE5_RAW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=30 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 FRACTIONAL_PROJECTED_LEVEL0")

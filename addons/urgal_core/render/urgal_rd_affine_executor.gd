@@ -62,15 +62,37 @@ layout(rgba8,set=0,binding=1) uniform image2D target_image;
 layout(set=0,binding=2) uniform sampler2D secondary_image;
 layout(set=0,binding=3) uniform sampler2D coefficient_image;
 layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; ivec4 axis; ivec4 axis_steps; ivec4 axis_bounds; } p;
+ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
+ivec4 native_rgbx_source_texel(ivec2 at){
+	ivec4 first=ivec4(floor(texelFetch(source_image,p.src.xy+at,0)*255.0+0.5));
+	if(p.axis_bounds.w>=3){
+		ivec4 second=ivec4(floor(texelFetch(secondary_image,at,0)*255.0+0.5));
+		// Original 40D2C0 mixes straight RGB1 bytes at the
+		// source, not the mode1 premultiplied destination operation.
+		first+=((second-first)*p.level.z)>>8;
+	}
+	return first;
+}
+ivec4 native_row_raw_texel(ivec2 at) {
+	if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.src.zw))) return ivec4(0);
+	return native_rgbx_source_texel(at);
+}
 ivec4 native_axis_texel(ivec2 at) {
 	if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.axis_bounds.xy))) return ivec4(0);
-	ivec4 sample_color=ivec4(floor(texelFetch(source_image,p.src.xy+at,0)*255.0+0.5));
-	// Original 41CD20/41C660: promoted RGBX source texels are opaque
-	// before filtering; outside taps are transparent, not opaque black.
+	ivec4 sample_color;
+	if(p.axis_bounds.w==2 || p.axis_bounds.w==4) {
+		uvec4 encoded=uvec4(floor(texelFetch(coefficient_image,ivec2(0,at.y),0)*255.0+0.5));
+		int offset=int(encoded.x|(encoded.y<<8)|(encoded.z<<16)|(encoded.w<<24));
+		int left=(offset>>16)+at.x;
+		sample_color=native_q4_lerp(native_row_raw_texel(ivec2(left,at.y)),native_row_raw_texel(ivec2(left+1,at.y)),(offset>>12)&15);
+	} else {
+		sample_color=native_rgbx_source_texel(at);
+	}
+	// Format1 promotes every in-bounds source/virtual texel to opaque
+	// only after the row deformation; outside virtual taps are transparent.
 	if(p.axis.z==1) sample_color.a=255;
 	return sample_color;
 }
-ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
 uvec4 native_rgbx_sample(ivec2 local) {
 	if(p.axis_bounds.w==0) return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;

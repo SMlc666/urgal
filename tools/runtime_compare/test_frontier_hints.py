@@ -252,6 +252,67 @@ class FrontierHintsTests(unittest.TestCase):
         self.assertIn("same", {p[-1] for p in hints if not p[-1].startswith("fresh_")})
         self.assertEqual(len(set(hints)),16)
 
+    def test_complete_catalog_closed_media_rows_receive_fair_prior_hints(self):
+        # Actual shared explorer output from independent generated peers:
+        # the complete catalog emits no action_window_status, while its
+        # closed domains and payload fields still prove a media-only gap.
+        graph = {"shelf": {"alpha": "a", "beta": "b"}, "done": {}}
+        for node in ("a", "b"):
+            graph[node] = {name: "done" for name in ("alpha", "beta",
+                *(f"{node}_fresh_{i:02d}" for i in range(80)))}
+        gaps = {("right", node, name): ("domain" if name == "alpha" else "payload")
+                for node in ("shelf", "a", "b") for name in ("alpha", "beta")}
+        source = test_compare.CoveragePriorityTests()
+        options = dict(measured=True, gaps=gaps, max_edges=64, max_depth=8,
+            fair_branches=True, continuous=True,
+            optional_event_domains={"fixture.media_done": ("fixture.sample",)},
+            aligned_payload_keys={"fixture.sample": ("origin",)},
+            unverified_payload_fields={"fixture.sample": ("value",)})
+        comparison = source.run_graph(graph, **options)
+        report = envelope(comparison)
+        report["native"]["catalog_complete"] = True
+        rows = {tuple(row["path"]): row for row in report["comparison"]["results"]}
+        self.assertEqual(len(rows), 65)
+        self.assertFalse(any("extra_action_check" in row or "action_window_status" in row
+                             for row in rows.values()))
+        self.assertEqual(rows[("alpha",)]["status"], "not_run")
+        self.assertEqual(rows[("alpha",)]["domain_coverage"]["status"], "partial")
+        self.assertEqual(rows[("beta",)]["status"], "not_run")
+        self.assertEqual(rows[("beta",)]["payload_coverage"]["status"], "partial")
+        before = deepcopy(report)
+        chosen = select_hints(report)
+        retry = {("alpha", "alpha"), ("alpha", "beta"), ("beta", "beta")}
+        self.assertEqual(len(chosen), 16)
+        self.assertEqual([i for i, p in enumerate(chosen) if p in retry], [3, 7, 11])
+        self.assertEqual(set(chosen) & retry, retry)
+        self.assertEqual(len({p[-1] for p in chosen if p not in retry}), 13)
+        self.assertTrue(set(chosen).issubset({tuple(row["path"]) for row in report["comparison"]["frontier"]}))
+        self.assertEqual(report, before)
+
+        # A failed retained close emits no coverage markers. It must not
+        # be treated as reached or allow fabricated retry evidence.
+        failed = envelope(source.run_graph(graph, no_close=(("alpha",),), **options))
+        failed["native"]["catalog_complete"] = True
+        failed_row = next(row for row in failed["comparison"]["results"] if row["path"] == ["alpha"])
+        self.assertIn({"at": ["alpha"], "kind": "blocked_branch"}, failed["comparison"]["frontier"])
+        self.assertNotIn("domain_coverage", failed_row)
+        self.assertNotIn("action_window_status", failed_row)
+        self.assertTrue(all(path[0] != "alpha" for path in select_hints(failed)))
+        for key, value in (("domain_coverage", rows[("alpha",)]["domain_coverage"]),
+                           ("payload_coverage", rows[("beta",)]["payload_coverage"])):
+            with self.subTest(marker=key):
+                failed_row[key] = value
+                with self.assertRaises(Refused):
+                    select_hints(failed)
+                del failed_row[key]
+        for key in ("domain_coverage", "payload_coverage"):
+            with self.subTest(malformed=key):
+                malformed = deepcopy(report)
+                partial_row = next(row for row in malformed["comparison"]["results"] if key in row)
+                partial_row[key] = {"status": "partial", "entries": []}
+                with self.assertRaises(Refused):
+                    select_hints(malformed)
+
     def test_partial_media_markers_and_closed_path_disagreement_fail_closed(self):
         report=self.report()
         row=report["comparison"]["results"][1]

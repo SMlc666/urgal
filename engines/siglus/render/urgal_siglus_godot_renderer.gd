@@ -1350,7 +1350,7 @@ func _execute_draw_plan_rd_vulkan(
 			# Full-screen WIPE writes every output pixel; ordinary main has
 			# its own authored clear and draws directly into this same image.
 			# A continuation with no clear preserves the completed backing.
-			if pass_kind != "wipe_composite" and clear_var != null:
+			if not _is_wipe_pass(pass_kind) and clear_var != null:
 				if not _rd_backend.clear_rt_image(resident_target,Vector2i(lw,lh),_quantized_clear_color(clear_var)):
 					err_out = "Direct resident ordinary clear refused"
 					break
@@ -1577,6 +1577,8 @@ func _execute_draw_plan_rd_vulkan(
 		# the existing physical scene handoff, not a new commit round trip.
 		var needs_scene_commit := typed_history and (not frame.staged.is_empty() or retiring > 0)
 		var stats: Dictionary = _rd_backend.get_batch_stats()
+		if direct:
+			stats["upstream_reference_fallback"] = rd_res.get("upstream_reference_fallback",false)
 		if typed_history:
 			stats["history_candidate_versions"] = frame.staged.size()
 			stats["history_reused_versions"] = reused
@@ -1671,7 +1673,7 @@ func _resident_direct_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
 	if not rd_res.ok: return rd_res
 	var has_wipe := false
 	for row: Dictionary in rd_res.rd_passes:
-		if row.pass_kind == "wipe_composite":
+		if _is_wipe_pass(row.pass_kind):
 			has_wipe = true
 			break
 	var qualified := _sampled_wipe_scope(plan,rd_res) if has_wipe else _typed_ordinary_scope(plan,rd_res)
@@ -1683,7 +1685,7 @@ func _resident_direct_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
 	var under := ""
 	if has_wipe:
 		for i in plan.passes.size():
-			if rd_res.rd_passes[i].pass_kind == "wipe_composite":
+			if _is_wipe_pass(rd_res.rd_passes[i].pass_kind):
 				under = String(plan.passes[i].commands[0].texture_keys.under)
 				break
 		if under.is_empty() or qualified.targets.has(under): return _fail("Direct resident UNDER source is not distinct")
@@ -1701,7 +1703,7 @@ func _resident_direct_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
 		var overlay := false
 		for j in p.commands.size():
 			var cmd: Dictionary = p.commands[j]
-			if cmd.kind not in ["sprite_2d","mesh_3d","wipe_composite","emote_sprite"]:
+			if cmd.kind not in ["sprite_2d","mesh_3d","wipe_composite","page_wipe","emote_sprite"]:
 				return _fail("Unqualified direct resident producer")
 			commands += 1
 			if cmd.kind == "sprite_2d" and int(rd_res.rd_passes[i].draws[j].blend_code) == 5:
@@ -1717,7 +1719,8 @@ func _resident_direct_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
 			if p.render_target == under: qualified.targets[under] = true
 	if commands > _CommandBatch.MAX_COMMANDS or bytes > _CommandBatch.MAX_RETIRED_BYTES:
 		return _fail("Direct resident frame exceeds shared resource budget")
-	return {"ok":true,"size":size,"targets":qualified.targets,"has_wipe":has_wipe}
+	return {"ok":true,"size":size,"targets":qualified.targets,"has_wipe":has_wipe,
+		"upstream_reference_fallback":qualified.get("upstream_reference_fallback",false)}
 
 func resident_direct_plan_supported(plan: Variant) -> bool:
 	var rd_res := _prepare_plan(plan,false)
@@ -1764,6 +1767,7 @@ func execute_resident_draw_plan(plan: Variant, target: RID, generation: int) -> 
 		var enabled: Dictionary = _rd_backend.enable_typed_targets(eligible.has_wipe)
 		if not enabled.ok: return enabled
 		sampled = eligible.targets
+		rd_res["upstream_reference_fallback"] = eligible.upstream_reference_fallback
 	var size: Vector2i = eligible.size
 	if not _rd_backend.accepts_resident_target(target, size, generation):
 		return _fail("Wrong resident output owner, dimensions or generation")
@@ -1861,6 +1865,22 @@ static func _typed_scene_commands(p: Dictionary, auxiliary: Dictionary, names: D
 	return {"ok":true}
 
 
+static func _is_wipe_pass(kind: String) -> bool:
+	return kind in ["wipe_composite","page_wipe_300","page_wipe_301"]
+
+
+# Match the upstream built-in mask generator's finite type set, actual
+# authored movement/raster/mosaic/blur/rotate/page families and its three
+# explicitly authored reference fallback selectors. Never silently admit
+# an arbitrary unknown effect or missing page geometry.
+static func _typed_wipe_effect_supported(kind: int) -> bool:
+	return kind in [0,1,2,3,5,6,10,11,20,21,22,30,31,32,40,41,42,43,44,50,
+		60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,
+		80,81,82,83,90,91,92,93,100,101,102,110,111,120,121,122,
+		130,131,132,140,141,142,150,151,152,199,200,210,211,212,213,214,215,
+		220,221,230,231,240,241,242,243,300,301,900,901]
+
+
 static func _sampled_wipe_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
 	var size := Vector2i(int(rd_res.logical_size[0]),int(rd_res.logical_size[1]))
 	var passes: Array = plan.passes
@@ -1872,17 +1892,28 @@ static func _sampled_wipe_scope(plan: Dictionary, rd_res: Dictionary) -> Diction
 	var aux_bytes: int = aux.bytes
 	if passes.size() - first not in [4,5]: return _fail("Sampled WIPE requires three independent scenes and one composite")
 	var composite: Dictionary = passes[first+3]
-	if composite.get("render_target") != "swapchain" or composite.commands.size() != 1 or composite.commands[0].kind != "wipe_composite":
+	if composite.get("render_target") != "swapchain" or composite.commands.size() != 1 or composite.commands[0].kind not in ["wipe_composite","page_wipe"]:
 		return _fail("Sampled WIPE proof requires one composite")
 	var command: Dictionary = composite.commands[0]
 	var wt := int(command.uniforms.get("wipe_type", -1))
-	if wt not in [0,1,2,200,210,211,212,213,214,215,220,221]: return _fail("Sampled WIPE effect not yet qualified")
+	if not _typed_wipe_effect_supported(wt): return _fail("Sampled WIPE effect not yet qualified")
+	var composite_kind: String = rd_res.rd_passes[first+3].pass_kind
+	if not _is_wipe_pass(composite_kind) or (wt in [300,301]) != (command.kind == "page_wipe"):
+		return _fail("Sampled WIPE pass and effect disagree")
+	if wt in [300,301]:
+		var page := _pack_page_wipe_geometry(command.uniforms.get("page_draws"),wt)
+		if not page.ok: return _fail("Direct page requires complete native geometry")
+	var options := _pack_wipe_option_vectors(wt,command.uniforms)
+	if not options.ok: return options
+	var mask: Variant = command.texture_keys.get("mask")
 	var scenes := [command.texture_keys.get("under"), command.texture_keys.get("current"), command.texture_keys.get("next")]
 	var names := {}
 	for name: Variant in scenes:
 		if not name is String or name.is_empty() or name == "swapchain" or names.has(name) or auxiliary.has(name):
 			return _fail("Sampled WIPE requires three distinct explicit input targets")
 		names[name] = true
+	if mask != null and (not mask is String or mask.is_empty() or not _sampled_source_allowed(mask,auxiliary,names,false)):
+		return _fail("Sampled WIPE mask must be an immutable native texture")
 	var sampled := {scenes[1]: false, scenes[2]: false}
 	var seen := {}
 	for i in range(first, passes.size()):
@@ -1908,7 +1939,12 @@ static func _sampled_wipe_scope(plan: Dictionary, rd_res: Dictionary) -> Diction
 	if aux_bytes + size.x * size.y * image_count * 4 > _CommandBatch.MAX_RETIRED_BYTES:
 		return _fail("Sampled WIPE attachments exceed bounded frame resources")
 	sampled.merge(auxiliary)
-	return {"ok": true, "targets": sampled}
+	# These are upstream-defined reference results only, not recovered
+	# original effect semantics. Preserve the fact in the actual resident
+	# work receipt instead of labelling them complete native parity.
+	var reference_fallback: bool = wt in [3,6,199] or (mask == null and (
+		(wt >= 5 and wt < 200 and wt != 50) or wt in [900,901]))
+	return {"ok": true, "targets": sampled,"upstream_reference_fallback":reference_fallback}
 
 
 ## Direct/diagnostic callers retain full descriptors, capture, and digest by default.

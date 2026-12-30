@@ -292,6 +292,23 @@ impl PlanHost {
                             "revision":source.info().revision.to_string(),"src":mask.mask_src,"format":3,
                             "coefficients":{"texture":table.frame().key(),"texture_id":table.info().id,"revision":table.info().revision.to_string()}}))
                     }).transpose()?;
+                    let fixed16=native_rgbx_fixed16_sample.map(|axis|{
+                        let row=axis.row_deform.map(|row|{
+                            let table=by_id.get(&row.coefficient_texture).ok_or(BAD)?;
+                            Ok::<_,(Cow<'static,str>,i32)>(json!({"texture":table.frame().key(),"texture_id":table.info().id,
+                                "revision":table.info().revision.to_string(),"virtual_extent":row.virtual_extent}))
+                        }).transpose()?;
+                        let mut value=json!({"kind":"affine_fixed16","destination":axis.destination,"start":axis.start_q16,
+                            "step_x":axis.step_x_q16,"step_y":axis.step_y_q16,"source_format":axis.source_format,
+                            "direct_alpha":axis.direct_alpha,"filter":if axis.bilinear_q4{"bilinear_q4"}else{"nearest"}});
+                        if let Some(row)=row{value["row_deform"]=row;}
+                        if let Some(mix)=axis.source_mix{
+                            let second=by_id.get(&mix.secondary_texture).ok_or(BAD)?;
+                            value["source_mix"]=json!({"texture":second.frame().key(),"texture_id":second.info().id,
+                                "revision":second.info().revision.to_string(),"mix":mix.mix});
+                        }
+                        Ok::<_,(Cow<'static,str>,i32)>(value)
+                    }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,
                         "revision":tex.info().revision.to_string(),
@@ -303,7 +320,7 @@ impl PlanHost {
                         "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
                         "native_rgbx_secondary":secondary,
                         "native_rgbx_mask":mask,
-                        "native_rgbx_fixed16_sample":native_rgbx_fixed16_sample.map(|axis|json!({"kind":"affine_fixed16","destination":axis.destination,"start":axis.start_q16,"step_x":axis.step_x_q16,"step_y":axis.step_y_q16,"source_format":axis.source_format,"direct_alpha":axis.direct_alpha,"filter":if axis.bilinear_q4{"bilinear_q4"}else{"nearest"}})),
+                        "native_rgbx_fixed16_sample":fixed16,
                         "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*native_rgbx_parameter),
                     })
                 }

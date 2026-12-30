@@ -411,6 +411,10 @@ def main() -> None:
     run([proof,"--mode5-raw-fixture",mode5_game],env=env,timeout=60)
     mip_game = scratch / "mode5-mip-game"
     run([proof,"--mode5-mip-fixture",mip_game],env=env,timeout=60)
+    deform_game = scratch / "mode5-deform-game"
+    run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
+    dual_game = scratch / "mode5-dual-game"
+    run([proof,"--mode5-dual-fixture",dual_game],env=env,timeout=60)
     window_game = scratch / "window-game"
     run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
@@ -643,6 +647,72 @@ def main() -> None:
         if ("ETHORNELL_MODE5_MIP_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 FOUR_ODD_NATIVE_LEVELS_PAVGB" not in mip_gpu
                 or "SCRIPT ERROR" in mip_gpu or "ObjectDB instance" in mip_gpu):
             raise RuntimeError("Actual ordinary native projected mip Sprite failed")
+        deform_reference=scratch/"mode5-deform-reference"
+        receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                     "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                     "--lib",*([] if args.debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                     env=dict(env,ETHORNELL_MODE5_DEFORM_REFERENCE_DIR=str(deform_reference)),capture=True,timeout=1800)
+        print(receipt,end="")
+        cases=[]
+        for sf,mode,p,phase,amp,x,y,pivot,rotation,scale,filter_,rect,dest,start,dx,dy,vw,level in (
+            (2,4,128,0,32768,5,7,[0,0],0,65536,0,[3,7,8,4],[3,7,8,4],[-65536,0],[65536,0],[0,65536],7,0),
+            (2,1,27,1,32768,797,596,[2,1],2949120,131072,1,[790,589,15,15],[790,589,10,11],[196607,-258850],[23170,23170],[-23170,23170],7,0),
+            (2,128,0,2,65536,0,5,[1,2],-5898240,65536,0,[-1,1,4,10],[0,1,3,10],[0,131071],[0,-65536],[65536,0],11,0),
+            (2,0,128,3,32768,3,2,[0,0],-2949120,131072,1,[-4,0,15,14],[0,0,11,14],[-50316,23170],[23170,-23170],[23170,23170],7,0),
+            (1,0,256,0,32768,4,6,[2,1],2949120,131072,1,[-3,-1,15,15],[0,0,12,14],[242948,-166168],[23170,23170],[-23170,23170],7,0),
+            (1,2,256,1,65536,-1,0,[0,1],0,65536,0,[-4,-1,10,4],[0,0,6,3],[262144,65536],[65536,0],[0,65536],11,0),
+            (1,255,3,2,32768,10,11,[3,2],8847360,65536,0,[6,8,8,8],[6,8,8,8],[586530,84731],[-46340,46340],[-46340,-46340],7,0),
+            (1,192,85,3,65536,799,599,[1,1],0,131072,1,[792,597,19,7],[792,597,8,3],[32768,0],[32768,0],[0,32768],11,0),
+            (2,1,27,1,32768,5,7,[0,0],0,32768,1,[3,7,8,4],[3,7,8,4],[-65536,0],[65536,0],[0,65536],7,1),
+            (1,4,128,3,65536,799,598,[2,1],2949120,32768,1,[796,593,9,10],[796,593,4,7],[354825,-337959],[46340,46340],[-46340,46340],11,1),
+            (2,128,0,2,65536,-1,0,[1,2],-5898240,16384,0,[-4,-3,5,9],[0,0,1,6],[212992,-32768],[0,-65536],[65536,0],11,2),
+            (1,0,256,0,32768,10,11,[3,2],8847360,16384,1,[6,6,8,8],[6,6,8,8],[531756,79108],[-46340,46340],[-46340,-46340],7,2)):
+            cases.append(dict(mode=mode,effective=p,source_format=sf,phase=phase,amplitude=amp,mip_level=level,x=x,y=y,pivot=pivot,
+                              rotation=rotation,scale=scale,filter=filter_,rect=rect,destination=dest,start=start,step_x=dx,step_y=dy,
+                              virtual_extent=[vw,4],visible=True,file=f"frame-{len(cases)+1}.rgba"))
+        manifest=json.loads((deform_reference/"manifest.json").read_text(encoding="utf-8"))
+        if manifest!=dict(schema="ethornell.native-mode5-deform-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+                         width=800,height=600,cases=cases):
+            raise RuntimeError("Native row-deformation independent source/coordinate manifest differs")
+        deform_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",deform_game,scratch/"deform-gpu-save",
+                    launcher_core.parent,"mode5-deform-vulkan",deform_reference],env=env,capture=True,timeout=120)
+        print(deform_gpu,end="")
+        if ("ETHORNELL_MODE5_DEFORM_NORMAL=PASS BACKEND=VULKAN VM_STEPS=24 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 SIGNED_ROW_Q16_TWO_STAGE" not in deform_gpu
+                or "SCRIPT ERROR" in deform_gpu or "ObjectDB instance" in deform_gpu):
+            raise RuntimeError("Actual ordinary native projected row deformation failed")
+        dual_reference=scratch/"mode5-dual-reference"
+        receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                     "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                     "--lib",*([] if args.debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                     env=dict(env,ETHORNELL_MODE5_DUAL_REFERENCE_DIR=str(dual_reference)),capture=True,timeout=1800)
+        print(receipt,end="")
+        cases=[]
+        for mode,p,mix,level,x,y,pivot,rotation,scale,filter_,amp,phase,rect,dest,start,dx,dy,vw in (
+            (4,128,0,0,5,7,[0,0],0,131072,0,0,0,[5,7,9,7],[5,7,9,7],[0,0],[32768,0],[0,32768],5),
+            (1,27,1,0,797,596,[2,1],2949120,131072,1,0,0,[792,591,11,11],[792,591,8,9],[131071,-166168],[23170,23170],[-23170,23170],5),
+            (128,0,27,0,0,5,[1,2],-5898240,65536,0,0,0,[-1,4,4,5],[0,4,3,5],[0,131072],[0,-65536],[65536,0],5),
+            (0,256,128,0,3,2,[0,0],-2949120,131072,1,0,0,[-2,2,11,10],[0,2,9,10],[-69511,69511],[23170,-23170],[23170,23170],5),
+            (2,256,255,1,-1,0,[0,1],0,32768,0,0,0,[-1,-1,5,4],[0,0,4,3],[65536,32768],[65536,0],[0,65536],5),
+            (255,3,256,1,10,11,[3,2],8847360,32768,0,0,0,[7,7,6,7],[7,7,6,7],[422690,111876],[-46340,46340],[-46340,-46340],5),
+            (192,85,64,0,799,599,[1,1],0,131072,1,32768,1,[794,597,14,7],[794,597,6,3],[-32768,0],[32768,0],[0,32768],7),
+            (4,128,192,1,799,598,[2,1],2949120,32768,1,65536,3,[796,593,9,10],[796,593,4,7],[354825,-337959],[46340,46340],[-46340,46340],11)):
+            cases.append(dict(mode=mode,effective=p,source_format=1,mix=mix,phase=phase,amplitude=amp,mip_level=level,x=x,y=y,pivot=pivot,
+                              rotation=rotation,scale=scale,filter=filter_,rect=rect,destination=dest,start=start,step_x=dx,step_y=dy,
+                              virtual_extent=[vw,4],visible=True,file=f"frame-{len(cases)+1}.rgba"))
+        manifest=json.loads((dual_reference/"manifest.json").read_text(encoding="utf-8"))
+        if manifest!=dict(schema="ethornell.native-mode5-dual-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+                         width=800,height=600,cases=cases):
+            raise RuntimeError("Native RGB dual cache independent source/coordinate manifest differs")
+        dual_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",dual_game,scratch/"dual-gpu-save",
+                    launcher_core.parent,"mode5-dual-vulkan",dual_reference],env=env,capture=True,timeout=120)
+        print(dual_gpu,end="")
+        if ("ETHORNELL_MODE5_DUAL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_RETAINED_RGB_SOURCES_PRE_ROW" not in dual_gpu
+                or "SCRIPT ERROR" in dual_gpu or "ObjectDB instance" in dual_gpu):
+            raise RuntimeError("Actual ordinary native projected RGB dual cache failed")
         window_reference = verify_window_native_reference(scratch,target,env,args.debug)
         window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,

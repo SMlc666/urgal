@@ -559,6 +559,22 @@ jobs:
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
             "$TMP_DIR/godot_out" --require-generated-mesh
+          # Isolate the separate-thread Godot shutdown diagnostic from
+          # Urgal: run an empty project using only the borrowed global RD.
+          # Keep all stderr visible; do not suppress or reinterpret a warning.
+          ENGINE_EXIT_DIR="$TMP_DIR/engine-only-exit"
+          mkdir -p "$ENGINE_EXIT_DIR"
+          printf 'config_version=5\n[application]\nconfig/name="Engine-only RD exit control"\n' > "$ENGINE_EXIT_DIR/project.godot"
+          cp tests/siglus/godot_separate_exit_control.gd "$ENGINE_EXIT_DIR/probe.gd"
+          timeout 30 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy \
+            --path "$ENGINE_EXIT_DIR" --script res://probe.gd 2>&1 | tee "$TMP_DIR/engine_exit.log"
+          grep -Fx 'GODOT_ENGINE_ONLY_EXIT_OWNER=PASS' "$TMP_DIR/engine_exit.log"
+          if grep -Fq 'ERROR: This function (finalize) can only be called from the render thread.' "$TMP_DIR/engine_exit.log"; then
+            echo 'GODOT_ENGINE_ONLY_FINALIZE_WARNING=OBSERVED'
+          else
+            echo 'GODOT_ENGINE_ONLY_FINALIZE_WARNING=NOT_REPRODUCED'
+          fi
           # Strict direct ordinary main graph: 51 unmodified authored rich
           # plans, including four versioned E-mote scenes through the real
           # scene acknowledgment. The eight actual WIPE plans remain in
@@ -658,15 +674,21 @@ jobs:
             SAMPLED_REF="$TMP_DIR/global_wipe_sampled_reference_$SIZE"
             SAMPLED_OUT="$TMP_DIR/global_wipe_sampled_godot_$SIZE"
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --stage-sampled-reference "$REF" "$SAMPLED_REF"
-            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            TYPED_FULL="$TMP_DIR/global_wipe_typed_all_$SIZE"
+            # Use the same complete generated VM matrix for every effect.
+            # The prior 135-only strict controls select exact receipts and
+            # bytes from this real execution instead of re-rendering them.
+            timeout 180 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
               "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
-              -- --backend rd_vulkan --sampled-wipe-required "$SAMPLED_REF" "$SAMPLED_OUT"
+              -- --backend rd_vulkan --sampled-wipe-required "$REF" "$TYPED_FULL"
+            python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --verify-complete-typed "$REF" "$TYPED_FULL"
+            python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --stage-sampled-candidate --baseline "$SAMPLED_REF" "$TYPED_FULL" "$SAMPLED_OUT"
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --verify-sampled "$SAMPLED_REF" "$SAMPLED_OUT"
-            timeout 180 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            timeout 300 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
               "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
-              -- --backend rd_vulkan --resident-direct-check "$SAMPLED_REF" "$SAMPLED_OUT" "$TMP_DIR/resident_direct_sampled_$SIZE"
+              -- --backend rd_vulkan --resident-direct-check "$REF" "$TYPED_FULL" "$TMP_DIR/resident_direct_sampled_$SIZE"
             cat "$TMP_DIR/resident_direct_sampled_$SIZE/manifest.json"
             if [[ "$SIZE" == "64x48" ]]; then
               # Same existing ordinary source Overlay commands moved to
@@ -798,11 +820,22 @@ jobs:
           timeout --kill-after=5s 120s env VK_DRIVER_FILES="$LVP_ICD" \
             VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
             xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
-            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
             --script res://tests/siglus/normal_native_movie_playback.gd -- --require-vulkan \
             "$TMP_DIR/omv/audible" "$TMP_DIR/omv/silent" "$TMP_DIR/omv-vulkan-saves" \
             "$TMP_DIR/omv/short-audio" 20000 1 "$TMP_DIR/omv/long-audio" 76000 1 \
             "$TMP_DIR/omv/restart" 110000 2
+          # Same real generated 96ms WIPE_ALL fixture, now through the
+          # ordinary production native launcher on both independent modes.
+          # The resident run proves each mathematical full-raster phase and
+          # real release ordering while the pressed frame is in flight.
+          "$RELEASE_DIR/siglus_fixture_gen" --engine siglus_explore_wipe --out "$TMP_DIR/ordinary_wipe"
+          timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_resident_launch.gd -- "$TMP_DIR/ordinary_wipe" "$TMP_DIR/ordinary_wipe_cpu_saves"
+          timeout --kill-after=5s 90s env VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_resident_launch.gd -- --require-vulkan "$TMP_DIR/ordinary_wipe" "$TMP_DIR/ordinary_wipe_gpu_saves"
           URGAL_AUTHORED_OMV_FIXTURE="$TMP_DIR/omv/audible/mov/generated-cue.omv" \
             cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
               -p siglus_scene_vm --no-default-features --features virtual-clock,pull-audio --lib \
@@ -816,6 +849,24 @@ jobs:
             "$TMP_DIR/audio-transition" "$TMP_DIR/audio-saves"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/reference" "$TMP_DIR/candidate" --expect-launcher --require-draw-omission
+          # RealLive owns its flat native source plane; resident hardware
+          # presentation is a genuine launcher run, not a GPU rasterization
+          # claim for that VM and not an isolated render-plan replay.
+          timeout 90 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/game" --capture-dir="$TMP_DIR/normal_resident_reallive" --expect-family=reallive --frames=6 --require-resident
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py "$TMP_DIR/reference" "$TMP_DIR/normal_resident_reallive" --expect-resident-launcher
+          # The existing AVG32 generated script quits in its first real
+          # native tick. Its earlier four oracle replays are not four
+          # normal-launch frames; independently prove actual owned quit.
+          "$RELEASE_DIR/siglus_fixture_gen" --engine avg32 --out "$TMP_DIR/avg32_normal"
+          timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_resident_launch.gd -- --expect-flat-quit "$TMP_DIR/avg32_normal" "$TMP_DIR/avg32_cpu_saves"
+          timeout --kill-after=5s 60s env VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_resident_launch.gd -- --require-vulkan --expect-flat-quit "$TMP_DIR/avg32_normal" "$TMP_DIR/avg32_gpu_saves"
           python3 - "$TMP_DIR" <<'PYEOF'
           from pathlib import Path
           import sys
@@ -846,6 +897,11 @@ jobs:
             --backend rd_vulkan "$TMP_DIR/emote_cpu_reference" "$TMP_DIR/emote_gpu"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/emote_gpu" "$TMP_DIR/emote_cpu" --expect-launcher
+          timeout 90 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/emote_game" --capture-dir="$TMP_DIR/emote_actual_resident" --expect-family=siglus --frames=8 --require-resident
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py "$TMP_DIR/emote_cpu_reference" "$TMP_DIR/emote_actual_resident" --expect-resident-launcher
           python3 - "$TMP_DIR" <<'PYEOF'
           from pathlib import Path
           import sys

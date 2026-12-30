@@ -553,6 +553,41 @@ constexpr std::array<Mode2NearestPhase,8> MODE5_MIP_PHASES{{
     {192,85,799,599,4,4,1,1,1,0,4096,4096,{798,598,4,4},{798,598,2,2},{-61440,-61440},{65536,0},{0,65536},1}
 }};
 
+// Actual original 42E2D0/419A10 and 41D3D0 receipts for a generated
+// 5x4 source. The row table is a source parameter, never a baked raster.
+struct Mode5DeformPhase {
+    int sf,mode,p,phase,amplitude,x,y,px,py,rotation,scale,filter;
+    std::array<int32_t,4> rect,dest;
+    std::array<int32_t,2> start,dx,dy;
+    uint32_t virtual_width;
+    int level=0;
+    int mix=-1;
+};
+constexpr std::array<Mode5DeformPhase,12> MODE5_DEFORM_PHASES{{
+    {2,4,128,0,32768,5,7,0,0,0,65536,0,{3,7,8,4},{3,7,8,4},{-65536,0},{65536,0},{0,65536},7},
+    {2,1,27,1,32768,797,596,2,1,2949120,131072,1,{790,589,15,15},{790,589,10,11},{196607,-258850},{23170,23170},{-23170,23170},7},
+    {2,128,0,2,65536,0,5,1,2,-5898240,65536,0,{-1,1,4,10},{0,1,3,10},{0,131071},{0,-65536},{65536,0},11},
+    {2,0,128,3,32768,3,2,0,0,-2949120,131072,1,{-4,0,15,14},{0,0,11,14},{-50316,23170},{23170,-23170},{23170,23170},7},
+    {1,0,256,0,32768,4,6,2,1,2949120,131072,1,{-3,-1,15,15},{0,0,12,14},{242948,-166168},{23170,23170},{-23170,23170},7},
+    {1,2,256,1,65536,-1,0,0,1,0,65536,0,{-4,-1,10,4},{0,0,6,3},{262144,65536},{65536,0},{0,65536},11},
+    {1,255,3,2,32768,10,11,3,2,8847360,65536,0,{6,8,8,8},{6,8,8,8},{586530,84731},{-46340,46340},{-46340,-46340},7},
+    {1,192,85,3,65536,799,599,1,1,0,131072,1,{792,597,19,7},{792,597,8,3},{32768,0},{32768,0},{0,32768},11},
+    {2,1,27,1,32768,5,7,0,0,0,32768,1,{3,7,8,4},{3,7,8,4},{-65536,0},{65536,0},{0,65536},7,1},
+    {1,4,128,3,65536,799,598,2,1,2949120,32768,1,{796,593,9,10},{796,593,4,7},{354825,-337959},{46340,46340},{-46340,46340},11,1},
+    {2,128,0,2,65536,-1,0,1,2,-5898240,16384,0,{-4,-3,5,9},{0,0,1,6},{212992,-32768},{0,-65536},{65536,0},11,2},
+    {1,0,256,0,32768,10,11,3,2,8847360,16384,1,{6,6,8,8},{6,6,8,8},{531756,79108},{-46340,46340},{-46340,-46340},7,2}
+}};
+constexpr std::array<Mode5DeformPhase,8> MODE5_DUAL_PHASES{{
+    {1,4,128,0,0,5,7,0,0,0,131072,0,{5,7,9,7},{5,7,9,7},{0,0},{32768,0},{0,32768},5,0,0},
+    {1,1,27,0,0,797,596,2,1,2949120,131072,1,{792,591,11,11},{792,591,8,9},{131071,-166168},{23170,23170},{-23170,23170},5,0,1},
+    {1,128,0,0,0,0,5,1,2,-5898240,65536,0,{-1,4,4,5},{0,4,3,5},{0,131072},{0,-65536},{65536,0},5,0,27},
+    {1,0,256,0,0,3,2,0,0,-2949120,131072,1,{-2,2,11,10},{0,2,9,10},{-69511,69511},{23170,-23170},{23170,23170},5,0,128},
+    {1,2,256,0,0,-1,0,0,1,0,32768,0,{-1,-1,5,4},{0,0,4,3},{65536,32768},{65536,0},{0,65536},5,1,255},
+    {1,255,3,0,0,10,11,3,2,8847360,32768,0,{7,7,6,7},{7,7,6,7},{422690,111876},{-46340,46340},{-46340,-46340},5,1,256},
+    {1,192,85,1,32768,799,599,1,1,0,131072,1,{794,597,14,7},{794,597,6,3},{-32768,0},{32768,0},{0,32768},7,0,64},
+    {1,4,128,3,65536,799,598,2,1,2949120,32768,1,{796,593,9,10},{796,593,4,7},{354825,-337959},{46340,46340},{-46340,46340},11,1,192}
+}};
+
 void mode2_nearest_fixture(const fs::path& root,bool projected=false){
     Bytes bp;
     const auto push=[&](int32_t value){
@@ -666,6 +701,50 @@ void mode5_mip_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+template<size_t N> void mode5_virtual_fixture(const fs::path& root,const std::array<Mode5DeformPhase,N>& phases,bool dual){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    for(const int32_t sf:{1,2})for(int level=0;level<=2;++level)for(int role=0;role<(dual?2:1);++role){
+        if(dual&&(sf!=1||level>1))continue;
+        const auto bitmap=(sf==1?16:12)+level*8+role*64,tile=bitmap+1;
+        const auto w=(4<<level)+1,h=(3<<level)+1;
+        call(0x90,0x11,{bitmap,w,h,sf});call(0x90,0x11,{tile,1,1,sf});
+        for(int32_t y=0;y<h;++y)for(int32_t x=0;x<w;++x){
+            const uint32_t color=role?(((255-x*7-y*3)&255u)<<24)|(((190-x*9+y*3)&255u)<<16)|(((31+x*7-y*4)&255u)<<8)|((220-x*13-y*5)&255u):
+                (((x*9+y*2+4)&255u)<<24)|(((x*17+y*3+1)&255u)<<16)|(((x*5+y*13+2)&255u)<<8)|((x*7+y*11+3)&255u);
+            call(0x90,0x13,{tile,static_cast<int32_t>(color)});call(0x90,0x18,{bitmap,x,y,tile,128,0});
+        }
+    }
+    constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    call(0x90,0x50);bool first=true;
+    for(const auto& q:phases){
+        const auto bitmap=(q.sf==1?16:12)+q.level*8;
+        const auto x=(q.x-400)*65536,y=(q.y-300)*65536,z=q.level>0?640*65536*((1<<q.level)-1):(q.scale==131072?-640*65536:0);
+        const int32_t secondary=dual?bitmap+64:-1,mix=dual?q.mix:0,param=dual?3:0;
+        if(first)call(0x90,0x5c,{x,y,z,bitmap,secondary,mix,param,q.px,q.py,q.rotation,640,0,q.filter,q.mode,q.p,300});
+        else call(0x90,0x5c,{sprite,x,y,z,bitmap,secondary,mix,param,q.px,q.py,q.rotation,640,0,q.filter,q.mode,q.p,300});
+        first=false;
+        // Native 0x60 stores pending row parameters; 0x41 applies them
+        // via the original projected rebuild, not a test-only renderer.
+        call(0x90,0x38,{sprite,0x60,(4<<(16+q.level))|(q.phase<<q.level),q.amplitude});
+        call(0x90,0x38,{sprite,0x41,q.rotation,0});
+        call(0x90,0x54,{sprite,1});call(0x80,0x5f);call(0x80,0x5f);
+    }
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+void mode5_deform_fixture(const fs::path& root){mode5_virtual_fixture(root,MODE5_DEFORM_PHASES,false);}
+void mode5_dual_fixture(const fs::path& root){mode5_virtual_fixture(root,MODE5_DUAL_PHASES,true);}
+
 struct Session {
     const UrgalCoreApiV1& api;
     UrgalCoreHostInstance host;
@@ -759,6 +838,12 @@ int main(int argc, char** argv) {
     }
     if (argc==3&&std::string_view(argv[1])=="--mode5-mip-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_mip_fixture(root);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--mode5-deform-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_deform_fixture(root);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--mode5-dual-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_dual_fixture(root);return 0;
     }
     if (argc==3&&(std::string_view(argv[1])=="--mode2-nearest-fixture"||std::string_view(argv[1])=="--mode5-raw-fixture")){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode2_nearest_fixture(root,std::string_view(argv[1])=="--mode5-raw-fixture");return 0;
@@ -1797,6 +1882,89 @@ int main(int argc, char** argv) {
             if(mip){std::puts("ETHORNELL_NATIVE_MODE5_MIP=PASS EIGHT_ACTUAL_ODD_SOURCE_PHASES FOUR_NATIVE_LEVELS EXACT_PAVGB_INVERSE_AND_OWNER");continue;}
             if(projected){std::puts("ETHORNELL_NATIVE_MODE5_RAW=PASS FIFTEEN_ACTUAL_PROJECTED_PHASES FRACTIONAL_DISPLAY_PERSPECTIVE_LEVEL0 RGB_PROMOTION_DIRECT_ALPHA RAW_SOURCE_NO_PREBAKE");continue;}
             std::puts("ETHORNELL_NATIVE_MODE2_AXIS=PASS NINETY_ONE_ACTUAL_PHASES EIGHTY_SEVEN_SUBMISSIONS FOUR_RETAINED PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT RAW_SOURCE_NO_PREBAKE");
+        }
+        for(const bool dual:{false,true}){
+            const auto game=root/(dual?"mode5-dual":"mode5-deform");
+            if(dual)mode5_dual_fixture(game);else mode5_deform_fixture(game);
+            Session strict(api,game,root/(dual?"mode5-dual-save":"mode5-deform-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            const auto total=dual?MODE5_DUAL_PHASES.size():MODE5_DEFORM_PHASES.size();
+            size_t count=0;
+            for(size_t tick=1;tick<=2*total;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<2*total);
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==2*total));
+                if(!dirty)continue;
+                const auto& q=dual?MODE5_DUAL_PHASES.at(count):MODE5_DEFORM_PHASES.at(count);++count;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                auto xy=[](const std::array<int32_t,2>& v){return "["+std::to_string(v[0])+","+std::to_string(v[1])+"]";};
+                const auto dest="\"destination\":["+std::to_string(q.dest[0])+","+std::to_string(q.dest[1])+","+std::to_string(q.dest[2])+","+std::to_string(q.dest[3])+"]";
+                if(json.find(dest)==std::string_view::npos||json.find("\"start\":"+xy(q.start))==std::string_view::npos)
+                    std::fprintf(stderr,"deform phase %zu actual=%.*s\n",count,static_cast<int>(json.size()),json.data());
+                assert(json.find(dest)!=std::string_view::npos&&json.find("\"start\":"+xy(q.start))!=std::string_view::npos);
+                assert(json.find("\"step_x\":"+xy(q.dx))!=std::string_view::npos&&json.find("\"step_y\":"+xy(q.dy))!=std::string_view::npos);
+                assert((json.find("\"virtual_extent\":["+std::to_string(q.virtual_width)+",4]")!=std::string_view::npos)==(q.amplitude!=0));
+                assert(json.find("\"source_format\":"+std::to_string(q.sf))!=std::string_view::npos);
+                uint32_t primary_id=0,secondary_id=0;
+                if(dual){
+                    const auto mix=json.find("\"source_mix\":{\"mix\":"+std::to_string(q.mix)+",");
+                    assert(mix!=std::string_view::npos);
+                    constexpr std::string_view field=R"("texture_id":)";
+                    const auto second=json.find(field,mix),primary=json.rfind(field);
+                    assert(second!=std::string_view::npos&&primary!=second);
+                    secondary_id=static_cast<uint32_t>(std::stoul(std::string(json.substr(second+field.size()))));
+                    primary_id=static_cast<uint32_t>(std::stoul(std::string(json.substr(primary+field.size()))));
+                    assert(secondary_id!=primary_id);
+                }
+                size_t table_count=0,raw_count=0;bool primary_seen=false,secondary_seen=false;
+                for(uint32_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];
+                    if(tex.width==1&&tex.height==4){
+                        assert(tex.byte_len==16);
+                        const auto base=(5-static_cast<int32_t>(q.virtual_width))*32768;
+                        const auto delta=q.amplitude*5/2;
+                        const std::array<int32_t,4> expected{base,base+delta,base,base-delta};
+                        for(size_t y=0;y<4;++y){
+                            const auto value=static_cast<uint32_t>(expected[(y+q.phase)%4]);
+                            for(unsigned c=0;c<4;++c)assert(tex.pixels[y*4+c]==static_cast<uint8_t>(value>>(8*c)));
+                        }
+                        ++table_count;
+                    }else if(tex.width==5&&tex.height==4){
+                        assert(tex.byte_len==80);
+                        uint32_t w=(4u<<q.level)+1,h=(3u<<q.level)+1;Bytes source;
+                        const bool secondary=dual&&tex.texture_id==secondary_id;
+                        if(dual){
+                            assert(secondary||tex.texture_id==primary_id);
+                            if(secondary)secondary_seen=true;else primary_seen=true;
+                        }
+                        for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x){
+                            const auto lanes=secondary?std::array<uint32_t,4>{190u-x*9+y*3,31u+x*7-y*4,220u-x*13-y*5,255u-x*7-y*3}:
+                                std::array<uint32_t,4>{x*17+y*3+1,x*5+y*13+2,x*7+y*11+3,x*9+y*2+4};
+                            for(auto lane:lanes)source.push_back(static_cast<uint8_t>(lane));
+                        }
+                        for(int level=0;level<q.level;++level){
+                            const uint32_t mw=(w+1)/2,mh=(h+1)/2;Bytes next;
+                            const auto value=[&](uint32_t x,uint32_t y,uint32_t c){return unsigned(source[(y*w+x)*4+c]);};
+                            for(uint32_t y=0;y<mh;++y)for(uint32_t x=0;x<mw;++x)for(uint32_t c=0;c<4;++c){
+                                const auto x0=x*2,x1=std::min(x0+1,w-1),y0=y*2,y1=std::min(y0+1,h-1);
+                                next.push_back(static_cast<uint8_t>(((value(x0,y0,c)+value(x0,y1,c)+1)/2+(value(x1,y0,c)+value(x1,y1,c)+1)/2+1)/2));
+                            }
+                            source=std::move(next);w=mw;h=mh;
+                        }
+                        assert(w==5&&h==4&&source.size()==80);
+                        for(size_t i=0;i<source.size();++i)if(q.sf==2||i%4!=3)assert(tex.pixels[i]==source[i]);
+                        ++raw_count;
+                    }
+                }
+                assert(table_count==size_t(q.amplitude!=0)&&raw_count==(dual?2u:1u));
+                if(dual)assert(primary_seen&&secondary_seen);
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(count==total);
+            if(dual){std::puts("ETHORNELL_NATIVE_MODE5_DUAL=PASS EIGHT_ACTUAL_RGB_PHASES BOTH_RETAINED_SOURCES EXACT_CACHE_MIX_PROJECTED_ROW");continue;}
+            std::puts("ETHORNELL_NATIVE_MODE5_DEFORM=PASS TWELVE_ACTUAL_PHASES RAW_AND_SELECTED_MIP SIGNED_Q16_TABLE RAW_SOURCE_RGB_ARGB_NO_PREBAKE");
         }
         const auto game=root/"unrecovered-blend";
         blend_selector_fixture(game,4,2,-1,true);

@@ -141,6 +141,18 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$alpha_canvas_log"
 
+# Authored mutable alpha resources must keep CPU and both mask bindings on
+# the same exact private image/texture owner.
+live_mask_log="$run/entis-live-alpha-mask-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_live_alpha_mask_owner.gd >"$live_mask_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$live_mask_log" ||
+    ! grep -Fxq 'PASS entis_live_alpha_mask_owner: authored Resource pixel mutations, CPU leaf/group alpha and projected owner identity' "$live_mask_log"; then
+    cat "$live_mask_log" >&2
+    exit 1
+fi
+cat "$live_mask_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.

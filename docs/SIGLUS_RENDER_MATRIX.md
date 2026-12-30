@@ -743,3 +743,159 @@ separate from this new hardware route. Product promotion, full native
 VM/scene pacing and supported device/Android qualification remain
 separate gates; an unsupported branch does not become a success by
 falling back.
+
+### Complete authored native transition families (subsequent qualification)
+
+The existing typed compositor now qualifies the finite actual Siglus
+generated-mask family, Shimi, raster/move/scale, mosaic, explosion blur,
+external mask/rotate, and native page 300/301. No separate effect shader
+or copied renderer is introduced. The mask is the immutable native
+texture's actual mipmapped RGBA8 sampling binding from the existing
+cache; it cannot borrow mutable scene or history attachments. Native page
+commands require their actual complete projected geometry (the shared
+packer clips it as before). A page pass is a full-screen compositor,
+not an ordinary clear or approximate historical page split. Unknown
+effect selectors, missing required effect constants and absent/malformed
+page geometry remain refused. The three explicit authored upstream
+fallback selectors and absent external-mask reference controls preserve
+the already verified upstream reference fallback; their commercial
+original effects remain explicitly unverified.
+
+All 637+637 unmodified native generated VM plans were packed with the
+production parameter and page geometry packers and actual Godot RGBA8
+mask mip generation. Local independent same-device Vulkan verified
+1274/1274 direct frames within the unchanged strict native-WGPU bound,
+1272 byte-exact, against 1006 exact old packed outputs. The only remaining
+two nonexact direct frames are 64x48 type300 option [0,1200,0] at actual
+indices 565 and 568: one pixel apiece, respectively three and one
+channels at one LSB. No frame's independent maximum error worsened.
+The unchanged existing full native verifier accepts every strict
+temporal sequence (including 10/10 page sequences per extent, 61/61
+generated mask sequences and 6/6 explicit reference fallback sequences).
+All 306 generated mask frames and 25 external mask frames per size are
+byte-exact. Independent page midpoint, moving rectangle and mosaic
+controls remain exact/strict as previously defined.
+
+The full 59-frame unmodified ordinary mixed plan sequence, including the
+eight actual WIPEs (three real mask900), and four retained E-mote versions
+is byte-exact old packed → direct image on the same device. 63 accepted
+frames from four actual same-version repeats reuse two physical final
+images. The true version100→101 feedback late failure and fully drawn
+scene-decision discard retain the previous source image. All 23 required
+Overlay snapshots remain same-format image copies. Native independent
+WGPU comparison: 40/59 byte-exact, the pre-existing rich maximum3
+unchanged; no intermediate output resolve/copy or software parity
+claim.
+
+The existing hosted Vulkan lane now consumes the complete generated
+637+637 input, not just the prior 135+135 typed subset. Its complete
+typed local reference must pass the unchanged strict all-frame and
+temporal controls, and the actual sampled direct main graph must
+byte-match this exact independently verified typed reference. The prior
+135 selected controls reuse the exact receipts/IR/bytes from the full
+actual execution (no redundant selected renderer). The raw ordinary-only
+owner still validates its no-WIPE/lazy-pipeline contract independently
+of all 59 actual mixed chronological scene-owner submissions. No local
+Godot actual GPU or physical Android result is claimed here.
+
+The rich local sampled history control now distinguishes two actual
+failure stages on the same native feedback frame. Malformed native
+WIPE constants are rejected by preflight before creating a new batch;
+all prior accepted image leases, backing RIDs, version metadata and batch
+counters must stay unchanged. A separately malformed final sprite has
+valid pass structure and fails only at affine parameter packing, after
+actual feedback and WIPE commands have been recorded. That late failure
+must preserve the same physical versions, leave zero transient targets,
+pending submissions or deferred resources, and retain the existing
+nonzero clear/dispatch assertions without any readback. The subsequent
+unmodified source frame still has the original strict independent
+pixel comparison and replaced-version retirement checks.
+
+Godot 4.7 (5b4e0cb0f) separately emits a shutdown-thread diagnostic
+in hosted X11 separate-render-thread runs; this was already observed
+after successful scene-owner retirement before product promotion.
+Upstream assigns the global RenderingDevice to the worker in
+`RenderingServerDefault::_assign_mt_ids`. Its worker shutdown does not
+reassign that borrowed global object's owner before display-server
+destruction on the main thread, where `RenderingDevice::finalize` checks
+the original thread. The existing Vulkan job includes an empty-project
+control which observes the actual global device on its render thread
+without any Urgal resources. Its shutdown warning is reported as
+observed or not reproduced, not suppressed; no engine-owned local
+device or resident image lifetime assertion is weakened.
+
+### Ordinary native player on the direct resident graph (product promotion)
+
+The ordinary Siglus-family player now selects the real main
+RenderingDevice when its native core and immutable texture bridge
+advertise Render IR; it does not open a local RD to probe that choice.
+An explicit unavailable hardware selection is refused. The existing
+explicit/no-device CPU mode remains distinct. The native IR-only player
+cannot present a CPU framebuffer, even if a malformed or rejected
+hardware frame carries a CPU dirty flag. Hybrid, if explicitly
+requested by a native caller, still presents only accepted IR.
+Unsupported exact effect/pass/capability is a real hardware refusal,
+not an admitted compatibility approximation. The exact direct receipt
+also reports `upstream_reference_fallback` for previously documented
+native reference-only fallback selectors or absent masks; it cannot
+qualify those commercial original effect semantics.
+
+The player uses the same shared immutable native texture stream,
+resident presentation session and asynchronous owner retirement used by
+Ethornell. It captures the native packet before another source step;
+only the plan and frozen packet cross to the actual main render graph.
+Each accepted frame has its exact native generation and device-owned
+Texture2DRD. The initial hardware framebuffer does not manufacture a
+provisional CPU black image. A pending native frame cannot advance the
+VM, lose elapsed fractional milliseconds, or silently perform an
+ordinary readback or local resolve. Actual PCM is drained during the
+pending window; a warm same-size accepted frame permits the next
+elapsed tick in the same scene callback, with its displayed image
+protected by the pre-existing two-target owner. A zero-time receipt
+retirement does not manufacture another native tick. Already-admitted
+physical releases still enter the ordered native queue while the
+previous frame is in flight; a new positional press cannot use a
+not-yet-established or changed logical extent. Native close waits for
+the real last presentation decision and transfers its exact pending
+owner through the shared asynchronous retirement. Explicit observer
+captures are separate from normal presentation, and never manufacture
+CPU frame submissions or accept a stale/foreign generation.
+
+The existing 96ms authored native `WIPE_ALL` fixture now also exercises
+the **ordinary** hosted player with exact independent complete 160x120
+mathematical RGBA8 for all five interior phases, Enter down/release and
+pointer down/release through the normal native queue, including release
+arriving while the pressed hardware frame is in flight. The user's
+actual render owner accepts the whole native plan; no plan is replayed
+from the reference directory. The genuine normal local CPU run uses 14
+actual native ticks; its source packets and exact production packer
+were independently exercised on local Vulkan. All 14 direct images
+match both the mathematical authored plane and old packed output
+byte-for-byte, with two physical final images and no required copies.
+The independent RealLive six-frame and real native E-mote eight-frame
+generated ordinary host sequences likewise match their independent
+native reference on local CPU and source-packed actual Vulkan exactly
+(the latter uses real E-mote versions 3, 5, 7 followed by five clear-only
+frames). True native IR-only packet capture of these 14 frames verified
+all generated material aliases and bytes, not merely parameter shapes.
+The existing AVG32 authored fixture genuinely quits on its first native
+step; its first IR|QUIT packet is source-qualified and its real normal
+CPU first-frame quit passes. The existing four-frame renderer-only
+oracle remains separately truthful, and the normal hardware quit gate
+does not invent multi-frame native product pixel coverage.
+
+The existing ordinary native MOV acceptance now requires real resident
+generation/work receipts and explicit accepted image color observations,
+not a CPU surface behind a GPU label. Local ordinary CPU audible,
+silent, short/long-audio and restart synthetic fixtures all retain their
+real mixer drain, visual cycles, subsequent native wait and retirement.
+The existing hosted actual Vulkan job tests the same normal playback,
+complete native Wipe chronology, RealLive and E-mote ordinary native
+capture against independent source references with strict unchanged
+Stage1/2/3 and close receipts. The normal AVG32 first-frame quit
+retirement is explicit (pixel observer not run). These local source/
+physical Vulkan checks do not claim the actual hosted Godot product
+gate passed, handset performance, original commercial game parity, or
+that flat RealLive/AVG32 VM pixel generation itself is hardware
+rasterization. Formal actual device/platform/Android evidence remains
+required before acceptance.

@@ -35,6 +35,32 @@ class GeneratedMaskHost extends GeneratedHost:
 		return coeff
 
 
+class GeneratedDeformHost extends GeneratedHost:
+	var invalid_offset:=false
+	func get_render_ir_texture_count() -> int: return 2
+	func get_render_ir_texture_key(index: int) -> String:
+		return ["img_0123456789abcdef","img_cccccccccccccccc"][index]
+	func get_render_ir_texture_hash(index: int) -> String: return get_render_ir_texture_key(index).substr(4)
+	func get_render_ir_texture_width(index: int) -> int: return 1 if index==1 else 2
+	func get_render_ir_texture_rgba8(index: int) -> PackedByteArray:
+		if index==0:return super.get_render_ir_texture_rgba8(index)
+		var coefficients:=PackedByteArray()
+		coefficients.resize(8)
+		coefficients.encode_s32(0,2147483647 if invalid_offset else -65536)
+		coefficients.encode_s32(4,16384)
+		return coefficients
+
+
+class GeneratedDualHost extends GeneratedDeformHost:
+	func get_render_ir_texture_count() -> int: return 3
+	func get_render_ir_texture_key(index: int) -> String:
+		return ["img_0123456789abcdef","img_cccccccccccccccc","img_dddddddddddddddd"][index]
+	func get_render_ir_texture_width(index: int) -> int: return 1 if index==1 else 2
+	func get_render_ir_texture_rgba8(index: int) -> PackedByteArray:
+		if index==2:return PackedByteArray([12,34,56,78,90,87,65,43,21,34,45,56,67,78,89,99])
+		return super.get_render_ir_texture_rgba8(index)
+
+
 # Command lifetime recorder only, never evidence of actual GPU pixels.
 class LifetimeRecorder extends RefCounted:
 	var frees: Array[RID] = []
@@ -246,6 +272,59 @@ func _initialize() -> void:
 	legacy_plan.commands[1]=bilinear
 	var both_axes:=Plan.compile(legacy_plan,packet,11)
 	assert(both_axes.ok and both_axes.draws.size()==1 and both_axes.draws[0].constants.to_int32_array()==PackedInt32Array([0,3,2,2,0,0,0,0,128,2,0,6,32768,16384,2,0,32768,0,0,16384,2,2,1,1]))
+	var deform_host:=GeneratedDeformHost.new()
+	var deform_capture:=Capture.new().capture(deform_host,{},11)
+	assert(deform_capture.ok)
+	var deformed:=bilinear.duplicate(true)
+	deformed.native_rgbx_fixed16_sample.row_deform={"texture":"img_cccccccccccccccc","texture_id":2,"revision":"9","virtual_extent":[4,2]}
+	legacy_plan.commands[1]=deformed
+	var deform_result:=Plan.compile(legacy_plan,deform_capture.packet,11)
+	assert(deform_result.ok and deform_result.draws.size()==1)
+	assert(deform_result.draws[0].coefficient=="img_cccccccccccccccc")
+	assert(deform_result.draws[0].constants.to_int32_array()==PackedInt32Array([0,3,2,2,0,0,2,2,128,2,0,6,32768,16384,2,0,32768,0,0,16384,4,2,1,2]))
+	for invalid: Array in [["texture",sampled.texture],["texture","img_9999999999999999"],["virtual_extent",[1,2]],
+			["virtual_extent",[4,3]],["virtual_extent",[8193,2]],["virtual_extent",[2.5,2]],["texture_id",0],["revision","0"]]:
+		var bad:=deformed.duplicate(true)
+		bad.native_rgbx_fixed16_sample.row_deform[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=bad
+		assert(not Plan.compile(legacy_plan,deform_capture.packet,11).ok,"Unproved native row source: "+str(invalid[0]))
+	deform_host.invalid_offset=true
+	var invalid_capture:=Capture.new().capture(deform_host,{},11)
+	assert(invalid_capture.ok)
+	legacy_plan.commands[1]=deformed
+	assert(not Plan.compile(legacy_plan,invalid_capture.packet,11).ok,"Unsafe signed row offset")
+	print("NATIVE_ROW_DEFORM_PLAN=PASS RAW_AND_VIRTUAL_BOUNDS SIGNED_TABLE EXACT_NEGATIVES")
+	var dual_capture:=Capture.new().capture(GeneratedDualHost.new(),{},11)
+	assert(dual_capture.ok)
+	var dual_source:=bilinear.duplicate(true)
+	dual_source.native_rgbx_fixed16_sample.source_format=1
+	dual_source.native_rgbx_fixed16_sample.source_mix={"texture":"img_dddddddddddddddd","texture_id":3,"revision":"9","mix":27}
+	legacy_plan.commands[1]=dual_source
+	var dual_result:=Plan.compile(legacy_plan,dual_capture.packet,11)
+	assert(dual_result.ok and dual_result.draws.size()==1)
+	assert(dual_result.draws[0].secondary=="img_dddddddddddddddd")
+	assert(dual_result.draws[0].constants.to_int32_array()==PackedInt32Array([0,3,2,2,0,0,0,0,128,2,27,6,32768,16384,1,0,32768,0,0,16384,2,2,1,3]))
+	var mixed_row:=dual_source.duplicate(true)
+	mixed_row.native_rgbx_fixed16_sample.row_deform=deformed.native_rgbx_fixed16_sample.row_deform
+	legacy_plan.commands[1]=mixed_row
+	var combined_result:=Plan.compile(legacy_plan,dual_capture.packet,11)
+	assert(combined_result.ok and combined_result.draws.size()==1)
+	assert(combined_result.draws[0].coefficient=="img_cccccccccccccccc")
+	assert(combined_result.draws[0].constants.to_int32_array()==PackedInt32Array([0,3,2,2,0,0,2,2,128,2,27,6,32768,16384,1,0,32768,0,0,16384,4,2,1,4]))
+	for invalid: Array in [["texture","img_cccccccccccccccc"],["texture","img_9999999999999999"],["mix",-1],["mix",257],["mix",2.5],["revision","0"]]:
+		var bad:=dual_source.duplicate(true)
+		bad.native_rgbx_fixed16_sample.source_mix[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=bad
+		assert(not Plan.compile(legacy_plan,dual_capture.packet,11).ok,"Unproved native projected mix: "+str(invalid[0]))
+	var unknown_argb:=dual_source.duplicate(true)
+	unknown_argb.native_rgbx_fixed16_sample.source_format=2
+	legacy_plan.commands[1]=unknown_argb
+	assert(not Plan.compile(legacy_plan,dual_capture.packet,11).ok,"Unqualified ARGB reciprocal cannot enter RGB mix")
+	var aliased:=dual_source.duplicate(true)
+	aliased.native_rgbx_fixed16_sample.source_mix={"texture":aliased.texture,"texture_id":1,"revision":"9","mix":256}
+	legacy_plan.commands[1]=aliased
+	assert(Plan.compile(legacy_plan,dual_capture.packet,11).ok,"Same immutable source is legitimate in both RGB roles")
+	print("NATIVE_PROJECTED_RGB_DUAL_PLAN=PASS BOTH_SOURCE_ROLES ROW_ORDER ENDPOINTS ALIAS EXACT_NEGATIVES")
 	var sampled_alpha:=sampled.duplicate(true)
 	sampled_alpha.blend="legacy_rgb_alpha7"
 	sampled_alpha.native_blend=0

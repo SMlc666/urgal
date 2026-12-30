@@ -240,10 +240,19 @@ def select_hints(report):
     semantic_seen = set(covered)
     partial_media = set()
     for path, row in attempted.items():
-        if not path or path in blocked or "action_window_status" not in row:
+        has_media_gap = "domain_coverage" in row or "payload_coverage" in row
+        # The shared explorer attaches either marker only to a successfully
+        # closed, nonempty action window. A failed retained close has none.
+        if not path or path in blocked:
+            need(not has_media_gap)
+            continue
+        # A complete action catalog has no separate action_window_status;
+        # its validated media marker is the existing witness of closure.
+        # Never infer the visit from an otherwise unknown row alone.
+        if "action_window_status" not in row and not has_media_gap:
             continue
         semantic_seen.add(path[-1])
-        if row["action_window_status"] not in ("not_run", "diff"):
+        if row.get("action_window_status", row["status"]) not in ("not_run", "diff"):
             continue
         if _closed_media_gap(row):
             partial_media.add(path[-1])

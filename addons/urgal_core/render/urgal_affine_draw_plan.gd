@@ -208,7 +208,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 				if not _int(v,-2147483648,2147483647): return _fail("Native fixed16 coordinate is not a signed integer")
 	elif source_extent!=extent:
 		return _fail("Legacy RGBX alpha source and destination differ")
-	if source_origin.x<0 or source_origin.y<0 or source_origin.x+source_extent.x>tex_size.x or source_origin.y+source_extent.y>tex_size.y:
+	if source_extent.x<=0 or source_extent.y<=0 or source_origin.x<0 or source_origin.y<0 or source_origin.x+source_extent.x>tex_size.x or source_origin.y+source_extent.y>tex_size.y:
 		return _fail("Legacy RGBX source exceeds exact allocation")
 
 	var dst := Rect2i(origin,extent).intersection(Rect2i(Vector2i.ZERO,size))
@@ -269,6 +269,47 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var mix := 0
 	var direct: bool = command.blend == "legacy_rgbx_transition"
 	var coefficient_key: String = command.texture
+	var row: Variant=axis.get("row_deform") if axis!=null else null
+	if row!=null:
+		if direct or masked or not row is Dictionary or not _content_key(row.get("texture")) \
+				or row.texture==command.texture or not _int(row.get("texture_id"),1,4294967295) \
+				or not _decimal(row.get("revision")) or not _vec(row.get("virtual_extent"),2) \
+				or not _int(row.virtual_extent[0],source_extent.x,8192) \
+				or not _int(row.virtual_extent[1],source_extent.y,source_extent.y):
+			return _fail("Native row deformation requires bounded virtual source")
+		coefficient_key=row.texture
+		var row_desc:=packet.entry(coefficient_key)
+		if row_desc.is_empty() or row_desc.native_key!=coefficient_key or int(row_desc.width)!=1 or int(row_desc.height)!=source_extent.y:
+			return _fail("Native row coefficients absent or mismatched")
+		# Only four bytes per original row; validate signed Q16 indices
+		# once for the owned coefficient texture, never scan the source.
+		var row_bytes:=packet.copy_rgba8(coefficient_key)
+		if row_bytes.size()!=source_extent.y*4:return _fail("Native row coefficient storage differs")
+		for i in range(0,row_bytes.size(),4):
+			var offset:=row_bytes.decode_s32(i)
+			if (offset>>16)<-8192 or (offset>>16)>8192:return _fail("Native row coefficient outside signed bounds")
+		axis_bounds.x=int(row.virtual_extent[0])
+		axis_bounds.y=int(row.virtual_extent[1])
+		axis_bounds.w=2
+		# In virtual-source mode no secondary bitmap is accepted.
+		# The same two integer push lanes carry the raw source extent.
+		secondary_origin=source_extent
+	var virtual_mix: Variant=axis.get("source_mix") if axis!=null else null
+	if virtual_mix!=null:
+		if direct or masked or int(axis.source_format)!=1 or not virtual_mix is Dictionary \
+				or not _content_key(virtual_mix.get("texture")) or not _int(virtual_mix.get("texture_id"),1,4294967295) \
+				or not _decimal(virtual_mix.get("revision")) or not _int(virtual_mix.get("mix"),0,256) \
+				or source_origin!=Vector2i.ZERO or source_extent!=tex_size:
+			return _fail("Unqualified projected RGB dual source")
+		secondary_key=virtual_mix.texture
+		var second_desc:=packet.entry(secondary_key)
+		if second_desc.is_empty() or second_desc.native_key!=secondary_key or Vector2i(int(second_desc.width),int(second_desc.height))!=source_extent:
+			return _fail("Retained projected RGB dual source extent differs")
+		mix=int(virtual_mix.mix)
+		# Both retained source snapshots are whole native allocations.
+		# 3 mixes raw texels before affine; 4 additionally row-deforms
+		# that virtual mixed source before the affine sampler.
+		axis_bounds.w=4 if row!=null else 3
 	if direct or masked:
 		# Two exact immutable source allocations and independent integer source
 		# rectangles; a cache texture or guessed second source is never accepted.

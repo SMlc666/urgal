@@ -576,6 +576,97 @@ wired, but **hosted mip GPU not yet run**. This does not turn existing
 deformed/secondary cache, mode6 or arbitrary effector CPU paths into
 GPU cases. Those remain separate source-qualified work.
 
+### Held projected mode5 virtual row deformation
+
+Original 42E15D expands the raw source width to the next even delta
+while retaining its height/format; 41D3D0 computes an independent signed
+Q16 row offset from the native wavelength, phase and amplitude, and
+interpolates two transparent-bounded source taps with signed Q4 floor.
+Original 42E2D0 continues to use the independent fractional adjusted width
+for the display bounds, not that rounded virtual allocation. 1,000
+independent varied adjusted-bound cases and 72 generated original row
+pixel comparisons (odd/even dimensions, both formats, clipped negative
+and positive subpixel offsets) match the admitted mathematical domain.
+The source1 virtual DIB becomes opaque only for its in-bounds texels when
+the subsequent native affine sampler reads it, not for out-of-bounds raw
+or virtual taps.
+
+The host retains the raw/mip source texture and a 1-by-source-height
+signed Q16 coefficient texture, not a transformed/deformed image. Its
+immutable texture revision changes only on actual row parameter change;
+publication is tied to a successful projected rebuild (0x60 is pending,
+0x41 applies it). The existing shared fixed16 sampler evaluates the two
+row taps, then its usual nearest/Q4 inverse transform, in the same
+main-device ordered RGBX operation; no second device, full CPU raster,
+or fallback. The explicit Graph91 bitmap capture reconstructs the same
+virtual source as required by script-visible capture semantics.
+
+Twelve generated native VM phases (both RGB/ARGB, width7/11 expansion,
+nearest and two-stage bilinear, positive/negative rotation, pivot, clip,
+alpha/copy/arithmetic/channel/fade) match independent originally evaluated
+41D3D0 virtual byte digests and 42E2D0/419A10 coordinate receipts.
+Four of those phases exercise actual selected mip levels 1 and 2 with
+odd original 9x7 and 17x13 source allocation, both source formats, native
+PAVGB source bytes and shifted wavelength/phase, pivot and sampler scale.
+Actual C ABI and ordinary Godot packet compile all twelve; strict
+malformed, foreign or out-of-bounds coefficient plans are rejected.
+Eight generated actual Graph91 captures compare independently materialized
+full images. Full embedded and strict wrapper qualification pass locally.
+The existing ordinary Vulkan reference gate is wired but **hosted row
+GPU not yet run**. Unknown/wrapped allocation, zero reduced wavelength,
+negative amplitude, secondary cache, arbitrary effect and mode6 semantics
+are not admitted by this slice. The newly qualified row producer reports
+unqualified native coefficients or raster explicitly instead of accepting
+a missing output as a successful presentation.
+
+### Held transformed mode5 RGB1 dual source cache
+
+The original 42AB9B routes an identity mode5 with a second bitmap to the
+separate plain mode1 branch. A genuine transformed mode5 consumes the
+retained cache descriptor at 42B8B6 (and at 42E130 before row deformation),
+whose two source generations are checked during configuration/rebuild.
+42DF40 forces initial configuration; normal transformed moves retain
+the stored cache level and source snapshot while mix is unchanged, and
+a changed mix chooses the currently selected mip and rebuilds with
+40D1D0. Its RGB1 40D2C0 mixes straight byte lanes using signed Q8 floor,
+not mode1's direct premultiplied-to-destination operation. Mix endpoints
+are still actual cached source values when transformed.
+
+The native strict host retains two same-format whole source snapshots
+at their selected level. On mix-only updates, exact raw revision/region
+or retained mip epoch proves unchanged source bytes, avoiding full
+source clones/scans, and the existing shared fixed16 shader mixes raw
+source texels before optional virtual row interpolation and the original
+nearest/Q4 inverse. The native source1-to-ARGB promotion occurs after
+these source stages. No blended or transformed CPU raster. Source
+replacement refuses the outdated numeric handle; explicit rebind and
+owner release retain the native lifetime.
+
+Eight generated BP phases (mix0/1/27/128/255/256 plus two real mixed-row
+phases, rotated/nearest/Q4 and clipped raw/mip RGB sources) match
+independently evaluated actual original whole-byte 40D2C0 cache digests,
+41D3D0 mixed-row digests and native fixed16 receipts. Actual C ABI checks
+both ordered retained source IDs and bytes, the ordinary Godot packet
+compiles all eight, and shared plan malformed/format/alias controls pass.
+Actual native lifecycle exercises source mutation without mix change,
+retained selected level across scale change, changed mix/new mip,
+same-level unchanged source revisions, stale secondary generation and
+explicit rebind/release. The independent full RGBA oracle and ordinary
+Vulkan gate are wired but **hosted dual GPU not yet run**.
+
+Do not conflate this with ARGB2's 40D4A0. The actual original uses packed
+SSE RCPPS and truncates the Q7 coefficient, not the portable rational
+or equal-alpha shortcut; hidden RGB may survive even zero total alpha.
+450 generated actual original controls found 60 differences against
+the old ARGB cache approximation; 655,360 alpha/mix samples show the
+emulated original and a physical AMD reciprocal diverge on some
+coefficients while alpha is exact. The transformed ARGB cache is
+therefore explicitly unqualified in strict host rendering, not silently
+reinterpreted or advertised as cross-CPU exact. A source-native named
+reciprocal reference and actual Windows original-profile verification
+remain required. The identity mode1 route, arbitrary auxiliary/filter,
+mode6 and other effect/target families remain distinct.
+
 Remaining final-presentation matrix work is not “one missing selector”.
 Keep source-qualified modes distinct across:
 
