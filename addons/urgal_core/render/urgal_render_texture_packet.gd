@@ -18,6 +18,7 @@ var _sequence := 0
 var _frame_index := -1
 var _by_key: Dictionary = {}
 var _bindings: Dictionary = {}
+var _descriptor_count := 0
 
 
 func belongs_to(source: RefCounted) -> bool:
@@ -27,6 +28,24 @@ func belongs_to(source: RefCounted) -> bool:
 func sequence() -> int: return _sequence
 func native_frame_index() -> int: return _frame_index
 func names() -> Array: return _bindings.keys()
+
+
+## Byte-identical keys alone are not ownership proof. Require every native
+## descriptor to carry the same issued immutable payload, with no duplicate
+## descriptors or alternate-name bindings whose allocation was coalesced.
+## V1/no-provenance deliberately cannot qualify this optimization.
+func shares_exact_owned_payloads(previous: UrgalRenderTexturePacket, source: RefCounted) -> bool:
+	if previous == null or not belongs_to(source) or not previous.belongs_to(source) \
+			or _sequence <= previous._sequence or previous._frame_index <= 0 or _frame_index <= previous._frame_index \
+			or _descriptor_count <= 0 or _descriptor_count != _bindings.size() \
+			or previous._descriptor_count != _descriptor_count or previous._bindings.size() != _bindings.size():
+		return false
+	for key: String in _bindings:
+		var payload: Payload = _bindings[key]
+		if payload == null or not _valid_provenance(payload._provenance) \
+				or not is_same(payload,previous._bindings.get(key)):
+			return false
+	return true
 
 
 func entry(name: String) -> Dictionary:
@@ -193,4 +212,5 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	packet._frame_index = expected_frame_index
 	packet._by_key = by_key
 	packet._bindings = bindings
+	packet._descriptor_count = count
 	return {"ok": true, "packet": packet, "uploaded": transferred}

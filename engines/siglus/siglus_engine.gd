@@ -9,6 +9,7 @@ const InstallationProbe := preload("res://engines/siglus/installation_probe.gd")
 const _RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd")
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const _ResidentSession := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
+const _IdleRetention := preload("res://engines/siglus/render/urgal_siglus_idle_retention.gd")
 const _ResidentRetirement := preload("res://addons/urgal_core/render/urgal_resident_retirement.gd")
 
 const DEFAULT_WIDTH: int = 1280
@@ -66,6 +67,12 @@ var _resident_pending_size := Vector2i.ZERO
 var _resident_submission_stats: Dictionary = {}
 var _resident_queued_frames := 0
 var _resident_presented_frames := 0
+var _resident_visual_generation := 0 # latest logical visual receipt
+var _resident_retained_frames := 0 # no new GPU work claimed
+var _resident_pending_wait: Array = []
+var _resident_pending_input := -1
+var _resident_accepted_wait: Array = []
+var _resident_accepted_input := -1
 var _cpu_presented_frames := 0
 var _pending_quit := false
 var _capture_requested := false
@@ -329,7 +336,7 @@ func attach_player(parent: Control) -> Error:
 	bind_framebuffer(display)
 	if resolved_render_mode != RENDER_MODE_CPU_FRAMEBUFFER:
 		_texture_capture = _TextureCapture.new()
-		_resident = _ResidentSession.new(display,func(): return UrgalSiglusGodotRenderer.new(true),_texture_capture.source())
+		_resident = _ResidentSession.new(display,func(): return UrgalSiglusGodotRenderer.new(true),_texture_capture.source(),true)
 
 	_audio_host.configure(48000, 0.05)
 	_audio_player = AudioStreamPlayer.new()
@@ -350,6 +357,12 @@ func _reset_resident_status() -> void:
 	_resident_submission_stats = {}
 	_resident_queued_frames = 0
 	_resident_presented_frames = 0
+	_resident_visual_generation = 0
+	_resident_retained_frames = 0
+	_resident_pending_wait = []
+	_resident_pending_input = -1
+	_resident_accepted_wait = []
+	_resident_accepted_input = -1
 	_cpu_presented_frames = 0
 	_pending_quit = false
 	_capture_requested = false
@@ -394,6 +407,11 @@ func _accept_resident(receipt: Dictionary) -> bool:
 		_fail_step("Native Siglus resident presentation lost its exact image owner or direct work receipt")
 		return false
 	_resident_generation = _resident_pending_generation
+	_resident_visual_generation = _resident_generation
+	_resident_accepted_wait = _resident_pending_wait
+	_resident_accepted_input = _resident_pending_input
+	_resident_pending_wait = []
+	_resident_pending_input = -1
 	_resident_pending_generation = 0
 	_resident_pending_size = Vector2i.ZERO
 	_resident_submission_stats = stats
@@ -405,7 +423,7 @@ func _accept_resident(receipt: Dictionary) -> bool:
 
 
 func _queue_resident_ir(plan: Dictionary, generation: int) -> bool:
-	if _resident == null or _texture_capture == null or generation <= _resident_generation:
+	if _resident == null or _texture_capture == null or generation <= _resident_visual_generation:
 		_fail_step("Native Siglus has no current owned resident presentation")
 		return false
 	var aliases := _render_ir_aliases(plan)
@@ -418,10 +436,31 @@ func _queue_resident_ir(plan: Dictionary, generation: int) -> bool:
 		_fail_step(String(packet.get("error","Native Render IR texture capture failed")))
 		return false
 	var requested := _capture_requested
-	if not _resident.submit_owned(plan,packet.packet,generation,requested):
+	var wait: Array = []
+	# A real optional ABI observation is required, never guessed from a
+	# repeated IR or clock. Exclude active audio and every non-hard-wait phase.
+	if (last_step_flags & (AUDIO_ACTIVE|QUIT_REQUESTED)) == 0 and core_host.has_method("observe_input_json"):
+		wait = _IdleRetention.wait_identity(String(core_host.call("observe_input_json")),generation)
+	var input_count := _input_bridge.get_dispatched_count()
+	var retainable := not wait.is_empty() and _IdleRetention.qualifies_plan(plan,generation,packet.packet)
+	if not requested and _capture_generation==0 and retainable \
+			and wait==_resident_accepted_wait and input_count==_resident_accepted_input:
+		var retained := _resident.retain_unchanged(plan,packet.packet,generation,_IdleRetention.plans_equal)
+		if not retained.is_empty():
+			if retained.get("retained")!=true or retained.get("native_generation")!=generation \
+					or retained.get("physical_generation")!=_resident_generation \
+					or retained.get("size")!=framebuffer.logical_size:
+				_fail_step("Native Siglus retained scene lost its exact accepted physical receipt")
+				return false
+			_resident_visual_generation = generation
+			_resident_retained_frames += 1
+			return true
+	if not _resident.submit_owned(plan,packet.packet,generation,requested,retainable):
 		_fail_step("Native Siglus resident plan was not accepted")
 		return false
 	_resident_pending_generation = generation
+	_resident_pending_wait = wait if retainable else []
+	_resident_pending_input = input_count
 	_resident_pending_size = Vector2i(plan.logical_size[0],plan.logical_size[1])
 	_resident_queued_frames += 1
 	_capture_requested = false
@@ -597,7 +636,9 @@ func get_runtime_status() -> Dictionary:
 	base["resolved_render_mode"] = resolved_render_mode
 	base["render_backend_reason"] = render_backend_reason
 	base["render_backend"] = _RenderBackend.get_adapter_info()
-	base["resident_generation"] = _resident_generation
+	base["resident_generation"] = _resident_generation # actual physical presentation only
+	base["resident_visual_generation"] = _resident_visual_generation
+	base["resident_retained_frames"] = _resident_retained_frames
 	base["resident_pending_generation"] = _resident_pending_generation
 	base["resident_submission_stats"] = _resident_submission_stats.duplicate()
 	# Native upstream fallback is not a CPU render fallback and must not be

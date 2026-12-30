@@ -830,6 +830,11 @@ jobs:
           # The resident run proves each mathematical full-raster phase and
           # real release ordering while the pressed frame is in flight.
           "$RELEASE_DIR/siglus_fixture_gen" --engine siglus_explore_wipe --out "$TMP_DIR/ordinary_wipe"
+          # Genuine native VM + independent authored full CPU raster; compare
+          # exact stateless WAIT plans/provenance and negative admission.
+          timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_idle_retention_source.gd -- \
+            "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/ordinary_wipe" "$TMP_DIR/ordinary_idle_source_saves"
           timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tests/siglus/normal_native_resident_launch.gd -- "$TMP_DIR/ordinary_wipe" "$TMP_DIR/ordinary_wipe_cpu_saves"
           timeout --kill-after=5s 90s env VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \

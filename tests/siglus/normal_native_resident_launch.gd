@@ -14,6 +14,9 @@ var _cpu_submissions := 0
 var _planes: Array[PackedByteArray] = []
 var _captures := 0
 var _wipe_frames := 0
+var _retained_ticks := 0
+var _uncaptured_physical := 0
+var _idle_tick_us: Array[int] = []
 
 func _initialize() -> void: call_deferred("_run")
 
@@ -112,9 +115,86 @@ func _frame(after_submit: Callable = Callable()) -> Dictionary:
 				if phase>0 and phase<6: _wipe_frames+=1
 	return {"ok":true,"phase":phase,"generation":before+1}
 
+# No observer or physical input during this deliberately ordinary hold.
+# Every native VM frame/clock must advance, while the already accepted actual
+# Texture2DRD and physical receipt are unchanged. Later explicit observation
+# must ask for a genuine new physical submission after the skipped generations.
+func _idle_wait(count: int) -> bool:
+	var fb := _engine.framebuffer
+	var wrapper: Texture2DRD = fb.texture as Texture2DRD
+	var resident_rid := wrapper.texture_rd_rid if wrapper != null else RID()
+	var physical := _engine._resident_generation
+	var stats := _engine._resident_submission_stats.duplicate()
+	var clock := _engine.virtual_clock_ms
+	var index := int(_engine.core_host.call("get_frame_index"))
+	var queued := _engine._resident_queued_frames
+	var presented := _engine._resident_presented_frames
+	var retained := _engine._resident_retained_frames
+	var inputs := _engine._input_bridge.get_dispatched_count()
+	if not resident_rid.is_valid() or _engine._resident.is_pending(): return false
+	for i in count:
+		var before := Time.get_ticks_usec()
+		_launcher._process(0.016)
+		if not _owned() or _engine._resident.is_pending() \
+				or int(_engine.core_host.call("get_frame_index"))!=index+i+1 \
+				or _engine.virtual_clock_ms!=clock+16*(i+1) \
+				or _engine._resident_visual_generation!=index+i+1 or _engine._resident_generation!=physical \
+				or _engine._resident_retained_frames!=retained+i+1 or _engine._resident_queued_frames!=queued \
+				or _engine._resident_presented_frames!=presented or _engine._resident_submission_stats!=stats \
+				or _engine._input_bridge.get_dispatched_count()!=inputs or fb.texture!=wrapper \
+				or wrapper.texture_rd_rid!=resident_rid or fb.surface!=null or _cpu_submissions!=0:
+			_failure("actual unchanged hard WAIT did not preserve its exact accepted physical image")
+			return false
+		_retained_ticks+=1
+		if _engine.take_native_frame_capture(index+i+1).get("ok",false):
+			_failure("unrequested observer obtained a retained generation")
+			return false
+		_idle_tick_us.append(Time.get_ticks_usec()-before)
+		await process_frame
+	return true
+
+
+# A real admitted input is not an idle candidate even if it does not change
+# the pixels. No explicit capture here: the distinct physical receipt is
+# required by the admitted input, not because the observer forces a draw.
+func _input_physical_frame(after_submit: Callable = Callable()) -> bool:
+	var before := int(_engine.core_host.call("get_frame_index"))
+	var queued := _engine._resident_queued_frames
+	var retained := _engine._resident_retained_frames
+	var count := _engine._resident_presented_frames
+	_launcher._process(0.016)
+	if not _owned() or not _engine._resident.is_pending() or _engine._resident_pending_generation!=before+1 \
+			or _engine._resident_queued_frames!=queued+1 or _engine._resident_retained_frames!=retained:
+		_failure("ordinary input failed to require a fresh physical scene")
+		return false
+	if after_submit.is_valid() and not after_submit.call(): return false
+	var deadline := Time.get_ticks_msec()+8000
+	while _owned() and _engine._resident.is_pending() and Time.get_ticks_msec()<deadline:
+		await process_frame
+		if _owned(): _launcher._process(0.0)
+	if not _owned() or _engine._resident.is_pending() or _engine._resident_generation!=before+1 \
+			or _engine._resident_visual_generation!=before+1 or _engine._resident_presented_frames!=count+1 \
+			or _engine._resident_retained_frames!=retained: return false
+	_uncaptured_physical+=1
+	return true
+
+
 func _exercise(invalid_candidate: String) -> bool:
 	var first := await _frame()
 	if not first.ok or first.phase!=0: return false
+	if _hardware:
+		if not await _idle_wait(36): return false
+		# Explicit observer forces a fresh physical generation despite the
+		# same wait and textures, and reads the independent exact palette.
+		var observed_idle := await _frame()
+		if not observed_idle.ok or observed_idle.phase!=0: return false
+		if not _key(KEY_A,true) or not await _input_physical_frame(func(): return _key(KEY_A,false)) \
+				or not await _input_physical_frame(): return false
+		# Release arrived during the first physical input frame. It cannot
+		# be lost by retention, nor may later ticks manufacture input.
+		if not await _idle_wait(2): return false
+		observed_idle = await _frame()
+		if not observed_idle.ok or observed_idle.phase!=0: return false
 	var texture := _engine.framebuffer.texture
 	var duplicate := _launcher.boot_game_dir(invalid_candidate)
 	if duplicate.get("ok",false) or not _owned() or _engine.framebuffer.texture!=texture:
@@ -144,8 +224,9 @@ func _exercise(invalid_candidate: String) -> bool:
 	if not pressed.ok or pressed.phase!=6: return false
 	var closed := await _frame()
 	if not closed.ok or closed.phase!=7: return false
-	if _hardware and (_cpu_submissions!=0 or _engine._cpu_presented_frames!=0 or _engine._resident_queued_frames!=_captures
-			or _engine._resident_presented_frames!=_captures): return false
+	if _hardware and (_cpu_submissions!=0 or _engine._cpu_presented_frames!=0 or _engine._resident_queued_frames!=_captures+_uncaptured_physical
+			or _engine._resident_presented_frames!=_captures+_uncaptured_physical
+			or _engine._resident_retained_frames!=_retained_ticks or _retained_ticks!=38 or _uncaptured_physical!=2): return false
 	return true
 
 # The repository AVG32 fixture deliberately finishes its authored script
@@ -212,8 +293,12 @@ func _run() -> void:
 		print("AVG32_NORMAL_OWNED_QUIT=", "PASS" if ok else "FAIL"," MODE=", "RESIDENT" if _hardware else "CPU",
 			" CPU_SUBMISSIONS=",_cpu_submissions," PIXEL_OBSERVER=NOT_RUN NATIVE_QUIT=FIRST_TICK")
 	else:
+		_idle_tick_us.sort()
+		var median_us := _idle_tick_us[floori(_idle_tick_us.size()/2.0)] if not _idle_tick_us.is_empty() else -1
 		print("SIGLUS_NORMAL_OWNED_WIPE=", "PASS" if ok else "FAIL",
 			" MODE=", "RESIDENT" if _hardware else "CPU"," ACTUAL_WIPE_INTERIORS=",_wipe_frames,
-			" OBSERVER_CAPTURES=",_captures," CPU_SUBMISSIONS=",_cpu_submissions,
+			" OBSERVER_CAPTURES=",_captures," RETAINED_NATIVE_TICKS=",_retained_ticks,
+			" NONOBSERVER_INPUT_PHYSICAL=",_uncaptured_physical," LOCAL_IDLE_TICK_MEDIAN_US=",median_us,
+			" CPU_SUBMISSIONS=",_cpu_submissions,
 			" FULL_RASTER=INDEPENDENT INPUT_RELEASES=ORDERED")
 	quit(0 if ok else 1)

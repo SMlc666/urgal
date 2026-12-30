@@ -263,13 +263,20 @@ var _close_queued := false
 var _close_barrier_attempt := 0
 var _close_failed := false
 var _closed := false
+# Optional engine-qualified immutable last physical frame. Retaining it is
+# separate from a new GPU receipt, and bounded to a single accepted packet.
+var _retain_stateless := false
+var _accepted_plan: Dictionary = {}
+var _accepted_packet: _Packet
+var _accepted_physical_generation := 0
 
 
-func _init(display: _Framebuffer, renderer_factory: Callable, source: RefCounted) -> void:
+func _init(display: _Framebuffer, renderer_factory: Callable, source: RefCounted, retain_stateless := false) -> void:
 	_display = display
 	if is_instance_valid(display) and display.is_inside_tree():
 		_scene_owner = weakref(display.get_tree())
 	_source = source
+	_retain_stateless = retain_stateless
 	_worker = RenderOwner.new(renderer_factory, source, _epoch)
 
 
@@ -313,7 +320,51 @@ func _detach(rid: RID) -> void:
 	_sizes.erase(rid)
 
 
-func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false) -> bool:
+func _clear_retention() -> void:
+	_accepted_plan = {}
+	_accepted_packet = null
+	_accepted_physical_generation = 0
+
+
+func _record_retention(rendered: Dictionary) -> void:
+	if not _retain_stateless or not _pending.retention_candidate \
+			or not rendered.get("needs_scene_commit") is bool or rendered.needs_scene_commit: return
+	var stats: Variant = rendered.get("submission_stats")
+	if not stats is Dictionary or not stats.get("direct_image_presentations") is int \
+			or stats.direct_image_presentations != 1 or not stats.get("upstream_reference_fallback") is bool \
+			or stats.upstream_reference_fallback: return
+	for field in ["history_candidate_versions","history_reused_versions","history_retiring_versions","history_prior_versions",
+			"copies","image_copies","buffer_resolves","readbacks","submits","syncs"]:
+		if not stats.get(field) is int or stats[field] != 0: return
+	_accepted_plan = _pending.plan
+	_accepted_packet = _pending.packet
+	_accepted_physical_generation = _pending.generation
+
+
+## Keep the exact already accepted image only. Engine supplies a strict
+## source-specific stateless plan comparison after qualifying its actual VM
+## state. No new draw, texture bind, renderer call, acknowledgment or capture.
+## A refused optimization simply takes the ordinary complete render path.
+func retain_unchanged(plan: Dictionary, packet: _Packet, generation: int, matcher: Callable) -> Dictionary:
+	if not _on_scene() or not _retain_stateless or _closed or _closing or _broken or is_pending() \
+			or _capture_generation != 0 or not is_instance_valid(_display) or not _displayed.is_valid() \
+			or _accepted_packet == null or _accepted_physical_generation <= 0 or generation <= _last_generation \
+			or packet == null or packet.native_frame_index() != generation or not _json_tree(plan,false) \
+			or not packet.shares_exact_owned_payloads(_accepted_packet,_source) or not matcher.is_valid():
+		return {}
+	var size: Variant = _sizes.get(_displayed)
+	var wrapper: Texture2DRD = _wrappers.get(_displayed)
+	if not size is Vector2i or plan.get("logical_size") != [size.x,size.y] \
+			or wrapper == null or wrapper.texture_rd_rid != _displayed \
+			or _display.texture != wrapper or _display.surface != null or _display.logical_size != size:
+		return {}
+	var matches: Variant = matcher.call(_accepted_plan,_accepted_physical_generation,plan,generation)
+	if not matches is bool or not matches: return {}
+	_last_generation = generation # logical only; render owner remains at physical generation
+	return {"retained":true,"native_generation":generation,"physical_generation":_accepted_physical_generation,"size":size}
+
+
+func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false, retention_candidate := false) -> bool:
 	if not _on_scene() or _closed or _closing or _broken or not is_instance_valid(_display) or is_pending() \
 			or generation <= _last_generation or packet == null or not packet.belongs_to(_source) \
 			or packet.native_frame_index() != generation or not _json_tree(plan, false):
@@ -328,19 +379,22 @@ func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture :=
 	# may retire its spare target. The old displayed wrapper remains attached.
 	for rid: RID in _wrappers.keys():
 		if rid != _displayed and _sizes[rid] != size: _detach(rid)
+	_clear_retention()
 	var requested := capture and _capture_generation == 0
 	if requested:
 		_capture_generation = generation
 		_capture_size = size
 		_capture_displayed = false
 	_pending = {"generation": generation, "size": size, "plan": plan, "packet": packet,
-		"capture_wanted": capture, "capture_requested": requested}
+		"capture_wanted": capture, "capture_requested": requested,
+		"retention_candidate": retention_candidate}
 	_last_generation = generation
 	RenderingServer.call_on_render_thread(_worker.submit.bind(_epoch, generation, size, plan, packet, requested))
 	return true
 
 
 func _refused(error: String, fatal := false) -> Dictionary:
+	_clear_retention()
 	if fatal: _broken = true
 	var receipt := {"ok": false, "generation": _pending.generation, "error": error, "fatal": fatal,
 		"plan": _pending.plan, "packet": _pending.packet, "capture_status": "unavailable"}
@@ -412,6 +466,7 @@ func _complete_present(rendered: Dictionary, commit_stats: Dictionary = {}) -> D
 		"capture_status": status, "execution_backend": "rd_vulkan_resident"}
 	if rendered.has("submission_stats"): receipt.submission_stats = rendered.submission_stats
 	if rendered.get("needs_scene_commit",false): receipt.scene_commit_stats = commit_stats
+	_record_retention(rendered)
 	_pending = {}
 	_binding = {}
 	_scene_commit = {}
@@ -484,6 +539,7 @@ func take_capture(generation: int) -> Dictionary:
 
 
 func _queue_close() -> void:
+	_clear_retention()
 	for rid: RID in _wrappers.keys(): _detach(rid)
 	_displayed = RID()
 	_display = null

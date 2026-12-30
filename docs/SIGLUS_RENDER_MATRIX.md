@@ -899,3 +899,68 @@ gate passed, handset performance, original commercial game parity, or
 that flat RealLive/AVG32 VM pixel generation itself is hardware
 rasterization. Formal actual device/platform/Android evidence remains
 required before acceptance.
+
+### Exact immutable hard-WAIT presentation retention
+
+A distinct native frame is not necessarily a different image. The ordinary
+resident session may retain the exact already accepted scene for the next
+logical native generation, but only when the **real native ABI observation**
+still offers the same hard DECIDE wait (scope/activity, offers, wait sequence
+and observed process generation), no action was consumed, no input was
+admitted since the physical submission, and no observer/active audio/quit
+is pending. Absence of the optional native observation tail is not evidence.
+
+The narrowly qualified plan is a single independently cleared normal
+sprite pass, with exactly the same known plan/material/geometry fields,
+ordered commands and immutable native image bindings. Only the emission
+`frame_index`, which the sprite packer and shaders do not consume, may
+advance. Every binding must retain the same actual owner-issued payload
+allocation/revision; legacy V1, empty/alias-coalesced or changed texture
+descriptors, another owner, unknown fields, masks, other blend/mesh
+producers, history/feedback, effects or changed logical extent refuse
+retention and take the existing full render path.
+
+The common resident scene owner checks the live attached wrapper and
+physical RID, true previous direct-work receipt, zero version/history
+and copy/resolve/fence/readback counts, no pending capture or in-flight
+submission, and strict increasing logical generation. It retains at most
+one accepted source packet and plan, drops them when a new physical
+submission is queued or the owner closes, and does not call the rendering
+worker or change the wrapper on a retained logical receipt. The real
+native VM and fractional clock still advance. Native audio/physical input
+delivery are unchanged. `resident_generation` and physical queue/present
+counts remain actual completed work; separate
+`resident_visual_generation`/`resident_retained_frames` describe the
+unchanged image qualified for a later native logical frame. Explicit
+capture always needs a new physical submission.
+
+The existing generated 96ms native WIPE fixture exposes 37 genuine hard
+WAIT frames with independent authored full-plane RGBA8: all 37 actual
+native Hybrid rasters are byte-exact, and all 36 subsequent distinct
+generations carry identical stateless plans (except frame index) and the
+same native issued source payload. Two actual unrelated A down/up frames
+also leave identical image/wait/source, but must render physically due to
+the real input admission. A genuine Enter produces different native
+image, texture provenance and wait. Source controls cover missing/changed
+observation, changed extent/geometry/material/texture revision, different
+owner, legacy provenance, duplicate/alias bindings, history/feedback/mask,
+unknown fields and exact type/value changes (193 assertions). Local
+comparison of 36 plans/owner packets took about 1.8ms total; this is not
+mobile FPS or actual resident scene timing.
+
+The same 37 actual native source plans were exercised through the existing
+production descriptor packers and independent local offscreen Vulkan
+shader harness. Old packed and direct image actual outputs both match
+all 37 independent native planes byte-for-byte, with no copies/feedback
+and only two physical final images in the full direct baseline. Thus the
+same accepted image is a valid pixel invariant for these qualified plans,
+not a local Godot or Android performance claim. The existing hosted
+ordinary Vulkan launcher test must separately prove 38 native logical
+WAIT ticks retain their actual attached image without new physical
+submissions, two nonobserver real input frames require physical work
+(including a release admitted while the previous frame is in flight),
+and explicit fresh observers compare exact authored pixels after skipped
+generations. All prior chronological WIPE, input and retirement controls
+remain. This qualification deliberately does not include fully revealed
+message waits, active BGM, other dynamic/effect/engine families, or
+commercial game parity.
