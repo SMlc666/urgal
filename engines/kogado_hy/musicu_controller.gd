@@ -46,6 +46,9 @@ var is_playing: bool = false
 var is_finished: bool = false
 var current_pcm_pos: int = 0
 var _judgment_start := 0
+# Timer integrates elapsed units before rounding; Wave owns an absolute
+# integer sample instead. Fractional credit is scoped to this session.
+var _timer_unit_fraction := 0.0
 var duration_pcm: int = 0
 var show_lyrics := true
 var lyric_high_quality := false
@@ -108,6 +111,7 @@ func reset_play_state() -> void:
 	is_finished = false
 	current_pcm_pos = 0
 	_judgment_start = 0
+	_timer_unit_fraction = 0.0
 	active_lyric = ""
 	automatic_sounds.clear()
 	last_judgment = -1
@@ -202,18 +206,38 @@ func start_session() -> void:
 
 
 func advance_clock(delta_sec: float) -> Array[Dictionary]:
-	## Advances real-time sample clock (88,200 units/s), auto-misses overdue notes, updates lyrics.
-	var missed: Array[Dictionary] = []
+	## Timer/post-roll: quantize the accumulated elapsed 88,200-unit clock,
+	## not every individual delivery. Keep the signed rounding remainder so
+	## 144/240 Hz and uneven deliveries cannot bias the judgment position.
 	if not is_playing or is_finished:
-		return missed
+		return []
+	var total := _timer_unit_fraction + maxf(delta_sec, 0.0) * AUDIO_UNITS_PER_SEC
+	var step := maxi(0, roundi(total))
+	_timer_unit_fraction = total - float(step)
+	return _advance_clock_units(step, delta_sec)
 
+
+func sync_audible_clock(sample: int, positive_delivery: bool) -> void:
+	# Wave owns an absolute integer audible sample, not Timer's fractional
+	# credit. Preserve the same exclusive scoring interval; a backward
+	# sample cannot rewind, and input-only equal sampling cannot expire it.
+	_timer_unit_fraction = 0.0
+	if not is_playing or is_finished:
+		return
+	var ahead := sample - current_pcm_pos
+	if ahead > 0:
+		_advance_clock_units(ahead, float(ahead) / AUDIO_UNITS_PER_SEC)
+	elif ahead == 0 and sample > 0 and positive_delivery:
+		settle_wave_interval()
+
+
+func _advance_clock_units(step: int, delta_sec: float) -> Array[Dictionary]:
 	# SR 00441385: a live tick covers (previous, current] in PCM units.
 	var previous := current_pcm_pos
-	current_pcm_pos += maxi(0, roundi(delta_sec * AUDIO_UNITS_PER_SEC))
+	current_pcm_pos += step
 	_judgment_start = mini(previous + 1, current_pcm_pos)
 	if hit_lamp_timer > 0.0:
 		hit_lamp_timer = maxf(0.0, hit_lamp_timer - delta_sec)
-
 	return _sync_clock_state()
 
 
@@ -229,6 +253,7 @@ func settle_wave_interval() -> void:
 func set_clock_pcm(pcm_pos: int) -> Array[Dictionary]:
 	## Jumps/syncs sample clock directly (e.g. from audio stream position or deterministic tests).
 	current_pcm_pos = maxi(0, pcm_pos)
+	_timer_unit_fraction = 0.0
 	_judgment_start = current_pcm_pos
 	if not is_playing or is_finished:
 		return []

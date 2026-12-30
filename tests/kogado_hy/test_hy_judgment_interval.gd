@@ -53,5 +53,16 @@ func _initialize() -> void:
 	mc.start_session()
 	mc.set_clock_pcm(30000)
 	check(mc.counts[MC.Judgment.MISS] == 1, "seek does not sweep skipped notes")
+	# Absolute seek and fresh owner must not inherit elapsed Timer residue.
+	mc = chart([100000])
+	var half_unit := 0.5 / MC.AUDIO_UNITS_PER_SEC
+	mc.advance_clock(half_unit)
+	mc.set_clock_pcm(123)
+	mc.advance_clock(half_unit)
+	check(mc.current_pcm_pos == 124, "absolute sample reset discards earlier Timer fraction")
+	mc.start_session()
+	mc.advance_clock(half_unit)
+	mc.advance_clock(half_unit)
+	check(mc.current_pcm_pos == 1 and is_zero_approx(mc._timer_unit_fraction), "reset owner accumulates unbiased integer units")
 	print("Judgment interval failures=", failures)
 	quit(int(failures > 0))

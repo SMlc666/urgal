@@ -190,6 +190,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_timer_partition.gd \
     tests/kogado_hy/test_hy_musicu_anime_zero.gd \
     tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
     tests/kogado_hy/test_hy_owned_natural_window.gd \
