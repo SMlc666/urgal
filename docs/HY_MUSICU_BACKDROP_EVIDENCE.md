@@ -160,6 +160,54 @@ generated cases. No executable bytes,
 captured frames, proprietary charts, or fabricated authored commands
 belong in this repo.
 
+## Implemented, explicitly bounded zero-time visual slice
+
+The ordinary prepared-song path now reads the selected archive's short
+CP932 Anime program, both for Free Play's worker and the Story Event
+archive. It handles the known single static BGPIC Init selection and a
+limited `T0` Init/Perform BGPIC/CHAR/POS program. BGPIC accepts the
+documented IDs 0–31, zero requested blend step only, and ordered cuts
+to declared pictures. Each decoded backing is one immutable 640×300
+RGBA8 plane with no mipmaps, at most 32 independent planes; repeated
+filenames share a backing. The last Init cut is the initial visible
+picture. Perform picture cuts obey MusicAnime just like character
+commands. Missing or duplicate picture IDs/invalid pictures explicitly
+refuse; positive blend steps and nonzero time still require source proof.
+Character strips are opaque single-cell 64×96, `Off` mode, and zero
+(or blank/omitted POS) duration.
+Character assignment and placement are independent; valid anchors,
+removal outside the documented bounds, stable ascending-Y slot order
+and panel clipping use the existing surface compositor. The opaque-cell
+proof shares the existing exact RGBA8 helper. This does not claim that
+the original transparent/keyed sprite blitter is reproduced.
+
+The playback owner captures the MusicAnime setting at ordinary entry.
+Init is applied for either setting; the Perform commands are consumed
+once and are skipped when OFF. In that case the Init top plane is
+retained. Score, staff/note motion, clef, and the owned audio transport
+are not gated. Cancelled preparation cannot install another song's
+layer, and abort/retirement releases the current one. Programs using
+nonzero timestamps/durations, Before/After records, multi-cell or
+transparent strips, other modes, CERR, BGANIM or other unmapped commands
+explicitly refuse the choreography rather than silently reporting a
+static-play success. No-animation packs and the known static authored
+picture use the existing static behavior.
+
+The generated ordinary Config and Free Play/Story Event acceptance
+covers ON/OFF, ordered Init/Perform picture cuts and assigned/moved/
+cleared/overlapping characters, fixed last-valid anchors, exact complete generated upper planes, unchanged
+lower-plane CPU frame sequences and actual judgments on a silent
+generated track. It also covers picture-only programs, alias reuse,
+all 32 independently decoded picture backings, the static/absent-
+program equivalence, bounded malformed programs, the existing CP932
+decoder and pending-prepare cancellation. It is not an
+original-game or device acceptance and does not complete MusicAnime.
+The remaining source requirements are the precise nonzero timestamp
+grammar/units, timed position conversion, multi-cell mode sequencing,
+native sprite transparency/key rules, Before/After phase delivery,
+CERR and BGANIM/audio record semantics. The current SR static pack
+census does not supply a dynamic original comparison.
+
 ## Implementation and acceptance order
 
 1. Find an approved per-song pack that actually contains a dynamic

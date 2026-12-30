@@ -51,7 +51,8 @@ static func _decode(root: String, code: String, cached: AudioStreamWAV) -> Dicti
 	var dir := "Song/%s/" % code
 	var visual := HyMusicuRenderer.new()
 	if not visual.load_song_visuals(UrgalResourcePath.child(root, dir + "Song.pak"), engine.codec):
-		return {"error": "Song image unavailable"}
+		var anime := visual.anime_error()
+		return {"error": "Song image unavailable" if anime.is_empty() else "Song choreography unavailable: " + anime}
 	# Detached decoder only; no Node is added to the tree or shared with it.
 	var decoder := HyAudioManager.new()
 	decoder.codec = engine.codec
