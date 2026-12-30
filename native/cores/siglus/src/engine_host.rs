@@ -1093,6 +1093,28 @@ impl EngineHost {
         )
     }
 
+    #[cfg(all(test, feature = "wgpu-oracle"))]
+    pub(crate) fn siglus_test_capture_wgpu(
+        &mut self,
+        renderer: &mut siglus_scene_vm::render::Renderer,
+    ) -> siglus_scene_vm::assets::RgbaImage {
+        use siglus_scene_vm::runtime::FrameCaptureBackend;
+        let ActiveRuntime::Siglus(rt) = &mut self.runtime else {
+            panic!("not a Siglus runtime");
+        };
+        // Same native VM and same settled ordinary runtime frame, no injected
+        // sprite or manually projected controls. No additional script tick.
+        let frame = rt.vm.ctx.render_frame_with_effects();
+        renderer
+            .capture_render_frame(
+                &rt.vm.ctx.images,
+                &frame,
+                self.logical_width,
+                self.logical_height,
+            )
+            .expect("independent native WGPU frame")
+    }
+
     #[cfg(test)]
     pub(crate) fn resident_cpu_framebuffer_bytes(&self) -> usize {
         self.framebuffer.materialized().map_or(0, |rgba| rgba.len())

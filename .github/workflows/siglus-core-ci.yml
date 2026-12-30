@@ -524,6 +524,13 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
             cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
             -p siglus_scene_vm --no-default-features --features embedded --test embedded
+          # Compare authored native source clipping under the real CPU and
+          # WGPU paths and verify native group hit-testing on the same VM.
+          env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo test --locked --manifest-path native/cores/siglus/Cargo.toml \
+            --features wgpu-oracle --lib \
+            authored_src_clip_keeps_visible_pixels_and_native_group_hits_aligned \
+            -- --nocapture --test-threads=1
           # Exercise detached resource ownership and real movie teardown
           # independently of the host's ordinary launcher/mixer acceptance.
           cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
