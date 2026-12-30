@@ -59,6 +59,9 @@ const BLEND_CODE_TO_NAME: Dictionary = {
 var _texture_bindings := _TextureBindings.new()
 var _textures: Dictionary = _texture_bindings.render_entries()
 var _emote_targets: Dictionary = _texture_bindings.create_auxiliary_table() # Only compositor-owned, successfully presented entries.
+# Same TargetFrame version transaction, but device-only immutable image
+# tokens are explicitly not entries in the CPU logical texture cache.
+var _emote_image_versions: Dictionary = {}
 var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
@@ -131,6 +134,7 @@ func dispose_rd() -> void:
 			return
 		_rd_backend.dispose()
 		_rd_backend = null
+		_emote_image_versions.clear()
 
 
 func _ensure_rd_backend() -> Dictionary:
@@ -150,6 +154,7 @@ func clear_textures() -> void:
 		push_error("Renderer texture mutation requires its device owner thread")
 		return
 	_texture_bindings.reset_device_bindings()
+	_emote_image_versions.clear()
 	if _rd_backend != null:
 		_rd_backend.clear_textures()
 
@@ -354,9 +359,13 @@ static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 static func _filled_rgba8(w: int, h: int, r: float=0.0, g: float=0.0, b: float=0.0, a: float=1.0) -> PackedByteArray:
 	if w <= 0 or h <= 0: return PackedByteArray()
 	var image := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
-	image.fill(Color8(clampi(roundi(r * 255.0), 0, 255), clampi(roundi(g * 255.0), 0, 255),
-		clampi(roundi(b * 255.0), 0, 255), clampi(roundi(a * 255.0), 0, 255)))
+	image.fill(_quantized_clear_color([r, g, b, a]))
 	return image.get_data()
+
+
+static func _quantized_clear_color(clear: Array) -> Color:
+	return Color8(clampi(roundi(float(clear[0]) * 255.0), 0, 255), clampi(roundi(float(clear[1]) * 255.0), 0, 255),
+		clampi(roundi(float(clear[2]) * 255.0), 0, 255), clampi(roundi(float(clear[3]) * 255.0), 0, 255))
 
 
 static func _clear_rgba8_buffer(width: int, height: int, clear: Variant) -> PackedByteArray:
@@ -1078,11 +1087,50 @@ static func _seed_target(frame: TargetFrame, target: String, w: int, h: int, cle
 	return _clear_rgba8_buffer(w, h, clear if clear != null else fallback)
 
 
-func _finish_targets(frame: TargetFrame, accepted: bool) -> void:
+func _seal_emote_image(target: RID, size: Vector2i, version: String, feedback_ready := true) -> Dictionary:
+	var lease: RefCounted = _rd_backend.seal_image_version(target)
+	if lease == null: return {}
+	return {"width": size.x, "height": size.y, "version": version, "image_lease": lease, "feedback_ready": feedback_ready}
+
+
+func _retire_staged_target(entry: Dictionary) -> void:
+	if entry.has("image_lease"):
+		_rd_backend.retire_image_version(entry.image_lease)
+	else:
+		_rd_backend.invalidate_texture(entry.id)
+
+
+func _can_publish_image_frame(frame: TargetFrame) -> bool:
+	for entry: Dictionary in frame.staged.values():
+		if not entry.has("image_lease") or not _rd_backend.can_publish_image_version(entry.image_lease):
+			return false
+	for entry: Dictionary in _emote_image_versions.values():
+		if not _rd_backend.owns_image_version(entry.image_lease): return false
+	return true
+
+
+func _finish_targets(frame: TargetFrame, accepted: bool, typed := false) -> bool:
 	if not accepted:
 		for entry: Dictionary in frame.staged.values():
-			_rd_backend.invalidate_texture(entry.id)
-		return
+			_retire_staged_target(entry)
+		return true
+	if typed:
+		# Publish all valid new sealed leases before disturbing any old
+		# accepted version. An unexpected refusal retires only the candidate.
+		if not _can_publish_image_frame(frame):
+			_finish_targets(frame,false,true)
+			return false
+		for entry: Dictionary in frame.staged.values():
+			if not _rd_backend.publish_image_version(entry.image_lease):
+				_finish_targets(frame,false,true)
+				return false
+		for target: String in _emote_image_versions.keys():
+			if not frame.active.has(target) or frame.staged.has(target):
+				_retire_staged_target(_emote_image_versions[target])
+				_emote_image_versions.erase(target)
+		for target: String in frame.staged:
+			_emote_image_versions[target] = frame.staged[target]
+		return true
 	for target: String in _emote_targets.keys():
 		if not frame.active.has(target):
 			for name: String in [target, "__emote_feedback_" + target]:
@@ -1095,6 +1143,7 @@ func _finish_targets(frame: TargetFrame, accepted: bool) -> void:
 			_bind(_emote_targets, target, entry)
 			_bind(_textures, target, entry)
 			_bind(_textures, "__emote_feedback_" + target, entry if entry.get("feedback_ready", true) else {})
+	return true
 
 
 static func _page_clip_distance(v: Array, plane: int) -> float:
@@ -1202,14 +1251,16 @@ func _execute_draw_plan_rd_vulkan(
 	target_fb: Variant,
 	detailed: bool,
 	resident_target := RID(),
-	resident_generation := 0
+	resident_generation := 0,
+	sampled_targets: Dictionary = {}
 ) -> Dictionary:
 	var rt_rids: Dictionary = {} # rt_name -> RID
 	var executed_passes: PackedStringArray = PackedStringArray()
 	var retained_targets := PackedStringArray()
 	var err_out: String = ""
 	var page_geometry_approximate := false
-	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_targets)
+	var typed := not sampled_targets.is_empty()
+	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_image_versions if typed else _emote_targets)
 	if not _rd_backend.begin_frame_batch(_aggregate_rd_commands):
 		return _fail("RenderingDevice frame batch already active or unavailable")
 
@@ -1231,11 +1282,19 @@ func _execute_draw_plan_rd_vulkan(
 			var previous := frame.previous(rt_name, rt_w, rt_h)
 			if previous.is_empty() and version == "0":
 				# Upstream creates a transparent version-zero target without usable history.
-				previous = _texture_entry(rt_w, rt_h, _clear_rgba8_buffer(rt_w, rt_h, [0.,0.,0.,0.]))
-				previous.version = version
-				previous.feedback_ready = false
+				if typed:
+					var blank: RID = _rd_backend.create_rt_image(Vector2i(rt_w,rt_h),Color(0,0,0,0))
+					previous = _seal_emote_image(blank,Vector2i(rt_w,rt_h),version,false)
+					if previous.is_empty():
+						_rd_backend.free_rt_buffer(blank)
+						err_out = "Unable to create typed transparent version-zero target"
+						break
+				else:
+					previous = _texture_entry(rt_w, rt_h, _clear_rgba8_buffer(rt_w, rt_h, [0.,0.,0.,0.]))
+					previous.version = version
+					previous.feedback_ready = false
 				var unused := frame.stage(rt_name, previous)
-				if not unused.is_empty(): _rd_backend.invalidate_texture(unused.id)
+				if not unused.is_empty(): _retire_staged_target(unused)
 			if not version.is_empty() and previous.get("version") == version:
 				if rt_rids.has(rt_name):
 					_rd_backend.free_rt_buffer(rt_rids[rt_name])
@@ -1247,8 +1306,14 @@ func _execute_draw_plan_rd_vulkan(
 		if not rt_rids.has(rt_name) or clear_var != null:
 			if rt_rids.has(rt_name):
 				_rd_backend.free_rt_buffer(rt_rids[rt_name])
-			var init_bytes: PackedByteArray = _seed_target(frame, rt_name, rt_w, rt_h, clear_var)
-			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
+			if sampled_targets.has(rt_name):
+				rt_rids[rt_name] = _rd_backend.create_rt_image(Vector2i(rt_w, rt_h), _quantized_clear_color(clear_var), sampled_targets[rt_name])
+			else:
+				var init_bytes: PackedByteArray = _seed_target(frame, rt_name, rt_w, rt_h, clear_var)
+				rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
+			if not (rt_rids[rt_name] as RID).is_valid():
+				err_out = "Failed to allocate qualified frame target '%s'" % rt_name
+				break
 		var target_rid: RID = rt_rids[rt_name]
 		# One GPU snapshot allocation per pass, refreshed only at the start of
 		# each actual consecutive Overlay group. Every member borrows it.
@@ -1300,6 +1365,10 @@ func _execute_draw_plan_rd_vulkan(
 				var under_key: String = String(tex_keys.get("under", "rt_under"))
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
+				if not sampled_targets.is_empty() and (not rt_rids.has(curr_key) or not rt_rids.has(next_key) \
+						or not _rd_backend._is_rt_image(rt_rids[curr_key]) or not _rd_backend._is_rt_image(rt_rids[next_key])):
+					err_out = "Qualified current/next attachments missing"
+					break
 				if not rt_rids.has(under_key):
 					rt_rids[under_key] = _rd_backend.create_rt_buffer(_seed_target(frame, under_key, lw, lh, null, [0., 0., 0., 1.]))
 				if not rt_rids.has(curr_key):
@@ -1384,15 +1453,22 @@ func _execute_draw_plan_rd_vulkan(
 		if not err_out.is_empty():
 			break
 		if pass_kind == "emote_compose":
-			var rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
-			if rgba.size() != rt_w * rt_h * 4:
-				err_out = "Incomplete E-mote target '%s'" % rt_name
-				break
-			var entry := _texture_entry(rt_w, rt_h, rgba)
-			entry.version = version
+			var entry: Dictionary
+			if typed:
+				entry = _seal_emote_image(rt_rids[rt_name],Vector2i(rt_w,rt_h),version)
+				if entry.is_empty():
+					err_out = "Incomplete typed E-mote image '%s'" % rt_name
+					break
+				rt_rids.erase(rt_name) # Staged immutable lease owns the same physical image.
+			else:
+				var rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
+				if rgba.size() != rt_w * rt_h * 4:
+					err_out = "Incomplete E-mote target '%s'" % rt_name
+					break
+				entry = _texture_entry(rt_w, rt_h, rgba)
+				entry.version = version
 			var replaced := frame.stage(rt_name, entry)
-			if not replaced.is_empty():
-				_rd_backend.invalidate_texture(replaced.id)
+			if not replaced.is_empty(): _retire_staged_target(replaced)
 		if detailed: executed_passes.append(pass_kind)
 
 	var final_rgba: PackedByteArray = PackedByteArray()
@@ -1415,26 +1491,28 @@ func _execute_draw_plan_rd_vulkan(
 	for k in rt_rids.keys():
 		_rd_backend.free_rt_buffer(rt_rids[k])
 
+	if typed and err_out.is_empty() and not _can_publish_image_frame(frame):
+		err_out = "Staged image version publication invalid"
 	if not err_out.is_empty():
-		_finish_targets(frame, false)
+		_finish_targets(frame, false, typed)
 		return _fail(err_out)
 	if resident:
 		# This is a recorded GPU submission, not CPU pixels or a scanout
 		# attestation. The target owner may explicitly request its generation.
-		_finish_targets(frame, true)
+		if not _finish_targets(frame, true, typed): return _fail("Frame target version commit failed")
 		_last_execution_backend = "rd_vulkan_resident"
 		return {"ok": true, "width": lw, "height": lh, "generation": resident_generation,
 			"texture_rid": resident_target, "execution_backend": _last_execution_backend,
 			"batch_stats": _rd_backend.get_batch_stats()}
 	if final_rgba.size() != lw * lh * 4:
-		_finish_targets(frame, false)
+		_finish_targets(frame, false, typed)
 		return _fail("RenderingDevice did not produce a complete RGBA8 frame")
 
 	if target_fb != null and not target_fb.present_rgba8(Vector2i(lw, lh), final_rgba):
-		_finish_targets(frame, false)
+		_finish_targets(frame, false, typed)
 		return _fail("Unable to bind the Render IR frame to its presentation surface")
 
-	_finish_targets(frame, true)
+	if not _finish_targets(frame, true, typed): return _fail("Frame target version commit failed")
 	_last_execution_backend = "rd_vulkan"
 	_last_capture = {
 		"width": lw,
@@ -1459,6 +1537,10 @@ func _execute_draw_plan_rd_vulkan(
 		"batch_stats": _rd_backend.get_batch_stats(),
 	}
 	if page_geometry_approximate: response["page_geometry_approximate"] = true
+	if typed:
+		response["sampled_wipe_targets"] = 2
+		response["typed_emote_targets"] = frame.active.size()
+		response["retained_image_versions"] = _rd_backend.image_version_count()
 	return response
 
 
@@ -1518,9 +1600,123 @@ func execute_resident_draw_plan(plan: Variant, target: RID, generation: int) -> 
 		null, false, target, generation)
 
 
+## Initial strict qualification: independently cleared full-size scenes, one
+## composite with optional output draws and existing nonhistory producers.
+## Overlay uses only its necessary pre-group snapshot; other unsupported
+## effects/history and missing-input synthesis remain refused.
+## Names come from the already validated command's explicit target bindings.
+static func _sampled_source_allowed(key: Variant, auxiliary: Dictionary, names: Dictionary, allow_aux := true) -> bool:
+	if not key is String: return true
+	if auxiliary.has(key): return allow_aux
+	return not (names.has(key) or key.begins_with("rt_") or key.begins_with("__emote_") or key == "swapchain")
+
+
+static func _valid_sampled_clear(value: Variant) -> bool:
+	if not value is Array or value.size() != 4: return false
+	for color: Variant in value:
+		if not (color is float or color is int) or not is_finite(float(color)): return false
+	return true
+
+
+static func _sampled_stencil_sources(cmd: Dictionary, auxiliary: Dictionary, names: Dictionary, feedback_allowed: bool) -> bool:
+	var groups: Variant = cmd.uniforms.get("stencil_groups",[])
+	if not groups is Array: return false
+	for group: Variant in groups:
+		if not group is Dictionary or not group.get("sources",[]) is Array: return false
+		for source: Variant in group.get("sources",[]):
+			if not source is Dictionary: return false
+			if (source.get("is_feedback",false) and not feedback_allowed) or not _sampled_source_allowed(source.get("tex0"),auxiliary,names):
+				return false
+	return true
+
+
+static func _sampled_wipe_scope(plan: Dictionary, rd_res: Dictionary) -> Dictionary:
+	var size := Vector2i(int(rd_res.logical_size[0]), int(rd_res.logical_size[1]))
+	var passes: Array = plan.passes
+	if size.x > 8192 or size.y > 8192: return _fail("Sampled WIPE extent exceeds bounded resources")
+	var first := 0
+	var auxiliary := {}
+	var aux_bytes := 0
+	# Existing versioned E-mote compose plans remain their ordinary ordered
+	# producer passes, but their completed targets become immutable GPU
+	# texture sources. No unproduced target name or other engine history.
+	while first < passes.size() and rd_res.rd_passes[first].pass_kind == "emote_compose":
+		var aux: Dictionary = passes[first]
+		var name := String(aux.get("render_target", ""))
+		var dimensions: Variant = aux.get("target_size")
+		if name.is_empty() or name == "swapchain" or auxiliary.has(name) or not _valid_target_version(aux.get("target_version")) \
+				or not dimensions is Array or dimensions.size() != 2 or not _valid_sampled_clear(aux.get("clear_color")):
+			return _fail("Typed E-mote prepass lacks exact target version/extent/clear")
+		var asize := Vector2i(int(dimensions[0]),int(dimensions[1]))
+		if asize.x <= 0 or asize.y <= 0 or asize.x > 8192 or asize.y > 8192:
+			return _fail("Typed E-mote prepass extent invalid")
+		aux_bytes += asize.x * asize.y * 4
+		for cmd: Dictionary in aux.commands:
+			if cmd.kind != "emote_sprite" or not _sampled_source_allowed(cmd.texture_keys.get("tex0"),auxiliary,{}):
+				return _fail("Typed E-mote source/prepass not qualified")
+			if not _sampled_stencil_sources(cmd,auxiliary,{},true): return _fail("Typed E-mote stencil source not qualified")
+		auxiliary[name] = false
+		first += 1
+	if passes.size() - first not in [4,5]: return _fail("Sampled WIPE requires three independent scenes and one composite")
+	var composite: Dictionary = passes[first+3]
+	if composite.get("render_target") != "swapchain" or composite.commands.size() != 1 or composite.commands[0].kind != "wipe_composite":
+		return _fail("Sampled WIPE proof requires one composite")
+	var command: Dictionary = composite.commands[0]
+	var wt := int(command.uniforms.get("wipe_type", -1))
+	if wt not in [0,1,2,200,210,211,212,213,214,215,220,221]: return _fail("Sampled WIPE effect not yet qualified")
+	var scenes := [command.texture_keys.get("under"), command.texture_keys.get("current"), command.texture_keys.get("next")]
+	var names := {}
+	for name: Variant in scenes:
+		if not name is String or name.is_empty() or name == "swapchain" or names.has(name) or auxiliary.has(name):
+			return _fail("Sampled WIPE requires three distinct explicit input targets")
+		names[name] = true
+	var sampled := {scenes[1]: false, scenes[2]: false}
+	var seen := {}
+	for i in range(first, passes.size()):
+		var p: Dictionary = passes[i]
+		var name: String = String(p.get("render_target", ""))
+		if p.has("target_size") or p.has("target_version"): return _fail("Sampled WIPE requires full-size independent targets")
+		if i == first+4:
+			if name != "swapchain" or p.get("clear_color") != null: return _fail("WIPE continuation must draw onto the completed output")
+		else:
+			if seen.has(name) or (i < first+3 and not names.has(name)) or not _valid_sampled_clear(p.get("clear_color")):
+				return _fail("Sampled WIPE requires one explicit clear per independent target")
+			seen[name] = true
+		if i == first+3: continue
+		if rd_res.rd_passes[i].pass_kind != "main_scene": return _fail("Sampled WIPE scene is not ordinary draw commands")
+		for j in p.commands.size():
+			var cmd: Dictionary = p.commands[j]
+			if cmd.kind not in ["sprite_2d", "mesh_3d", "emote_sprite"]: return _fail("Sampled WIPE scene contains unqualified draw")
+			if cmd.kind == "sprite_2d" and sampled.has(name) and int(rd_res.rd_passes[i].draws[j].blend_code) == 5:
+				sampled[name] = true
+			for field: Variant in cmd.texture_keys:
+				if not _sampled_source_allowed(cmd.texture_keys[field],auxiliary,names,field == "tex0" and cmd.kind != "mesh_3d"):
+					return _fail("Sampled WIPE unqualified source/history binding")
+			if cmd.kind == "emote_sprite":
+				if bool(cmd.uniforms.get("is_feedback",false)): return _fail("E-mote feedback requires explicit retained prepass version")
+				if not _sampled_stencil_sources(cmd,auxiliary,names,false): return _fail("Unqualified E-mote stencil history")
+	var image_count := 2
+	for copied: bool in sampled.values():
+		if copied: image_count += 1
+	if aux_bytes + size.x * size.y * image_count * 4 > _CommandBatch.MAX_RETIRED_BYTES:
+		return _fail("Sampled WIPE attachments exceed bounded frame resources")
+	sampled.merge(auxiliary)
+	return {"ok": true, "targets": sampled}
+
+
 ## Direct/diagnostic callers retain full descriptors, capture, and digest by default.
 ## Normal gameplay only needs success; get_last_frame_capture() remains available.
 func execute_draw_plan(plan: Variant, target_fb: Variant = null, detailed: bool = true) -> Dictionary:
+	if not _emote_image_versions.is_empty(): return _fail("Typed image history must be explicitly cleared before ordinary execution")
+	return _execute_local_plan(plan, target_fb, detailed, false)
+
+
+func execute_sampled_wipe_validation(plan: Variant) -> Dictionary:
+	if not _emote_targets.is_empty(): return _fail("Existing CPU E-mote history is not a typed image version")
+	return _execute_local_plan(plan, null, true, true)
+
+
+func _execute_local_plan(plan: Variant, target_fb: Variant, detailed: bool, require_sampled_wipe: bool) -> Dictionary:
 	if not _resident_thread_allowed():
 		return _fail("Renderer draw requires its device owner thread")
 	if _owns_resident_backend():
@@ -1533,7 +1729,15 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null, detailed: bool 
 	var lh: int = rd_res.logical_size[1]
 	var passes: Array = plan.passes
 
+	var sampled_targets := {}
+	if require_sampled_wipe:
+		var eligible := _sampled_wipe_scope(plan, rd_res)
+		if not eligible.ok: return eligible
+		sampled_targets = eligible.targets
 	var rd_init: Dictionary = _ensure_rd_backend()
 	if not bool(rd_init.get("ok", false)):
 		return rd_init
-	return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb, detailed)
+	if require_sampled_wipe:
+		var enabled: Dictionary = _rd_backend.enable_sampled_wipe_targets()
+		if not enabled.ok: return enabled
+	return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb, detailed, RID(), 0, sampled_targets)

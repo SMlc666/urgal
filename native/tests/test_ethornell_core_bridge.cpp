@@ -227,7 +227,7 @@ void timed_fixture(const fs::path& root, int32_t duration, bool native_f0 = fals
 // Same actual native authored Graph90 calls as the timed fixture. At the
 // third frame a plain Sprite and a real Window's retained private bitmap
 // use the recovered RGBX selector at the exact native 27/256 coverage.
-void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t format=2, int32_t arithmetic_parameter=-1, bool transformed_negative=false) {
+void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t format=2, int32_t arithmetic_parameter=-1, bool transformed_negative=false, bool identity_mode2=false) {
     Bytes bp;
     const auto push = [&](int32_t value) {
         if (value >= -128 && value <= 127) {
@@ -263,11 +263,13 @@ void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t fo
     yield();yield();
     if(transformed_negative) {
         // Raw multiply is now supported for the plain sprite and direct
-        // Window. The actual scaled Sprite mode2 remains unrecovered.
-        call(0x90,0x59,{second,760,550,12,0,0,0,131072,65536,0,selector,229,200});
+        // Window. The unqualified native format3 transformed source remains unrecovered.
+        call(0x90,0x11,{13,40,22,3});
+        call(0x90,0x59,{second,760,550,13,0,0,65536,131072,65536,0,selector,229,200});
         call(0x90,0x54,{second,1});yield();yield();bp.push_back(0x17);write_bp_archive(root,bp,nullptr);return;
     }
-    call(0x90,0x56,{second,760,550,12,selector,arithmetic_parameter<0?229:arithmetic_parameter,200});
+    if(identity_mode2)call(0x90,0x59,{second,767,553,12,7,3,0,65536,65536,1,selector,arithmetic_parameter,200});
+    else call(0x90,0x56,{second,760,550,12,selector,arithmetic_parameter<0?229:arithmetic_parameter,200});
     call(0x90,0x54,{second,1});
     if(arithmetic_parameter>=0) {
         // The exact plain Sprite arithmetic path is distinct from Window
@@ -444,6 +446,151 @@ void window_selector_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+struct Mode2NearestPhase {
+    int32_t raw,p,x,y,scale_x,scale_y=1,raster=0;
+    int32_t pivot_x=0,pivot_y=0,rotation=0,fixed_x=0,fixed_y=0;
+    std::array<int32_t,4> rect{},destination{};
+    std::array<int32_t,2> start{},step_x{},step_y{};
+    int32_t source_format=2;
+};
+constexpr std::array<Mode2NearestPhase,76> MODE2_NEAREST_PHASES{{
+    {0x80,256,8,12,2},{0x80,27,-2,20,4},{4,128,795,599,8},{2,256,20,11,16},
+    {5,85,10,5,2},{0xc0,85,10,5,4},{0xff,3,4,4,2},{0x40,0,5,8,4},
+    {0x40,1,5,8,4},{0x41,0,799,12,8},{0xc1,27,6,3,2},{0xf0,256,6,3,2},
+    {0,0,8,12,2},{0,27,-2,20,4},{0,256,10,10,2},
+    {1,0,797,599,2},{1,27,20,11,8},{1,256,0,0,2},
+    {0x20,0,6,3,4},{0x20,27,10,11,2},{0x20,256,0,0,2},
+    {0x80,256,8,-1,1,2},{4,128,-2,598,2,4},{1,27,799,-2,4,2},
+    {0,0,10,10,1,8},{0x20,27,2,3,2,4},{5,85,12,14,8,16},
+    {0x80,0,8,12,2,2,1},{4,128,-1,-1,4,2,1},{0,27,796,598,4,4,1},
+    {1,0,7,7,2,4,1},{0x20,256,0,0,1,2,1},{0xff,3,10,10,8,2,1},
+    // Synthetic receipts independently computed by original pure raster and inverse math.
+    {4,128,-1,12,0,0,0,1,0,0,98304,163840,{-3,12,4,3},{0,12,1,3},{109226,0},{43690,0},{0,26214}},
+    {0,27,1,1,0,0,1,1,1,5898240,131072,65536,{0,-1,2,5},{0,0,2,4},{98304,0},{0,65536},{-32768,0}},
+    {1,0,795,590,0,0,0,-1,1,-5898240,131072,65536,{795,592,2,5},{795,592,2,5},{0,65536},{0,-65536},{32768,0}},
+    {32,27,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170}},
+    {128,256,799,598,0,0,1,1,-1,-1966080,196608,98304,{794,597,7,6},{794,597,6,3},{-39979,5853},{18918,-21845},{10922,37837}},
+    {240,27,-1,0,0,0,0,0,0,65536,131072,65536,{-1,-1,5,2},{0,0,4,1},{32763,1143},{32763,1143},{-571,65526}},
+    {64,1,4,7,0,0,1,0,1,-8847360,81920,98304,{2,7,4,3},{2,7,4,3},{74145,127323},{-37072,-30893},{37072,-30893}},
+    {255,4,14,12,0,0,0,1,0,11796480,131072,65536,{12,11,5,2},{12,11,5,2},{131072,65535},{-32768,0},{0,-65536}},
+    {4,128,23,25,0,0,1,0,0,0,49152,98304,{23,25,2,2},{23,25,2,2},{0,0},{87381,0},{0,43690}},
+    {6,256,791,591,0,0,1,1,1,1474560,114688,147456,{788,588,5,4},{788,588,5,4},{4734,-48633},{34598,11146},{-14331,26909}},
+    {193,27,4,7,0,0,1,1,0,-2949120,131072,131072,{1,5,5,5},{1,5,5,5},{-50316,23170},{23170,-23170},{23170,23170}},
+    {0,256,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170}},
+    {65,0,2,599,0,0,0,0,1,8847360,131072,163840,{-3,596,6,5},{0,596,3,4},{115852,84072},{-23170,18536},{-23170,-18536}},
+    {128,0,-1,5,0,0,1,0,1,-98304,131072,131072,{-1,3,5,3},{0,3,4,3},{31041,-835},{32756,-857},{857,32756}},
+    // Native RGB source always samples into a real ARGB intermediate.
+    {0,256,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170},1},
+    {1,256,23,25,0,0,1,0,0,0,49152,98304,{23,25,2,2},{23,25,2,2},{0,0},{87381,0},{0,43690},1},
+    {32,27,-1,5,0,0,1,0,1,-98304,131072,131072,{-1,3,5,3},{0,3,4,3},{31041,-835},{32756,-857},{857,32756},1},
+    {0,27,799,598,0,0,1,1,-1,-1966080,196608,98304,{794,597,7,6},{794,597,6,3},{-39979,5853},{18918,-21845},{10922,37837},1},
+    {1,0,791,591,0,0,1,1,1,1474560,114688,147456,{788,588,5,4},{788,588,5,4},{4734,-48633},{34598,11146},{-14331,26909},1},
+    {32,256,-1,12,0,0,0,1,0,0,98304,163840,{-3,12,4,3},{0,12,1,3},{109226,0},{43690,0},{0,26214},1},
+    {2,256,-1,0,0,0,0,0,0,65536,131072,65536,{-1,-1,5,2},{0,0,4,1},{32763,1143},{32763,1143},{-571,65526},1},
+    {3,128,4,7,0,0,1,1,0,-2949120,131072,131072,{1,5,5,5},{1,5,5,5},{-50316,23170},{23170,-23170},{23170,23170},1},
+    {4,128,1,1,0,0,1,1,1,5898240,131072,65536,{0,-1,2,5},{0,0,2,4},{98304,0},{0,65536},{-32768,0},1},
+    {5,85,4,7,0,0,1,0,1,-8847360,81920,98304,{2,7,4,3},{2,7,4,3},{74145,127323},{-37072,-30893},{37072,-30893},1},
+    {6,256,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170},1},
+    {7,128,795,590,0,0,0,-1,1,-5898240,131072,65536,{795,592,2,5},{795,592,2,5},{0,65536},{0,-65536},{32768,0},1},
+    {8,128,14,12,0,0,0,1,0,11796480,131072,65536,{12,11,5,2},{12,11,5,2},{131072,65535},{-32768,0},{0,-65536},1},
+    {9,128,2,599,0,0,0,0,1,8847360,131072,163840,{-3,596,6,5},{0,596,3,4},{115852,84072},{-23170,18536},{-23170,-18536},1},
+    {33,27,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170},1},
+    {34,85,23,25,0,0,1,0,0,0,49152,98304,{23,25,2,2},{23,25,2,2},{0,0},{87381,0},{0,43690},1},
+    {35,128,-1,5,0,0,1,0,1,-98304,131072,131072,{-1,3,5,3},{0,3,4,3},{31041,-835},{32756,-857},{857,32756},1},
+    {36,27,799,598,0,0,1,1,-1,-1966080,196608,98304,{794,597,7,6},{794,597,6,3},{-39979,5853},{18918,-21845},{10922,37837},1},
+    {37,85,791,591,0,0,1,1,1,1474560,114688,147456,{788,588,5,4},{788,588,5,4},{4734,-48633},{34598,11146},{-14331,26909},1},
+    {38,128,-1,12,0,0,0,1,0,0,98304,163840,{-3,12,4,3},{0,12,1,3},{109226,0},{43690,0},{0,26214},1},
+    {39,27,-1,0,0,0,0,0,0,65536,131072,65536,{-1,-1,5,2},{0,0,4,1},{32763,1143},{32763,1143},{-571,65526},1},
+    {64,1,4,7,0,0,1,1,0,-2949120,131072,131072,{1,5,5,5},{1,5,5,5},{-50316,23170},{23170,-23170},{23170,23170},1},
+    {65,0,1,1,0,0,1,1,1,5898240,131072,65536,{0,-1,2,5},{0,0,2,4},{98304,0},{0,65536},{-32768,0},1},
+    {255,3,4,7,0,0,1,0,1,-8847360,81920,98304,{2,7,4,3},{2,7,4,3},{74145,127323},{-37072,-30893},{37072,-30893},1},
+    {255,4,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170},1},
+    {128,256,795,590,0,0,0,-1,1,-5898240,131072,65536,{795,592,2,5},{795,592,2,5},{0,65536},{0,-65536},{32768,0},1},
+    {240,27,14,12,0,0,0,1,0,11796480,131072,65536,{12,11,5,2},{12,11,5,2},{131072,65535},{-32768,0},{0,-65536},1},
+    {192,85,2,599,0,0,0,0,1,8847360,131072,163840,{-3,596,6,5},{0,596,3,4},{115852,84072},{-23170,18536},{-23170,-18536},1},
+    {193,27,3,3,0,0,1,1,0,2949120,131072,131072,{1,1,5,5},{1,1,5,5},{65535,-92681},{23170,23170},{-23170,23170},1}
+}};
+// Original bounded pure dynamic-transform arithmetic on generated parameters.
+constexpr std::array<Mode2NearestPhase,15> MODE2_DYNAMIC_PHASES{{
+    {4,128,0,0,0,0,1,0,0,0,1,1,{5,6,5,3},{5,6,5,3},{0,0},{32768,0},{0,32768},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{5,6,5,3},{5,6,5,3},{0,0},{32768,0},{0,32768},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{2,3,5,5},{2,3,5,5},{65535,-73486},{23170,23170},{-23170,23170},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{2,3,5,5},{2,3,5,5},{65535,-73486},{23170,23170},{-23170,23170},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{2,3,5,5},{2,3,5,5},{65535,-73486},{23170,23170},{-23170,23170},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{2,3,4,6},{2,3,4,6},{139505,-47857},{5023,29557},{-26949,5509},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{2,3,5,7},{2,3,5,7},{170500,-3525},{-7447,26495},{-22079,-8936},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{1,2,7,10},{1,2,7,10},{166281,-1016},{-5319,18925},{-15771,-6383},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{1,2,7,10},{1,2,7,10},{164963,10418},{-5236,14611},{-15524,-4928},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{5,6,7,5},{5,6,7,5},{0,0},{21845,0},{0,16384},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{5,6,7,5},{5,6,7,5},{0,0},{21845,0},{0,16384},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{5,6,5,3},{5,6,5,3},{0,0},{32768,0},{0,32768},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{0,0,5,3},{0,0,5,3},{0,0},{32768,0},{0,32768},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{-1,2,5,5},{0,2,4,5},{-63183,-3276},{37837,-13107},{21845,22702},2},
+    {4,128,0,0,0,0,1,0,0,0,1,1,{-2,2,5,5},{0,2,3,5},{-30415,-19660},{37837,-13107},{21845,22702},2}
+}};
+constexpr auto MODE2_TOTAL_PHASES=MODE2_NEAREST_PHASES.size()+MODE2_DYNAMIC_PHASES.size();
+void mode2_nearest_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});
+    call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    call(0x90,0x11,{12,3,2,2});call(0x90,0x13,{12,static_cast<int32_t>(0x80c80000u)});
+    call(0x90,0x11,{13,1,2,2});call(0x90,0x13,{13,static_cast<int32_t>(0xff00c800u)});
+    call(0x90,0x11,{14,1,2,2});call(0x90,0x13,{14,0x400000c8});
+    // Actual script-visible raw copy into a single nonuniform source.
+    call(0x90,0x18,{12,1,0,13,128,0});call(0x90,0x18,{12,2,0,14,128,0});
+    call(0x90,0x11,{15,3,1,2});call(0x90,0x13,{15,static_cast<int32_t>(0xfe792bb5u)});
+    call(0x90,0x18,{12,0,1,15,128,0});
+    // Independently authored native RGB bitmap: unused source alpha is
+    // not coverage until the native transformed ARGB promotion.
+    call(0x90,0x11,{16,3,2,1});call(0x90,0x13,{16,0x00c80000});
+    call(0x90,0x11,{17,1,2,1});call(0x90,0x13,{17,0x0000c800});
+    call(0x90,0x11,{18,1,2,1});call(0x90,0x13,{18,0x000000c8});
+    call(0x90,0x18,{16,1,0,17,128,0});call(0x90,0x18,{16,2,0,18,128,0});
+    call(0x90,0x11,{19,3,1,1});call(0x90,0x13,{19,0x00792bb5});call(0x90,0x18,{16,0,1,19,128,0});
+    constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    call(0x90,0x50);
+    auto first=true;
+    for(const auto& phase:MODE2_NEAREST_PHASES){
+        const auto sx=phase.fixed_x?phase.fixed_x:phase.scale_x*65536;
+        const auto sy=phase.fixed_y?phase.fixed_y:phase.scale_y*65536;
+        const auto bitmap=phase.source_format==1?16:12;
+        if(first){call(0x90,0x59,{phase.x,phase.y,bitmap,phase.pivot_x,phase.pivot_y,phase.rotation,sx,sy,phase.raster,phase.raw,phase.p,300});first=false;}
+        else call(0x90,0x59,{sprite,phase.x,phase.y,bitmap,phase.pivot_x,phase.pivot_y,phase.rotation,sx,sy,phase.raster,phase.raw,phase.p,300});
+        call(0x90,0x54,{sprite,1});wait();
+    }
+    // Keep the same authentic Sprite across native property events,
+    // including writes which are pending until the next rebuild, and a
+    // rebuild whose 1x1 raster is refused without replacing applied state.
+    call(0x90,0x59,{sprite,5,6,12,0,0,0,131072,131072,1,4,128,300});call(0x90,0x54,{sprite,1});wait();
+    call(0x90,0x38,{sprite,0x40,1,1});wait();
+    call(0x90,0x38,{sprite,0x41,2949120,0});wait();
+    call(0x90,0x38,{sprite,0x80,32768,-32768});wait();
+    call(0x90,0x38,{sprite,0x81,5898240,32768});call(0x90,0x38,{sprite,0x82,32768,-16384});call(0x90,0x38,{sprite,0x8f,2,0});wait();
+    call(0x90,0x35,{sprite,64});wait();
+    call(0x90,0x35,{sprite,128});wait();
+    call(0x90,0x38,{sprite,0x42,98304,0});wait();
+    call(0x90,0x38,{sprite,0x42,98304,131072});wait();
+    for(auto property:{0x40,0x80,0x81,0x82,0x8f,0x41})call(0x90,0x38,{sprite,property,0,0});
+    wait();
+    call(0x90,0x38,{sprite,0x42,0,0});wait();
+    call(0x90,0x38,{sprite,0x42,65536,65536});wait();
+    call(0x90,0x33,{sprite,0,0});wait();
+    call(0x90,0x38,{sprite,0x80,65536,-32768});
+    call(0x90,0x59,{sprite,6,2,12,2,-1,-1966080,98304,163840,1,4,128,300});call(0x90,0x54,{sprite,1});wait();
+    call(0x90,0x35,{sprite,256});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
 struct Session {
     const UrgalCoreApiV1& api;
     UrgalCoreHostInstance host;
@@ -534,6 +681,9 @@ int main(int argc, char** argv) {
     }
     if (argc==3&&std::string_view(argv[1])=="--window-selector-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));window_selector_fixture(root);return 0;
+    }
+    if (argc==3&&std::string_view(argv[1])=="--mode2-nearest-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode2_nearest_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--blend-selector-fixture") {
         const fs::path root(argv[2]);
@@ -1459,6 +1609,95 @@ int main(int argc, char** argv) {
             std::puts("ETHORNELL_NATIVE_WINDOW=PASS REAL_VM_85_PHASES SOURCE2 EXACT_GLOBAL_MASK_MULTIPLIER RAW5_DISTINCT_C0");
 
         }
+        // Original CDspObjSprite mode2 identity falls into its plain raw
+        // bitmap draw. Compare actual separate authored VMs, not projected
+        // plans, at both source formats and three raw multiply endpoints.
+        for(int format:{1,2})for(int parameter:{0,229,256}){
+            const auto tag=std::to_string(format)+"-"+std::to_string(parameter);
+            const auto plain_game=root/("sprite-plain-"+tag),identity_game=root/("sprite-identity-"+tag);
+            blend_selector_fixture(plain_game,4,format,parameter);
+            blend_selector_fixture(identity_game,4,format,parameter,false,true);
+            Session plain(api,plain_game,root/("sprite-plain-save-"+tag),URGAL_RENDER_MODE_RENDER_IR);
+            Session identity(api,identity_game,root/("sprite-identity-save-"+tag),URGAL_RENDER_MODE_RENDER_IR);
+            assert(plain.create()==0&&identity.create()==0);
+            int exact=0;bool quit=false,arithmetic=false;
+            for(int tick=1;tick<=24;++tick){
+                const auto p=plain.step(16000),q=identity.step(16000);
+                plain.pcm(1000);identity.pcm(1000);
+                assert(p.flags==q.flags&&p.frame_index==q.frame_index);
+                if(p.flags&URGAL_STEP_FLAG_IR_DIRTY){
+                    UrgalRenderIrViewV1 x{},y{};x.struct_size=sizeof(x);y.struct_size=sizeof(y);
+                    assert(api.acquire_render_ir(plain.host.core_instance,&x)==0&&api.acquire_render_ir(identity.host.core_instance,&y)==0);
+                    const std::string_view a(reinterpret_cast<const char*>(x.command_bytes),x.command_byte_len),b(reinterpret_cast<const char*>(y.command_bytes),y.command_byte_len);
+                    const auto ax=a.find(",\"forced\":"),by=b.find(",\"forced\":");
+                    assert(ax!=std::string_view::npos&&by!=std::string_view::npos&&a.substr(0,ax)==b.substr(0,by));
+                    assert(x.texture_count==y.texture_count);
+                    for(uint32_t n=0;n<x.texture_count;++n){
+                        const auto& u=x.textures[n];const auto& v=y.textures[n];
+                        assert(u.width==v.width&&u.height==v.height&&u.byte_len==v.byte_len&&std::equal(u.pixels,u.pixels+u.byte_len,v.pixels));
+                    }
+                    arithmetic|=a.find("legacy_rgbx_arithmetic")!=std::string_view::npos;
+                    ++exact;
+                    api.release_render_ir(plain.host.core_instance,&x);api.release_render_ir(identity.host.core_instance,&y);
+                }
+                if(p.flags&URGAL_STEP_FLAG_QUIT_REQUESTED){quit=true;break;}
+            }
+            assert(quit&&arithmetic&&exact>3);
+        }
+        std::puts("ETHORNELL_NATIVE_MODE2_IDENTITY=PASS SIX_ACTUAL_PLAIN_VS_IDENTITY_EXACT_IR_AND_TEXTURES");
+        {
+            const auto game=root/"mode2-nearest";mode2_nearest_fixture(game);
+            Session strict(api,game,root/"mode2-nearest-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t count=0;
+            for(size_t tick=1;tick<=MODE2_TOTAL_PHASES*2;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const auto phase_index=tick==1?size_t{0}:tick/2;
+                const bool phase_tick=tick==1||(tick%2==0&&tick<MODE2_TOTAL_PHASES*2);
+                const bool retained=phase_index>=MODE2_NEAREST_PHASES.size()&&
+                    (phase_index==77||phase_index==79||phase_index==80||phase_index==86);
+                const bool dirty=phase_tick&&!retained;
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==MODE2_TOTAL_PHASES*2));
+                if(!dirty)continue;
+                const auto& phase=phase_index<MODE2_NEAREST_PHASES.size()?MODE2_NEAREST_PHASES.at(phase_index):MODE2_DYNAMIC_PHASES.at(phase_index-MODE2_NEAREST_PHASES.size());
+                ++count;
+                const bool direct=phase.source_format==2&&(phase.raw==0||phase.raw==1||phase.raw==0x20);
+                const bool visible=!(phase.p==256&&(phase.raw==0xf0||(phase.raw==0&&direct)||phase.raw==1||phase.raw==0x20));
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const auto tag=std::string("\"native_rgbx_fixed16_sample\":{\"destination\":[");
+                const auto box=phase.fixed_x?phase.rect:std::array<int32_t,4>{phase.x,phase.y,2*phase.scale_x+1,phase.scale_y+1};
+                const auto x0=std::max(0,box[0]),y0=std::max(0,box[1]);
+                const auto x1=std::min(800,box[0]+box[2]),y1=std::min(600,box[1]+box[3]);
+                const auto dest=std::array<int32_t,4>{x0,y0,x1-x0,y1-y0};
+                if(phase.fixed_x)assert(dest==phase.destination);
+                const auto start=phase.fixed_x?phase.start:std::array<int32_t,2>{(x0-phase.x)*(65536/phase.scale_x),(y0-phase.y)*(65536/phase.scale_y)};
+                const auto step_x=phase.fixed_x?phase.step_x:std::array<int32_t,2>{65536/phase.scale_x,0};
+                const auto step_y=phase.fixed_x?phase.step_y:std::array<int32_t,2>{0,65536/phase.scale_y};
+                const auto receipt=tag+std::to_string(dest[0])+","+std::to_string(dest[1])+","+std::to_string(dest[2])+","+std::to_string(dest[3])+
+                    "],\"direct_alpha\":"+(direct?"true":"false")+",\"filter\":\""+(phase.raster?"bilinear_q4":"nearest")+"\",\"kind\":\"affine_fixed16\",\"source_format\":"+std::to_string(phase.source_format)+",\"start\":["+
+                    std::to_string(start[0])+","+std::to_string(start[1])+"],\"step_x\":["+std::to_string(step_x[0])+","+std::to_string(step_x[1])+"],\"step_y\":["+std::to_string(step_y[0])+","+std::to_string(step_y[1])+"]}";
+                if((json.find(receipt)!=std::string_view::npos)!=visible)std::fprintf(stderr,"Mode2 transform phase=%zu receipt=%s actual=%.*s\n",count,receipt.c_str(),static_cast<int>(json.size()),json.data());
+                assert((json.find(receipt)!=std::string_view::npos)==visible);
+                const auto rect="\"rect\":["+std::to_string(box[0])+".0,"+std::to_string(box[1])+".0,"+std::to_string(box[2])+".0,"+std::to_string(box[3])+".0]";
+                if(visible)assert(json.find(rect)!=std::string_view::npos);
+                size_t source_count=0;
+                constexpr std::array<uint8_t,24> source{200,0,0,128,0,200,0,255,0,0,200,64,121,43,181,254,121,43,181,254,121,43,181,254};
+                for(uint32_t n=0;n<view.texture_count;++n){
+                    const auto& texture=view.textures[n];
+                    if(texture.width==3&&texture.height==2){
+                        assert(texture.byte_len==source.size());
+                        for(size_t byte=0;byte<source.size();++byte)if(phase.source_format==2||(byte%4)!=3)assert(source[byte]==texture.pixels[byte]);
+                        ++source_count;
+                    }
+                }
+                assert(source_count==size_t(visible));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(count==MODE2_TOTAL_PHASES-4);
+            std::puts("ETHORNELL_NATIVE_MODE2_AXIS=PASS NINETY_ONE_ACTUAL_PHASES EIGHTY_SEVEN_SUBMISSIONS FOUR_RETAINED PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT RAW_SOURCE_NO_PREBAKE");
+        }
         const auto game=root/"unrecovered-blend";
         blend_selector_fixture(game,4,2,-1,true);
         Session strict(api,game,root/"blend-unrecovered",URGAL_RENDER_MODE_RENDER_IR);
@@ -1471,6 +1710,7 @@ int main(int argc, char** argv) {
         UrgalStepResultV1 refused{sizeof(refused),0,0,0,0};
         int32_t code=0;
         for(int tick=0;tick<16 && code==0;++tick) code=api.step(strict.host.core_instance,16000,&refused);
+        if(code!=URGAL_CORE_ERR_UNSUPPORTED)std::fprintf(stderr,"Unqualified transform status=%d reason=%s\n",code,api.last_error(strict.host.core_instance));
         assert(code==URGAL_CORE_ERR_UNSUPPORTED);
         const std::string_view reason(api.last_error(strict.host.core_instance));
         assert(reason.find("unrecovered native blend selector 4 (draw ")!=std::string_view::npos);

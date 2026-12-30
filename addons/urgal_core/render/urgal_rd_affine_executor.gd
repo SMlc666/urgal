@@ -61,13 +61,35 @@ layout(set=0,binding=0) uniform sampler2D source_image;
 layout(rgba8,set=0,binding=1) uniform image2D target_image;
 layout(set=0,binding=2) uniform sampler2D secondary_image;
 layout(set=0,binding=3) uniform sampler2D coefficient_image;
-layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; } p;
+layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; ivec4 axis; ivec4 axis_steps; ivec4 axis_bounds; } p;
+ivec4 native_axis_texel(ivec2 at) {
+	if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.axis_bounds.xy))) return ivec4(0);
+	ivec4 sample_color=ivec4(floor(texelFetch(source_image,p.src.xy+at,0)*255.0+0.5));
+	// Original 41CD20/41C660: promoted RGBX source texels are opaque
+	// before filtering; outside taps are transparent, not opaque black.
+	if(p.axis.z==1) sample_color.a=255;
+	return sample_color;
+}
+ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
+uvec4 native_rgbx_sample(ivec2 local) {
+	if(p.axis_bounds.w==0) return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
+	if(p.axis_bounds.z==1) {
+		// Native 41BDF0/41A790: signed floor at each Q4 stage.
+		ivec2 at=q>>16;
+		ivec2 f=(q>>12)&ivec2(15);
+		ivec4 top=native_q4_lerp(native_axis_texel(at),native_axis_texel(at+ivec2(1,0)),f.x);
+		ivec4 bottom=native_q4_lerp(native_axis_texel(at+ivec2(0,1)),native_axis_texel(at+ivec2(1,1)),f.x);
+		return uvec4(native_q4_lerp(top,bottom,f.y));
+	}
+	// Native nearest 41C410/41AE80: +0x8000 then signed shift.
+	return uvec4(native_axis_texel((q+ivec2(32768))>>16));
+}
 void main() {
 	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
 	if(any(greaterThanEqual(local,p.dest.zw))) return;
-	ivec2 source=p.src.xy+local;
 	ivec2 target=p.dest.xy+local;
-	uvec4 s=uvec4(floor(texelFetch(source_image,source,0)*255.0+0.5));
+	uvec4 s=native_rgbx_sample(local);
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
@@ -205,11 +227,19 @@ void main() {
 		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
+	if(p.axis_bounds.w!=0 && p.axis.w==1) {
+		// Native direct scaled nearest 41AE80 / bilinear 41A790: alpha7=127 selects
+		// the separate full-strength LUT entry, irrespective of peer.
+		int w=((s.a>=254u ? 128 : int(s.a>>1u))*int(coverage))>>8;
+		d.rgb=uvec3(clamp(ivec3(d.rgb)+(((ivec3(s.rgb)-ivec3(d.rgb))*w)>>7),ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
+		return;
+	}
 	if(s.a<2u) return;
 	bool copy_rgb=false;
 	if(coverage==256u && s.a>=254u) {
 		int peer=local.x^1;
-		copy_rgb=peer>=p.dest.z || uint(floor(texelFetch(source_image,p.src.xy+ivec2(peer,local.y),0).a*255.0+0.5))>=254u;
+		copy_rgb=peer>=p.dest.z || native_rgbx_sample(ivec2(peer,local.y)).a>=254u;
 	}
 	if(copy_rgb) d.rgb=s.rgb;
 	else {

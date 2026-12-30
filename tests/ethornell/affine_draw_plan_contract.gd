@@ -127,7 +127,7 @@ func _initialize() -> void:
 	legacy_plan.commands[1] = legacy
 	var exact := Plan.compile(legacy_plan,packet,11)
 	assert(exact.ok and exact.draws.size()==1 and exact.draws[0].scissor==Rect2i(0,2,1,2))
-	assert(exact.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,27,2,0,0]))
+	assert(exact.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,27,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0]))
 	for invalid: Array in [["native_blend",2],["rasterized_text",true],["opacity",0.1],["native_bitmap_parameter",0],
 			["ignore_source_alpha",true],["rotation_degrees",1.0],["rect",[-1,2,3,2]],
 			["clip",[0.5,2,1,2]],["src",[0.1,0,1,1]]]:
@@ -159,7 +159,7 @@ func _initialize() -> void:
 				legacy_plan.commands[1] = arithmetic
 				var converted := Plan.compile(legacy_plan,packet,11)
 				assert(converted.ok and converted.draws.size()==1)
-				assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+				assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2,0,0,0,0,0,0,0,0,0,0,0,0]))
 				arithmetic.native_blend = 0xc1 # wrong typed domain (fade is separate)
 				assert(not Plan.compile(legacy_plan,packet,11).ok)
 	# Copy ignores p, including 256, while F0 p256 is an exact no-op.
@@ -178,7 +178,7 @@ func _initialize() -> void:
 				var converted:=Plan.compile(legacy_plan,packet,11)
 				assert(converted.ok and converted.draws.size()==(0 if raw==0xf0 and param==256 else 1))
 				if not converted.draws.is_empty():
-					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2,0,0,0,0,0,0,0,0,0,0,0,0]))
 				copy_interpolation.native_blend=0xc0
 				assert(not Plan.compile(legacy_plan,packet,11).ok)
 	for raw: int in [5,0xc0,0xc1]:
@@ -195,7 +195,7 @@ func _initialize() -> void:
 				var converted:=Plan.compile(legacy_plan,packet,11)
 				assert(converted.ok and converted.draws.size()==(0 if raw==0xc1 and sf==2 else 1))
 				if not converted.draws.is_empty():
-					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2,0,0,0,0,0,0,0,0,0,0,0,0]))
 				fade.native_blend=0xf0
 				assert(not Plan.compile(legacy_plan,packet,11).ok)
 	for raw: int in [0x40,0x41,0xff]:
@@ -214,15 +214,70 @@ func _initialize() -> void:
 					assert(not converted.ok)
 				else:
 					assert(converted.ok and converted.draws.size()==1)
-					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2]))
+					assert(converted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,param,sf,0,raw+2,0,0,0,0,0,0,0,0,0,0,0,0]))
 				mask_channel.native_blend=0xc1
 				assert(not Plan.compile(legacy_plan,packet,11).ok)
+	var sampled:=legacy.duplicate(true)
+	sampled.blend="legacy_rgbx_arithmetic"
+	sampled.native_blend=4
+	sampled.native_bitmap_parameter=128
+	sampled.opacity=0.5
+	sampled.sampling="nearest"
+	sampled.rect=[-1,2,3,2] # inclusive width=(2-1)*2+1
+	sampled.clip=[0,2,2,2]
+	sampled.native_rgbx_fixed16_sample={"kind":"affine_fixed16","destination":[0,2,2,2],"start":[32768,0],"step_x":[32768,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}
+	legacy_plan.commands[1]=sampled
+	var sample_result:=Plan.compile(legacy_plan,packet,11)
+	assert(sample_result.ok and sample_result.draws.size()==1)
+	assert(sample_result.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,2,2,0,0,0,0,128,2,0,6,32768,0,2,0,32768,0,0,65536,2,2,0,1]))
+	for invalid: Array in [["rect",[-1,2,2,2]],["sampling","linear"],["native_bitmap_format",1],["ignore_source_alpha",true],
+			["native_rgbx_fixed16_sample",{"kind":"affine_fixed16","destination":[0,2,2,2],"start":[2147483647,0],"step_x":[32768,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}],
+			["native_rgbx_fixed16_sample",{"kind":"affine_fixed16","destination":[0,2,2,2],"start":[32768,0],"step_x":[0.25,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}],
+			["native_rgbx_fixed16_sample",{"kind":"unproved","destination":[0,2,2,2],"start":[32768,0],"step_x":[32768,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}],
+			["native_rgbx_secondary",{"texture":legacy.texture}],["rotation_degrees",1],["blend","source_over"]]:
+		var bad:=sampled.duplicate(true)
+		bad[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=bad
+		assert(not Plan.compile(legacy_plan,packet,11).ok,"Unproved native nearest source: "+str(invalid[0]))
+	var bilinear:=sampled.duplicate(true)
+	bilinear.rect=[-1,2,3,5]
+	bilinear.clip=[0,3,2,2]
+	bilinear.native_rgbx_fixed16_sample={"kind":"affine_fixed16","destination":[0,3,2,2],"start":[32768,16384],"step_x":[32768,0],"step_y":[0,16384],"filter":"bilinear_q4","source_format":2,"direct_alpha":false}
+	legacy_plan.commands[1]=bilinear
+	var both_axes:=Plan.compile(legacy_plan,packet,11)
+	assert(both_axes.ok and both_axes.draws.size()==1 and both_axes.draws[0].constants.to_int32_array()==PackedInt32Array([0,3,2,2,0,0,0,0,128,2,0,6,32768,16384,2,0,32768,0,0,16384,2,2,1,1]))
+	var sampled_alpha:=sampled.duplicate(true)
+	sampled_alpha.blend="legacy_rgb_alpha7"
+	sampled_alpha.native_blend=0
+	sampled_alpha.native_rgbx_fixed16_sample.direct_alpha=true
+	sampled_alpha.native_bitmap_parameter=229
+	sampled_alpha.opacity=27.0/256.0
+	legacy_plan.commands[1]=sampled_alpha
+	var direct_sample:=Plan.compile(legacy_plan,packet,11)
+	assert(direct_sample.ok and direct_sample.draws.size()==1 and direct_sample.draws[0].constants.to_int32_array()[8]==27)
+	sampled_alpha.native_bitmap_parameter=256
+	sampled_alpha.opacity=0.0
+	assert(Plan.compile(legacy_plan,packet,11).ok and Plan.compile(legacy_plan,packet,11).draws.is_empty())
+	var promoted:=sampled_alpha.duplicate(true)
+	promoted.native_rgbx_fixed16_sample.source_format=1
+	promoted.native_rgbx_fixed16_sample.direct_alpha=false
+	legacy_plan.commands[1]=promoted
+	var rgb_copy:=Plan.compile(legacy_plan,packet,11)
+	assert(rgb_copy.ok and rgb_copy.draws.size()==1 and rgb_copy.draws[0].constants.to_int32_array()[8]==256)
+	assert(rgb_copy.draws[0].constants.to_int32_array()[14]==1 and rgb_copy.draws[0].constants.to_int32_array()[15]==0)
+	promoted.native_rgbx_fixed16_sample.direct_alpha=true
+	assert(not Plan.compile(legacy_plan,packet,11).ok,"RGB source cannot enter direct ARGB alpha LUT")
+	promoted.native_rgbx_fixed16_sample.direct_alpha=false
+	promoted.native_rgbx_fixed16_sample.source_format=3
+	assert(not Plan.compile(legacy_plan,packet,11).ok,"unqualified transformed format3")
+	print("NATIVE_FIXED16_PLAN=PASS RGB_PROMOTION Q16_CLIP EXACT_DOMAIN_NEGATIVES")
+	print("NATIVE_NEAREST_AXIS_PLAN=PASS Q16_CLIP INCLUSIVE_BOUNDS EXACT_DOMAIN_NEGATIVES")
 	var transition := legacy.duplicate(true)
 	transition.blend = "legacy_rgbx_transition"
 	transition.native_rgbx_secondary = {"texture":legacy.texture,"texture_id":1,"revision":"9","src":[0,0,1,1],"mix":128}
 	legacy_plan.commands[1] = transition
 	var direct := Plan.compile(legacy_plan,packet,11)
-	assert(direct.ok and direct.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,27,2,128,1]))
+	assert(direct.ok and direct.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,27,2,128,1,0,0,0,0,0,0,0,0,0,0,0,0]))
 	for invalid: Array in [["texture","img_9999999999999999"],["revision","0"],["mix",257],["src",[0,0,0.5,1]]]:
 		var changed := transition.duplicate(true)
 		changed.native_rgbx_secondary[invalid[0]]=invalid[1]
@@ -241,7 +296,7 @@ func _initialize() -> void:
 	legacy_plan.commands[1] = masked
 	var admitted := Plan.compile(legacy_plan,mask_capture.packet,11)
 	assert(admitted.ok and admitted.draws.size()==1)
-	assert(admitted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,0,1,0,258]))
+	assert(admitted.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,0,1,0,258,0,0,0,0,0,0,0,0,0,0,0,0]))
 	assert(admitted.draws[0].secondary=="img_aaaaaaaaaaaaaaaa" and admitted.draws[0].coefficient=="img_bbbbbbbbbbbbbbbb")
 	for invalid: Array in [["format",2],["src",[0,0,0.5,1]],["texture","img_9999999999999999"],
 		["coefficients",{"texture":"img_0123456789abcdef","texture_id":1,"revision":"1"}]]:

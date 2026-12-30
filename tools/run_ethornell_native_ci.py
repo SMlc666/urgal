@@ -196,6 +196,128 @@ def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, s
     return output
 
 
+def verify_mode2_axis_reference(scratch: Path, target: Path, env: dict[str, str], debug: bool) -> Path:
+    """Independent Q16 nearest-plane source and exact native bitmap kernel."""
+    output=scratch/"mode2-nearest-reference"
+    receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                 "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                 "--lib",*([] if debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                 env=dict(env,ETHORNELL_MODE2_AXIS_REFERENCE_DIR=str(output)),capture=True,timeout=1800)
+    print(receipt,end="")
+    phases=((0x80,256,8,12,2,1,0),(0x80,27,-2,20,4,1,0),(4,128,795,599,8,1,0),(2,256,20,11,16,1,0),
+            (5,85,10,5,2,1,0),(0xc0,85,10,5,4,1,0),(0xff,3,4,4,2,1,0),(0x40,0,5,8,4,1,0),(0x40,1,5,8,4,1,0),
+            (0x41,0,799,12,8,1,0),(0xc1,27,6,3,2,1,0),(0xf0,256,6,3,2,1,0),
+            (0,0,8,12,2,1,0),(0,27,-2,20,4,1,0),(0,256,10,10,2,1,0),(1,0,797,599,2,1,0),(1,27,20,11,8,1,0),(1,256,0,0,2,1,0),
+            (0x20,0,6,3,4,1,0),(0x20,27,10,11,2,1,0),(0x20,256,0,0,2,1,0),
+            (0x80,256,8,-1,1,2,0),(4,128,-2,598,2,4,0),(1,27,799,-2,4,2,0),
+            (0,0,10,10,1,8,0),(0x20,27,2,3,2,4,0),(5,85,12,14,8,16,0),
+            (0x80,0,8,12,2,2,1),(4,128,-1,-1,4,2,1),(0,27,796,598,4,4,1),
+            (1,0,7,7,2,4,1),(0x20,256,0,0,1,2,1),(0xff,3,10,10,8,2,1))
+    # Synthetic native pure-math receipts; validate independent generator
+    # scope and exact values without using production host geometry.
+    affine_phases=(
+        (4,128,-1,12,0,[1,0],0,[98304,163840],[-3,12,4,3],[0,12,1,3],[109226,0],[43690,0],[0,26214]),
+        (0,27,1,1,1,[1,1],5898240,[131072,65536],[0,-1,2,5],[0,0,2,4],[98304,0],[0,65536],[-32768,0]),
+        (1,0,795,590,0,[-1,1],-5898240,[131072,65536],[795,592,2,5],[795,592,2,5],[0,65536],[0,-65536],[32768,0]),
+        (32,27,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (128,256,799,598,1,[1,-1],-1966080,[196608,98304],[794,597,7,6],[794,597,6,3],[-39979,5853],[18918,-21845],[10922,37837]),
+        (240,27,-1,0,0,[0,0],65536,[131072,65536],[-1,-1,5,2],[0,0,4,1],[32763,1143],[32763,1143],[-571,65526]),
+        (64,1,4,7,1,[0,1],-8847360,[81920,98304],[2,7,4,3],[2,7,4,3],[74145,127323],[-37072,-30893],[37072,-30893]),
+        (255,4,14,12,0,[1,0],11796480,[131072,65536],[12,11,5,2],[12,11,5,2],[131072,65535],[-32768,0],[0,-65536]),
+        (4,128,23,25,1,[0,0],0,[49152,98304],[23,25,2,2],[23,25,2,2],[0,0],[87381,0],[0,43690]),
+        (6,256,791,591,1,[1,1],1474560,[114688,147456],[788,588,5,4],[788,588,5,4],[4734,-48633],[34598,11146],[-14331,26909]),
+        (193,27,4,7,1,[1,0],-2949120,[131072,131072],[1,5,5,5],[1,5,5,5],[-50316,23170],[23170,-23170],[23170,23170]),
+        (0,256,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (65,0,2,599,0,[0,1],8847360,[131072,163840],[-3,596,6,5],[0,596,3,4],[115852,84072],[-23170,18536],[-23170,-18536]),
+        (128,0,-1,5,1,[0,1],-98304,[131072,131072],[-1,3,5,3],[0,3,4,3],[31041,-835],[32756,-857],[857,32756]),
+    )
+    rgb_affine_phases=(
+        (0,256,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (1,256,23,25,1,[0,0],0,[49152,98304],[23,25,2,2],[23,25,2,2],[0,0],[87381,0],[0,43690]),
+        (32,27,-1,5,1,[0,1],-98304,[131072,131072],[-1,3,5,3],[0,3,4,3],[31041,-835],[32756,-857],[857,32756]),
+        (0,27,799,598,1,[1,-1],-1966080,[196608,98304],[794,597,7,6],[794,597,6,3],[-39979,5853],[18918,-21845],[10922,37837]),
+        (1,0,791,591,1,[1,1],1474560,[114688,147456],[788,588,5,4],[788,588,5,4],[4734,-48633],[34598,11146],[-14331,26909]),
+        (32,256,-1,12,0,[1,0],0,[98304,163840],[-3,12,4,3],[0,12,1,3],[109226,0],[43690,0],[0,26214]),
+        (2,256,-1,0,0,[0,0],65536,[131072,65536],[-1,-1,5,2],[0,0,4,1],[32763,1143],[32763,1143],[-571,65526]),
+        (3,128,4,7,1,[1,0],-2949120,[131072,131072],[1,5,5,5],[1,5,5,5],[-50316,23170],[23170,-23170],[23170,23170]),
+        (4,128,1,1,1,[1,1],5898240,[131072,65536],[0,-1,2,5],[0,0,2,4],[98304,0],[0,65536],[-32768,0]),
+        (5,85,4,7,1,[0,1],-8847360,[81920,98304],[2,7,4,3],[2,7,4,3],[74145,127323],[-37072,-30893],[37072,-30893]),
+        (6,256,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (7,128,795,590,0,[-1,1],-5898240,[131072,65536],[795,592,2,5],[795,592,2,5],[0,65536],[0,-65536],[32768,0]),
+        (8,128,14,12,0,[1,0],11796480,[131072,65536],[12,11,5,2],[12,11,5,2],[131072,65535],[-32768,0],[0,-65536]),
+        (9,128,2,599,0,[0,1],8847360,[131072,163840],[-3,596,6,5],[0,596,3,4],[115852,84072],[-23170,18536],[-23170,-18536]),
+        (33,27,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (34,85,23,25,1,[0,0],0,[49152,98304],[23,25,2,2],[23,25,2,2],[0,0],[87381,0],[0,43690]),
+        (35,128,-1,5,1,[0,1],-98304,[131072,131072],[-1,3,5,3],[0,3,4,3],[31041,-835],[32756,-857],[857,32756]),
+        (36,27,799,598,1,[1,-1],-1966080,[196608,98304],[794,597,7,6],[794,597,6,3],[-39979,5853],[18918,-21845],[10922,37837]),
+        (37,85,791,591,1,[1,1],1474560,[114688,147456],[788,588,5,4],[788,588,5,4],[4734,-48633],[34598,11146],[-14331,26909]),
+        (38,128,-1,12,0,[1,0],0,[98304,163840],[-3,12,4,3],[0,12,1,3],[109226,0],[43690,0],[0,26214]),
+        (39,27,-1,0,0,[0,0],65536,[131072,65536],[-1,-1,5,2],[0,0,4,1],[32763,1143],[32763,1143],[-571,65526]),
+        (64,1,4,7,1,[1,0],-2949120,[131072,131072],[1,5,5,5],[1,5,5,5],[-50316,23170],[23170,-23170],[23170,23170]),
+        (65,0,1,1,1,[1,1],5898240,[131072,65536],[0,-1,2,5],[0,0,2,4],[98304,0],[0,65536],[-32768,0]),
+        (255,3,4,7,1,[0,1],-8847360,[81920,98304],[2,7,4,3],[2,7,4,3],[74145,127323],[-37072,-30893],[37072,-30893]),
+        (255,4,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+        (128,256,795,590,0,[-1,1],-5898240,[131072,65536],[795,592,2,5],[795,592,2,5],[0,65536],[0,-65536],[32768,0]),
+        (240,27,14,12,0,[1,0],11796480,[131072,65536],[12,11,5,2],[12,11,5,2],[131072,65535],[-32768,0],[0,-65536]),
+        (192,85,2,599,0,[0,1],8847360,[131072,163840],[-3,596,6,5],[0,596,3,4],[115852,84072],[-23170,18536],[-23170,-18536]),
+        (193,27,3,3,1,[1,0],2949120,[131072,131072],[1,1,5,5],[1,1,5,5],[65535,-92681],[23170,23170],[-23170,23170]),
+    )
+    dynamic_phases=(
+        ("initial",[0,0,0,131072,131072],[5,6,5,3],[5,6,5,3],[0,0],[32768,0],[0,32768]),
+        ("pending-pivot",[0,0,0,131072,131072],[5,6,5,3],[5,6,5,3],[0,0],[32768,0],[0,32768]),
+        ("immediate-rotation",[65536,65536,2949120,131072,131072],[2,3,5,5],[2,3,5,5],[65535,-73486],[23170,23170],[-23170,23170]),
+        ("pending-offset",[65536,65536,2949120,131072,131072],[2,3,5,5],[2,3,5,5],[65535,-73486],[23170,23170],[-23170,23170]),
+        ("pending-coefficients",[65536,65536,2949120,131072,131072],[2,3,5,5],[2,3,5,5],[65535,-73486],[23170,23170],[-23170,23170]),
+        ("progress-quarter",[73728,57344,5206230,156672,142848],[2,3,4,6],[2,3,4,6],[139505,-47857],[5023,29557],[-26949,5509]),
+        ("progress-half",[81920,49152,7119720,184320,153600],[2,3,5,7],[2,3,5,7],[170500,-3525],[-7447,26495],[-22079,-8936]),
+        ("same-scale",[81920,49152,7119720,258048,215040],[1,2,7,10],[1,2,7,10],[166281,-1016],[-5319,18925],[-15771,-6383]),
+        ("coupled-scale",[81920,49152,7119720,262144,278528],[1,2,7,10],[1,2,7,10],[164963,10418],[-5236,14611],[-15524,-4928]),
+        ("apply-pending-reset",[0,0,0,196608,262144],[5,6,7,5],[5,6,7,5],[0,0],[21845,0],[0,16384]),
+        ("invalid-retained",[0,0,0,196608,262144],[5,6,7,5],[5,6,7,5],[0,0],[21845,0],[0,16384]),
+        ("recover",[0,0,0,131072,131072],[5,6,5,3],[5,6,5,3],[0,0],[32768,0],[0,32768]),
+        ("position-no-rebuild",[0,0,0,131072,131072],[0,0,5,3],[0,0,5,3],[0,0],[32768,0],[0,32768]),
+        ("reconfigure",[163840,-81920,-1966080,98304,163840],[-1,2,5,5],[0,2,4,5],[-63183,-3276],[37837,-13107],[21845,22702]),
+        ("progress-end",[196608,-98304,-1966080,98304,163840],[-2,2,5,5],[0,2,3,5],[-30415,-19660],[37837,-13107],[21845,22702]),
+    )
+    expected_names={"manifest.json",*(f"frame-{i}.rgba" for i in range(1,len(phases)+len(affine_phases)+len(rgb_affine_phases)+len(dynamic_phases)+1))}
+    if output.is_symlink() or {p.name for p in output.iterdir()}!=expected_names or any(p.is_symlink() or not p.is_file() for p in output.iterdir()):
+        raise RuntimeError("Native nearest independent reference set changed")
+    records=[]
+    for i,(raw,p,x,y,sx,sy,filter) in enumerate(phases,1):
+        file=f"frame-{i}.rgba"
+        if (output/file).stat().st_size!=800*600*4:
+            raise RuntimeError("Native nearest independent frame byte length differs")
+        records.append(dict(mode=raw,effective=p,x=x,y=y,scale=[sx,sy],filter=filter,visible=not(p==256 and raw in (0,1,0x20,0xf0)),file=file))
+    for i,(raw,p,x,y,filter,pivot,rotation,scale,rect,dest,start,step_x,step_y) in enumerate(affine_phases,len(phases)+1):
+        file=f"frame-{i}.rgba"
+        if (output/file).stat().st_size!=800*600*4:
+            raise RuntimeError("Native affine independent frame byte length differs")
+        records.append(dict(mode=raw,effective=p,x=x,y=y,pivot=pivot,rotation=rotation,scale_fixed16=scale,rect=rect,
+                            destination=dest,start=start,step_x=step_x,step_y=step_y,filter=filter,
+                            visible=not(p==256 and raw in (0,1,0x20,0xf0)),file=file))
+    for i,(raw,p,x,y,filter,pivot,rotation,scale,rect,dest,start,step_x,step_y) in enumerate(rgb_affine_phases,len(phases)+len(affine_phases)+1):
+        file=f"frame-{i}.rgba"
+        if (output/file).stat().st_size!=800*600*4:
+            raise RuntimeError("Native RGB promotion reference frame byte length differs")
+        records.append(dict(mode=raw,effective=p,x=x,y=y,pivot=pivot,rotation=rotation,scale_fixed16=scale,rect=rect,
+                            destination=dest,start=start,step_x=step_x,step_y=step_y,filter=filter,source_format=1,
+                            visible=not(p==256 and raw in (1,0x20,0xf0)),file=file))
+    for i,(label,effective,rect,dest,start,step_x,step_y) in enumerate(dynamic_phases,len(phases)+len(affine_phases)+len(rgb_affine_phases)+1):
+        file=f"frame-{i}.rgba"
+        if (output/file).stat().st_size!=800*600*4:
+            raise RuntimeError("Native dynamic transform reference frame byte length differs")
+        submission=label not in ("pending-pivot","pending-offset","pending-coefficients","invalid-retained")
+        if not submission and (output/file).read_bytes()!=(output/f"frame-{i-1}.rgba").read_bytes():
+            raise RuntimeError("Pending/invalid native dynamic state must retain exact independent pixels")
+        records.append(dict(mode=4,effective=128,dynamic_phase=label,effective_transform=effective,rect=rect,
+                            destination=dest,start=start,step_x=step_x,step_y=step_y,filter=1,source_format=2,visible=True,submission=submission,file=file))
+    if json.loads((output/"manifest.json").read_text(encoding="utf-8"))!=dict(
+            schema="ethornell.native-mode2-axis-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+            width=800,height=600,cases=records):
+        raise RuntimeError("Native nearest independent source manifest changed")
+    return output
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", type=Path, required=True)
@@ -283,6 +405,8 @@ def main() -> None:
     background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel", "backf-masked", "backn")}
     for family, background_game in background_games.items():
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
+    mode2_game = scratch / "mode2-nearest-game"
+    run([proof,"--mode2-nearest-fixture",mode2_game],env=env,timeout=60)
     window_game = scratch / "window-game"
     run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
@@ -445,6 +569,15 @@ def main() -> None:
         if ("ETHORNELL_RGBX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 PLAIN_AND_DIRECT" not in rgbx_gpu or
                 "SCRIPT ERROR" in rgbx_gpu or "ObjectDB instance" in rgbx_gpu):
             raise RuntimeError("Actual ordinary RGBX native hardware fixture failed")
+        nearest_reference=verify_mode2_axis_reference(scratch,target,env,args.debug)
+        nearest_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                         "--script","res://tests/ethornell/timed_native_transition.gd","--",mode2_game,scratch/"nearest-gpu-save",
+                         launcher_core.parent,"mode2-nearest-vulkan",nearest_reference],env=env,capture=True,timeout=300)
+        print(nearest_gpu,end="")
+        if ("ETHORNELL_MODE2_AXIS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=182 DIRTY_FRAMES=87 PHASES=91 EXACT_RGBA CPU_SUBMISSIONS=0 PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT" not in nearest_gpu
+                or "SCRIPT ERROR" in nearest_gpu or "ObjectDB instance" in nearest_gpu):
+            raise RuntimeError("Actual ordinary native nearest Sprite failed")
         window_reference = verify_window_native_reference(scratch,target,env,args.debug)
         window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,

@@ -220,6 +220,59 @@ class DispatchBatchEvidenceTests(unittest.TestCase):
             self.assertEqual(e2e.verify_dispatch_batch_sequences(sync,batch)["exact_frames"],2)
 
 
+    def test_compute_only_rejects_nonzero_or_incomplete_typed_image_counters(self) -> None:
+        # Exact #887 command batch snapshot schema. Legacy compute comparison
+        # may neither silently drop new counters nor count image work as SSBO
+        # operations. The producer's complete two extra fields must be zero.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync, batch = root / "sync", root / "batch"
+            manifests = []
+            for directory, mode in ((sync, "synchronous"), (batch, "batch")):
+                _write_sequence(directory, 2, 2, 2)
+                data = json.loads((directory / "manifest.json").read_text())
+                fences = 3 if mode == "synchronous" else 1
+                data.update(capture_origin="reference_plan_replay", execution_backend="rd_vulkan",
+                            rd_device_name="generated counter evidence", rd_dispatch_mode=mode)
+                data["rd_batch_frames"] = [dict(dispatches=2, copies=1, image_copies=0, clears=0,
+                    draw_lists=0, draw_calls=0, raster_commands=0, submits=fences, syncs=fences,
+                    readbacks=1, peak_upload_bytes=8, peak_retired_bytes=0,
+                    elapsed_us=0, pending=0, deferred=0, active=False) for _ in range(2)]
+                manifests.append(data)
+
+            def verify():
+                for directory, data in zip((sync, batch), manifests):
+                    (directory / "manifest.json").write_text(json.dumps(data))
+                return e2e.verify_dispatch_batch_sequences(sync, batch)
+
+            self.assertEqual(verify()["explicit_syncs"], {"synchronous": 6, "batch": 2})
+            exact = copy.deepcopy(manifests)
+            for key in ("image_copies", "clears"):
+                for value in (1, -1, False, 0.0, None):
+                    with self.subTest(key=key, value=value):
+                        # Even if both A/B sides add the same image operation,
+                        # this particular compute-only experiment must refuse.
+                        for data in manifests:
+                            data["rd_batch_frames"][1][key] = value
+                        with self.assertRaisesRegex(ValueError, "fence evidence"):
+                            verify()
+                        manifests[:] = copy.deepcopy(exact)
+                del manifests[0]["rd_batch_frames"][0][key]
+                with self.assertRaisesRegex(ValueError, "fence evidence"):
+                    verify()
+                manifests[:] = copy.deepcopy(exact)
+            # Mixing individually known complete schemas is also invalid.
+            for row in manifests[1]["rd_batch_frames"]:
+                del row["image_copies"]
+                del row["clears"]
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                verify()
+            manifests[:] = copy.deepcopy(exact)
+            manifests[0]["rd_batch_frames"][0]["unmeasured_operation"] = 0
+            with self.assertRaisesRegex(ValueError, "fence evidence"):
+                verify()
+
+
     def test_balanced_same_device_full_replay_order_and_warm_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -531,6 +584,41 @@ class TestIndependentRectangleReference(unittest.TestCase):
         global_wipe.verify_rectangle_pixels(expected, plus, expected, 1, 1, 0)
         with self.assertRaisesRegex(ValueError, "renderer pair failed"):
             global_wipe.verify_rectangle_pixels(expected, plus, minus, 1, 1, 0)
+
+
+class TestTypedSampledCoverage(unittest.TestCase):
+    def test_all_sequence_families_and_progress_required(self):
+        from fractions import Fraction
+        plans = []
+        for kind,count in global_wipe.SAMPLED_CASE_COUNTS.items():
+            for opt in range(count):
+                for i in range(1,6):
+                    plans.append({"passes":[{"commands":[{"kind":"wipe_composite", "uniforms":{
+                        "wipe_type":kind, "option":[opt], "random_seed":opt,
+                        "progress":global_wipe.wipe_clock_ticks(Fraction(i,6))}}]}]})
+        self.assertEqual(len(plans),135)
+        self.assertEqual(len(global_wipe._sampled_series(plans)),27)
+        with self.assertRaisesRegex(ValueError,"incomplete|missing or reordered"):
+            global_wipe._sampled_series(plans[:-1])
+        reordered = list(plans)
+        reordered[1],reordered[2] = reordered[2],reordered[1]
+        with self.assertRaisesRegex(ValueError,"missing or reordered"):
+            global_wipe._sampled_series(reordered)
+
+    def test_receipt_does_not_count_copies_fallback_or_extra_boundary(self):
+        plan = {"passes":[{"commands":[{"kind":"sprite_2d"}]*8+[{"kind":"wipe_composite"}]}]}
+        # This literal is a unit-test receipt, not an actual GPU result.
+        good = {"sampled_wipe_targets":2,"typed_emote_targets":0,"retained_image_versions":0,"clears":2,"copies":0,"image_copies":0,"readbacks":1,"submits":1,
+                "syncs":1,"active":False,"pending":0,"deferred":0,"dispatches":9}
+        self.assertTrue(global_wipe._sampled_batch_matches(plan,good))
+        for k,v in (("sampled_wipe_targets",0),("copies",1),("clears",0),("syncs",2),
+                    ("readbacks",3),("deferred",1),("active",True),("pending",1),
+                    ("copies",False),("active",0)):
+            with self.subTest(key=k,value=v):
+                self.assertFalse(global_wipe._sampled_batch_matches(plan,dict(good,**{k:v})))
+        without = dict(good)
+        del without["sampled_wipe_targets"]
+        self.assertFalse(global_wipe._sampled_batch_matches(plan,without))
 
 
 if __name__ == "__main__":

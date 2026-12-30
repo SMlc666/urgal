@@ -108,6 +108,8 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 		return _fail("Declared affine texture is absent from exact native packet")
 	if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked"]:
 		return _compile_legacy_rgb_alpha7(command, descriptor, size, packet)
+	if command.get("native_rgbx_fixed16_sample")!=null:
+		return _fail("Native nearest axes require the exact legacy RGBX router")
 	var quad: Variant = command.get("quad")
 	var points: Array[Vector2] = []
 	if quad != null:
@@ -188,10 +190,27 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	for v: float in [source_x,source_y,source_width,source_height]:
 		if absf(v-roundf(v)) > 0.002: return _fail("Legacy RGBX alpha source pixels are fractional")
 	var source_origin := Vector2i(roundi(source_x),roundi(source_y))
-	if Vector2i(roundi(source_width),roundi(source_height)) != extent \
-			or source_origin.x < 0 or source_origin.y < 0 \
-			or source_origin.x+extent.x > tex_size.x or source_origin.y+extent.y > tex_size.y:
+	var source_extent := Vector2i(roundi(source_width),roundi(source_height))
+	var axis: Variant=command.get("native_rgbx_fixed16_sample")
+	if axis!=null:
+		if not axis is Dictionary or axis.get("kind")!="affine_fixed16" or not _vec(axis.get("destination"),4) \
+				or not _vec(axis.get("start"),2) or not _vec(axis.get("step_x"),2) or not _vec(axis.get("step_y"),2) \
+				or axis.get("filter") not in ["nearest","bilinear_q4"] \
+				or not _int(axis.get("source_format"),1,2) or not axis.get("direct_alpha") is bool \
+				or bool(axis.direct_alpha)!=(int(axis.source_format)==2 and int(command.native_blend) in [0,1,0x20]) \
+				or command.sampling!="nearest" or int(command.native_bitmap_format)!=2 \
+				or not (arithmetic or copy_interpolation or fade or mask_channel or command.blend=="legacy_rgb_alpha7") or masked:
+			return _fail("Unqualified native fixed16 RGBX source")
+		for v: Variant in axis.destination:
+			if not _int(v,0,8192): return _fail("Native fixed16 destination outside target bounds")
+		for pair: Array in [axis.start,axis.step_x,axis.step_y]:
+			for v: Variant in pair:
+				if not _int(v,-2147483648,2147483647): return _fail("Native fixed16 coordinate is not a signed integer")
+	elif source_extent!=extent:
 		return _fail("Legacy RGBX alpha source and destination differ")
+	if source_origin.x<0 or source_origin.y<0 or source_origin.x+source_extent.x>tex_size.x or source_origin.y+source_extent.y>tex_size.y:
+		return _fail("Legacy RGBX source exceeds exact allocation")
+
 	var dst := Rect2i(origin,extent).intersection(Rect2i(Vector2i.ZERO,size))
 	var clip: Variant = command.get("clip")
 	if clip != null:
@@ -203,6 +222,21 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 			dst=Rect2i()
 		else:
 			dst = dst.intersection(Rect2i(int(clip[0]),int(clip[1]),int(clip[2]),int(clip[3])))
+	if axis!=null:
+		var exact_destination: Array=[dst.position.x,dst.position.y,dst.size.x,dst.size.y] if dst.has_area() else [0,0,0,0]
+		for i in range(4):
+			# Native JSON integral numbers arrive as float Variants. The
+			# strict _int domain above already rejected fractional values.
+			if int(axis.destination[i])!=exact_destination[i]: return _fail("Native fixed16 destination differs from owned clipping")
+		for c in range(2):
+			for dx: int in [0, maxi(dst.size.x-1,0)]:
+				for dy: int in [0, maxi(dst.size.y-1,0)]:
+					var a: int=int(axis.step_x[c])*dx
+					var b: int=int(axis.step_y[c])*dy
+					var sum: int=int(axis.start[c])+a
+					var q: int=sum+b
+					for v: int in [a,b,sum,q,q+32768]:
+						if v<-2147483648 or v>2147483647: return _fail("Native fixed16 signed coordinate overflow")
 	if not masked and (dst.size.x <= 0 or dst.size.y <= 0): return {"ok":true,"invisible":true}
 	if masked:
 		if int(command.native_blend)!=1 or int(command.native_bitmap_format)!=1 or float(command.opacity)!=1.0 \
@@ -213,7 +247,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		return _fail("Legacy RGBX alpha requires the authoritative native integer parameter")
 	# Arithmetic p is mode-specific intensity, including inverted aliases.
 	# Do not treat p=256 or its normalized opacity=0 as alpha disappearance.
-	var coverage := 0 if masked else (int(command.native_bitmap_parameter) if arithmetic or copy_interpolation or fade or mask_channel else (256 if int(command.native_blend)==0 else 256-int(command.native_bitmap_parameter)))
+	var coverage := 0 if masked else (int(command.native_bitmap_parameter) if arithmetic or copy_interpolation or fade or mask_channel else (256 if int(command.native_blend)==0 and (axis==null or not axis.direct_alpha) else 256-int(command.native_bitmap_parameter)))
 	if copy_interpolation and int(command.native_blend)==0xf0 and coverage==256:
 		return {"ok":true,"invisible":true}
 	if fade and int(command.native_blend)==0xc1 and int(command.native_bitmap_format)==2:
@@ -222,6 +256,14 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		return _fail("Native RGBX fourth-channel extraction requires source-byte provenance")
 	if not masked and not arithmetic and not copy_interpolation and not fade and not mask_channel and coverage == 0: return {"ok":true,"invisible":true}
 	var clipped_source := source_origin+dst.position-origin
+	var axis_constants:=Vector4i.ZERO
+	var axis_steps:=Vector4i.ZERO
+	var axis_bounds:=Vector4i.ZERO
+	if axis!=null:
+		axis_constants=Vector4i(int(axis.start[0]),int(axis.start[1]),int(axis.source_format),int(axis.direct_alpha))
+		axis_steps=Vector4i(int(axis.step_x[0]),int(axis.step_x[1]),int(axis.step_y[0]),int(axis.step_y[1]))
+		axis_bounds=Vector4i(source_extent.x,source_extent.y,int(axis.filter=="bilinear_q4"),1)
+		clipped_source=source_origin
 	var secondary_key: String = command.texture
 	var secondary_origin := Vector2i.ZERO
 	var mix := 0
@@ -274,6 +316,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	if masked and (dst.size.x<=0 or dst.size.y<=0): return {"ok":true,"invisible":true}
 	var operation := 258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct))
 	var constants := PackedInt32Array([dst.position.x,dst.position.y,dst.size.x,dst.size.y,
-		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation])
+		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation,
+		axis_constants.x,axis_constants.y,axis_constants.z,axis_constants.w,axis_steps.x,axis_steps.y,axis_steps.z,axis_steps.w,axis_bounds.x,axis_bounds.y,axis_bounds.z,axis_bounds.w])
 	return {"ok":true,"draw":{"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}}

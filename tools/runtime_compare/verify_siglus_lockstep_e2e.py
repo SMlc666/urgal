@@ -118,13 +118,17 @@ def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str
             raise ValueError(f"missing complete {mode} fence measurements")
     counters = ("dispatches", "copies", "submits", "syncs", "readbacks", "peak_upload_bytes",
                 "peak_retired_bytes", "elapsed_us", "pending", "deferred")
-    # The shared command owner exposes three additional actual raster
-    # counters. A compute-only fence experiment must prove all three are
-    # *zero* whenever this schema is present. Preserve the exact historical
-    # schema as well, but never permit mixed, partial or unknown counters.
+    # The shared command owner has complete raster and typed-image
+    # counters. This ordinary, compute-buffer-only fence experiment must
+    # prove that all present extra operation counters are *zero*. Preserve
+    # exact earlier schemas, but never allow mixed, partial or unknown
+    # counters, typed work, or an unmeasured change in GPU work.
     legacy_fields = {*counters, "active"}
     raster_counters = {"draw_lists", "draw_calls", "raster_commands"}
-    current_fields = legacy_fields | raster_counters
+    image_counters = {"image_copies", "clears"}
+    raster_fields = legacy_fields | raster_counters
+    current_fields = raster_fields | image_counters
+    extra_counters = raster_counters | image_counters
     expected_fields: set[str] | None = None
     total = {"synchronous": 0, "batch": 0}
     times = {"synchronous": [], "batch": []}
@@ -138,14 +142,14 @@ def verify_dispatch_batch_sequences(sync_dir: Path, batch_dir: Path) -> dict[str
         ref, cand = (manifest["rd_batch_frames"][index] for manifest in (baseline, candidate))
         for row, mode in ((ref, "synchronous"), (cand, "batch")):
             fields = set(row) if type(row) is dict else set()
-            if (fields not in (legacy_fields, current_fields)
+            if (fields not in (legacy_fields, raster_fields, current_fields)
                     or (expected_fields is not None and fields != expected_fields)
                     or any(not _is_valid_int(row[x]) or row[x] < 0 for x in counters)
-                    or (fields == current_fields and any(
-                        not _is_valid_int(row[x]) or row[x] != 0 for x in raster_counters))
+                    or any(not _is_valid_int(row[x]) or row[x] != 0
+                           for x in fields & extra_counters)
                     or row["active"] is not False or row["pending"] != 0 or row["deferred"] != 0
                     or row["syncs"] != row["submits"]):
-                raise ValueError(f"invalid {mode} fence evidence at frame {index}")
+                raise ValueError(f"invalid {mode} fence evidence at frame {index}; fields={sorted(fields)}; counters={row!r}")
             expected_fields = fields
             total[mode] += row["syncs"]
             times[mode].append(row["elapsed_us"])

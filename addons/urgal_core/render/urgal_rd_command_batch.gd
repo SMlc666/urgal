@@ -15,6 +15,7 @@ var _owner_thread := OS.get_thread_caller_id()
 var _global_graph: bool
 var _global_upload_bytes := 0
 var _active := false
+var _frame_epoch := 0
 var _aggregate := false
 var _pending := 0
 var _upload_bytes := 0
@@ -34,14 +35,15 @@ func _init(device: Object, global_graph := false) -> void:
 
 
 func _reset_stats() -> void:
-	_stats = {"dispatches": 0, "copies": 0, "draw_lists": 0, "draw_calls": 0, "raster_commands": 0, "submits": 0, "syncs": 0,
+	_stats = {"dispatches": 0, "copies": 0, "image_copies": 0, "clears": 0, "draw_lists": 0, "draw_calls": 0, "raster_commands": 0, "submits": 0, "syncs": 0,
 		"readbacks": 0, "peak_upload_bytes": 0, "peak_retired_bytes": 0}
 
 
 func begin(aggregate: bool) -> bool:
-	if _device == null or _active or _pending != 0:
+	if _device == null or _active or _pending != 0 or _frame_epoch == 9223372036854775807:
 		return false
 	_active = true
+	_frame_epoch += 1
 	_aggregate = aggregate
 	_retired.clear()
 	_drawn_framebuffers.clear()
@@ -52,6 +54,17 @@ func begin(aggregate: bool) -> bool:
 
 func owns_device(device: Object) -> bool:
 	return device != null and _device == device and _owner_thread == OS.get_thread_caller_id()
+
+
+func owns_active_frame(device: Object) -> bool:
+	return _active and owns_device(device)
+
+
+## A mutable attachment may be borrowed only inside the exact frame that
+## allocated it. Closing a batch revokes this epoch immediately, even though
+## GPU retirement can be deferred by the actual frame graph.
+func active_frame_epoch(device: Object) -> int:
+	return _frame_epoch if owns_active_frame(device) else 0
 
 
 func is_main_graph() -> bool:
@@ -67,7 +80,7 @@ func reserve_upload(bytes: int) -> bool:
 	# Main-device retirement is frame-deferred, not a physical memory fence.
 	# Its budget counts the entire owned logical frame, not each flush.
 	if _global_graph and (not _active \
-			or _stats.dispatches + _stats.copies + _stats.raster_commands >= MAX_COMMANDS \
+			or _stats.dispatches + _stats.copies + _stats.clears + _stats.raster_commands >= MAX_COMMANDS \
 			or _global_upload_bytes + bytes > MAX_UPLOAD_BYTES):
 		return false
 	# A single large legal local dispatch keeps the historical synchronous
@@ -95,7 +108,7 @@ func reserve_draw_count(count: int) -> bool:
 	if count < 0 or count > MAX_COMMANDS or not _active or not owns_device(_device):
 		return false
 	var cost := maxi(1, count) # a clear-only render list is still real work
-	return _stats.dispatches + _stats.copies + _stats.raster_commands + cost <= MAX_COMMANDS
+	return _stats.dispatches + _stats.copies + _stats.clears + _stats.raster_commands + cost <= MAX_COMMANDS
 
 
 func recorded_draw_list(framebuffer: RID, uniform_sets: Array[RID], draw_count: int) -> bool:
@@ -115,6 +128,16 @@ func has_recorded_draw_list(framebuffer: RID) -> bool:
 
 func recorded_copy() -> void:
 	_stats.copies += 1
+	_note_recorded()
+
+
+func recorded_image_copy() -> void:
+	_stats.image_copies += 1
+	recorded_copy()
+
+
+func recorded_clear() -> void:
+	_stats.clears += 1
 	_note_recorded()
 
 

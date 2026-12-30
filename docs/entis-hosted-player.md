@@ -78,6 +78,16 @@ in the same authored slice as a replacement, before another tick, and
 verify that actual File.LoadObject restores exactly the visible frame.
 These checks do not assert original-game timing semantics.
 
+CreateSprite allocates and checks its new image and texture before
+retiring the old loaded source, attachment and animation. A successful
+procedural creation no longer permits an old animation to overwrite its
+newly painted bitmap; failed creation keeps the existing source and current
+animation intact. Positions, visibility and other unrelated sprite state are
+retained. The generated real-codec test covers direct and attached sources,
+active/stopped/released controls, actual later ticks, ordinary saved source
+metadata and a safe invalid-size control. It does not add serialization of
+procedurally drawn pixels or claim stock timing parity.
+
 The launcher mounts the actual AdvPlayer, which owns CSX loading, entry
 selection, VM time slices, input, audio and shutdown. Successful detection or
 loading does not count as VM execution: `get_runtime_status()` reports

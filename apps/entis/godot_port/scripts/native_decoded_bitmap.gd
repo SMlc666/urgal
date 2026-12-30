@@ -21,6 +21,23 @@ static func writable(source: Image) -> Image:
 	return owned_copy(source) if source.has_meta(SHARED_DECODE) else source
 
 
+static func create_transparent(width: int, height: int) -> Dictionary:
+	# Allocate the entire private image/texture owner before a caller retires
+	# its live source. Preserve CreateSprite's historical 1px minimum.
+	var w := maxi(1, width)
+	var h := maxi(1, height)
+	if w > Image.MAX_WIDTH or h > Image.MAX_HEIGHT:
+		return {}
+	var image := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	if image == null or image.is_empty():
+		return {}
+	image.fill(Color(0, 0, 0, 0))
+	var texture := ImageTexture.create_from_image(image)
+	if texture == null:
+		return {}
+	return {"image": image, "texture": texture}
+
+
 static func replace_frame_refs(frames: Array[Image], previous: Image, replacement: Image) -> Array[Image]:
 	if not frames.has(previous):
 		return frames

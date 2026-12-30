@@ -444,6 +444,69 @@ Child Window/Virtual render targets, controls, text, rotation/transforms,
 effects and non-display destinations are not implied by these two
 qualified branches.
 
+### Held native Sprite mode2 identity and fixed16 raster sampling
+
+Actual Sprite RTTI Draw slot+0x18 → 0x42AB40, dispatch 0x42AC07:
+rotation0/X=Y=65536 uses the **plain bitmap router**, retaining the
+VM's mode2 and primary descriptor generation. Composite position subtracts
+the raster origin even for identity (nonzero source pivot). Six separately
+authored plain-vs-identity VMs use an equal *actual raster position* and
+compare exact command/source bytes. Stale generation is a genuine no-draw;
+Graph90:57 can rebind it.
+
+For native source1/2, default unfiltered/unmasked mode2, 42E290/42E2D0
+produce an inclusive bottom-up raster (Q16-aware X floor/Y ceil, not
+generic floating geometry); 419A10 independently truncates the inverse
+start at the actual clipped destination, then the X/Y fixed16 increments.
+Positive fractional stretches and positive/negative rotation/pivots use
+those typed integral inputs, not a normalized GPU quad. A bounded local
+evaluation of the two original arithmetic routines on 1,000 synthetic
+parameter sets matched the independently derived formula exactly.
+No executable bytes or game data are in the tests.
+
+Native source2 41C410/41BDF0 nearest or two signed-floor Q4 bilinear
+lerps sample straight ARGB (zero outside). Source1 always allocates
+a format2 intermediate (42B42D → 41CD20/41C660), forces alpha255
+on each in-bounds source texel *before* sampling, and uses transparent
+zero outside. It never enters the direct ARGB alpha LUT. Both source
+format kernels matched 28 synthetic original sampling cases exactly. The shared resident
+executor fuses that intermediate into the existing ordered RGBX bitmap
+operation, with source bounds, exact clipped destination and signed
+overflow validation; no CPU-combined transformed texture. Only source2
+raw0/1/20 use the distinct direct 419BF0 → 41AE80/41A790, consuming p
+even for raw0 and mapping alpha254/255 to Q7 weight128 before multiplying
+(256−p), independent of neighbors. Raw FF's native mode0 delegation
+retains the ordinary sampled pair/tail rule, not the direct alpha LUT.
+Graph91 explicit capture recomputes the inverse start for its own
+clipped target and samples only the requested bitmap.
+
+91 actual authored normal phases cover asymmetric source stripes, axis
+nearest and Q4, fractional scale, nonzero pivot, ±rotation with cardinal
+residuals, clipped starts, source-byte preservation, direct alpha
+and independent bitmap arithmetic. 29 source1 phases cover all qualified
+selectors, including raw0/p256 visible, ordinary alpha pair/tail, promoted
+alpha-channel extraction and native no-op endpoints. Explicit Graph91
+capture preserves the independently established 25 generated RGBX pixels.
+The 15 additional mode2 dynamic states exercise the genuine applied
+transform (42E6F0) separately from pending properties: 0x40/80/81/82/8F
+only store, 0x41/42 and the fixed progress setter rebuild (42E880).
+A native invalid 1x1 rebuild retains the prior effective transform;
+position-only moves and descriptor reconfiguration preserve the original
+offset/coupling rules. 1,000 generated effective transforms and 32,000
+curve weights matched the bounded original arithmetic under standard
+SSE/x87 state. 87 actual native dirty frames and four genuine quiet
+retained states are asserted; the 15 current strict Graph91 captures
+match the independently evaluated full image bytes. The earlier
+exploratory CPU discrepancy was not reproducible on these current
+strict captures; standalone CPU parity is not established.
+
+All native/GDExt plans and the shared shader compile are locally verified
+(76 earlier reference frames unchanged). Unqualified raw transformed
+draws refuse with typed unsupported status and retain the previous lease;
+no normalized fallback. Actual full resident RGBA and ordinary Vulkan
+gate remain required before hardware acceptance. Aux/filters, projected
+mode5/6, source cache/mips and non-display targets are separate branches.
+
 Remaining final-presentation matrix work is not “one missing selector”.
 Keep source-qualified modes distinct across:
 

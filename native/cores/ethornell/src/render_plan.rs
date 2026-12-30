@@ -261,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, ..
+                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -303,6 +303,7 @@ impl PlanHost {
                         "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
                         "native_rgbx_secondary":secondary,
                         "native_rgbx_mask":mask,
+                        "native_rgbx_fixed16_sample":native_rgbx_fixed16_sample.map(|axis|json!({"kind":"affine_fixed16","destination":axis.destination,"start":axis.start_q16,"step_x":axis.step_x_q16,"step_y":axis.step_y_q16,"source_format":axis.source_format,"direct_alpha":axis.direct_alpha,"filter":if axis.bilinear_q4{"bilinear_q4"}else{"nearest"}})),
                         "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*native_rgbx_parameter),
                     })
                 }
