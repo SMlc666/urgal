@@ -20,16 +20,24 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     // Bounded START-only projection of this ordinary action. Coverage
     // can fail independently; it never changes the semantic lease.
-    let audio = null, audioReceipt = null;
+    let audio = null, audioReceipt = null, bgmBoundary = 0;
     // Rebind the already discovered *current room* using the existing
     // semantic profile's actual active/front typed form and selection.
     // This is a read-only optional pre-action status witness, not another
     // GUI tree traversal, a title-specific route, or a request to play.
     function currentBgmRoom(thread) {
-        const w=audio?.watch,v=w?.view;
-        if (!audioBgmCurrent || !audio || audio.consumed || audio.scopeBad || !v
-            || w.pointDelivered || typeof hySrSemanticState!=='function' || thread!==v.thread
-            || !Number.isInteger(v.generation) || !scope(v.owner,v.hyp,thread)
+        const w=audio?.watch;
+        // A fresh closed menu snapshot may be parked before the host
+        // requests its click. Keep that exact typed generation's private
+        // observation authority until the ordinary arm or invalidation.
+        // No existing START/role request ownership is broadened.
+        const parked=!audio && !watched && !wanted ? snapshot : null;
+        const v=w?.view ?? parked;
+        if (!audioBgmCurrent || !v || v.story || v.rhythm
+            || (audio && (w!==watched || audio.consumed || audio.scopeBad || w.pointDelivered))
+            || typeof hySrSemanticState!=='function' || thread!==v.thread
+            || !Number.isInteger(v.generation) || !Number.isInteger(v.bgmBoundary) || v.bgmBoundary<=0
+            || !scope(v.owner,v.hyp,thread)
             || yes(v.owner+0x34) || u32(v.hyp+0x388)!==0
             || u32(v.hyp+0x14c)!==v.window || u32(v.hyp+0x4d8)!==v.root
             || !sameFields(v.vector,membership(v.root))) return null;
@@ -38,7 +46,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
             || !Array.isArray(state.ids) || !state.ids.length) return null;
         const target=v.candidates.get(state.ids[0]);
         if (!target || target.chain[0]!==v.root || target.chain.length<2) return null;
-        return {form:v.hyp,room:[v.generation,v.owner,v.hyp,thread,v.window,v.root,...v.vector,
+        return {form:v.hyp,room:[v.generation,v.bgmBoundary,v.owner,v.hyp,thread,v.window,v.root,...v.vector,
             target.chain[1],target.identity[1],target.identity[2],state.scene,state.selection]};
     }
     const transport = audioStarts && typeof hySrAudioTransport==='function'
@@ -1384,7 +1392,12 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
                     if (prior || successor || p.view.rhythm) wanted=null;
                     if (closed) {
                         // Candidate points come from the latest closed view.
-                        snapshot = {...closed, generation: prior ? prior.generation : ++observation};
+                        snapshot = {...closed, generation: prior ? prior.generation : ++observation,
+                            // Fresh even on an ordinary same-generation refresh.
+                            // Never borrow a sample from boot, a former closed
+                            // view, or a prior action's pending status query.
+                            ...(audioBgmCurrent && audioAvailable && bgmBoundary<0x7fffffff
+                                ? {bgmMark:transport.revision(),bgmBoundary:++bgmBoundary}:{})};
                         closeAudio(p, closed, snapshot.generation);
                         wanted = null;
                         if (successor) nextStory=nextStoryUp=null;
@@ -1400,7 +1413,11 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
                         // center sealed in this pump. The stale center never
                         // reaches the host; any subsequent motion still
                         // retires this now-armed pointer.
-                        watched.view={...closed,generation:watched.view.generation};
+                        watched.view={...closed,generation:watched.view.generation,
+                            // Arm revalidates this very closed view rather
+                            // than publishing another parked authority.
+                            ...(Number.isInteger(watched.view.bgmBoundary)
+                                ? {bgmBoundary:watched.view.bgmBoundary}:{})};
                         watched.target=selected;
                         watched.armed=true;
                         watched.pointReady=true;
@@ -1548,7 +1565,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles
                 audioReceipt=null;
                 audio={watch:watched,consumed:false,successorRequested:false,scopeBad:false,rows:[],
                     roleRows:[],roleBad:!audioAvailable || !transport.idle(),
-                    bgmMark: audioBgmCurrent && audioAvailable ? transport.revision() : -1,bgmBefore:null,
+                    bgmMark: audioBgmCurrent && audioAvailable
+                        ? (Number.isInteger(view.bgmMark) ? view.bgmMark : transport.revision()) : -1,bgmBefore:null,
                     bad:!audioAvailable || !transport.idle(),manager:null,seenManager:null,start:Date.now()};
             }
             return true;
