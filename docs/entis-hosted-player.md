@@ -54,6 +54,19 @@ CSX SetAlphaImage, FillRect, projected shader binding and saved mask canvas
 with independent generated Gray8 resources, without claiming dynamic paint
 serialization or stock executable parity.
 
+A loaded mutable Resource used as an alpha image now publishes the texture
+of its exact private frame-zero image, not a separate stale grayscale copy.
+Leaf and group mask shaders only sample the red channel, as does CPU subtree
+composition. An authored SetPixelRect or explicitly attached Sprite paint
+therefore keeps both consumers on the same image/texture owner. A Resource
+reload does not silently rebind a previously attached mask, while a fresh
+SetAlphaImage does. Manually supplied images without proven loaded frame-zero
+identity retain the old grayscale conversion fallback, including rejection
+of an unrelated supplied texture. Generated ordinary CSX coverage checks
+CPU DrawImage alpha values, leaf/group shader binding identity, independent
+decoded readers and explicit reload/reattach/clear. It does not infer actual
+display pixels or timing from the headless texture backend.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
