@@ -11,7 +11,8 @@ import re
 import subprocess
 import sys
 
-from compare import NAME, MAX_ENABLED, MAX_EXPLORE_DEPTH, MAX_EXPLORE_EDGES, Refused, _json, _require
+from compare import (NAME, MAX_ENABLED, MAX_EXPLORE_DEPTH, MAX_EXPLORE_EDGES,
+                     MAX_EVENT_COUNT_DIFFS, Refused, _json, _require)
 
 REPO = "SMlc666/urgal"
 OWNER = "SMlc666"
@@ -122,6 +123,44 @@ def _profile_scope_matches(profile, native):
     return native.get("scope") == scope and native.get("media_comparison") in media
 
 
+def _closed_media_gap(row):
+    """Validate finite prior coverage markers; they are not action evidence."""
+    found = False
+    if "domain_coverage" in row:
+        domain = row["domain_coverage"]
+        need(type(domain) is dict and set(domain) == {"status", "entries"}
+             and domain["status"] == "partial" and type(domain["entries"]) is list
+             and 0 < len(domain["entries"]) <= MAX_EVENT_COUNT_DIFFS)
+        events = set()
+        for e in domain["entries"]:
+            need(type(e) is dict and set(e) == {"event", "left", "right"}
+                 and type(e["event"]) is str and NAME.fullmatch(e["event"])
+                 and e["event"] not in events and e["left"] in ("observed", "unverified")
+                 and e["right"] in ("observed", "unverified")
+                 and "unverified" in (e["left"], e["right"]))
+            events.add(e["event"])
+        found = True
+    if "payload_coverage" in row:
+        payload = row["payload_coverage"]
+        need(type(payload) is dict)
+        if payload.get("status") == "not_run":
+            need(payload == {"status": "not_run", "reason": "unaligned_occurrences"})
+        else:
+            need(set(payload) == {"status", "entries", "omitted_occurrences"}
+                 and payload["status"] == "partial" and type(payload["entries"]) is list
+                 and 0 < len(payload["entries"]) <= MAX_EVENT_COUNT_DIFFS
+                 and type(payload["omitted_occurrences"]) is int and payload["omitted_occurrences"] >= 0)
+            for e in payload["entries"]:
+                need(type(e) is dict and set(e) == {"step", "event", "left", "right"}
+                     and type(e["step"]) is int and e["step"] > 0
+                     and type(e["event"]) is str and NAME.fullmatch(e["event"])
+                     and all(type(e[side]) is list and all(type(v) is str and 0 < len(v) <= 64
+                             for v in e[side]) for side in ("left", "right"))
+                     and bool(e["left"] or e["right"]))
+        found = True
+    return found
+
+
 def select_hints(report):
     """Prefer fresh ending identities and diverse contexts, never discard a path.
 
@@ -175,7 +214,7 @@ def select_hints(report):
             need(set(row) == {"at", "kind"})
             path = _path(row["at"])
             need(path in attempted and path not in blocked and attempted[path]["status"] != "pass"
-                 and attempted[path].get("action_window_status") != "pass")
+                 and "action_window_status" not in attempted[path])
             blocked.add(path)
             # Already attempted/refused paths remain explicit unknowns, not
             # continuation hints. The normal fresh queue may still retry them.
@@ -194,17 +233,43 @@ def select_hints(report):
     need(candidates and not queued.intersection(unbound) and comparison["status"] != "pass"
          and all(path[:-1] not in blocked for path in queued | unbound)
          and not unsupported.intersection(blocked))
-    # Prefer genuinely uncovered action identities when available. Once
-    # every frontier ending has previously closed a window, choose new
-    # path contexts instead. This filters hints, never the fresh queue.
-    novel = [path for path in candidates if path[-1] not in covered]
+    # Full pass remains full pass; an independently closed action
+    # window can nevertheless leave an optional media domain unresolved.
+    # Its endpoint identity was semantically visited, but no media proof
+    # (or other context's behavior) follows from that closure.
+    semantic_seen = set(covered)
+    partial_media = set()
+    for path, row in attempted.items():
+        if not path or path in blocked or "action_window_status" not in row:
+            continue
+        semantic_seen.add(path[-1])
+        if row["action_window_status"] not in ("not_run", "diff"):
+            continue
+        if _closed_media_gap(row):
+            partial_media.add(path[-1])
+    # Preserve the historical full-pass priority, but do not let a
+    # separate complete context erase an unresolved optional domain.
+    novel = [path for path in candidates if path[-1] not in covered or path[-1] in partial_media]
     candidates = novel or candidates
     hints = []
     ends, roots, parents = Counter(), Counter(), Counter()
     while candidates and len(hints) < MAX_HINTS:
+        choices = range(len(candidates))
+        if partial_media:
+            # One first hint for each semantically unseen ending, with
+            # every fourth slot available to retry a closed partial one.
+            # Once new endings are exhausted, rotate the unresolved
+            # contexts. These are priorities only, not reused proofs.
+            fresh = [i for i in choices if candidates[i][-1] not in semantic_seen
+                     and not ends[candidates[i][-1]]]
+            retry = [i for i in choices if candidates[i][-1] in partial_media]
+            if retry and (len(hints) % 4 == 3 or not fresh):
+                choices = retry
+            elif fresh:
+                choices = fresh
         # Endpoint novelty is a scheduling hint only, not state equality.
         # Rotate root and parent contexts and prefer short replays after that.
-        index = min(range(len(candidates)), key=lambda i: (
+        index = min(choices, key=lambda i: (
             ends[candidates[i][-1]],
             roots[candidates[i][0]], parents[candidates[i][:-1]],
             len(candidates[i])))

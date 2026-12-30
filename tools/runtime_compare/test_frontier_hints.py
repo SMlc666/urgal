@@ -186,6 +186,101 @@ class FrontierHintsTests(unittest.TestCase):
                 self.assertEqual(error.exception.phase, phase)
                 self.assertEqual(len(observed), index + 1)
 
+    def test_closed_partial_media_exposes_semantic_novelty_without_starving_retries(self):
+        # Same closed endpoint can have media gaps and must never become a
+        # pass. A source-side blocked path with a similar ending is *not*
+        # already reached. Only ordering and a bounded set of hints change.
+        def partial(path, marker="hy.audio.optional"):
+            return {"path":path,"status":"not_run","first":{"kind":"explore_media_coverage"},
+                    "action_window_status":"not_run",
+                    "domain_coverage":{"status":"partial","entries":[
+                        {"event":marker,"left":"unverified","right":"observed"}]}}
+        report=envelope({"profile":"unused","status":"not_run","results":[
+            {"path":[],"status":"pass","first":None},
+            partial(["open_a"]),partial(["open_b"]),partial(["open_a","known"]),
+            {"path":["open_b","not_reached"],"status":"not_run","first":{"kind":"explore_view"}}],
+            "frontier":[{"path":["open_a","open_b"],"kind":"edge_limit"},
+                        {"path":["open_b","open_a"],"kind":"edge_limit"},
+                        {"path":["open_b","known"],"kind":"edge_limit"},
+                        {"path":["open_a","known","open_b"],"kind":"edge_limit"},
+                        *[{"path":[root,ending],"kind":"edge_limit"}
+                          for root in ("open_a","open_b") for ending in
+                          ["fresh_0","fresh_1","fresh_2","fresh_3","fresh_4","fresh_5","not_reached"]
+                          if ending!="not_reached" or root!="open_b"],
+                        {"at":["open_b","not_reached"],"kind":"blocked_branch"}]})
+        before=deepcopy(report)
+        chosen=select_hints(report)
+        retry={"open_a","open_b","known"}
+        novel={"fresh_0","fresh_1","fresh_2","fresh_3","fresh_4","fresh_5","not_reached"}
+        self.assertEqual(report,before) # No verdict or old proof was updated.
+        self.assertEqual({p[-1] for p in chosen[:3]} & retry,set())
+        self.assertIn(chosen[3][-1],retry)
+        self.assertEqual({p[-1] for p in chosen if p[-1] in novel},novel)
+        first_novel=[p[-1] for p in chosen if p[-1] in novel][:len(novel)]
+        self.assertEqual(len(set(first_novel)),len(novel)) # one first per end
+        self.assertTrue({"open_a","open_b"}.issubset({p[0] for p in chosen if p[-1] in retry}))
+        self.assertIn(("open_a","not_reached"),chosen)
+        self.assertNotIn(("open_b","not_reached"),chosen)
+        # Once new endings are exhausted, incomplete ones still get
+        # different actual parent contexts, never a fabricated closure.
+        report["comparison"]["frontier"]=[r for r in report["comparison"]["frontier"]
+            if "path" not in r or r["path"][-1] in retry]
+        retried=select_hints(report)
+        self.assertEqual(set(retried),{("open_a","open_b"),("open_b","open_a"),
+            ("open_b","known"),("open_a","known","open_b")})
+
+    def test_large_novel_frontier_reserves_every_fourth_hint_for_partial_media(self):
+        def partial(path):
+            return {"path":path,"status":"not_run","first":{"kind":"explore_media_coverage"},
+                    "action_window_status":"not_run",
+                    "payload_coverage":{"status":"not_run","reason":"unaligned_occurrences"}}
+        report=envelope({"profile":"unused","status":"not_run","results":[
+            {"path":[],"status":"pass","first":None},partial(["alpha"]),partial(["beta"]),
+            partial(["alpha","same"]),{"path":["beta","same"],"status":"pass","first":None}],
+            "frontier":[*[{"path":[root,"fresh_%02d"%i],"kind":"edge_limit"}
+                          for root in ("alpha","beta") for i in range(24)],
+                        *[{"path":[root,ending],"kind":"edge_limit"}
+                          for root in ("alpha","beta") for ending in ("alpha","beta")],
+                        {"path":["alpha","same","same"],"kind":"edge_limit"},
+                        {"path":["beta","same","same"],"kind":"edge_limit"}]})
+        hints=select_hints(report)
+        self.assertEqual(len(hints),16)
+        self.assertEqual([i for i,p in enumerate(hints) if not p[-1].startswith("fresh_")],[3,7,11,15])
+        self.assertEqual(len({p[-1] for p in hints if p[-1].startswith("fresh_")}),12)
+        # A fully verified same name in one context must not remove a
+        # separately closed unknown-media context from retry priorities.
+        self.assertIn("same", {p[-1] for p in hints if not p[-1].startswith("fresh_")})
+        self.assertEqual(len(set(hints)),16)
+
+    def test_partial_media_markers_and_closed_path_disagreement_fail_closed(self):
+        report=self.report()
+        row=report["comparison"]["results"][1]
+        row.update(status="not_run",first={"kind":"explore_media_coverage"},
+                   action_window_status="not_run",domain_coverage={"status":"partial","entries":[
+            {"event":"hy.audio.optional","left":"unverified","right":"observed"}]})
+        self.assertTrue(select_hints(report))
+        for bad in ({"status":"partial","entries":[]},
+                    {"status":"partial","entries":[{"event":"hy.audio.optional","left":"observed","right":"observed"}]},
+                    {"status":"partial","entries":[{"event":"invalid\n","left":"unverified","right":"observed"}]},
+                    {"status":"partial","entries":[{"event":"hy.audio.optional","left":"absent","right":"observed"}]}):
+            with self.subTest(bad=bad):
+                malformed=deepcopy(report)
+                malformed["comparison"]["results"][1]["domain_coverage"]=bad
+                with self.assertRaises(Refused):
+                    select_hints(malformed)
+        payload=deepcopy(report)
+        row=payload["comparison"]["results"][1]
+        del row["domain_coverage"]
+        row["payload_coverage"]={"status":"not_run","reason":"unaligned_occurrences"}
+        self.assertTrue(select_hints(payload))
+        row["payload_coverage"]={"status":"not_run","reason":"arbitrary"}
+        with self.assertRaises(Refused):select_hints(payload)
+        blocked=deepcopy(report)
+        row=blocked["comparison"]["results"][-1]
+        row.update(action_window_status="not_run",domain_coverage={
+            "status":"partial","entries":[{"event":"hy.audio.optional","left":"unverified","right":"observed"}]})
+        with self.assertRaises(Refused):select_hints(blocked)
+
     def test_injected_or_malformed_scalar_never_supplies_hints(self):
         valid=report_log(self.report())
         for bad in (valid+valid,b"echo "+valid,
