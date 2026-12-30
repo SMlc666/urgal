@@ -65,6 +65,7 @@ on:
       - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
       - "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh"
       - ".github/workflows/ethornell-core-ci.yml"
+    branches: [main]
   workflow_dispatch:
 
 permissions:

@@ -137,6 +137,8 @@ on:
       - "tests/test_urgal_siglus_audio_input_loop.gd"
       - "tests/test_native_pointer_viewport.gd"
       - ".github/workflows/siglus-core-ci.yml"
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
