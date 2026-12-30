@@ -231,6 +231,23 @@ mutation of an unrelated filter leaves the current modal's request intact.
 Story and Config, queues actual Escape, runs the authored reload/close and
 verifies that a fresh matching Escape still returns to the actual Story.
 
+The standard numeric Windows virtual-key domain is shared with Urgal's
+native input bridge. The ordinary XML reader now accepts unambiguous keypad
+digits and operators, F13–F24, and supported named system keys, preserving
+the existing named, ASCII, decimal/hexadecimal and mouse mappings. Native
+VK_RETURN expands to both actual Godot Enter sources; the existing physical
+ledger emits a single logical edge and retains the hold until both sources
+are released. Unknown layout-dependent OEM keys, side-specific input codes
+and the ambiguous keypad separator remain unbound. The existing hosted
+native bridge Meta output remains unchanged. Source references:
+[Win32 virtual-key codes](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+and [Godot global Key enumeration](https://docs.godotengine.org/en/stable/classes/class_@globalscope.html).
+`tests/test_entis_standard_virtual_keys.gd` uses ordinary generated CSX,
+actual file-backed XML, viewport key/mouse events and authored held/push
+polls, including unsupported cases and overlapping Return sources.
+The actual hosted native Siglus mock-core test also compares received VK
+press/release data; Ethornell consumes the same shared bridge.
+
 ## Decoded bitmap ownership
 
 Shared ERI decode cache entries and batched form decodes are read-only sources.
