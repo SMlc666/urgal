@@ -4501,7 +4501,8 @@ func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSpri
 			wrapper.remove_child(group)
 			group.queue_free()
 		return
-	var layout_key := [sprite.message_paint_revision, wrapper.size]
+	var font_revision := FontProfile.revision()
+	var layout_key := [sprite.message_paint_revision, wrapper.size, font_revision]
 	if group != null and group.get_meta("layout_key", []) == layout_key:
 		return
 	if group == null:
@@ -4535,10 +4536,10 @@ func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSpri
 		var text := str(run.content)
 		if label.text != text:
 			label.text = text
-		var style_state := [run.style, run.border, FontProfile.revision()]
+		var style_state := [run.style, run.border, font_revision]
 		if label.get_meta("native_run_style", []) != style_state:
 			NativeTextStyle.apply(label, run.style, run.border)
-			label.set_meta("native_run_style", [run.style.duplicate(true), run.border])
+			label.set_meta("native_run_style", [run.style.duplicate(true), run.border, font_revision])
 		NativeGlyphText.bind(label, text, run.style, run.border, -1, Vector3.ZERO, true)
 		label.set_meta("native_run_source", run)
 	while group.get_child_count() > sprite.message_retained_runs.size():
