@@ -17,6 +17,11 @@ func _initialize() -> void:
 	alpha_resource.image = Image.create(2, 1, false, Image.FORMAT_RGBA8)
 	alpha_resource.image.set_pixel(0, 0, Color(0.0, 0.0, 0.0, 1.0))
 	alpha_resource.image.set_pixel(1, 0, Color(1.0, 1.0, 1.0, 1.0))
+	# A manually supplied image is not a proven loaded frame-zero owner.
+	# A stale unrelated texture must not displace the red-mask fallback.
+	var stale := Image.create(2, 1, false, Image.FORMAT_RGBA8)
+	stale.fill(Color(0.5, 0.5, 0.5, 1.0))
+	alpha_resource.texture = ImageTexture.create_from_image(stale)
 	if vm._dispatch_sprite_method(sprite, "SetAlphaImage", [alpha_resource, 128]) != 0:
 		_fail("SetAlphaImage must return Entis Error 0")
 		return
@@ -29,7 +34,7 @@ func _initialize() -> void:
 		_fail("SetBlendDegree with an active alpha mask must preserve transparency independently")
 		return
 	var mask := sprite.alpha_texture.get_image()
-	if mask.get_pixel(0, 0).r > 0.01 or mask.get_pixel(1, 0).r < 0.99:
+	if sprite.alpha_texture == alpha_resource.texture or mask.get_pixel(0, 0).r > 0.01 or mask.get_pixel(1, 0).r < 0.99:
 		_fail("SetAlphaImage must preserve mask intensity in the red channel")
 		return
 	sprite.set_alpha_image(null, 256)

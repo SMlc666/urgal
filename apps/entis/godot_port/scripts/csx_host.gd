@@ -2819,16 +2819,18 @@ class HostSprite extends RefCounted:
 		alpha_range = range_value
 		if alpha_image != null and alpha_range <= 256:
 			alpha_range = maxi(0, alpha_range)
-			var mask: Image = alpha_image.duplicate()
-			mask.convert(Image.FORMAT_RGBA8)
-			var pixels: PackedByteArray = mask.get_data()
-			for offset in range(0, pixels.size(), 4):
-				var value: int = pixels[offset]
-				pixels[offset + 1] = value
-				pixels[offset + 2] = value
-				pixels[offset + 3] = 255
-			mask.set_data(mask.get_width(), mask.get_height(), false, Image.FORMAT_RGBA8, pixels)
-			alpha_texture = ImageTexture.create_from_image(mask)
+			alpha_texture = alpha_resource.texture if not alpha_resource.image_frames.is_empty() and alpha_resource.image_frames[0] == alpha_image else null
+			if alpha_texture == null:
+				var mask: Image = alpha_image.duplicate()
+				mask.convert(Image.FORMAT_RGBA8)
+				var pixels: PackedByteArray = mask.get_data()
+				for offset in range(0, pixels.size(), 4):
+					var value: int = pixels[offset]
+					pixels[offset + 1] = value
+					pixels[offset + 2] = value
+					pixels[offset + 3] = 255
+				mask.set_data(mask.get_width(), mask.get_height(), false, Image.FORMAT_RGBA8, pixels)
+				alpha_texture = ImageTexture.create_from_image(mask)
 		return 0
 
 	func _commit_bitmap_paint(destination: Image) -> void:
