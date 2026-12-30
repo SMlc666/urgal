@@ -62,6 +62,7 @@ static var _capture_budget := CaptureBudget.new()
 var _rd: RenderingDevice
 var _shader := RID()
 var _pipeline := RID()
+var _storage_batch: _Batch
 var _targets: Dictionary = {} # owned RID -> {size: Vector2i, generation: int}
 
 
@@ -70,11 +71,13 @@ func _owns_main_graph() -> bool:
 		and _rd == RenderingServer.get_rendering_device()
 
 
-func initialize(device: RenderingDevice, require_resolve := true) -> Dictionary:
+func initialize(device: RenderingDevice, require_resolve := true, storage_batch: _Batch = null) -> Dictionary:
 	if _rd != null or device == null or not RenderingServer.is_on_render_thread() \
-			or device != RenderingServer.get_rendering_device():
+			or device != RenderingServer.get_rendering_device() \
+			or (storage_batch != null and (not storage_batch.owns_device(device) or not storage_batch.is_main_graph())):
 		return {"ok": false, "error": "Resident targets require the owning main render thread"}
 	_rd = device
+	_storage_batch = storage_batch
 	if not require_resolve: return {"ok": true}
 	var source := RDShaderSource.new()
 	source.source_compute = _RESOLVE
@@ -91,8 +94,16 @@ func initialize(device: RenderingDevice, require_resolve := true) -> Dictionary:
 	return {"ok": true}
 
 
-func allocate(size: Vector2i, color_attachment := false) -> RID:
-	if not _owns_main_graph() or (not color_attachment and not _pipeline.is_valid()) or size.x <= 0 or size.y <= 0 \
+func direct_storage_supported() -> bool:
+	var usage := RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT \
+		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	return _owns_main_graph() and _storage_batch != null and _storage_batch.owns_device(_rd) \
+		and _rd.texture_is_format_supported_for_usage(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,usage) \
+		and _rd.sampler_is_format_supported_for_filter(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,RenderingDevice.SAMPLER_FILTER_LINEAR)
+
+
+func allocate(size: Vector2i, color_attachment := false, direct_storage := false) -> RID:
+	if not _owns_main_graph() or (color_attachment and direct_storage) or (not color_attachment and not direct_storage and not _pipeline.is_valid()) or size.x <= 0 or size.y <= 0 \
 			or size.x > 8192 or size.y > 8192 \
 			or size.x * size.y * 4 > _Batch.MAX_RETIRED_BYTES \
 			or _targets.size() >= MAX_LIVE_TARGETS:
@@ -106,6 +117,12 @@ func allocate(size: Vector2i, color_attachment := false) -> RID:
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 	format.usage_bits |= RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT if color_attachment \
 		else RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	if direct_storage:
+		if not direct_storage_supported(): return RID()
+		format.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+		if not _rd.texture_is_format_supported_for_usage(format.format,format.usage_bits) \
+				or not _rd.sampler_is_format_supported_for_filter(format.format,RenderingDevice.SAMPLER_FILTER_LINEAR):
+			return RID()
 	var rid := _rd.texture_create(format, RDTextureView.new())
 	if not rid.is_valid(): return RID()
 	var framebuffer := RID()
@@ -114,7 +131,7 @@ func allocate(size: Vector2i, color_attachment := false) -> RID:
 		if not framebuffer.is_valid():
 			_rd.free_rid(rid)
 			return RID()
-	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer}
+	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer, "observable": false, "direct_storage": direct_storage, "loan": null}
 	return rid
 
 
@@ -122,12 +139,12 @@ func accepts(target: RID, size: Vector2i, generation: int) -> bool:
 	if not _owns_main_graph() or not _targets.has(target) or generation <= 0:
 		return false
 	var entry: Dictionary = _targets[target]
-	return entry.size == size and generation > int(entry.generation)
+	return entry.size == size and generation > int(entry.generation) and entry.loan == null
 
 
 func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 		generation: int, batch: _Batch) -> bool:
-	if not accepts(target, size, generation) or _targets[target].framebuffer.is_valid() or not source.is_valid() \
+	if not _pipeline.is_valid() or not accepts(target, size, generation) or _targets[target].framebuffer.is_valid() or not source.is_valid() \
 			or source_bytes != size.x * size.y * 4 or batch == null \
 			or not batch.owns_global_graph(_rd) or not batch.reserve_upload(0):
 		return false
@@ -150,7 +167,9 @@ func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 	_rd.compute_list_end()
 	var uploads: Array[RID] = []
 	batch.recorded_dispatch(uset, uploads, 0)
+	batch.recorded_buffer_resolve()
 	_targets[target].generation = generation
+	_targets[target].observable = true
 	return true
 
 
@@ -166,7 +185,54 @@ func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> 
 			or batch == null or not batch.owns_global_graph(_rd) or not batch.has_recorded_draw_list(_targets[target].framebuffer):
 		return false
 	_targets[target].generation = generation
+	_targets[target].observable = true
 	return true
+
+## Borrow a direct storage target for precisely one main-graph frame.
+## Unlike a final resolve, direct drawing may partially overwrite the spare
+## before the plan completes. Its earlier generation must cease to be
+## observable immediately, even on failure; a prior queued capture already
+## owns its independent copy. Never loan the actual displayed target here:
+## the scene session already owns that ping-pong handoff.
+func begin_storage(target: RID, size: Vector2i, generation: int, batch: _Batch) -> RefCounted:
+	if not accepts(target,size,generation) or not _targets[target].direct_storage \
+			or batch == null or batch != _storage_batch or not batch.owns_global_graph(_rd):
+		return null
+	var token := RefCounted.new()
+	_targets[target].loan = {"token":token,"generation":generation,"batch":batch,"epoch":batch.active_frame_epoch(_rd)}
+	_targets[target].observable = false
+	return token
+
+
+func storage_loan_valid(token: RefCounted, target: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:
+	if token == null or not _owns_main_graph() or not _targets.has(target) or not _targets[target].loan is Dictionary:
+		return false
+	var loan: Dictionary = _targets[target].loan
+	return _targets[target].size == size and loan.token == token and loan.generation == generation \
+		and loan.batch == batch and batch == _storage_batch and batch.owns_global_graph(_rd) and loan.epoch == batch.active_frame_epoch(_rd)
+
+
+func end_storage(token: RefCounted, target: RID, size: Vector2i, generation: int, batch: _Batch, accepted: bool) -> bool:
+	if not storage_loan_valid(token,target,size,generation,batch): return false
+	_targets[target].loan = null
+	if not accepted: return true
+	if not batch.recorded_direct_image_presentation(target): return false
+	_targets[target].generation = generation
+	_targets[target].observable = true
+	return true
+
+
+## A completed staged image may be rejected by the scene. Previously queued
+## observer snapshots remain independent, but no subsequent request may
+## observe that rejected generation. Only the exact owner/generation.
+func invalidate_generation(target: RID, size: Vector2i, generation: int) -> bool:
+	if not _owns_main_graph() or not _targets.has(target): return false
+	var entry: Dictionary = _targets[target]
+	if entry.size != size or entry.generation != generation or entry.loan != null or not entry.observable:
+		return false
+	entry.observable = false
+	return true
+
 
 ## An explicit observer, not part of ordinary rendering. Godot records the
 ## request-time source copy and then completes from frame-owned staging in
@@ -176,7 +242,8 @@ func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> 
 ## payload means incomplete bytes, never a synthesized observation.
 func capture_async(target: RID, generation: int, callback: Callable) -> bool:
 	if not _owns_main_graph() or not callback.is_valid() or generation <= 0 \
-			or not _targets.has(target) or int(_targets[target].generation) != generation:
+			or not _targets.has(target) or not _targets[target].observable or _targets[target].loan != null \
+			or int(_targets[target].generation) != generation:
 		return false
 	var size: Vector2i = _targets[target].size
 	var expected_bytes := size.x * size.y * 4
@@ -194,7 +261,7 @@ func capture_async(target: RID, generation: int, callback: Callable) -> bool:
 
 
 func release(target: RID) -> bool:
-	if not _owns_main_graph() or not _targets.has(target): return false
+	if not _owns_main_graph() or not _targets.has(target) or _targets[target].loan != null: return false
 	var framebuffer: RID = _targets[target].framebuffer
 	_targets.erase(target)
 	if framebuffer.is_valid(): _rd.free_rid(framebuffer)
@@ -213,4 +280,5 @@ func dispose() -> void:
 		if rid.is_valid(): _rd.free_rid(rid)
 	_pipeline = RID()
 	_shader = RID()
+	_storage_batch = null
 	_rd = null

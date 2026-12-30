@@ -23,6 +23,9 @@ class RenderOwner:
 	var _staged := RID()
 	var _staged_size := Vector2i.ZERO
 	var _staged_generation := 0
+	var _staged_needs_commit := false
+	var _staged_committed := false
+	var _staged_finalized := false
 	var _last_generation := 0
 	var _capture_generation := 0
 	var _closed := false
@@ -100,9 +103,15 @@ class RenderOwner:
 		if result.get("texture_rid") != _spare or result.get("generation") != generation \
 				or result.get("width") != size.x or result.get("height") != size.y:
 			_render_failure(generation, "Resident renderer returned an unrelated submission receipt", true); return
+		var needs_commit: Variant = result.get("needs_scene_commit",false)
+		if not needs_commit is bool or (needs_commit and not _renderer.has_method("finalize_resident_frame")):
+			_render_failure(generation, "Resident renderer returned an invalid scene transaction", true); return
 		_staged = _spare
 		_staged_size = size
 		_staged_generation = generation
+		_staged_needs_commit = needs_commit
+		_staged_committed = false
+		_staged_finalized = false
 		_spare = RID()
 		var queued := false
 		if capture and _capture_generation == 0:
@@ -110,7 +119,7 @@ class RenderOwner:
 			queued = _renderer.capture_resident_async(_staged, generation, _captured)
 			if not queued: _capture_generation = 0
 		var rendered := {"ok": true, "generation": generation, "size": size,
-			"rid": _staged, "capture_queued": queued}
+			"rid": _staged, "capture_queued": queued, "needs_scene_commit": _staged_needs_commit}
 		# Optional actual renderer counters, never inferred from a receipt.
 		# Copy only a bounded scalar snapshot, not worker/device objects.
 		var observed: Variant = result.get("batch_stats")
@@ -137,8 +146,38 @@ class RenderOwner:
 	func close_binding_barrier(epoch: RefCounted, generation: int, rid: RID, attempt: int) -> void:
 		_send("close_binding", {"ok": _owns(epoch), "generation": generation, "rid": rid, "attempt": attempt})
 
+	# Stateful renderers deliberately retain provisional versions until the
+	# scene has actually accepted its new Texture2DRD binding. Keep the old
+	# target and wrapper owned until this exact commit receipt returns. This
+	# completes a CPU ownership transaction, not a GPU fence or readback.
+	func commit_scene(epoch: RefCounted, generation: int, rid: RID, previous: RID) -> void:
+		var receipt := {"ok": false,"generation":generation,"rid":rid,"error":"Resident scene commit lost its owned receipt"}
+		if not _owns(epoch) or rid != _staged or generation != _staged_generation or previous != _displayed 				or not _staged_needs_commit or _staged_finalized:
+			_send("scene_commit",receipt); return
+		var result: Variant = _renderer.finalize_resident_frame(rid,generation,true)
+		_staged_finalized = result is Dictionary and result.get("finalized") is bool and result.finalized
+		if not _staged_finalized or not result.get("ok") is bool or not result.ok:
+			receipt.error = "Resident renderer refused accepted history transaction"
+			_send("scene_commit",receipt); return
+		_staged_committed = true
+		var stats := {}
+		# The callback may provide bounded observed scalar transaction facts.
+		# Never carry renderer objects, versions' image RIDs or pixels across.
+		for key: Variant in result:
+			if key is String and key not in ["ok","finalized"] and result[key] is int and result[key] >= 0:
+				stats[key] = result[key]
+		if stats.size() > 16 or stats.size()+2 != result.size():
+			receipt.error = "Resident history commit returned unrelated data"
+			_send("scene_commit",receipt); return
+		stats.make_read_only()
+		receipt.ok = true
+		receipt.erase("error")
+		receipt.stats = stats
+		_send("scene_commit",receipt)
+
+
 	func acknowledge(epoch: RefCounted, generation: int, rid: RID, previous: RID) -> void:
-		if not _owns(epoch) or rid != _staged or generation != _staged_generation or previous != _displayed:
+		if not _owns(epoch) or rid != _staged or generation != _staged_generation or previous != _displayed 				or (_staged_needs_commit and (not _staged_finalized or not _staged_committed)):
 			_send("control_error", {"ok": false, "error": "Resident target acknowledgment lost its owned receipt"}); return
 		if _displayed.is_valid():
 			if _displayed_size == _staged_size:
@@ -150,10 +189,18 @@ class RenderOwner:
 		_displayed_size = _staged_size
 		_staged = RID()
 		_staged_generation = 0
+		_staged_needs_commit = false
+		_staged_committed = false
+		_staged_finalized = false
 
 	func discard(epoch: RefCounted, generation: int, rid: RID) -> void:
-		if not _owns(epoch) or rid != _staged or generation != _staged_generation:
-			_send("control_error", {"ok": false, "error": "Resident worker refused unowned discard"}); return
+		if not _owns(epoch) or rid != _staged or generation != _staged_generation or _staged_committed:
+			_send("control_error", {"ok": false, "error": "Resident worker refused unowned/committed discard"}); return
+		if _staged_needs_commit and not _staged_finalized:
+			var discarded: Variant = _renderer.finalize_resident_frame(rid,generation,false)
+			_staged_finalized = discarded is Dictionary and discarded.get("finalized") is bool and discarded.finalized
+			if not _staged_finalized or not discarded.get("ok") is bool or not discarded.ok:
+				_send("control_error", {"ok":false,"error":"Resident scene refusal could not discard provisional history"}); return
 		if _capture_generation == generation: _capture_generation = 0
 		var capture := take("capture")
 		if not capture.is_empty() and capture.generation != generation:
@@ -162,6 +209,9 @@ class RenderOwner:
 			_send("control_error", {"ok": false, "error": "Resident worker could not retire staged target"}); return
 		_staged = RID()
 		_staged_generation = 0
+		_staged_needs_commit = false
+		_staged_committed = false
+		_staged_finalized = false
 
 	func dispose(epoch: RefCounted) -> void:
 		if not _owns(epoch):
@@ -169,7 +219,13 @@ class RenderOwner:
 		_closed = true
 		_capture_generation = 0
 		var ok := true
+		var discarded_versions := 0
 		if _renderer != null:
+			if _staged.is_valid() and _staged_needs_commit and not _staged_finalized:
+				var discarded: Variant = _renderer.finalize_resident_frame(_staged,_staged_generation,false)
+				ok = discarded is Dictionary and discarded.get("finalized") is bool and discarded.finalized 					and discarded.get("ok") is bool and discarded.ok
+				if ok and discarded.get("discarded_versions") is int:
+					discarded_versions = discarded.discarded_versions
 			for rid in [_displayed, _spare, _staged]:
 				if rid.is_valid(): ok = _renderer.release_resident_target(rid) and ok
 			_renderer.dispose_rd()
@@ -180,7 +236,7 @@ class RenderOwner:
 		_mutex.lock()
 		_mailbox.clear()
 		_mutex.unlock()
-		_send("disposed", {"ok": ok})
+		_send("disposed", {"ok": ok,"discarded_versions":discarded_versions})
 
 
 var _owner_thread := OS.get_thread_caller_id()
@@ -197,6 +253,7 @@ var _displayed := RID()
 var _last_generation := 0
 var _pending: Dictionary = {}
 var _binding: Dictionary = {}
+var _scene_commit: Dictionary = {}
 var _capture_generation := 0
 var _capture_size := Vector2i.ZERO
 var _capture_displayed := false
@@ -292,6 +349,7 @@ func _refused(error: String, fatal := false) -> Dictionary:
 		_capture_displayed = false
 	_pending = {}
 	_binding = {}
+	_scene_commit = {}
 	return receipt
 
 
@@ -299,17 +357,50 @@ func _present(rendered: Dictionary) -> Dictionary:
 	var rid: RID = rendered.rid
 	var size: Vector2i = rendered.size
 	var wrapper: Texture2DRD = _wrappers[rid]
-	if not is_instance_valid(_display) or wrapper.texture_rd_rid != rid or Vector2i(wrapper.get_size()) != size \
-			or not _display.present_resident(wrapper, size):
+	var before := {}
+	var needs_commit: bool = rendered.get("needs_scene_commit",false)
+	if needs_commit and is_instance_valid(_display):
+		# Borrow prior presentation references, not pixel copies. A failed
+		# stateful commit must not lose either an old resident or CPU frame.
+		before = {"texture":_display.texture,"surface":_display.surface,"size":_display.logical_size,
+			"projection":_display.submitted_input_projection,"pending_projection":_display._pending_projection}
+	if not is_instance_valid(_display) or wrapper.texture_rd_rid != rid or Vector2i(wrapper.get_size()) != size 			or not _display.present_resident(wrapper, size):
 		_detach(rid)
 		RenderingServer.call_on_render_thread(_worker.discard.bind(_epoch, _pending.generation, rid))
-		return _refused("Actual Texture2DRD binding could not be accepted on the scene")
+		var refused := _refused("Actual Texture2DRD binding could not be accepted on the scene")
+		# Preserve the real recorded work receipt as rejection evidence;
+		# this is explicitly not an accepted scene or capture.
+		if rendered.has("submission_stats"): refused.submission_stats = rendered.submission_stats
+		return refused
+	if needs_commit:
+		_scene_commit = {"rendered":rendered,"before":before,"previous":_displayed}
+		_binding = {}
+		RenderingServer.call_on_render_thread(_worker.commit_scene.bind(_epoch,_pending.generation,rid,_displayed))
+		return {}
+	return _complete_present(rendered)
+
+
+func _restore_before_commit() -> void:
+	if not is_instance_valid(_display) or _scene_commit.is_empty(): return
+	var rid: RID = _scene_commit.rendered.rid
+	if not _wrappers.has(rid) or _display.texture != _wrappers[rid]: return
+	var before: Dictionary = _scene_commit.before
+	_display.texture = before.texture
+	_display.surface = before.surface
+	_display.logical_size = before.size
+	_display.submitted_input_projection = before.projection
+	_display._pending_projection = before.pending_projection
+
+
+func _complete_present(rendered: Dictionary, commit_stats: Dictionary = {}) -> Dictionary:
+	var rid: RID = rendered.rid
+	var size: Vector2i = rendered.size
 	var previous := _displayed
 	_displayed = rid
 	if previous.is_valid() and previous != rid and _sizes.get(previous) != size:
 		_detach(previous)
-	# The non-displayed same-size wrapper stays valid for the spare target.
-	# FIFO acknowledgment releases a detached resize target before next draw.
+	# Physical hand-off follows the accepted scene and stateful commit.
+	# The non-displayed same-size wrapper remains for the next spare.
 	RenderingServer.call_on_render_thread(_worker.acknowledge.bind(_epoch, _pending.generation, rid, previous))
 	var status := "not_requested"
 	if _pending.capture_wanted:
@@ -320,10 +411,11 @@ func _present(rendered: Dictionary) -> Dictionary:
 	var receipt := {"ok": true, "generation": _pending.generation, "size": size, "rid": rid,
 		"capture_status": status, "execution_backend": "rd_vulkan_resident"}
 	if rendered.has("submission_stats"): receipt.submission_stats = rendered.submission_stats
+	if rendered.get("needs_scene_commit",false): receipt.scene_commit_stats = commit_stats
 	_pending = {}
 	_binding = {}
+	_scene_commit = {}
 	return receipt
-
 
 ## Empty means no completed receipt; never advances an owner frame. A failed
 ## receipt returns the exact same frozen plan and packet for local fallback.
@@ -335,8 +427,20 @@ func poll() -> Dictionary:
 		_broken = true
 		# Do not lose a queued Texture2DRD setter marker on a fatal path.
 		if not _binding.is_empty(): return {"ok": false, "fatal": true, "error": control.error}
+		if not _scene_commit.is_empty(): _restore_before_commit()
 		return _refused(control.error, true) if is_pending() else {"ok": false, "fatal": true, "error": control.error}
 	if not is_pending(): return {}
+	if not _scene_commit.is_empty():
+		var committed := _worker.take("scene_commit")
+		if committed.is_empty(): return {}
+		var rendered: Dictionary = _scene_commit.rendered
+		if committed.get("epoch") != _epoch or committed.get("generation") != _pending.generation or committed.get("rid") != rendered.rid 				or not committed.get("ok") is bool or not committed.ok or not committed.get("stats") is Dictionary 				or not is_instance_valid(_display) or not _wrappers.has(rendered.rid) 				or _display.texture != _wrappers[rendered.rid]:
+			# An unverified commit is fatal: keep both targets alive until
+			# close (worker may already own committed history). Rebind the
+			# borrowed previous display if this scene still owns the attempt.
+			_restore_before_commit()
+			return _refused("Resident scene transaction did not acknowledge the exact binding",true)
+		return _complete_present(rendered,committed.stats)
 	if not _binding.is_empty():
 		var ready := _worker.take("binding")
 		if ready.is_empty(): return {}
@@ -385,6 +489,7 @@ func _queue_close() -> void:
 	_display = null
 	_pending = {}
 	_binding = {}
+	_scene_commit = {}
 	_capture_generation = 0
 	_capture_displayed = false
 	_close_queued = true
@@ -430,4 +535,4 @@ func poll_close() -> Dictionary:
 	var receipt := _worker.take("disposed")
 	if receipt.is_empty(): return {}
 	_closed = true
-	return {"ok": receipt.epoch == _epoch and receipt.ok}
+	return {"ok": receipt.epoch == _epoch and receipt.ok,"discarded_versions":receipt.get("discarded_versions",0)}

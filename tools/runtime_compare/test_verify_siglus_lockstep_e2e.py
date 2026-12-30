@@ -621,5 +621,81 @@ class TestTypedSampledCoverage(unittest.TestCase):
         self.assertFalse(global_wipe._sampled_batch_matches(plan,without))
 
 
+class TestTypedUnderCoverage(unittest.TestCase):
+    def test_authored_under_overlay_transformation_does_not_use_unobservable_wipe(self):
+        original = _make_ir_frame(2,2,1)
+        original["passes"][0]["commands"][0]["blend_state"]["blend_code"] = 5
+        original["passes"][0]["commands"][0]["blend_state"]["blend"] = "Overlay"
+        fixed = global_wipe._fixed_front_wrapper(original)
+        move = copy.deepcopy(global_wipe.wipe_command(fixed))
+        move["uniforms"]["wipe_type"] = 200
+        before = copy.deepcopy(fixed)
+        p = global_wipe._under_overlay_plan(fixed,move)
+        self.assertEqual(fixed,before)
+        under,current,nxt,composite=p["passes"]
+        self.assertEqual(len(under["commands"]),1)
+        self.assertEqual(under["commands"][0]["render_target"],"rt_under")
+        self.assertEqual(under["clear_color"],fixed["passes"][1]["clear_color"])
+        self.assertEqual(current["commands"],[])
+        self.assertEqual(current["clear_color"],[0.,0.,0.,0.])
+        self.assertEqual(nxt["clear_color"],[0.,0.,0.,0.])
+        self.assertEqual(composite["commands"],[move])
+        move["uniforms"]["wipe_type"]=1
+        with self.assertRaisesRegex(ValueError,"alpha-over"):
+            global_wipe._under_overlay_plan(fixed,move)
+
+    def test_under_requires_exact_independent_visible_and_snapshot_receipts(self):
+        # Unit-test metadata only, not any assertion of actual GPU work.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);ref=root/"ref";cand=root/"cand";base=root/"baseline";report=root/"resident"
+            selected=list(global_wipe.UNDER_OVERLAY_CASES)
+            self.assertEqual((len(selected),sum(global_wipe.RICH_OVERLAY_GROUPS[i] for i in selected)),(15,17))
+            for d,count in ((ref,15),(cand,15),(base,59)): _write_sequence(d,2,2,count)
+            report.mkdir()
+            manifests=[json.loads((d/"manifest.json").read_text()) for d in (ref,cand,base)]
+            rm,cm,bm=manifests
+            rm["sampled_under_selected_indices"]=selected
+            rm["frame_indices"]=cm["frame_indices"]=[bm["frame_indices"][i] for i in selected]
+            cm.update(execution_backend="rd_vulkan",sampled_wipe_required=True,rd_dispatch_mode="batch",
+                      rd_device_name="unit-test receipt")
+            bm.update(execution_backend="rd_vulkan",rd_device_name="unit-test receipt")
+            cm["rd_batch_frames"]=[]
+            for n,i in enumerate(selected):
+                data=(base/f"frame_{i}_fb.rgba").read_bytes()
+                if i==35: data=data[:3]+bytes([85])+data[4:]
+                if i==41: data=bytes((0,0,0,255))*4
+                (base/f"frame_{i}_fb.rgba").write_bytes(data)
+                for d in (ref,cand):(d/f"frame_{n}_fb.rgba").write_bytes(data)
+                cm["rd_batch_frames"].append(dict(sampled_wipe_targets=2,typed_emote_targets=0,retained_image_versions=0,
+                    clears=2,copies=global_wipe.RICH_OVERLAY_GROUPS[i],image_copies=0,readbacks=1,
+                    submits=1,syncs=1,active=False,pending=0,deferred=0))
+            good=dict(ok=True,actual_main_graph=True,direct_resident_storage=True,direct_raw_capture_not_displayed=True,
+                      exact_frames=15,frame_indices=list(range(15)),copies=17,image_copies=17,direct_image_presentations=15,
+                      buffer_resolves=0,ordinary_cpu_readbacks=0,explicit_local_submits=0,explicit_local_syncs=0,
+                      explicit_async_captures=19,capture_bound_verified=True,cpu_fallback_rebound=False,
+                      failed_spare_generation_invalidated=1,unqualified_history_indices=[],device="unit-test receipt",
+                      clear_only_direct_exact=True,clear_only_explicit_capture=1,
+                      direct_legacy_pipeline_absent=True,direct_wipe_pipeline_compiled=True,
+                      session=dict(ok=True,cpu_submissions=0,direct_write_receipts=5,
+                                   same_size_target_and_wrapper_reused=True,rejected_frame_retained=True,
+                                   source_binding="generated_static_descriptor_set"))
+            direct=copy.deepcopy(good)
+            def verify():
+                for d,m in zip((ref,cand,base),manifests): (d/"manifest.json").write_text(json.dumps(m))
+                (report/"manifest.json").write_text(json.dumps(direct))
+                global_wipe.verify_under_overlay(ref,cand,base,report)
+            with contextlib.redirect_stdout(io.StringIO()): verify()
+            for key,value in (("image_copies",16),("copies",18),("buffer_resolves",1),("explicit_local_syncs",1),
+                              ("ordinary_cpu_readbacks",1),("direct_image_presentations",14),("image_copies",True)):
+                direct[key]=value
+                with self.assertRaisesRegex(ValueError,"image/copy/scene"): verify()
+                direct=copy.deepcopy(good)
+            cm["rd_batch_frames"][0]["copies"]=0
+            with self.assertRaisesRegex(ValueError,"baseline snapshots"): verify()
+            cm["rd_batch_frames"][0]["copies"]=global_wipe.RICH_OVERLAY_GROUPS[selected[0]]
+            for d,i in ((ref,0),(cand,0),(base,selected[0])): (d/f"frame_{i}_fb.rgba").write_bytes(bytes(16))
+            with self.assertRaisesRegex(ValueError,"nonblank"): verify()
+
+
 if __name__ == "__main__":
     unittest.main()
