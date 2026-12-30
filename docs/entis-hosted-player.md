@@ -21,6 +21,19 @@ overlay; all changes go in the original sources and require restaging and
 reimporting. Generated files with local edits are not overwritten. Run with
 the editor closed. The shared CP932 table stays at its normal root path.
 
+An explicitly loaded Resource owns one private mutable base image, also
+used by its frame zero; other frames and independently loaded Resources
+do not share this mutable ownership. Sprite animation and restoration reuse
+that Resource's existing texture only when displaying its exact base image.
+An authored Sprite.FillRect or DrawImage into that same explicitly attached
+base updates the Resource texture and its attached readers, while unrelated
+sprites and animation frames retain their independent texture publication.
+The generated real-codec test uses actual CSX pixel arrays, GetPixelRect /
+SetPixelRect, default/explicit and rotated DrawImage, two attached readers,
+and a real saved/restored shared Resource/Sprite graph. It checks logical
+pixels, texture identities and newly created texture readback, not display
+scanout or preservation of mutable resource bytes in save documents.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
