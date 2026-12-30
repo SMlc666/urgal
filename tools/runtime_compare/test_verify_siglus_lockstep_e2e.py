@@ -621,6 +621,68 @@ class TestTypedSampledCoverage(unittest.TestCase):
         self.assertFalse(global_wipe._sampled_batch_matches(plan,without))
 
 
+class TestActualResidentLauncher(unittest.TestCase):
+    def test_resident_manifest_refuses_fallback_and_missing_native_receipts(self):
+        row={"generation":1,"native_flags":2,"virtual_clock_ms":16,"direct_image_presentations":1,
+             "buffer_resolves":0,"readbacks":0,"submits":0,"syncs":0,"copies":0,"image_copies":0,"clears":1,"dispatches":1}
+        manifest={"capture_origin":"urgal_launcher_gpu_resident","cpu_submissions":0,"resident_retired":True,
+                  "device":"unit receipt only","frame_count":2,"native_step_ms":16,"frame_indices":[1,2],
+                  "resident_rows":[row,dict(row,generation=2,virtual_clock_ms=32)]}
+        e2e.verify_resident_launcher_manifest(manifest)
+        for key,bad in (("native_flags",3),("native_flags",18),("generation",7),("virtual_clock_ms",17),
+                        ("buffer_resolves",1),("copies",1),("readbacks",1),("submits",1),("syncs",1),
+                        ("clears",0),("direct_image_presentations",0),("native_flags",True)):
+            broken=copy.deepcopy(manifest)
+            broken["resident_rows"][0][key]=bad
+            with self.assertRaisesRegex(ValueError,"invalid direct ownership"):
+                e2e.verify_resident_launcher_manifest(broken)
+        for key,bad in (("cpu_submissions",1),("resident_retired",False),("device",""),("resident_rows",[row]),
+                        ("capture_origin","reference_plan_replay"),("frame_indices",[1,3])):
+            broken=copy.deepcopy(manifest);broken[key]=bad
+            with self.assertRaisesRegex(ValueError,"complete actual native resident launcher"):
+                e2e.verify_resident_launcher_manifest(broken)
+
+
+class TestCompleteTypedStage(unittest.TestCase):
+    def test_selected_receipts_are_exact_slice_not_synthetic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);full=root/"full";selected=root/"selected";candidate=root/"candidate"
+            _write_sequence(full,1,1,637)
+            _write_sequence(selected,1,1,135)
+            fm=json.loads((full/"manifest.json").read_text())
+            sm=json.loads((selected/"manifest.json").read_text())
+            indices=list(range(1,538,4))
+            fm.update(execution_backend="rd_vulkan",sampled_wipe_required=True,
+                      rd_dispatch_mode="batch",rd_device_name="source-only unit receipt",
+                      rd_batch_frames=[{"dispatches":i} for i in range(637)])
+            sm.update(frame_indices=[fm["frame_indices"][i] for i in indices],
+                      sampled_wipe_selected_indices=indices)
+            for n,i in enumerate(indices):
+                (selected/f"frame_{n}_ir.json").write_bytes((full/f"frame_{i}_ir.json").read_bytes())
+            def manifests():
+                (full/"manifest.json").write_text(json.dumps(fm))
+                (selected/"manifest.json").write_text(json.dumps(sm))
+            manifests()
+            with contextlib.redirect_stdout(io.StringIO()):
+                global_wipe.stage_sampled_candidate(full,candidate,selected)
+            got=json.loads((candidate/"manifest.json").read_text())
+            self.assertEqual(got["rd_batch_frames"],[fm["rd_batch_frames"][i] for i in indices])
+            self.assertEqual(got["frame_indices"],sm["frame_indices"])
+            self.assertEqual((candidate/"frame_3_fb.rgba").read_bytes(),(full/f"frame_{indices[3]}_fb.rgba").read_bytes())
+            rd=fm["rd_batch_frames"];fm["rd_batch_frames"]=rd[:-1];manifests()
+            with self.assertRaisesRegex(ValueError,"complete actual typed"):
+                global_wipe.stage_sampled_candidate(full,root/"bad1",selected)
+            fm["rd_batch_frames"]=rd;sm["sampled_wipe_selected_indices"]=[indices[0]]+indices[:-1];manifests()
+            with self.assertRaisesRegex(ValueError,"complete actual typed"):
+                global_wipe.stage_sampled_candidate(full,root/"bad2",selected)
+            sm["sampled_wipe_selected_indices"]=indices;manifests()
+            wrong=json.loads((selected/"frame_3_ir.json").read_text())
+            wrong["passes"][0]["commands"][0]["transform"]["x"]=7
+            (selected/"frame_3_ir.json").write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(ValueError,"exact original source plans"):
+                global_wipe.stage_sampled_candidate(full,root/"bad3",selected)
+
+
 class TestTypedUnderCoverage(unittest.TestCase):
     def test_authored_under_overlay_transformation_does_not_use_unobservable_wipe(self):
         original = _make_ir_frame(2,2,1)

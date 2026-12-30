@@ -179,6 +179,9 @@ func _test_siglus_dual_backend() -> void:
 
 	# 3. With texture bridge satisfied (require_texture_bridge=false), Vulkan RD unlocks Render IR
 	var decision := eng.resolve_render_mode(true, -1, false)
+	_check(eng._reference_renderer == null, "Native hardware selection never opens a duplicate local RD")
+	if real_has_rd:
+		_check(eng.renderer.set_backend_mode("rd_vulkan").ok,"Explicit independent local comparator opens its own device")
 	preload("res://tests/siglus/compute_dispatch_contract.gd").run(_check, eng.renderer._rd_backend if real_has_rd else null)
 	if real_has_rd:
 		# A historical authored page DrawPlan intentionally remains playable;
@@ -207,8 +210,8 @@ func _test_siglus_dual_backend() -> void:
 			"Siglus selects RENDER_MODE_RENDER_IR on Vulkan RD when texture bridge is ready"
 		)
 		_check(
-			String(decision.get("reason", "")) == "vulkan_rd_compute_ready",
-			"Siglus Vulkan RD reason is vulkan_rd_compute_ready"
+			String(decision.get("reason", "")) == "vulkan_main_graph_selected",
+			"Siglus selects live main graph, not a speculative local GPU probe"
 		)
 		_check(
 			not String(decision.get("rd_device_name", "")).is_empty(),
@@ -232,6 +235,10 @@ func _test_siglus_dual_backend() -> void:
 		and String(fallback_decision.get("reason", "")) == "gles3_or_headless_fallback_cpu",
 		"Siglus falls back to CPU framebuffer under GLES3 fallback"
 	)
+	eng.set_render_mode(SiglusEngine.RENDER_MODE_RENDER_IR)
+	var requested := eng.resolve_render_mode(true, -1, false)
+	_check(not requested.ok and requested.mode == SiglusEngine.RENDER_MODE_RENDER_IR
+		and requested.reason == "selected_render_mode_unavailable", "Explicit hardware request on unsupported device fails, never silently selects CPU")
 	RenderBackend.clear_test_override()
 	eng.renderer.dispose_rd()
 

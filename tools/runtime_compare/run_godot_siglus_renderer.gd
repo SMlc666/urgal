@@ -257,7 +257,8 @@ class ResidentReplay:
 				failure_control = true
 			_last_generation = generation
 			_send(key, {"ok": true, "dispatches": batch.dispatches, "copies": batch.copies,
-				"image_copies":batch.image_copies,"failure_control": failure_control,"direct":_direct})
+				"image_copies":batch.image_copies,"failure_control": failure_control,"direct":_direct,
+				"upstream_reference_fallback":batch.get("upstream_reference_fallback",false)})
 
 	func _budget_captured(generation: int, bytes: PackedByteArray, slot: int) -> void:
 		_send("budget_%d" % slot, {"ok": true, "generation": generation, "bytes": bytes})
@@ -970,13 +971,12 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 				return false
 			var has_wipe := false
 			for pass_row: Dictionary in prepared.rd_passes:
-				if pass_row.pass_kind == "wipe_composite": has_wipe = true
+				if validator._is_wipe_pass(pass_row.pass_kind): has_wipe = true
 			if ordinary_only and has_wipe:
-				# This gate tests all genuine ordinary rich plans without
-				# any fixed-front wrapper. Wipe families keep their own
-				# separate actual coverage; do not count them here.
+				# Raw ordinary-only owner must not compile its WIPE pipeline,
+				# but the chronological normal scene owner below must run
+				# all actual plans (including these real transition masks).
 				outside_ordinary.append(i)
-				continue
 			var qualification := validator._resident_direct_scope(plan,prepared)
 			if not qualification.ok:
 				_fail_and_quit("Unexpected unqualified direct source frame %d: %s" % [i,str(qualification)])
@@ -1008,6 +1008,9 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		var frame_row := {"plan":plan,"generation":i+1,"index":i,"textures":rows,"expected":expected}
 		if rich_direct:
 			history_series.append(frame_row)
+		if ordinary_only and outside_ordinary.has(i):
+			# Real mixed scene coverage is accounted for separately.
+			continue
 		if source_history:
 			history_indices.append(i) # versioned draws must use the scene-owned transaction, never raw replay
 		else:
@@ -1015,7 +1018,8 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	if direct:
 		var history_wanted := 4 if rich_direct else 0
 		var wanted_frames := int(manifest.frame_count)-outside_ordinary.size()
-		if (ordinary_only and (outside_ordinary.size()!=8 or wanted_frames!=51)) 				or history_indices.size()!=history_wanted or frames.size()+history_indices.size()!=wanted_frames 				or (rich_direct and history_series.size()!=wanted_frames):
+		if (ordinary_only and (outside_ordinary.size()!=8 or wanted_frames!=51)) 				or history_indices.size()!=history_wanted or frames.size()+history_indices.size()!=wanted_frames 				or (rich_direct and history_series.size()!=int(manifest.frame_count)):
+			# Chronological mixed scene coverage includes native WIPE; raw ordinary count does not.
 			_fail_and_quit("Incomplete direct main-graph qualified source coverage")
 			return false
 	if frames.size() < 2 or distinct.size() < 2:
@@ -1075,6 +1079,8 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	RenderingServer.call_on_render_thread(replay.dispose_on_render_thread)
 	var disposed := await _wait_resident(replay, "disposed")
 	var viewport_retired := await ResidentSessionContract.retire_viewports(self, [viewport]) if viewport != null else false
+	if direct and int(manifest.frame_count)==637 and summary.get("reference_fallback_frames")!=36:
+		summary = {"ok":false,"error":"Complete actual native reference fallback receipt count differs"}
 	if not summary.get("ok", false) or not disposed.ok or not viewport_retired:
 		_fail_and_quit("Resident matrix failed: %s; disposal=%s; viewport retired=%s" % [str(summary), str(disposed), viewport_retired])
 		return false
@@ -1137,7 +1143,8 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		summary["history_scene_only_indices"] = history_indices
 		summary["unqualified_history_indices"] = []
 		if ordinary_only:
-			summary["direct_ordinary_source_frames"] = history_series.size()
+			summary["direct_ordinary_source_frames"] = int(manifest.frame_count)-outside_ordinary.size()
+			summary["direct_mixed_source_frames"] = history_series.size()
 			summary["outside_ordinary_wipe_indices"] = outside_ordinary
 	if DirAccess.make_dir_recursive_absolute(report_dir) != OK:
 		_fail_and_quit("Cannot create resident result directory")
@@ -1235,6 +1242,7 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	var copies := 0
 	var image_copies := 0
 	var failed_frame_controls := 0
+	var reference_fallback_frames := 0
 	for first in range(0, frames.size(), 2):
 		var pair := frames.slice(first, mini(first + 2, frames.size()))
 		var prepared := _packet_rows(pair, stream, lease)
@@ -1262,6 +1270,7 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			dispatches += int(submitted.dispatches)
 			copies += int(submitted.copies)
 			image_copies += int(submitted.image_copies)
+			if submitted.get("upstream_reference_fallback",false): reference_fallback_frames += 1
 		if first == 0 and not direct:
 			for i in 3: await process_frame
 			if not display.present_resident(surface_tex, size):
@@ -1298,7 +1307,8 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			"explicit_async_captures":indices.size()+4,"capture_bound_verified":true,
 			"failed_spare_generation_invalidated":failed_frame_controls,"ordinary_cpu_readbacks":0,"explicit_local_submits":0,"explicit_local_syncs":0,
 			"direct_raw_capture_not_displayed":true,"cpu_fallback_rebound":false,"direct_image_presentations":indices.size(),
-			"buffer_resolves":0,"native_packet_handoff":stream != null,"retired_viewports":0}
+			"buffer_resolves":0,"native_packet_handoff":stream != null,"retired_viewports":0,
+			"reference_fallback_frames":reference_fallback_frames}
 	# Independently present two genuinely different already-verified
 	# ordinary reference frames through the old ImageTexture and the same
 	# resident Texture2DRD. These additional presentation checks are not
