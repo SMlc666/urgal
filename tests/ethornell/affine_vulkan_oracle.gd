@@ -217,7 +217,7 @@ func _legacy_direct(primary: String, secondary: String, rect: Array, coverage: i
 func _horizontal_draw(key:String,id:int,rect:Array,clip:Variant,level:int,edge:bool)->Dictionary:
 	var draw:=_legacy_draw(key,id,rect,clip,256,false,1,128)
 	draw.blend="legacy_rgbx_copy_interpolation"
-	draw.native_rgbx_horizontal_filter={"kind":"horizontal_q16","level":level,"clamp_edges":edge}
+	draw["native_rgbx_horizontal_filter"]={"kind":"horizontal_q16","level":level,"clamp_edges":edge}
 	return draw
 
 
