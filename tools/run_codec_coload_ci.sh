@@ -153,6 +153,18 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$live_mask_log"
 
+# Actual rejected audio source replacement must preserve the previous
+# independently owned sound and its ordinary playback/save controls.
+sound_source_log="$run/entis-sound-source-replace.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_sound_source_replace.gd >"$sound_source_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$sound_source_log" ||
+    ! grep -Fxq 'PASS entis_sound_source_replace: actual rejected decode, saved source, owned playback and later valid sound' "$sound_source_log"; then
+    cat "$sound_source_log" >&2
+    exit 1
+fi
+cat "$sound_source_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.

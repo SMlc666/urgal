@@ -248,13 +248,12 @@ class HostResource extends RefCounted:
 			host._register_runtime_member(&"resources", host.runtime_resources, self)
 
 	func load_sound(filename: String, _threshold: int = -1) -> int:
-		name = filename
-		audio_stream = null
-		audio_channel = ""
 		if host == null:
 			return 0
 		var res := host.load_sound(filename, archive_name)
 		if res.get("ok", false):
+			# A rejected decode cannot revoke the previous sound's playback owner.
+			name = filename
 			audio_stream = res["stream"]
 			var source_archive := str(res.get("archive", archive_name))
 			audio_channel = host.resolve_audio_channel(filename, source_archive)
