@@ -7,6 +7,7 @@ const NativeWindowTextReadback = preload("res://scripts/native_window_text_readb
 const NativeBitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 const NativeDecodedBitmap = preload("res://scripts/native_decoded_bitmap.gd")
+const NativeSkinBitmap = preload("res://scripts/native_skin_bitmap.gd")
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
@@ -1289,7 +1290,7 @@ class HostResourceManager extends RefCounted:
 		var src_file: String = skin_resources.get(resource_id, "")
 		if src_file.is_empty():
 			src_file = resource_id.trim_prefix("ID_")
-			if not src_file.ends_with(".eri"):
+			if src_file.get_extension().to_lower() != "eri":
 				src_file += ".eri"
 		return src_file
 
@@ -1322,34 +1323,7 @@ class HostResourceManager extends RefCounted:
 		return host._prepare_form_image_batch(sources, loaded_archive_name)
 
 	func _resolve_skin_image(spec: String, prepared: Dictionary = {}) -> Dictionary:
-		if spec.is_empty():
-			return {}
-		var res_id := spec
-		var crop_rect := Rect2i()
-		var has_rect := false
-		var rect_pos := spec.find(":RECT(")
-		if rect_pos != -1:
-			res_id = spec.substr(0, rect_pos)
-			var rstr := spec.substr(rect_pos + 6).trim_suffix(")")
-			var parts := rstr.split(",")
-			if parts.size() >= 4:
-				crop_rect = Rect2i(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
-				has_rect = true
-
-		var source := _skin_source_filename(res_id)
-		var load_res := host.load_image(source, loaded_archive_name) if prepared.is_empty() else host._load_image_internal(source, loaded_archive_name, prepared)
-		if not load_res.get("ok", false) or load_res["image"] == null:
-			return {}
-
-		var base_img: Image = load_res["image"]
-		var final_img: Image = base_img
-		if has_rect and crop_rect.size.x > 0 and crop_rect.size.y > 0:
-			var bounded_rect := crop_rect.intersection(Rect2i(Vector2i.ZERO, base_img.get_size()))
-			if bounded_rect.size.x > 0 and bounded_rect.size.y > 0:
-				final_img = base_img.get_region(bounded_rect)
-
-		var tex := ImageTexture.create_from_image(final_img)
-		return {"image": final_img, "texture": tex}
+		return NativeSkinBitmap.resolve(host, _skin_image_descriptor(spec), prepared)
 
 	func _skin_image_descriptor(spec: String) -> Dictionary:
 		if spec.is_empty():
@@ -1362,12 +1336,7 @@ class HostResourceManager extends RefCounted:
 			var parts := spec.substr(rect_pos + 6).trim_suffix(")").split(",")
 			if parts.size() >= 4:
 				crop = [int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])]
-		var src_file: String = skin_resources.get(resource_id, "")
-		if src_file.is_empty():
-			src_file = resource_id.trim_prefix("ID_")
-			if not src_file.get_extension().to_lower() == "eri":
-				src_file += ".eri"
-		return {"filename": src_file, "archive_hint": loaded_archive_name, "crop": crop}
+		return {"filename": _skin_source_filename(resource_id), "archive_hint": loaded_archive_name, "crop": crop}
 
 	func create_form_page(parent_sprite: HostSprite, page_id: String) -> int:
 		if parent_sprite == null or not skin_pages.has(page_id):
@@ -1380,11 +1349,7 @@ class HostResourceManager extends RefCounted:
 		parent_sprite.size = Vector2i(pw, ph)
 
 		parent_sprite.form_resources = self
-		var background := _resolve_skin_image(page.get("bg", ""), prepared) if not str(page.get("bg", "")).is_empty() else {}
-		if not background.is_empty():
-			parent_sprite.image = background["image"]
-			parent_sprite.texture = background["texture"]
-			parent_sprite.size = parent_sprite.image.get_size()
+		_set_form_texture(parent_sprite, str(page.get("bg", "")), prepared)
 		var buttons: Array = page.get("buttons", [])
 		for item: Dictionary in page.get("images", []):
 			var item_sprite := HostSprite.new(0, host)
@@ -1561,6 +1526,9 @@ class HostResourceManager extends RefCounted:
 		var info := _resolve_skin_image(resource_id, prepared)
 		if info.is_empty():
 			return false
+		if not sprite.is_button:
+			sprite._retire_bitmap_source()
+			sprite.skin_image_source = info["descriptor"]
 		sprite.image = info["image"]
 		sprite.texture = info["texture"]
 		sprite.size = sprite.image.get_size()
@@ -1683,6 +1651,7 @@ class HostSprite extends RefCounted:
 	var animation_rewind_sequence: int = 0
 	var animation_view_frame: int = -1
 	var tone_filter: HostToneFilter = null
+	var skin_image_source: Dictionary = {}
 	var button_image_sources: Dictionary = {}
 	const EXTRA_BUTTON_ART := ["pushed_focus", "push_disabled", "active_pushed"]
 	var button_extra_textures: Dictionary = {}
@@ -1990,6 +1959,7 @@ class HostSprite extends RefCounted:
 				# not a superseded attachment or a rejected load request.
 				filename = p_filename
 				attached_resource = null
+				skin_image_source = {}
 				image = res["image"]
 				texture = res["texture"]
 				# The base image just changed; the old frame index is no longer
@@ -2021,6 +1991,7 @@ class HostSprite extends RefCounted:
 				attached_resource = res
 				filename = res.name
 				archive_hint = res.archive_name
+				skin_image_source = {}
 				image = res.image
 				texture = res.texture
 				animation_view_frame = -1
@@ -2761,6 +2732,7 @@ class HostSprite extends RefCounted:
 		filename = ""
 		archive_hint = ""
 		attached_resource = null
+		skin_image_source = {}
 
 	func release() -> int:
 		is_activating = false
@@ -5945,6 +5917,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 			destination.attached_resource.host = runtime_host
 		if destination.alpha_resource != null and destination.alpha_resource.host == null:
 			destination.alpha_resource.host = runtime_host
+		destination.skin_image_source = source.skin_image_source
 		destination.button_image_sources = source.button_image_sources
 		destination.button_extra_textures = source.button_extra_textures
 		destination.host = runtime_host
@@ -6021,7 +5994,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 const RESTORED_SPRITE_EDGES := [
 	"fields", "sprite_parameters", "message_style", "activation_curves",
 	"activation_durations", "attached_resource", "alpha_resource", "tone_filter",
-	"button_image_sources", "children",
+	"skin_image_source", "button_image_sources", "children",
 ]
 
 
@@ -6263,31 +6236,36 @@ func _validate_encoded_button_sources(value: Variant, state: Dictionary) -> bool
 	for state_name in sources.keys():
 		if state_name not in ["normal", "focus", "pushed", "disabled"]:
 			return false
-		var descriptor: Variant = sources[state_name]
-		if descriptor is Dictionary and descriptor.get("__type__") == "Dictionary":
-			descriptor = descriptor.get("items", {})
-		if not descriptor is Dictionary:
+		if not _validate_encoded_skin_descriptor(sources[state_name]):
 			return false
-		if descriptor.has("filename") and not descriptor["filename"] is String:
+	return true
+
+
+func _validate_encoded_skin_descriptor(descriptor: Variant) -> bool:
+	if descriptor is Dictionary and descriptor.get("__type__") == "Dictionary":
+		descriptor = descriptor.get("items", {})
+	if not descriptor is Dictionary:
+		return false
+	if descriptor.has("filename") and not descriptor["filename"] is String:
+		return false
+	if descriptor.has("archive_hint") and not descriptor["archive_hint"] is String:
+		return false
+	if descriptor.has("crop"):
+		var crop: Variant = descriptor["crop"]
+		if crop is Dictionary and crop.get("__type__") == "Array":
+			crop = crop.get("items", [])
+		if not crop is Array or crop.size() != 4:
 			return false
-		if descriptor.has("archive_hint") and not descriptor["archive_hint"] is String:
-			return false
-		if descriptor.has("crop"):
-			var crop: Variant = descriptor["crop"]
-			if crop is Dictionary and crop.get("__type__") == "Array":
-				crop = crop.get("items", [])
-			if not crop is Array or crop.size() != 4:
-				return false
-			for component: Variant in crop:
-				if component is Dictionary and component.get("__type__") == "Integer":
-					var encoded_value: Variant = component.get("value")
-					if encoded_value is String:
-						if not encoded_value.is_valid_int():
-							return false
-					elif not _is_save_integer(encoded_value):
+		for component: Variant in crop:
+			if component is Dictionary and component.get("__type__") == "Integer":
+				var encoded_value: Variant = component.get("value")
+				if encoded_value is String:
+					if not encoded_value.is_valid_int():
 						return false
-				elif not _is_save_integer(component):
+				elif not _is_save_integer(encoded_value):
 					return false
+			elif not _is_save_integer(component):
+				return false
 	return true
 
 
@@ -6373,15 +6351,17 @@ func _validate_save_graph_node(value: Variant, depth: int, state: Dictionary) ->
 				for field_name in ["is_visible", "is_enabled", "fill_back_color", "is_button", "message_pending", "movie_repeat", "is_message_sprite", "font_bordering"]:
 					if value.has(field_name) and not value[field_name] is bool:
 						return false
-				for field_name in ["children", "attached_resource", "alpha_resource", "activation_state", "tone_filter", "button_image_sources", "animation_frame_sizes", "activation_curves", "animation_sequence"]:
+				for field_name in ["children", "attached_resource", "alpha_resource", "activation_state", "tone_filter", "skin_image_source", "button_image_sources", "animation_frame_sizes", "activation_curves", "animation_sequence"]:
 					if value.has(field_name) and not _validate_save_graph_node(value[field_name], depth + 1, state):
 						return false
-				for field_name in ["sprite_parameters", "message_style", "fields", "button_image_sources"]:
+				for field_name in ["sprite_parameters", "message_style", "fields", "skin_image_source", "button_image_sources"]:
 					if value.has(field_name) and not _validate_encoded_container(value[field_name], "Dictionary", state):
 						return false
 				if value.has("activation_curves") and not _validate_sprite_curves(value["activation_curves"]):
 					return false
 				if value.has("animation_sequence") and not _validate_encoded_integer_array(value["animation_sequence"], state):
+					return false
+				if value.has("skin_image_source") and not _validate_encoded_skin_descriptor(value["skin_image_source"]):
 					return false
 				if value.has("button_image_sources") and not _validate_encoded_button_sources(value["button_image_sources"], state):
 					return false
@@ -6693,6 +6673,8 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"children": _serialize_value_checked(sprite.children, active_stack, depth + 1, state),
 				"fields": _serialize_value_checked(sprite.fields, active_stack, depth + 1, state)
 			}
+			if not sprite.skin_image_source.is_empty():
+				result["skin_image_source"] = _serialize_value_checked(sprite.skin_image_source, active_stack, depth + 1, state)
 		elif val is HostToneFilter:
 			var tone_filter: HostToneFilter = val
 			result = {
@@ -6964,6 +6946,8 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 					_set_restore_error(context, "HostSprite 激活时长列表格式无效。")
 			sprite.btn_id = str(data.get("btn_id", ""))
 			sprite.full_btn_id = str(data.get("full_btn_id", sprite.btn_id))
+			var saved_skin: Variant = deserialize_value(data.get("skin_image_source", {}), vm, context)
+			sprite.skin_image_source = saved_skin if saved_skin is Dictionary else {}
 			var saved_button_sources: Variant = deserialize_value(data.get("button_image_sources", {}), vm, context)
 			sprite.button_image_sources = saved_button_sources if saved_button_sources is Dictionary else {}
 			sprite.is_button = bool(data.get("is_button", false))
@@ -7007,7 +6991,15 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 						break
 			elif data.has("children"):
 				_set_restore_error(context, "HostSprite 子节点列表格式无效。")
-			if not sprite.filename.is_empty() and sprite.host != null and sprite.filename.get_extension().to_lower() == "eri":
+			if not sprite.skin_image_source.is_empty():
+				var art := NativeSkinBitmap.resolve(sprite.host, sprite.skin_image_source)
+				if art.is_empty() or not sprite.filename.is_empty() or sprite.attached_resource != null:
+					if context.get("strict_resources", false):
+						_set_restore_error(context, "无法恢复 HostSprite 表单图像。")
+				else:
+					sprite.image = art["image"]
+					sprite.texture = art["texture"]
+			elif not sprite.filename.is_empty() and sprite.host != null and sprite.filename.get_extension().to_lower() == "eri":
 				var image_res := sprite.host.load_image(sprite.filename, sprite.archive_hint)
 				if image_res.get("ok", false):
 					sprite.image = image_res["image"]
@@ -7249,20 +7241,13 @@ static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionar
 		var descriptor: Variant = sprite.button_image_sources.get(state_name, {}) if state_name not in HostSprite.EXTRA_BUTTON_ART else (extra.get(state_name, {}) if extra is Dictionary else {})
 		if not descriptor is Dictionary or descriptor.is_empty():
 			continue
-		var filename := str(descriptor.get("filename", ""))
-		var archive_hint := str(descriptor.get("archive_hint", ""))
-		var image_result := sprite.host.load_image(filename, archive_hint)
-		if not image_result.get("ok", false):
+		var art := NativeSkinBitmap.resolve(sprite.host, descriptor)
+		if art.is_empty():
 			if context.get("strict_resources", false):
-				_set_restore_error(context, "无法恢复 HostSprite %s 按钮图像 %s。" % [state_name, filename])
+				_set_restore_error(context, "无法恢复 HostSprite %s 按钮图像 %s。" % [state_name, descriptor.get("filename", "")])
 			continue
-		var restored_image: Image = image_result.get("image")
-		var crop: Variant = descriptor.get("crop", [0, 0, 0, 0])
-		if crop is Array and crop.size() == 4 and int(crop[2]) > 0 and int(crop[3]) > 0:
-			var bounded := Rect2i(int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3])).intersection(Rect2i(Vector2i.ZERO, restored_image.get_size()))
-			if bounded.size.x > 0 and bounded.size.y > 0:
-				restored_image = restored_image.get_region(bounded)
-		var restored_texture := ImageTexture.create_from_image(restored_image)
+		var restored_image: Image = art["image"]
+		var restored_texture: ImageTexture = art["texture"]
 		match state_name:
 			"normal":
 				sprite.btn_normal_img = restored_image

@@ -165,6 +165,18 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$sound_source_log"
 
+# Actual authored form art must survive Sprite graph save/load, using the
+# same validated skin descriptor and crop rules as retained button artwork.
+form_bitmap_log="$run/entis-form-bitmap-restore.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_form_bitmap_restore.gd >"$form_bitmap_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$form_bitmap_log" ||
+    ! grep -Fxq 'PASS entis_form_bitmap_restore: actual authored form art, crop replacement, save/restore and source retirement' "$form_bitmap_log"; then
+    cat "$form_bitmap_log" >&2
+    exit 1
+fi
+cat "$form_bitmap_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.
