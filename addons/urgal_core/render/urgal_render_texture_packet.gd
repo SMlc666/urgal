@@ -172,7 +172,7 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 			and previous._by_key.size()==previous._bindings.size():
 		if not _same_native_frame(host, expected_frame_index):
 			return _fail("Native Render IR frame changed during descriptor receipt")
-		var packet := UrgalRenderTexturePacket.new()
+		var packet: UrgalRenderTexturePacket = new()
 		packet._source=source
 		packet._sequence=sequence_id
 		packet._frame_index=expected_frame_index
