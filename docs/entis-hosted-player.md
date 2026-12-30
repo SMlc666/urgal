@@ -67,6 +67,16 @@ CPU DrawImage alpha values, leaf/group shader binding identity, independent
 decoded readers and explicit reload/reattach/clear. It does not infer actual
 display pixels or timing from the headless texture backend.
 
+HostResource.LoadSound also commits its source name, stream and channel only
+after a successful decode. A missing or corrupt requested sound leaves the
+previous owned loop, paused playback state and persistable source intact.
+The ordinary script can still adjust/stop/restart its own prior playback;
+it cannot stop a different Resource that replaced the same-name lane.
+Fresh rejection retains an unbound empty source, and successful later load
+and playback preserve the prior native return conventions and channel logic.
+The real-codec fixture uses only generated audio and actual CSX calls, including
+SaveObject/LoadObject and live Dummy-player ownership.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
