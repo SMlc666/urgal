@@ -107,6 +107,17 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$resource_frame_log"
 
+# Authored Release must retire the saved source, unlike a temporary hide.
+released_bitmap_log="$run/entis-released-bitmap-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_released_bitmap_owner.gd >"$released_bitmap_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$released_bitmap_log" ||
+    ! grep -Fxq 'PASS entis_released_bitmap_owner: actual Release, save/restore, hidden control and new resource load' "$released_bitmap_log"; then
+    cat "$released_bitmap_log" >&2
+    exit 1
+fi
+cat "$released_bitmap_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.

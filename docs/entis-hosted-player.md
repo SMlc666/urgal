@@ -34,6 +34,15 @@ and a real saved/restored shared Resource/Sprite graph. It checks logical
 pixels, texture identities and newly created texture readback, not display
 scanout or preservation of mutable resource bytes in save documents.
 
+An authored Sprite.Release retires its old image source descriptor along with
+the texture, attachment and animation state. Saving and restoring a released
+sprite therefore cannot reload the former image, and a subsequent SetVisible
+does not reconstruct it. SetVisible(0) alone retains the live source, and a
+fresh LoadImage after Release can resolve a different mounted archive.
+The generated real-codec fixture checks direct/attached, repeated and fresh
+Release, actual File.SaveObject/LoadObject, hide/show, and later new source
+load. It does not change Resource.Release or claim stock executable parity.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
