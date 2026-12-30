@@ -435,11 +435,12 @@ func _accept_resident(receipt: Dictionary) -> bool:
 
 
 func _native_retention_wait(generation: int) -> Array:
-	# A real optional ABI tail is necessary, never guessed from repeated
-	# source or clock. Active audio and every other wait remain unqualified.
+	# A real, independently offered manual wait is necessary, never
+	# guessed from repeated source or elapsed time. Avoid even reading the
+	# observation while active audio/quit explicitly requires a render.
 	if (last_step_flags & (AUDIO_ACTIVE|QUIT_REQUESTED)) != 0 or not core_host.has_method("observe_input_json"):
 		return []
-	return _IdleRetention.wait_identity(String(core_host.call("observe_input_json")),generation)
+	return _IdleRetention.frame_wait_identity(String(core_host.call("observe_input_json")),generation,last_step_flags)
 
 
 # No new plan is admitted by this shortcut. Only complete exact compact

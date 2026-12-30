@@ -21,7 +21,7 @@ func _key(code: Key, down: bool) -> bool:
 	return _engine.host_input(event)
 
 func _identity() -> Array:
-	return Idle.wait_identity(String(_engine.core_host.call("observe_input_json")),int(_engine.core_host.call("get_frame_index")))
+	return Idle.frame_wait_identity(String(_engine.core_host.call("observe_input_json")),int(_engine.core_host.call("get_frame_index")),_engine.last_step_flags)
 
 func _advance(physical: bool, observer := false, after_submit := Callable()) -> Dictionary:
 	if not _owned() or _engine._resident.is_pending(): return {}
@@ -83,13 +83,13 @@ func _same_ink_reference(native: PackedByteArray, gpu: PackedByteArray) -> bool:
 	return count>0 and native_bounds==gpu_bounds and native_bounds.size.x>0 and native_bounds.size.y>0
 
 
-func _exercise(expected: PackedByteArray) -> bool:
+func _exercise(expected: PackedByteArray, scope: int, next_expected: PackedByteArray) -> bool:
 	var wait: Array=[]
 	for i in 60:
 		if (await _advance(true)).is_empty(): return false
 		wait=_identity()
 		if not wait.is_empty(): break
-	if wait.is_empty(): return false
+	if wait.is_empty() or int(wait[0])!=scope or int(_engine.core_host.call("get_frame_index"))!=30:return false
 	var first := await _advance(true,true)
 	if not first.get("bytes") is PackedByteArray or not _same_ink_reference(expected,first.bytes):return false
 	var accepted_gpu:PackedByteArray=first.bytes
@@ -101,17 +101,46 @@ func _exercise(expected: PackedByteArray) -> bool:
 	if not _key(KEY_A,true) or (await _advance(true,false,func():return _key(KEY_A,false))).is_empty() \
 			or (await _advance(true)).is_empty() or _identity()!=wait: return false
 	after=await _advance(true,true)
-	if after.get("bytes")!=accepted_gpu: return false
+	if after.get("bytes")!=accepted_gpu or _logical!=12: return false
+	if scope==Idle.MESSAGE_KEY:
+		# Real viewport pointer motion is dispatched normally, not admitted
+		# as a semantic pointer action; the unchanged picture still has to
+		# physically render because the input count changed.
+		var motion:=InputEventMouseMotion.new()
+		motion.position=_engine.framebuffer.get_global_rect().get_center()
+		if _engine.framebuffer.screen_to_logical(motion.position).x<0 or not _engine.host_input(motion):return false
+		if (await _advance(true)).is_empty() or _identity()!=wait:return false
+		after=await _advance(true,true)
+		if after.get("bytes")!=accepted_gpu:return false
 	if not _key(KEY_ENTER,true) or not _key(KEY_ENTER,false): return false
 	var changed := await _advance(true,true)
-	return changed.get("bytes") is PackedByteArray and changed.bytes!=accepted_gpu and _identity()!=wait and _logical==12
+	if not changed.get("bytes") is PackedByteArray or changed.bytes==accepted_gpu or _identity()==wait:return false
+	var consumed:Dictionary=JSON.parse_string(String(_engine.core_host.call("observe_input_json")))
+	if int(consumed.consumed)!=1 or int(consumed.consumed_wait_sequence)!=int(wait[2]):return false
+	if scope==Idle.HARD_DECIDE:return _logical==12
+	# Every newly revealing page must submit a real physical frame. The
+	# independent fresh PAGE wait needs its own source proof before any
+	# later stable generation may retain that separately accepted image.
+	var second:Array=[]
+	for i in 30:
+		if (await _advance(true)).is_empty():return false
+		second=_identity()
+		if not second.is_empty():break
+	if second.is_empty() or second[0]!=Idle.MESSAGE_KEY or int(second[2])<=int(wait[2]):return false
+	var new_page:=await _advance(true,true)
+	if not new_page.get("bytes") is PackedByteArray or not _same_ink_reference(next_expected,new_page.bytes) or new_page.bytes==accepted_gpu:return false
+	if (await _advance(false)).is_empty() or _identity()!=second:return false
+	var again:=await _advance(true,true)
+	return again.get("bytes")==new_page.bytes and _identity()==second and _logical==13
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size()!=3 or RenderingServer.get_rendering_device()==null:
+	if args.size() not in [3,4] or RenderingServer.get_rendering_device()==null:
 		printerr("actual Vulkan and fixture/saves/reference required");quit(2);return
+	var scope:=Idle.MESSAGE_KEY if args.size()==4 else Idle.HARD_DECIDE
 	var expected := FileAccess.get_file_as_bytes(args[2])
-	if expected.size()!=800*600*4: quit(2);return
+	var next_expected:=FileAccess.get_file_as_bytes(args[3]) if scope==Idle.MESSAGE_KEY else PackedByteArray()
+	if expected.size()!=800*600*4 or (scope==Idle.MESSAGE_KEY and next_expected.size()!=800*600*4):quit(2);return
 	_launcher=Launcher.instantiate() as UrgalLauncher
 	root.add_child(_launcher)
 	_launcher.save_root=args[1]
@@ -124,13 +153,13 @@ func _run() -> void:
 		await process_frame
 		ok=_owned() and retirement.watch(_engine._audio_player)
 		_engine.framebuffer.canvas_submitted.connect(func(_n,_t,_image):_cpu+=1)
-	if ok: ok=await _exercise(expected)
+	if ok: ok=await _exercise(expected,scope,next_expected)
 	if _launcher.active_engine!=null: _launcher.stop_game()
 	_launcher.queue_free()
 	ok=await retirement.wait_for_all(self) and ok
 	var deadline := Time.get_ticks_msec()+8000
 	while root.has_node("UrgalResidentRetirement") and Time.get_ticks_msec()<deadline: await process_frame
 	ok=ok and not root.has_node("UrgalResidentRetirement")
-	print("SIGLUS_TEXT_IDLE_ACTUAL_VULKAN=","PASS" if ok else "FAIL"," PHYSICAL_PRESENTATIONS=",_physical,
+	print("SIGLUS_TEXT_IDLE_ACTUAL_VULKAN=","PASS" if ok else "FAIL"," MANUAL_SCOPE=",scope," PHYSICAL_PRESENTATIONS=",_physical,
 		" RETAINED_NATIVE_TICKS=",_logical," CPU_SUBMISSIONS=",_cpu," SAME_DEVICE_COMPLETE_RASTER=EXACT_REQUIRED NATIVE_INK_ALPHA_BOUNDS=EXACT_REQUIRED")
 	quit(0 if ok else 1)

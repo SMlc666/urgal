@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--moving-wait].
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--moving-wait].
 """
+import math
 import pathlib
 import shutil
 import struct
 import sys
+import wave
 
 def word(n):
     return struct.pack("<i", n)
@@ -66,10 +68,12 @@ def pack_scene(code, names):
 
 
 
-if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in ("--message-key", "--moving-wait"):
-    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [--message-key|--moving-wait]")
-message_key = len(sys.argv) == 4 and sys.argv[3] == "--message-key"
-moving_wait = len(sys.argv) == 4 and sys.argv[3] == "--moving-wait"
+modes = ("--message-key", "--message-auto", "--message-audio", "--moving-wait")
+if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in modes:
+    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [" + "|".join(modes) + "]")
+mode = sys.argv[3] if len(sys.argv) == 4 else ""
+message_key = mode in ("--message-key", "--message-auto", "--message-audio")
+moving_wait = mode == "--moving-wait"
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
 if moving_wait:
@@ -105,6 +109,28 @@ code += command([59], 0, [])
 code += command([84], 0, [])
 if message_key:
     code += command([64, 21], 0, [])  # Actual SCRIPT.SET_MSG_ASYNC_MODE_ON.
+if mode == "--message-auto":
+    # Actual temporary SCRIPT auto mode. Native key-wait activity remains
+    # visible, but native input observation must offer no manual wait.
+    code += command([64, 0], 0, [])
+    code += command([64, 60], 0, [(10, 0)])
+    code += command([64, 61], 0, [(10, 4096)])
+if mode == "--message-audio":
+    # Isolated generated non-musical test tone, standard SE filename
+    # command, no source game audio. Native audio work must be visible.
+    names.append("urgal-text-calibration")
+    code += command([45, 5], 0, [(20, 3)])
+    audio = root / "wav"
+    audio.mkdir(exist_ok=True)
+    with wave.open(str(audio / "urgal-text-calibration.wav"), "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        pcm = bytearray()
+        for frame in range(48000 * 2):
+            sample = int(9500 * math.sin(2 * math.pi * 440 * frame / 48000))
+            pcm.extend(struct.pack("<hh", sample, sample))
+        wav.writeframes(pcm)
 code += command([12], 0, [(20, 1)]) + word(0)
 if message_key:
     code += command([14], 0, [])  # Native R: reveal, message-key wait, then clear.

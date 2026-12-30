@@ -1,11 +1,14 @@
 extends RefCounted
 
-## Exact narrow admission for an already fully rendered hard-wait sprite
+## Exact narrow admission for an already fully rendered manual-wait sprite
 ## scene. No VM scheduling changes and no claim for V1 tails, effects, masks,
 ## meshes, stateful targets, feedback, or currently active audio/observation.
 const _RenderIR := preload("res://addons/urgal_core/render/urgal_render_ir.gd")
 const HARD_DECIDE := 1 # UrgalInputObservationV1
+const MESSAGE_KEY := 2 # fully revealed, independently offered manual wait
+const MESSAGE_KEY_ACTIVITY := 8
 const KEY_WAIT := 9
+const AUDIO_OR_QUIT_FLAGS := (1<<2)|(1<<3) # UrgalStepResultV1
 const MAX_EXACT_JSON := 9007199254740991
 const MAX_SIGNATURE_CHARS := 2*1024*1024
 const CLIP_FIELDS := ["left","top","right","bottom"]
@@ -35,8 +38,9 @@ static func _exact_fields(value: Variant, fields: Array) -> bool:
 	return true
 
 
-# The native extension explicitly distinguishes the real offered hard wait
-# from modal, animation and other activities. proc_generation == 0 is a
+# The native extension distinguishes the real offered manual hard and
+# fully revealed message-key waits from auto, reveal, modal and other
+# activities. A message-key offer is Enter only (never a guessed pointer). proc_generation == 0 is a
 # genuine observed value, not missing; old ABI tails are not qualified.
 static func wait_identity(raw: String, generation: int) -> Array:
 	if not _compact(raw) or raw.length() > 1024 or raw.count('":')!=OBS_FIELDS.size(): return []
@@ -44,11 +48,20 @@ static func wait_identity(raw: String, generation: int) -> Array:
 	if not _exact_fields(value,OBS_FIELDS): return []
 	for key: String in OBS_FIELDS:
 		if not value[key] is int or value[key] < 0 or value[key] > MAX_EXACT_JSON: return []
-	if value.schema != 1 or value.frame != generation or generation <= 0 or value.scope != HARD_DECIDE \
-			or value.runtime_activity != KEY_WAIT or value.offers < 1 or value.offers > 3 \
+	if value.schema != 1 or value.frame != generation or generation <= 0 \
 			or value.wait_sequence <= 0 or value.consumed != 0 or value.consumed_wait_sequence != 0:
 		return []
+	var hard: bool = value.scope == HARD_DECIDE and value.runtime_activity == KEY_WAIT and value.offers in [1,2,3]
+	var message: bool = value.scope == MESSAGE_KEY and value.runtime_activity == MESSAGE_KEY_ACTIVITY and value.offers == 1
+	if not hard and not message: return []
 	return [value.scope,value.offers,value.wait_sequence,value.runtime_activity,value.proc_generation]
+
+
+# The ABI step reports real mixer work. A valid visual offer alone is
+# insufficient: never reuse a frame while active audio/quit is reported.
+static func frame_wait_identity(raw: String, generation: int, step_flags: int) -> Array:
+	if step_flags<0 or (step_flags&AUDIO_OR_QUIT_FLAGS)!=0: return []
+	return wait_identity(raw,generation)
 
 
 # Compact native source has only known ASCII strings, finite scalar

@@ -40,8 +40,8 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 		if int(obs.runtime_activity)!=(Idle.KEY_WAIT if scope==1 else 8): return false
 		var start := Time.get_ticks_usec()
 		var encoded: String = core.acquire_render_ir_json()
-		var identity := Idle.wait_identity(raw,generation)
-		if (scope==1)==identity.is_empty(): return false
+		var identity := Idle.frame_wait_identity(raw,generation,flags)
+		if identity.is_empty(): return false
 		var packet: Dictionary
 		var norm: Dictionary
 		if first_generation==0:
@@ -86,47 +86,168 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			first_packet=packet.packet
 			first_pixels=pixels
 			first_wait=identity
-			if scope==1:
-				var out:=FileAccess.open(reference,FileAccess.WRITE)
-				if out==null:return false
-				out.store_buffer(pixels);out.close()
+			var out:=FileAccess.open(reference if scope==1 else reference+".message-key",FileAccess.WRITE)
+			if out==null:return false
+			out.store_buffer(pixels);out.close()
 		else:
 			if pixels!=first_pixels or identity!=first_wait:return false
 			held+=1
 		if held==12: break
 	if held!=12: return false
 	var changing_us:=0
-	if scope==1:
-		# Actual unrelated A down/up must not alter source bytes/wait;
-		# the separate hosted actual scene still must physically present
-		# both frames due to admitted input, not inferred pixel change.
-		for down in [1,0]:
-			var gen:int=core.get_frame_index()+1
-			if not core.push_input_event(3,65,0.0,0.0,down) or core.step(DT,gen*DT)!=3:return false
-			var raw_input:String=core.acquire_render_ir_json()
-			var packet:=stream.capture(core,{},gen)
-			if not packet.ok or packet.uploaded!=0 or not packet.packet.shares_exact_owned_payloads(first_packet,stream.source()) \
-					or Idle.candidate_signature(raw_input,gen,219)!=signature \
-					or Idle.wait_identity(core.observe_input_json(),gen)!=first_wait or core.acquire_framebuffer_rgba8()!=first_pixels:return false
-		if not core.push_input_event(3,13,0.0,0.0,1) or not core.push_input_event(3,13,0.0,0.0,0):return false
-		var generation:int=core.get_frame_index()+1
-		if core.step(DT,generation*DT)<0:return false
-		var start:=Time.get_ticks_usec()
-		var raw:String=core.acquire_render_ir_json()
-		if Idle.candidate_signature(raw,generation,219)==signature or Idle.wait_identity(core.observe_input_json(),generation)==first_wait:return false
-		var changed:=UrgalRenderIR.normalize_json_draw_plan(raw)
-		if not changed.ok:return false
-		var aliases:=SiglusEngine._render_ir_aliases(changed.plan)
-		if not aliases.ok:return false
-		var packet:=stream.capture(core,aliases.aliases,generation)
-		changing_us=Time.get_ticks_usec()-start
-		if not packet.ok or core.acquire_framebuffer_rgba8()==first_pixels:return false
+	# Actual unrelated A down/up must remain the same offered visual;
+	# the hosted device must nevertheless physically render both inputs.
+	for down in [1,0]:
+		var gen:int=core.get_frame_index()+1
+		if not core.push_input_event(3,65,0.0,0.0,down) or core.step(DT,gen*DT)!=3:return false
+		var raw_input:String=core.acquire_render_ir_json()
+		var packet:=stream.capture(core,{},gen)
+		if not packet.ok or packet.uploaded!=0 or not packet.packet.shares_exact_owned_payloads(first_packet,stream.source()) \
+				or Idle.candidate_signature(raw_input,gen,219)!=signature \
+				or Idle.wait_identity(core.observe_input_json(),gen)!=first_wait or core.acquire_framebuffer_rgba8()!=first_pixels:return false
+	if scope==Idle.MESSAGE_KEY:
+		# No invented free-click offer. A real motion is delivered, and
+		# actual receipt still has only Enter, while forged pointer offers
+		# on this actual observation must be refused.
+		var gen:int=core.get_frame_index()+1
+		if not core.push_input_event(0,0,400.0,100.0,0) or core.step(DT,gen*DT)!=3:return false
+		var raw:String=core.observe_input_json()
+		if Idle.wait_identity(raw,gen)!=first_wait or core.acquire_framebuffer_rgba8()!=first_pixels:return false
+		var observation:Dictionary=JSON.parse_string(raw)
+		for offers in [0,2,3]:
+			var altered:=observation.duplicate()
+			altered.offers=offers
+			if not Idle.wait_identity(JSON.stringify(altered),gen).is_empty():return false
+		if not Idle.frame_wait_identity(raw,gen,7).is_empty() or not Idle.frame_wait_identity(raw,gen,11).is_empty():return false
+	if not core.push_input_event(3,13,0.0,0.0,1) or not core.push_input_event(3,13,0.0,0.0,0):return false
+	var generation:int=core.get_frame_index()+1
+	if core.step(DT,generation*DT)<0:return false
+	var start:=Time.get_ticks_usec()
+	var raw:String=core.acquire_render_ir_json()
+	var consumed:Dictionary=JSON.parse_string(core.observe_input_json())
+	if Idle.candidate_signature(raw,generation,219)==signature or Idle.wait_identity(core.observe_input_json(),generation)==first_wait:return false
+	if int(consumed.consumed)!=1 or int(consumed.consumed_wait_sequence)!=int(first_wait[2]):return false
+	var changed:=UrgalRenderIR.normalize_json_draw_plan(raw)
+	if not changed.ok:return false
+	var aliases:=SiglusEngine._render_ir_aliases(changed.plan)
+	if not aliases.ok:return false
+	var packet:=stream.capture(core,aliases.aliases,generation)
+	changing_us=Time.get_ticks_usec()-start
+	if not packet.ok or core.acquire_framebuffer_rgba8()==first_pixels or packet.packet.shares_exact_owned_payloads(first_packet,stream.source()):return false
+	if scope==Idle.MESSAGE_KEY:
+		# New genuine PAGE occurrence must develop its own wait sequence,
+		# different exact complete source and new actual glyph allocations.
+		var uploaded:int=packet.uploaded
+		var new_wait:Array=[]
+		for i in 30:
+			generation+=1
+			var flags:int=core.step(DT,generation*DT)
+			if flags!=3:return false
+			raw=core.acquire_render_ir_json()
+			changed=UrgalRenderIR.normalize_json_draw_plan(raw)
+			if not changed.ok:return false
+			aliases=SiglusEngine._render_ir_aliases(changed.plan)
+			if not aliases.ok:return false
+			packet=stream.capture(core,aliases.aliases,generation)
+			if not packet.ok:return false
+			uploaded+=int(packet.uploaded)
+			new_wait=Idle.frame_wait_identity(core.observe_input_json(),generation,flags)
+			if not new_wait.is_empty():break
+		if new_wait.is_empty() or new_wait[0]!=Idle.MESSAGE_KEY or int(new_wait[2])<=int(first_wait[2]) \
+				or uploaded<=0 or core.acquire_framebuffer_rgba8()==first_pixels:return false
+		var out:=FileAccess.open(reference+".message-key.next",FileAccess.WRITE)
+		if out==null:return false
+		out.store_buffer(core.acquire_framebuffer_rgba8());out.close()
+		print("MESSAGE_KEY_NEXT_SOURCE=PASS OLD_WAIT=",first_wait[2]," NEW_WAIT=",new_wait[2]," ACTUAL_CONSUMED=",consumed.consumed," NEW_RGBA_READS=",uploaded)
 	print("SIGLUS_TEXT_IDLE_SOURCE=PASS SCOPE=",scope," FIRST_NATIVE_FRAME=",first_generation,
 		" DESCRIPTORS=219 CANONICAL=52 EXACT_COMPLETE_RASTERS=13 NEW_RGBA_READS_AFTER_FIRST=0 ",
 		"CAPTURE_US_12=",capture_us," COMPARE_US_12=",compare_us," FULL_FAST_US_12=",fast_us,
-		" ORDINARY_PARSE_ALIASES_US_12=",parse_us," ADDITIONAL_COLD_QUALIFY_US_12=",qualify_us," COLD_FULL_US=",initial_qualify_us," EXACT_UNRELATED_INPUT_CONTROLS=",2 if scope==1 else 0," ACTUAL_ENTER_CHANGED_FULL_US=",changing_us," RETENTION_ADMISSION=",scope==1,
+		" ORDINARY_PARSE_ALIASES_US_12=",parse_us," ADDITIONAL_COLD_QUALIFY_US_12=",qualify_us," COLD_FULL_US=",initial_qualify_us," EXACT_UNRELATED_INPUT_CONTROLS=",2," ACTUAL_ENTER_CHANGED_FULL_US=",changing_us," RETENTION_ADMISSION=true",
 		" GPU_PRESENTATION=NOT_RUN")
 	return true
+
+# The actual source can expose activity8 without granting a manual wait.
+# Enter during reveal, automatic progress, and active audio must never be
+# conflated with an already accepted fully revealed manual occurrence.
+func _message_control(library:String,game:String,saves:String,mode:String) -> bool:
+	if DirAccess.make_dir_recursive_absolute(saves)!=OK:return false
+	var core:Object=ClassDB.instantiate("UrgalCoreHost")
+	if not core.load_core(library) or not core.create_instance(game,saves,2,800,600):return false
+	var ok:=_message_phases(core,mode)
+	core.destroy_instance()
+	return ok
+
+
+func _message_phases(core:Object,mode:String) -> bool:
+	var reveal_frames:=0
+	var auto_key_frames:=0
+	var old_wait:=0
+	var first:=PackedByteArray()
+	var active_ticks:=0
+	var drained_peak:=0.0
+	var early_enter:=false
+	var actual_advance:=false
+	var scope_after_audio:=0
+	for gen in range(1,101):
+		var flags:int=core.step(DT,gen*DT)
+		if flags<0:return false
+		var raw:String=core.observe_input_json()
+		var o:Dictionary=JSON.parse_string(raw)
+		var qualified:=Idle.frame_wait_identity(raw,gen,flags)
+		if int(o.runtime_activity)==7:
+			reveal_frames+=1
+			if not qualified.is_empty():return false
+			if mode=="reveal" and reveal_frames==4 and not early_enter:
+				if int(o.scope)!=0 or int(o.consumed)!=0:return false
+				if not core.push_input_event(3,13,0.0,0.0,1) or not core.push_input_event(3,13,0.0,0.0,0):return false
+				early_enter=true
+		if mode=="reveal" and int(o.scope)==Idle.MESSAGE_KEY:
+			if not early_enter or qualified.is_empty():return false
+			if old_wait==0:
+				if gen!=5 or int(o.consumed)!=0 or int(o.consumed_wait_sequence)!=0:return false
+				old_wait=int(o.wait_sequence)
+				first=core.acquire_framebuffer_rgba8()
+				if not core.push_input_event(3,13,0.0,0.0,1) or not core.push_input_event(3,13,0.0,0.0,0):return false
+			elif int(o.wait_sequence)>old_wait:
+				if not actual_advance or core.acquire_framebuffer_rgba8()==first:return false
+				print("MESSAGE_KEY_REVEAL_CONTROL=PASS REVEAL_ENTER_WITHOUT_RECEIPT=1 FULL_WAIT_ENTER_CONSUMED=1 FRESH_WAIT=",o.wait_sequence," REVEAL_FRAMES=",reveal_frames)
+				return true
+		if mode=="reveal" and old_wait>0 and int(o.consumed)==1:
+			if int(o.consumed_wait_sequence)!=old_wait or not qualified.is_empty():return false
+			actual_advance=true
+		if mode=="auto":
+			if int(o.consumed)!=0 or int(o.consumed_wait_sequence)!=0:return false
+			if int(o.runtime_activity)==Idle.MESSAGE_KEY_ACTIVITY:
+				if int(o.scope)!=0 or int(o.offers)!=0 or int(o.wait_sequence)!=0 or not qualified.is_empty():return false
+				auto_key_frames+=1
+				if first.is_empty():first=core.acquire_framebuffer_rgba8()
+				elif core.acquire_framebuffer_rgba8()!=first:actual_advance=true
+			if int(o.scope)==Idle.HARD_DECIDE:
+				if auto_key_frames<2 or not actual_advance or qualified.is_empty() or reveal_frames<2:return false
+				print("MESSAGE_KEY_AUTO_CONTROL=PASS NO_OFFER_FRAMES=",auto_key_frames," NATURAL_CHANGED_SOURCE=1 UNRELATED_HARD_WAIT=",o.wait_sequence," INPUT_RECEIPTS=0")
+				return true
+		if mode=="audio" and int(o.scope)==Idle.MESSAGE_KEY:
+			var semantic:=Idle.wait_identity(raw,gen)
+			if semantic.is_empty():return false
+			if old_wait==0:
+				old_wait=int(o.wait_sequence)
+				first=core.acquire_framebuffer_rgba8()
+			if int(o.wait_sequence)!=old_wait or core.acquire_framebuffer_rgba8()!=first:return false
+			if (flags&4)!=0:
+				if not qualified.is_empty():return false
+				active_ticks+=1
+				if active_ticks==4:
+					for j in 40:
+						var pcm:PackedByteArray=core.pull_audio_f32_bytes(4800)
+						for k in range(0,pcm.size(),4):drained_peak=maxf(drained_peak,absf(pcm.decode_float(k)))
+					if drained_peak<=0.1:return false
+			else:
+				if active_ticks<4 or drained_peak<=0.1 or qualified!=semantic:return false
+				scope_after_audio=int(o.wait_sequence)
+				print("MESSAGE_KEY_AUDIO_CONTROL=PASS ACTUAL_AUDIO_ACTIVE_REFUSALS=",active_ticks," NONZERO_SYNTHETIC_PCM_PEAK=",drained_peak," SAME_WAIT_AFTER_DRAIN=",scope_after_audio)
+				return true
+	return false
+
 
 # A genuine authored X_EVE animates a rectangle while the scenario is
 # continuously blocked at exactly the same native hard DECIDE wait.
@@ -187,8 +308,11 @@ func _motion(library: String, game: String, saves: String) -> bool:
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	var ok := args.size()==6 and _exercise(args[0],args[1],args[4].path_join("hard"),args[5],1)
+	var ok := args.size()==8 and _exercise(args[0],args[1],args[4].path_join("hard"),args[5],1)
 	ok = ok and _exercise(args[0],args[2],args[4].path_join("message-key"),args[5],2)
 	ok = ok and _motion(args[0],args[3],args[4].path_join("motion"))
+	ok = ok and _message_control(args[0],args[2],args[4].path_join("reveal-enter"),"reveal")
+	ok = ok and _message_control(args[0],args[6],args[4].path_join("auto"),"auto")
+	ok = ok and _message_control(args[0],args[7],args[4].path_join("audio"),"audio")
 	if not ok: printerr("Native text retention source failed")
 	quit(0 if ok else 1)
