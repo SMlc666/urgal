@@ -391,14 +391,7 @@ func tick(delta: float) -> bool:
 			_output_delay = delay if is_finite(delay) and delay > 0.0 else 0.0
 		mc.advance_visual(delta)
 		var sample := audible_pcm(_mixed_seconds(), _output_delay, 0)
-		var ahead := sample - mc.current_pcm_pos
-		if ahead > 0:
-			mc.advance_clock(float(ahead) / UNITS)
-		elif ahead == 0 and sample > 0 and delta > 0.0:
-			# A delivered Wave update consumes the previous crossing even
-			# when the audible cursor does not move. An input-only dispatch
-			# may still use that crossing; a backward sample is ignored.
-			mc.settle_wave_interval()
+		mc.sync_audible_clock(sample, delta > 0.0)
 	for sound in mc.automatic_sounds:
 		host.audio_mgr.trigger_keysound(sound)
 	mc.automatic_sounds.clear()
