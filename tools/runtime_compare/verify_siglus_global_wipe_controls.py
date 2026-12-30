@@ -11,12 +11,14 @@ and a strict max-1-LSB bilinear control of both independent renderers.
 from __future__ import annotations
 
 import argparse
+import copy
 from collections import defaultdict
 from fractions import Fraction
 import json
 import math
 from pathlib import Path
 import struct
+import shutil
 
 from render_lockstep_diff import diff_draw_plans, diff_rgba8_buffers, check_feedback_drift
 from verify_siglus_lockstep_e2e import _load_sequence
@@ -567,10 +569,218 @@ def verify_lifecycle(ref: Path, cand: Path) -> None:
           f"native uploads={sum(uploads)} retirements={sum(retirements)}, zero stale sampled masks")
 
 
+# This selects the complete simple authored move/scale/raster families from
+# the same actual generated VM matrix; unsupported families remain in the
+# unchanged full legacy gate and are not counted in the typed-target result.
+SAMPLED_CASE_COUNTS = {200: 4, 210: 3, 211: 3, 212: 4, 213: 2, 214: 2, 215: 5, 220: 2, 221: 2}
+
+
+def _sampled_series(plans: list[dict]) -> dict:
+    groups = defaultdict(list)
+    for i, plan in enumerate(plans):
+        cmd = wipe_command(plan)
+        u = cmd["uniforms"]
+        if u["wipe_type"] in SAMPLED_CASE_COUNTS:
+            groups[(u["wipe_type"], tuple(u["option"]), u["random_seed"])].append((i, f32(u["progress"])))
+    counts = {kind: sum(key[0] == kind for key in groups) for kind in SAMPLED_CASE_COUNTS}
+    if counts != SAMPLED_CASE_COUNTS:
+        raise ValueError(f"incomplete typed-target sequence families: {counts}")
+    for key, series in groups.items():
+        if len(series) != 5 or [p for _, p in series] != [wipe_clock_ticks(Fraction(i, 6)) for i in range(1, 6)]:
+            raise ValueError(f"missing or reordered actual authored sampled sequence {key}")
+        if [i for i, _ in series] != list(range(series[0][0], series[0][0] + 5)):
+            raise ValueError("noncontiguous sampled sequence")
+    return groups
+
+
+def stage_sampled_reference(ref: Path, staged: Path) -> None:
+    manifest, plans, _ = _load_sequence(ref)
+    groups = _sampled_series(plans)
+    selected = sorted(i for series in groups.values() for i, _ in series)
+    if manifest["frame_count"] != 637 or len(selected) != 135 or len(set(selected)) != 135:
+        raise ValueError("wrong full authored typed-target input coverage")
+    if ref.resolve() == staged.resolve() or (staged.exists() and any(staged.iterdir())):
+        raise ValueError("sampled reference output must be an independent empty directory")
+    staged.mkdir(parents=True, exist_ok=True)
+    result = dict(manifest, frame_count=len(selected),
+                  frame_indices=[manifest["frame_indices"][i] for i in selected],
+                  sampled_wipe_selected_indices=selected)
+    if "native_texture_frames" in manifest:
+        result["native_texture_frames"] = [manifest["native_texture_frames"][i] for i in selected]
+    (staged/"manifest.json").write_text(json.dumps(result))
+    texture_manifest = json.loads((ref/"textures_manifest.json").read_text())
+    for entry in texture_manifest["textures"]:
+        name = entry["file"]
+        if Path(name).name != name:
+            raise ValueError("unexpected nested authored texture filename")
+        shutil.copyfile(ref/name, staged/name)
+    shutil.copyfile(ref/"textures_manifest.json", staged/"textures_manifest.json")
+    for out, old in enumerate(selected):
+        for suffix in ("_ir.json", "_fb.rgba"):
+            shutil.copyfile(ref/f"frame_{old}{suffix}", staged/f"frame_{out}{suffix}")
+    print(f"[OK] staged {len(selected)} actual authored samples in {len(groups)} full sequences; 502 other frames excluded")
+
+
+def _sampled_batch_matches(plan: dict, stats: dict) -> bool:
+    expected = {"sampled_wipe_targets": 2, "typed_emote_targets": 0, "retained_image_versions": 0, "clears": 2, "copies": 0, "image_copies": 0, "readbacks": 1,
+                "submits": 1, "syncs": 1, "active": False, "pending": 0, "deferred": 0,
+                "dispatches": 1 + sum(cmd["kind"] == "sprite_2d" for p in plan["passes"] for cmd in p["commands"])}
+    return all(type(stats.get(k)) is type(value) and stats[k] == value for k,value in expected.items())
+
+
+def verify_sampled(ref: Path, cand: Path) -> None:
+    rm, ri, rf = _load_sequence(ref)
+    cm, ci, cf = _load_sequence(cand)
+    if rm["frame_count"] != 135 or len(rm.get("sampled_wipe_selected_indices", [])) != 135:
+        raise ValueError("typed samples must use the complete selected actual reference")
+    if any(rm[k] != cm[k] for k in ("width", "height", "frame_count", "frame_indices")):
+        raise ValueError("typed reference sequence manifest mismatch")
+    if cm.get("execution_backend") != "rd_vulkan" or cm.get("sampled_wipe_required") is not True:
+        raise ValueError("missing actual strict typed GPU execution mode")
+    if cm.get("rd_dispatch_mode") != "batch" or not cm.get("rd_device_name"):
+        raise ValueError("missing same-device aggregate receipt")
+    records = cm.get("rd_batch_frames", [])
+    if len(records) != 135:
+        raise ValueError("missing typed batch receipts")
+    w, h = rm["width"], rm["height"]
+    textures = {t["key"]: (ref/t["file"]).read_bytes()
+                for t in json.loads((ref/"textures_manifest.json").read_text())["textures"]}
+    groups = _sampled_series(ri)
+    results = []
+    for i, (r,c,rp,cp,stats) in enumerate(zip(ri,ci,rf,cf,records,strict=True)):
+        if not diff_draw_plans(r,c).ok:
+            raise ValueError(f"sampled frame {i}: strict Stage 1")
+        if not _sampled_batch_matches(r,stats):
+            raise ValueError(f"sampled frame {i}: image ownership or command/copy boundary wrong")
+        result = diff_rgba8_buffers(rp,cp,w,h,mode="2d_exact",max_lsb=1)
+        if not result.ok:
+            raise ValueError(f"sampled frame {i}: strict Stage 2 failed: {result.to_dict()}")
+        u = wipe_command(r)["uniforms"]
+        if u["wipe_type"] in (200,210,211,215):
+            expected, _ = moving_rect_pixels(r,u,textures,w,h)
+            verify_rectangle_pixels(expected,rp,cp,w,h,i)
+        results.append(result)
+    failures = []
+    for key, series in groups.items():
+        drift = check_feedback_drift([results[i] for i,_ in series])
+        if not drift.ok: failures.append((key, drift.reason))
+    print(f"SAMPLED_WIPE {w}x{h} stage2={len(results)}/135 byte_exact={sum(d.max_abs_diff == 0 for d in results)} "
+          f"stage3={len(groups)-len(failures)}/{len(groups)} qualified_sequences")
+    for key,reason in failures:
+        print(f"SAMPLED_WIPE_TEMPORAL_FAIL {key}: {reason}")
+    if failures:
+        raise ValueError("strict sampled-target temporal residuals remain; no qualification")
+
+
+# Existing rich WGPU ordinary producers. 43/44 are actual WIPE1 + Overlay
+# continuation plans, unchanged. Other selected ordinary main scenes are
+# wrapped in a fixed-front endpoint solely to test typed destination/source
+# semantics against their independently verified ordinary frame.
+RICH_IMAGE_CASES = (2,11,12,13,14,15,*range(31,47),*range(53,59))
+RICH_OVERLAY_GROUPS = {2:1,31:1,32:2,33:1,34:1,35:1,36:1,37:2,38:1,39:1,40:1,41:1,42:1,43:2,44:2,45:1,46:1}
+
+
+def _fixed_front_wrapper(plan: dict) -> dict:
+    p = copy.deepcopy(plan)
+    if any(c["kind"] == "wipe_composite" for x in p["passes"] for c in x["commands"]):
+        return p
+    main = p["passes"].pop()
+    if main["render_target"] != "swapchain" or main["name"] != "main":
+        raise ValueError("expected existing rich ordinary main pass")
+    main.update(name="wipe_current", render_target="rt_current")
+    for cmd in main["commands"]:
+        cmd.update(pass_name="wipe_current", render_target="rt_current")
+    black = [0.,0.,0.,1.]
+    p["passes"] += [
+        {"name":"wipe_under","render_target":"rt_under","commands":[],"clear_color":black}, main,
+        {"name":"wipe_next","render_target":"rt_next","commands":[],"clear_color":[0.,0.,0.,0.]},
+        {"name":"wipe_composite","render_target":"swapchain","clear_color":black,"commands":[{
+         "kind":"wipe_composite","pass_name":"wipe_composite","render_target":"swapchain",
+         "blend_state":{"alpha_blend":False,"alpha_test":False,"blend":"Normal","blend_code":0,"culling":False},
+         "depth_state":{"depth_test":False,"depth_write":False},"scissor_rect":None,"transform":None,
+         "texture_keys":{"current":"rt_current","next":"rt_next","under":"rt_under","mask":None},
+         "uniforms":{"is_page_wipe":False,"option":[],"progress":0.5,"random_seed":0,"wipe_type":1}}]}]
+    return p
+
+
+def stage_sampled_rich_reference(ref: Path, staged: Path) -> None:
+    manifest, plans, _ = _load_sequence(ref)
+    if manifest["frame_count"] != 59 or manifest.get("native_texture_frames") is not None:
+        raise ValueError("wrong existing rich WGPU reference")
+    selected = tuple(i for i,p in enumerate(plans) if any(
+        c["kind"] in ("mesh_3d","emote_sprite") or (c["kind"]=="sprite_2d" and c["blend_state"].get("blend_code")==5)
+        for x in p["passes"] for c in x["commands"]))
+    if selected != RICH_IMAGE_CASES:
+        raise ValueError(f"unexpected rich producer control coverage {selected}")
+    if ref.resolve() == staged.resolve() or (staged.exists() and any(staged.iterdir())):
+        raise ValueError("rich reference output must be independent and empty")
+    staged.mkdir(parents=True,exist_ok=True)
+    (staged/"manifest.json").write_text(json.dumps(dict(manifest,frame_count=len(selected),
+        frame_indices=[manifest["frame_indices"][i] for i in selected],
+        sampled_rich_selected_indices=list(selected))))
+    tex_manifest = json.loads((ref/"textures_manifest.json").read_text())
+    for entry in tex_manifest["textures"]:
+        name = entry["file"]
+        if Path(name).name != name: raise ValueError("unexpected nested authored texture filename")
+        shutil.copyfile(ref/name,staged/name)
+    shutil.copyfile(ref/"textures_manifest.json",staged/"textures_manifest.json")
+    for n,i in enumerate(selected):
+        (staged/f"frame_{n}_ir.json").write_text(json.dumps(_fixed_front_wrapper(plans[i])))
+        shutil.copyfile(ref/f"frame_{i}_fb.rgba",staged/f"frame_{n}_fb.rgba")
+    print(f"[OK] rich image producers {len(selected)} existing reference frames; 2 real WIPE and fixed-front wrapped ordinary scenes")
+
+
+def verify_sampled_rich(ref: Path, cand: Path, baseline: Path) -> None:
+    rm, ri, _ = _load_sequence(ref)
+    cm, ci, cp = _load_sequence(cand)
+    bm, _, bp = _load_sequence(baseline)
+    selected = rm.get("sampled_rich_selected_indices", [])
+    if selected != list(RICH_IMAGE_CASES) or bm["frame_count"] != 59 or bm.get("execution_backend") != "rd_vulkan":
+        raise ValueError("missing prior full actual WGPU-verified Godot baseline")
+    if (rm["width"],rm["height"]) != (bm["width"],bm["height"]) or any(rm[k]!=cm[k] for k in ("width","height","frame_count","frame_indices")):
+        raise ValueError("rich typed reference manifest mismatch")
+    if cm.get("execution_backend")!="rd_vulkan" or cm.get("sampled_wipe_required") is not True or cm.get("rd_dispatch_mode")!="batch":
+        raise ValueError("missing required typed actual GPU receipt")
+    if not cm.get("rd_device_name") or cm["rd_device_name"]!=bm.get("rd_device_name"):
+        raise ValueError("ordinary and typed device mismatch")
+    records=cm.get("rd_batch_frames",[])
+    if len(records)!=len(selected): raise ValueError("missing rich typed records")
+    for n,i in enumerate(selected):
+        if not diff_draw_plans(ri[n],ci[n]).ok or bp[i]!=cp[n]:
+            d=diff_rgba8_buffers(bp[i],cp[n],rm["width"],rm["height"],mode="2d_exact",max_lsb=1)
+            raise ValueError(f"rich frame {i}: exact ordinary-to-typed producer mismatch {d.to_dict()}")
+        stats=records[n]
+        emote=i in (12,13,14,15)
+        images=RICH_OVERLAY_GROUPS.get(i,0)
+        expected={"sampled_wipe_targets":2,"typed_emote_targets":int(emote),
+                  "retained_image_versions":int(emote),"image_copies":images,
+                  "copies":images+int(i in (43,44)),"clears":2+int(emote),
+                  "readbacks":1,"submits":1,"syncs":1,"active":False,"pending":0,"deferred":0}
+        if any(type(stats.get(k)) is not type(v) or stats[k]!=v for k,v in expected.items()):
+            raise ValueError(f"rich frame {i}: wrong necessary snapshots/typed versions/lifetime")
+        if emote and stats.get("same_version_reuse") is not True:
+            raise ValueError(f"rich frame {i}: exact unchanged image version not proven")
+        if i==15 and stats.get("feedback_failure_rollback") is not True:
+            raise ValueError("actual retained feedback rollback not proven")
+    print(f"[OK] {len(selected)} exact ordinary-to-typed rich producer frames; "
+          "7 mesh, 4 versioned E-mote (+ same-version and failed feedback rollback), "
+          "all real Overlay controls; no conversion copy or intermediate CPU readback")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("cand", type=Path)
-    parser.add_argument("--lifecycle", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lifecycle", action="store_true")
+    mode.add_argument("--stage-sampled-reference", action="store_true")
+    mode.add_argument("--verify-sampled", action="store_true")
+    mode.add_argument("--stage-sampled-rich-reference", action="store_true")
+    mode.add_argument("--verify-sampled-rich", action="store_true")
+    parser.add_argument("--baseline",type=Path)
     args = parser.parse_args()
-    (verify_lifecycle if args.lifecycle else verify)(args.ref, args.cand)
+    if args.verify_sampled_rich:
+        if args.baseline is None: parser.error("rich typed verification requires prior exact ordinary GPU baseline")
+        verify_sampled_rich(args.ref,args.cand,args.baseline)
+    else:
+        (verify_lifecycle if args.lifecycle else stage_sampled_reference if args.stage_sampled_reference else verify_sampled if args.verify_sampled else stage_sampled_rich_reference if args.stage_sampled_rich_reference else verify)(args.ref, args.cand)

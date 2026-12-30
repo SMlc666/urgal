@@ -372,6 +372,7 @@ func _run() -> void:
 	var synchronous_dispatch := false
 	var balanced_dispatch := false
 	var resident_static_check := false
+	var sampled_wipe_required := false
 	var idx: int = 0
 	while idx < user_args.size():
 		var a: String = user_args[idx]
@@ -380,6 +381,9 @@ func _run() -> void:
 			idx += 2
 		elif a == "--balanced-dispatch":
 			balanced_dispatch = true
+			idx += 1
+		elif a == "--sampled-wipe-required":
+			sampled_wipe_required = true
 			idx += 1
 		elif a == "--resident-static-check":
 			resident_static_check = true
@@ -394,8 +398,11 @@ func _run() -> void:
 			positional.append(a)
 			idx += 1
 
+	if sampled_wipe_required and (backend_mode != "rd_vulkan" or resident_static_check or synchronous_dispatch or balanced_dispatch or verify_emote_gpu):
+		_fail_and_quit("Sampled WIPE validation requires its exact existing local Vulkan batch")
+		return
 	if positional.size() < 2 or (resident_static_check and positional.size() != 3):
-		_fail_and_quit("usage: renderer [--backend rd_vulkan|software] [--verify-emote-gpu] [--synchronous-dispatch|--balanced-dispatch] <oracle_dir> <out_dir>; or --backend rd_vulkan --resident-static-check <oracle_dir> <verified_local_dir> <report_dir>")
+		_fail_and_quit("usage: renderer [--backend rd_vulkan|software] [--verify-emote-gpu] [--sampled-wipe-required|--synchronous-dispatch|--balanced-dispatch] <oracle_dir> <out_dir>; or --backend rd_vulkan --resident-static-check <oracle_dir> <verified_local_dir> <report_dir>")
 		return
 
 	var oracle_dir: String = positional[0]
@@ -456,7 +463,7 @@ func _run() -> void:
 
 	if not balanced_dispatch:
 		if not _replay_sequence(renderer, oracle_dir, out_dir, backend_mode, verify_emote_gpu,
-				synchronous_dispatch, manifest, textures, "", -1):
+				synchronous_dispatch, manifest, textures, "", -1, sampled_wipe_required):
 			return
 	else:
 		# Warm both actual command modes through the complete plan sequence.
@@ -488,7 +495,7 @@ func _run() -> void:
 
 func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, backend_mode: String,
 		verify_emote_gpu: bool, synchronous_dispatch: bool, manifest: Dictionary, textures: Array,
-		series_identity: String, replay_index: int) -> bool:
+		series_identity: String, replay_index: int, sampled_wipe_required := false) -> bool:
 	var frame_count: int = int(manifest["frame_count"])
 	var width: int = int(manifest["width"])
 	var height: int = int(manifest["height"])
@@ -595,8 +602,31 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 					retired += 1
 			lease_uploads.append(expected_uploads)
 			lease_retirements.append(retired)
+		var rich_typed := sampled_wipe_required and manifest.has("sampled_rich_selected_indices")
+		var feedback_rollback := false
+		var previous_versions: Dictionary = renderer._emote_image_versions.duplicate() if rich_typed else {}
+		if rich_typed and _has_typed_feedback(plan):
+			if previous_versions.is_empty():
+				renderer.dispose_rd()
+				_fail_and_quit("Rich feedback control lacks previous actual image version")
+				return false
+			var broken: Dictionary = plan.duplicate(true)
+			for p: Dictionary in broken.passes:
+				for cmd: Dictionary in p.commands:
+					if cmd.kind == "wipe_composite": cmd.uniforms.effect_option3 = [0,0,0,0] # valid structure; fail after staged prepass
+			var failed: Dictionary = renderer.execute_sampled_wipe_validation(broken)
+			var failed_batch: Dictionary = renderer._rd_backend.get_batch_stats()
+			feedback_rollback = not failed.ok and "Unexpected native WIPE effect constants" in failed.get("error","") \
+				and renderer._emote_image_versions == previous_versions \
+				and renderer._rd_backend._image_targets.transient_count() == 0 \
+				and renderer._rd_backend.image_version_count() == previous_versions.size() \
+				and failed_batch.clears >= 3 and failed_batch.dispatches >= 2 and failed_batch.readbacks == 0
+			if not feedback_rollback:
+				renderer.dispose_rd()
+				_fail_and_quit("Actual failed typed feedback frame did not preserve accepted version")
+				return false
 		var start_us := Time.get_ticks_usec()
-		var exec_res: Dictionary = renderer.execute_draw_plan(plan)
+		var exec_res: Dictionary = renderer.execute_sampled_wipe_validation(plan) if sampled_wipe_required else renderer.execute_draw_plan(plan)
 		var elapsed_us := Time.get_ticks_usec() - start_us
 		if not bool(exec_res.get("ok", false)):
 			renderer.dispose_rd()
@@ -617,6 +647,38 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 				renderer.dispose_rd()
 				_fail_and_quit("frame %d did not close the actual RD command batch" % i)
 				return false
+			if sampled_wipe_required:
+				if exec_res.get("sampled_wipe_targets",0) != 2 or batch.readbacks != 1 \
+						or renderer._rd_backend._image_targets.transient_count() != 0 or not renderer._emote_targets.is_empty():
+					renderer.dispose_rd()
+					_fail_and_quit("Typed WIPE frame %d lacks direct image ownership/retirement receipt" % i)
+					return false
+				batch["sampled_wipe_targets"] = exec_res.sampled_wipe_targets
+				batch["typed_emote_targets"] = exec_res.typed_emote_targets
+				batch["retained_image_versions"] = exec_res.retained_image_versions
+				if not rich_typed and (batch.clears != 2 or batch.copies != 0 or batch.image_copies != 0
+						or exec_res.typed_emote_targets != 0 or exec_res.retained_image_versions != 0):
+					renderer.dispose_rd()
+					_fail_and_quit("Simple sampled WIPE acquired an unqualified history/copy")
+					return false
+				if rich_typed:
+					for name: String in previous_versions:
+						if renderer._emote_image_versions.get(name,{}) != previous_versions[name] \
+								and renderer._rd_backend._image_targets._versions.has(previous_versions[name].image_lease):
+							renderer.dispose_rd()
+							_fail_and_quit("Replaced or inactive image version survived acceptance")
+							return false
+					if feedback_rollback: batch["feedback_failure_rollback"] = true
+					if exec_res.typed_emote_targets > 0:
+						var accepted_versions: Dictionary = renderer._emote_image_versions.duplicate()
+						var repeated: Dictionary = renderer.execute_sampled_wipe_validation(plan)
+						if not repeated.ok or repeated.rgba8 != exec_res.rgba8 or repeated.batch_stats.clears != 2 \
+								or repeated.batch_stats.readbacks != 1 or repeated.retained_targets.size() != exec_res.typed_emote_targets \
+								or renderer._emote_image_versions != accepted_versions or renderer._rd_backend._image_targets.transient_count() != 0:
+							renderer.dispose_rd()
+							_fail_and_quit("Repeated exact E-mote version did not reuse accepted image")
+							return false
+						batch["same_version_reuse"] = true
 			batch["elapsed_us"] = elapsed_us
 			batch_frames.append(batch)
 		if native_frames != null:
@@ -660,6 +722,7 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 	if backend_mode == "rd_vulkan":
 		out_manifest_dict["rd_dispatch_mode"] = "synchronous" if synchronous_dispatch else "batch"
 		out_manifest_dict["rd_batch_frames"] = batch_frames
+		if sampled_wipe_required: out_manifest_dict["sampled_wipe_required"] = true
 		if not series_identity.is_empty():
 			out_manifest_dict["rd_dispatch_session"] = series_identity
 			out_manifest_dict["rd_dispatch_replay_index"] = replay_index
@@ -686,6 +749,17 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 		]
 	)
 	return true
+
+
+static func _has_typed_feedback(plan: Dictionary) -> bool:
+	for p: Dictionary in plan.passes:
+		for cmd: Dictionary in p.commands:
+			if cmd.kind != "emote_sprite": continue
+			if bool(cmd.uniforms.get("is_feedback",false)): return true
+			for group: Dictionary in cmd.uniforms.get("stencil_groups",[]):
+				for source: Dictionary in group.get("sources",[]):
+					if bool(source.get("is_feedback",false)): return true
+	return false
 
 
 func _wait_resident(replay: ResidentReplay, key: String) -> Dictionary:

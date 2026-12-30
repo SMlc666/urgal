@@ -73,6 +73,28 @@ static func _batch_lifetime(check: Callable) -> void:
 		"An unknown-size external resource is never retained behind unfinished commands")
 
 
+static func _typed_clear_budget(check: Callable) -> void:
+	var device := FenceRecorder.new()
+	var batch := Batch.new(device, true)
+	check.call(batch.begin(true) and batch.owns_active_frame(device) and batch.active_frame_epoch(device) > 0, "Clear accounting is frame-scoped")
+	var first := batch.active_frame_epoch(device)
+	for i in Batch.MAX_COMMANDS:
+		if not batch.reserve_upload(0):
+			check.call(false, "Typed clear budget refused a legal command")
+			break
+		batch.recorded_clear()
+	check.call(batch.snapshot().clears == Batch.MAX_COMMANDS and batch.snapshot().copies == 0
+		and not batch.reserve_upload(0) and not batch.reserve_draw_count(0) and not batch.readback_boundary(),
+		"Typed clears consume existing frame budget without pretending to be copies or readbacks")
+	batch.finish()
+	check.call(device.calls.is_empty() and not batch.owns_active_frame(device)
+		and batch.active_frame_epoch(device) == 0 and batch.snapshot().pending == 0, "No main-graph local fence or residual clear command")
+	check.call(batch.begin(true) and batch.active_frame_epoch(device) > first,
+		"New mutable attachment frame has a distinct active epoch")
+	batch.finish()
+
+
+
 static func _capture_budget_lifetime(check: Callable) -> void:
 	var budget := Resident.CaptureBudget.new()
 	var first := budget.reserve(16)
@@ -148,6 +170,7 @@ static func _resident_surface_boundary(check: Callable) -> void:
 static func run(check: Callable, real_backend: Variant) -> void:
 	_batch_lifetime(check)
 	_global_graph_lifetime(check)
+	_typed_clear_budget(check)
 	_capture_budget_lifetime(check)
 	_resident_surface_boundary(check)
 	_unavailable_texture_cache(check)
