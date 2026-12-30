@@ -44,6 +44,12 @@ func _initialize() -> void:
 		return
 	print("[PASS] RGB565 half tone, retained alpha and cache lifetime")
 
+	if not _check_opaque_full_surface(codec):
+		push_error("Exact RGBA8 opaque source proof or blit fallback mismatch")
+		quit(1)
+		return
+	print("[PASS] Exact opaque full-surface copy, mutable near-alpha and fallback")
+
 	if not _check_partial_alpha(codec) or not _check_partial_scene(codec):
 		push_error("Partial opacity native/software mismatch")
 		quit(1)
@@ -603,6 +609,83 @@ func _check_novel_tone(codec: Object) -> bool:
 	surface.image.set_pixelv(area.position, Color.WHITE)
 	ui._draw_novel_tone(surface, area)
 	return probe.calls == 3 and surface.image.get_pixelv(area.position) == Color8(123, 125, 123)
+
+
+class OpaqueProofProbe extends RefCounted:
+	var codec: Object
+	var calls := 0
+	var invalid := false
+
+	func rgba8_is_fully_opaque(raw: PackedByteArray) -> Variant:
+		calls += 1
+		return 1 if invalid else codec.call("rgba8_is_fully_opaque", raw)
+
+
+func _check_opaque_full_surface(codec: Object) -> bool:
+	if not codec.has_method("rgba8_is_fully_opaque"):
+		return false
+	var pixel := PackedByteArray([15, 93, 201, 255])
+	if codec.call("rgba8_is_fully_opaque", pixel) != true:
+		return false
+	for alpha in 255:
+		pixel[3] = alpha
+		if codec.call("rgba8_is_fully_opaque", pixel) != false:
+			return false
+	for malformed in [PackedByteArray(), pixel.slice(1), pixel + PackedByteArray([255])]:
+		if codec.call("rgba8_is_fully_opaque", malformed) != false:
+			return false
+	var panel := UrgalSurface.new(256, 192)
+	var backdrop := UrgalSurface.new(320, 240)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5721
+	for surface: UrgalSurface in [panel, backdrop]:
+		var data := surface.image.get_data()
+		for i in range(0, data.size(), 4):
+			data.encode_u32(i, rng.randi())
+			if surface == panel:
+				data[i + 3] = 255
+		surface.image.set_data(surface.get_width(), surface.get_height(), false, Image.FORMAT_RGBA8, data)
+	var probe := OpaqueProofProbe.new()
+	probe.codec = codec
+	var full := Rect2i(Vector2i.ZERO, panel.image.get_size())
+	# Use the exact same mutable source object across these proofs. The
+	# near-opaque byte is a negative even if Image.detect_alpha misses it.
+	for variant in ["opaque", "near", "mixed", "restore", "invalid", "clipped", "atlas", "missing", "older"]:
+		var color := panel.image.get_pixel(15, 19)
+		color.a = (254.0 if variant in ["near", "invalid"] else (0.0 if variant == "mixed" else 255.0)) / 255.0
+		panel.image.set_pixel(15, 19, color)
+		probe.invalid = variant == "invalid"
+		var area := Rect2i(2, 3, 128, 128) if variant == "atlas" else full
+		var pos := Vector2i(-1, 5) if variant == "clipped" else Vector2i(4, 7)
+		var expected := backdrop.image.duplicate()
+		expected.blend_rect(panel.image, area, pos)
+		var actual := UrgalSurface.from_image(backdrop.image)
+		if variant == "older":
+			actual.partial_alpha_codec = RefCounted.new()
+		elif variant != "missing":
+			actual.partial_alpha_codec = probe
+		var before := probe.calls
+		actual.blit_alpha(panel, area, pos, 255)
+		var scanned: bool = variant not in ["clipped", "atlas", "missing", "older"]
+		if actual.image.get_data() != expected.get_data() or probe.calls != before + int(scanned):
+			printerr("full opacity mismatch: ", variant)
+			return false
+	var self_expected := panel.image.duplicate()
+	self_expected.blend_rect(self_expected, full, Vector2i.ZERO)
+	var self_actual := UrgalSurface.from_image(panel.image)
+	self_actual.partial_alpha_codec = probe
+	var before := probe.calls
+	self_actual.blit_alpha(self_actual, full, Vector2i.ZERO, 255)
+	if self_actual.image.get_data() != self_expected.get_data() or probe.calls != before:
+		return false
+	var tiny := UrgalSurface.new(8, 8, Color.BLUE)
+	var expected := backdrop.image.duplicate()
+	var tiny_rect := Rect2i(Vector2i.ZERO, tiny.image.get_size())
+	expected.blend_rect(tiny.image, tiny_rect, Vector2i(3, 4))
+	var actual := UrgalSurface.from_image(backdrop.image)
+	actual.partial_alpha_codec = probe
+	actual.blit_alpha(tiny, tiny_rect, Vector2i(3, 4), 255)
+	return actual.image.get_data() == expected.get_data() and probe.calls == before
 
 
 class PartialProbe extends RefCounted:

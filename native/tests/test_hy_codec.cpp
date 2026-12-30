@@ -218,6 +218,25 @@ static bool masked_rgba_domain() {
            out == source;
 }
 
+static bool opaque_rgba_domain() {
+    std::array<uint8_t, 12> pixels{0, 127, 255, 255, 254, 1, 13, 255, 17, 99, 44, 255};
+    if (!urgal::rgba::fully_opaque(pixels) || urgal::rgba::fully_opaque({}))
+        return false;
+    for (size_t count : {size_t{1}, size_t{3}, size_t{5}, size_t{11}}) {
+        if (urgal::rgba::fully_opaque(std::span(pixels).first(count)))
+            return false;
+    }
+    for (size_t i = 3; i < pixels.size(); i += 4) {
+        for (unsigned alpha = 0; alpha < 255; ++alpha) {
+            pixels[i] = static_cast<uint8_t>(alpha);
+            if (urgal::rgba::fully_opaque(pixels))
+                return false;
+        }
+        pixels[i] = 255;
+    }
+    return urgal::rgba::fully_opaque(pixels);
+}
+
 static bool actor_rgba_domain() {
     std::array<uint8_t, 256 * 4> back{}, front{};
     for (int a = 0; a < 256; ++a) {
@@ -401,6 +420,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::cout << "[PASS] dense rain RGBA saturation, alpha and malformed bounds\n";
+    if (!opaque_rgba_domain()) {
+        std::cerr << "[FAIL] exact RGBA8 full opacity proof\n";
+        return 1;
+    }
+    std::cout << "[PASS] RGBA8 full opacity all 255 alpha values, each pixel and malformed spans\n";
     if (!actor_rgba_domain()) {
         std::cerr << "[FAIL] actor RGB8 Q7 opacity/alpha domain\n";
         return 1;

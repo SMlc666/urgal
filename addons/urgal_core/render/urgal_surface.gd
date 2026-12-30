@@ -67,7 +67,10 @@ func blit_alpha(src: UrgalSurface, src_rect: Rect2i, dst_pos: Vector2i, alpha_25
 		return
 	var sr := src_rect if src_rect.size != Vector2i.ZERO else Rect2i(0, 0, src.get_width(), src.get_height())
 	if alpha_255 >= 255:
-		image.blend_rect(src.image, sr, dst_pos)
+		if _can_copy_opaque_full(src, sr, dst_pos):
+			image.blit_rect(src.image, sr, dst_pos)
+		else:
+			image.blend_rect(src.image, sr, dst_pos)
 		return
 	var w := mini(sr.size.x, get_width() - dst_pos.x)
 	var h := mini(sr.size.y, get_height() - dst_pos.y)
@@ -109,6 +112,24 @@ func blit_alpha(src: UrgalSurface, src_rect: Rect2i, dst_pos: Vector2i, alpha_25
 				dp.b + (sp.b - dp.b) * a,
 				1.0
 			))
+
+
+# Source alpha one makes replacement and source-over identical. Require an
+# exact native scan of the current RGBA bytes; Image.detect_alpha is not exact
+# at the near-opaque boundary. No cached opacity or mutable asset assumption.
+func _can_copy_opaque_full(src: UrgalSurface, sr: Rect2i, pos: Vector2i) -> bool:
+	var codec := partial_alpha_codec
+	if codec == null or not codec.has_method("rgba8_is_fully_opaque") or src.image == image \
+			or sr.position != Vector2i.ZERO or sr.size != src.image.get_size() \
+			or sr.get_area() < 32768 or sr.get_area() > 16 * 1024 * 1024 \
+			or image.get_format() != Image.FORMAT_RGBA8 or src.image.get_format() != Image.FORMAT_RGBA8 \
+			or pos.x < 0 or pos.y < 0 or pos.x > get_width() - sr.size.x or pos.y > get_height() - sr.size.y:
+		return false
+	var raw := src.image.get_data()
+	if raw.size() != sr.get_area() * 4: # No mip or extra data in the proof.
+		return false
+	var proof: Variant = codec.call("rgba8_is_fully_opaque", raw)
+	return proof is bool and proof
 
 
 func blit_colorkey(src: UrgalSurface, src_rect: Rect2i, dst_pos: Vector2i, key_color: Color = Color(1, 0, 1, 1), tolerance: float = 0.02) -> void:
