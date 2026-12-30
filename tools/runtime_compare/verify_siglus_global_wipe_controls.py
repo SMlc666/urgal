@@ -767,6 +767,136 @@ def verify_sampled_rich(ref: Path, cand: Path, baseline: Path) -> None:
           "all real Overlay controls; no conversion copy or intermediate CPU readback")
 
 
+# The same authored ordinary Overlay commands, exposed through an actual
+# alpha-over WIPE family with both affected scenes transparent. WIPE1
+# deliberately ignores UNDER and would be a vacuous all-transparent test.
+UNDER_OVERLAY_CASES = tuple(i for i in RICH_IMAGE_CASES if i in RICH_OVERLAY_GROUPS and i not in (43,44))
+
+
+def _under_overlay_plan(plan: dict, move: dict) -> dict:
+    p = copy.deepcopy(plan)
+    if len(p["passes"]) != 4 or any("target_version" in x for x in p["passes"]):
+        raise ValueError("expected independent ordinary Overlay source")
+    under, current, nxt, composite = p["passes"]
+    if ([x["render_target"] for x in p["passes"]] != ["rt_under", "rt_current", "rt_next", "swapchain"]
+            or under["commands"] or nxt["commands"]
+            or not any(c["kind"] == "sprite_2d" and c["blend_state"].get("blend_code") == 5
+                       for c in current["commands"])):
+        raise ValueError("missing exact ordinary Overlay producer")
+    if (move["uniforms"].get("wipe_type") != 200 or move["texture_keys"].get("mask") is not None
+            or [move["texture_keys"].get(k) for k in ("under", "current", "next")]
+            != ["rt_under", "rt_current", "rt_next"]):
+        raise ValueError("UNDER requires genuine type200 alpha-over compositor with explicit scene bindings")
+    under["commands"] = current["commands"]
+    under["clear_color"] = current["clear_color"]
+    for cmd in under["commands"]:
+        cmd.update(pass_name="wipe_under", render_target="rt_under")
+    current["commands"] = []
+    current["clear_color"] = nxt["clear_color"] = [0., 0., 0., 0.]
+    composite["commands"] = [copy.deepcopy(move)]
+    return p
+
+
+def _under_visibility(frames: list[bytes]) -> tuple[int, int, int]:
+    # Opaque black is observable and a real Overlay case here. A separate
+    # source case has partial alpha. Refuse transparent/vacuous output,
+    # but never discard either authored color/alpha semantic.
+    if any(not pixels or any(a == 0 for a in pixels[3::4]) for pixels in frames):
+        raise ValueError("UNDER independent ordinary reference must be nonblank with nonzero alpha")
+    visible = sum(len(p) // 4 for p in frames)
+    partial = sum(0 < a < 255 for p in frames for a in p[3::4])
+    opaque_black = sum(all(p[k:k+4] == bytes((0, 0, 0, 255)) for k in range(0, len(p), 4)) for p in frames)
+    if partial == 0 or opaque_black == 0:
+        raise ValueError("UNDER source lost partial-alpha or opaque-black coverage")
+    return visible, partial, opaque_black
+
+
+def stage_under_overlay_reference(rich: Path, staged: Path, sampled_move: Path) -> None:
+    rm, rp, rf = _load_sequence(rich)
+    sm, sp, _ = _load_sequence(sampled_move)
+    if (rm.get("sampled_rich_selected_indices") != list(RICH_IMAGE_CASES)
+            or rm["frame_count"] != len(RICH_IMAGE_CASES) or sm["frame_count"] != 135
+            or (rm["width"], rm["height"]) != (sm["width"], sm["height"])):
+        raise ValueError("UNDER requires both existing actual generated rich and sampled references")
+    _sampled_series(sp)
+    move = next((wipe_command(p) for p in sp if wipe_command(p)["uniforms"]["wipe_type"] == 200
+                 and wipe_command(p)["texture_keys"].get("mask") is None), None)
+    if (move is None or len(UNDER_OVERLAY_CASES) != 15
+            or sum(RICH_OVERLAY_GROUPS[i] for i in UNDER_OVERLAY_CASES) != 17):
+        raise ValueError("missing actual alpha-over/Overlay coverage")
+    if staged.resolve() in (rich.resolve(), sampled_move.resolve()) or (staged.exists() and any(staged.iterdir())):
+        raise ValueError("UNDER output must be an independent empty directory")
+    selected = [RICH_IMAGE_CASES.index(i) for i in UNDER_OVERLAY_CASES]
+    visible, partial, black = _under_visibility([rf[i] for i in selected])
+    manifest = dict(rm, frame_count=len(selected), frame_indices=[rm["frame_indices"][i] for i in selected],
+                    sampled_under_selected_indices=list(UNDER_OVERLAY_CASES))
+    del manifest["sampled_rich_selected_indices"]
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "manifest.json").write_text(json.dumps(manifest))
+    textures = json.loads((rich / "textures_manifest.json").read_text())
+    for entry in textures["textures"]:
+        name = entry["file"]
+        if Path(name).name != name:
+            raise ValueError("unexpected nested authored texture filename")
+        shutil.copyfile(rich / name, staged / name)
+    shutil.copyfile(rich / "textures_manifest.json", staged / "textures_manifest.json")
+    for n, i in enumerate(selected):
+        (staged / f"frame_{n}_ir.json").write_text(json.dumps(_under_overlay_plan(rp[i], move)))
+        (staged / f"frame_{n}_fb.rgba").write_bytes(rf[i])
+    print(f"[OK] 15 constructed visible UNDER Overlay controls from actual generated source; "
+          f"nonzero alpha={visible}, partial alpha={partial}, opaque black frames={black}")
+
+
+def verify_under_overlay(ref: Path, candidate: Path, baseline: Path, resident_report: Path | None = None) -> None:
+    rm, ri, rf = _load_sequence(ref)
+    cm, ci, cp = _load_sequence(candidate)
+    bm, _, bp = _load_sequence(baseline)
+    selected = rm.get("sampled_under_selected_indices")
+    if (selected != list(UNDER_OVERLAY_CASES) or bm["frame_count"] != 59 or bm.get("execution_backend") != "rd_vulkan"
+            or rm["frame_indices"] != [bm["frame_indices"][i] for i in selected]
+            or (rm["width"], rm["height"]) != (bm["width"], bm["height"])
+            or any(rm[k] != cm[k] for k in ("width", "height", "frame_count", "frame_indices"))):
+        raise ValueError("missing exact independently verified ordinary UNDER reference scope")
+    if (cm.get("execution_backend") != "rd_vulkan" or cm.get("sampled_wipe_required") is not True
+            or cm.get("rd_dispatch_mode") != "batch" or not cm.get("rd_device_name")
+            or cm["rd_device_name"] != bm.get("rd_device_name")):
+        raise ValueError("missing exact typed local GPU UNDER baseline")
+    records = cm.get("rd_batch_frames", [])
+    if len(records) != len(selected):
+        raise ValueError("missing UNDER frame receipts")
+    _under_visibility(rf)
+    for n, i in enumerate(selected):
+        if not diff_draw_plans(ri[n], ci[n]).ok or rf[n] != bp[i] or rf[n] != cp[n]:
+            raise ValueError(f"UNDER frame {i}: exact nonblank independent ordinary output failed")
+        expected = {"sampled_wipe_targets": 2, "typed_emote_targets": 0, "retained_image_versions": 0,
+                    "clears": 2, "copies": RICH_OVERLAY_GROUPS[i], "image_copies": 0, "readbacks": 1,
+                    "submits": 1, "syncs": 1, "active": False, "pending": 0, "deferred": 0}
+        stats = records[n]
+        if any(type(stats.get(k)) is not type(v) or stats[k] != v for k, v in expected.items()):
+            raise ValueError(f"UNDER frame {i}: exact necessary baseline snapshots/lifetime failed")
+    if resident_report is not None:
+        report = json.loads((resident_report / "manifest.json").read_text())
+        expected = {"ok": True, "actual_main_graph": True, "direct_resident_storage": True,
+                    "direct_raw_capture_not_displayed": True, "exact_frames": 15, "frame_indices": list(range(15)),
+                    "copies": 17, "image_copies": 17, "direct_image_presentations": 15, "buffer_resolves": 0,
+                    "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
+                    "explicit_async_captures": 19, "capture_bound_verified": True, "cpu_fallback_rebound": False,
+                    "failed_spare_generation_invalidated": 1, "unqualified_history_indices": [],
+                    "clear_only_direct_exact": True, "clear_only_explicit_capture": 1,
+                    "direct_legacy_pipeline_absent": True, "direct_wipe_pipeline_compiled": True}
+        session = report.get("session", {})
+        scene_expected = {"ok": True, "cpu_submissions": 0, "direct_write_receipts": 5,
+                          "same_size_target_and_wrapper_reused": True, "rejected_frame_retained": True,
+                          "source_binding": "generated_static_descriptor_set"}
+        if (any(type(report.get(k)) is not type(v) or report[k] != v for k, v in expected.items())
+                or report.get("device") != cm["rd_device_name"] or type(session) is not dict
+                or any(type(session.get(k)) is not type(v) or session[k] != v for k, v in scene_expected.items())):
+            raise ValueError("UNDER direct exact image/copy/scene receipt failed")
+        print("[OK] 15 actual direct UNDER exact nonblank controls, 17 required image snapshots, no resolve/readback/fence")
+    else:
+        print("[OK] 15 exact nonblank UNDER ordinary→typed buffer baseline frames; 17 necessary snapshots")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
@@ -777,9 +907,18 @@ if __name__ == "__main__":
     mode.add_argument("--verify-sampled", action="store_true")
     mode.add_argument("--stage-sampled-rich-reference", action="store_true")
     mode.add_argument("--verify-sampled-rich", action="store_true")
+    mode.add_argument("--stage-under-overlay-reference",action="store_true")
+    mode.add_argument("--verify-under-overlay",action="store_true")
     parser.add_argument("--baseline",type=Path)
+    parser.add_argument("--resident-report",type=Path)
     args = parser.parse_args()
-    if args.verify_sampled_rich:
+    if args.stage_under_overlay_reference:
+        if args.baseline is None: parser.error("UNDER stage requires the existing actual sampled move reference")
+        stage_under_overlay_reference(args.ref,args.cand,args.baseline)
+    elif args.verify_under_overlay:
+        if args.baseline is None: parser.error("UNDER requires independently verified ordinary GPU baseline")
+        verify_under_overlay(args.ref,args.cand,args.baseline,args.resident_report)
+    elif args.verify_sampled_rich:
         if args.baseline is None: parser.error("rich typed verification requires prior exact ordinary GPU baseline")
         verify_sampled_rich(args.ref,args.cand,args.baseline)
     else:

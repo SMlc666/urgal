@@ -95,6 +95,47 @@ static func _typed_clear_budget(check: Callable) -> void:
 
 
 
+static func _direct_image_write_proof(check: Callable) -> void:
+	var device := FenceRecorder.new()
+	var batch := Batch.new(device, true)
+	var image := _new_rid()
+	var foreign := _new_rid()
+	var uploads: Array[RID] = []
+	check.call(batch.begin(true) and not batch.has_recorded_image_write(image)
+		and not batch.recorded_direct_image_presentation(image),
+		"A resident image cannot be published before a real recorded producer")
+	batch.recorded_dispatch(_new_rid(), uploads, 0, image)
+	check.call(batch.has_recorded_image_write(image) and not batch.has_recorded_image_write(foreign)
+		and not batch.recorded_direct_image_presentation(foreign)
+		and batch.recorded_direct_image_presentation(image)
+		and not batch.recorded_direct_image_presentation(image),
+		"Only the exact written image may be committed once in an owned main-graph frame")
+	batch.finish()
+	check.call(batch.snapshot().direct_image_presentations == 1 and batch.snapshot().buffer_resolves == 0
+		and batch.snapshot().submits == 0 and batch.snapshot().syncs == 0
+		and not batch.recorded_direct_image_presentation(image) and not batch.has_recorded_image_write(image),
+		"Closing a direct frame records one presentation, no resolve, and revokes all write proof")
+	check.call(batch.begin(true) and not batch.recorded_direct_image_presentation(image),
+		"A new owner epoch cannot replay a prior direct write")
+	batch.finish()
+	check.call(batch.begin(true), "Clear-only image producer acquires its own direct frame")
+	batch.recorded_clear(image)
+	check.call(batch.has_recorded_image_write(image) and batch.recorded_direct_image_presentation(image)
+		and batch.snapshot().dispatches == 0 and batch.snapshot().clears == 1,
+		"Actual clear command is sufficient direct image-write proof, without a fabricated dispatch")
+	batch.finish()
+	check.call(batch.snapshot().submits == 0 and batch.snapshot().syncs == 0,
+		"Clear-only main graph uses no explicit local fence")
+	var local := Batch.new(device)
+	check.call(local.begin(true), "Local ordinary compute uses its own complete fence receipt")
+	local.recorded_dispatch(_new_rid(),uploads,0,image)
+	check.call(not local.recorded_direct_image_presentation(image), "A local image producer cannot publish a main-graph resident target")
+	local.recorded_buffer_resolve()
+	local.finish()
+	check.call(not local.snapshot().has("direct_image_presentations") and not local.snapshot().has("buffer_resolves"),
+		"Isolated local fence receipts exclude nonexistent presentation operations")
+
+
 static func _capture_budget_lifetime(check: Callable) -> void:
 	var budget := Resident.CaptureBudget.new()
 	var first := budget.reserve(16)
@@ -171,6 +212,7 @@ static func run(check: Callable, real_backend: Variant) -> void:
 	_batch_lifetime(check)
 	_global_graph_lifetime(check)
 	_typed_clear_budget(check)
+	_direct_image_write_proof(check)
 	_capture_budget_lifetime(check)
 	_resident_surface_boundary(check)
 	_unavailable_texture_cache(check)

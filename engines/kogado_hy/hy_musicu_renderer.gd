@@ -14,6 +14,7 @@ const Curtain := preload("res://engines/kogado_hy/profiles/sr_song_curtain.gd")
 const LyricRaster := preload("res://engines/kogado_hy/hy_musicu_lyric_raster.gd")
 const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const Binding := preload("res://engines/kogado_hy/profiles/sr_musicu_binding.gd")
+const AnimeZero := preload("res://engines/kogado_hy/profiles/sr_musicu_anim_zero.gd")
 var tree := ComponentTree.new()
 var _lyric_raster := LyricRaster.new()
 var uses_authored_form := false
@@ -34,6 +35,7 @@ var _active_note_layout: Variant = null
 
 var surface_renderer: HySurfaceRenderer = null
 var song_bg_surface: UrgalSurface = null
+var anime_layer: AnimeZero
 var curtain_title: UrgalSurface
 var _strip_source: UrgalSurface
 var _strip: UrgalSurface
@@ -61,12 +63,19 @@ func load_song_visuals(song_pak_path: String, codec: Object) -> bool:
 	curtain_title = null
 	song_bg_surface = null
 	song_title_surface = null
+	anime_layer = null
 	var prov := HyPackVFSProvider.new()
 	if not prov.open(song_pak_path, codec):
 		return false
 	var bg_raw := prov.read_entry("songbg")
 	if not bg_raw.is_empty():
 		song_bg_surface = UrgalSurface.from_bytes(bg_raw)
+	var prepared := AnimeZero.new()
+	anime_layer = prepared
+	if not prepared.load(prov, song_bg_surface, bg_raw, codec):
+		return false
+	if prepared.selected_background != null:
+		song_bg_surface = prepared.selected_background
 	var curtain_raw := prov.read_entry("curtain")
 	if not curtain_raw.is_empty():
 		curtain_title = UrgalSurface.from_bytes(curtain_raw)
@@ -74,6 +83,24 @@ func load_song_visuals(song_pak_path: String, codec: Object) -> bool:
 	if not title_raw.is_empty():
 		song_title_surface = UrgalSurface.from_bytes(title_raw)
 	return song_bg_surface != null and song_bg_surface.is_valid()
+
+
+func anime_error() -> String:
+	return anime_layer.reason if anime_layer != null else ""
+
+
+func begin_anime(enabled: bool) -> void:
+	if anime_layer != null:
+		anime_layer.begin(enabled)
+		if anime_layer.selected_background != null:
+			song_bg_surface = anime_layer.selected_background
+
+
+func begin_anime_perform() -> void:
+	if anime_layer != null:
+		anime_layer.perform()
+		if anime_layer.selected_background != null:
+			song_bg_surface = anime_layer.selected_background
 
 
 func _asset(name: String) -> UrgalSurface:
@@ -197,6 +224,8 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 					var size := bounds.size.min(song_bg_surface.image.get_size())
 					if size.x > 0 and size.y > 0:
 						dst.blit_rect(song_bg_surface, Rect2i(Vector2i.ZERO, size), bounds.position)
+				if anime_layer != null:
+					anime_layer.paint(dst, bounds)
 			"SheetPDraw":
 				if curtain == null:
 					_render_scrolling_notes(mc, tree.rect(id))

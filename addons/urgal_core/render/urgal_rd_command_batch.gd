@@ -25,6 +25,8 @@ var _uploads: Array[RID] = []
 var _resources: Array[RID] = []
 var _retired: Dictionary = {}
 var _drawn_framebuffers: Dictionary = {}
+var _written_images: Dictionary = {}
+var _direct_presented_images: Dictionary = {}
 var _stats: Dictionary = {}
 
 
@@ -37,6 +39,12 @@ func _init(device: Object, global_graph := false) -> void:
 func _reset_stats() -> void:
 	_stats = {"dispatches": 0, "copies": 0, "image_copies": 0, "clears": 0, "draw_lists": 0, "draw_calls": 0, "raster_commands": 0, "submits": 0, "syncs": 0,
 		"readbacks": 0, "peak_upload_bytes": 0, "peak_retired_bytes": 0}
+	# Direct publication and resident resolve are main-graph-only operations.
+	# The existing local compute/fence receipt has no presentation endpoint;
+	# keep its exact complete schema and separately account the owned graph.
+	if _global_graph:
+		_stats["direct_image_presentations"] = 0
+		_stats["buffer_resolves"] = 0
 
 
 func begin(aggregate: bool) -> bool:
@@ -47,6 +55,8 @@ func begin(aggregate: bool) -> bool:
 	_aggregate = aggregate
 	_retired.clear()
 	_drawn_framebuffers.clear()
+	_written_images.clear()
+	_direct_presented_images.clear()
 	_global_upload_bytes = 0
 	_reset_stats()
 	return true
@@ -90,12 +100,13 @@ func reserve_upload(bytes: int) -> bool:
 	return true
 
 
-func recorded_dispatch(uniform_set: RID, uploads: Array[RID], bytes: int) -> void:
+func recorded_dispatch(uniform_set: RID, uploads: Array[RID], bytes: int, written_image := RID()) -> void:
 	_uniform_sets.append(uniform_set)
 	_uploads.append_array(uploads)
 	_upload_bytes += bytes
 	if _global_graph: _global_upload_bytes += bytes
 	_stats.dispatches += 1
+	if _global_graph and _active and written_image.is_valid(): _written_images[written_image] = true
 	_stats.peak_upload_bytes = maxi(_stats.peak_upload_bytes, _upload_bytes)
 	_note_recorded()
 
@@ -126,6 +137,22 @@ func recorded_draw_list(framebuffer: RID, uniform_sets: Array[RID], draw_count: 
 func has_recorded_draw_list(framebuffer: RID) -> bool:
 	return _active and _drawn_framebuffers.has(framebuffer)
 
+func has_recorded_image_write(target: RID) -> bool:
+	return _active and _written_images.has(target)
+
+
+func recorded_direct_image_presentation(target: RID) -> bool:
+	if not owns_global_graph(_device) or not has_recorded_image_write(target) or _direct_presented_images.has(target):
+		return false
+	_direct_presented_images[target] = true
+	_stats.direct_image_presentations += 1
+	return true
+
+
+func recorded_buffer_resolve() -> void:
+	if owns_global_graph(_device): _stats.buffer_resolves += 1
+
+
 func recorded_copy() -> void:
 	_stats.copies += 1
 	_note_recorded()
@@ -136,8 +163,9 @@ func recorded_image_copy() -> void:
 	recorded_copy()
 
 
-func recorded_clear() -> void:
+func recorded_clear(written_image := RID()) -> void:
 	_stats.clears += 1
+	if _global_graph and _active and written_image.is_valid(): _written_images[written_image] = true
 	_note_recorded()
 
 
@@ -205,6 +233,8 @@ func finish() -> void:
 	_aggregate = false
 	_retired.clear()
 	_drawn_framebuffers.clear()
+	_written_images.clear()
+	_direct_presented_images.clear()
 
 
 func snapshot() -> Dictionary:

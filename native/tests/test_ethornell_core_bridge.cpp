@@ -529,7 +529,31 @@ constexpr std::array<Mode2NearestPhase,15> MODE2_DYNAMIC_PHASES{{
     {4,128,0,0,0,0,1,0,0,0,1,1,{-2,2,5,5},{0,2,3,5},{-30415,-19660},{37837,-13107},{21845,22702},2}
 }};
 constexpr auto MODE2_TOTAL_PHASES=MODE2_NEAREST_PHASES.size()+MODE2_DYNAMIC_PHASES.size();
-void mode2_nearest_fixture(const fs::path& root){
+// Reuse independent fixed16 receipts only where exact integral projected
+// position and equal positive perspective stretch select raw level zero.
+constexpr std::array<size_t,12> MODE5_RAW_PHASES{27,29,36,43,44,46,47,49,54,57,61,68};
+// Native 42E2D0 bounds and 419A10 inverse on independent fractional
+// projected vectors. Here x/y are the actual constructor Q16 values.
+constexpr std::array<Mode2NearestPhase,3> MODE5_FRACTION_PHASES{{
+    {4,128,-12926976,-9625600,0,0,1,0,0,0,131072,131072,{5,6,5,3},{5,6,5,3},{-16384,-8192},{32768,0},{0,32768},2},
+    {0,256,-13123584,-9756672,0,0,1,0,0,0,131072,131072,{-1,2,5,3},{0,2,4,3},{16384,-8192},{32768,0},{0,32768},1},
+    {1,27,13090816,9773056,0,0,1,1,0,2949120,131072,131072,{797,596,6,6},{797,596,3,4},{59743,-110059},{23170,23170},{-23170,23170},2}
+}};
+constexpr auto MODE5_TOTAL_PHASES=MODE5_RAW_PHASES.size()+MODE5_FRACTION_PHASES.size();
+// Actual native projected raster and inverse sampler with selected
+// 1..4 mip-level source. scale_x records the mip level here.
+constexpr std::array<Mode2NearestPhase,8> MODE5_MIP_PHASES{{
+    {4,128,5,7,1,1,0,0,0,0,32768,32768,{5,7,17,18},{5,7,17,18},{0,0},{65536,0},{0,65536},2},
+    {1,27,797,596,2,2,1,2,1,2949120,16384,16384,{796,590,13,13},{796,590,4,10},{264472,-308002},{46340,46340},{-46340,46340},2},
+    {128,0,0,5,3,3,0,1,2,-5898240,8192,8192,{-4,4,5,6},{0,4,1,6},{-57344,16383},{0,-65536},{65536,0},2},
+    {0,128,3,2,4,4,1,0,0,-2949120,4096,4096,{1,2,4,4},{1,2,4,4},{-92681,92681},{46340,-46340},{46340,46340},2},
+    {0,256,4,6,1,1,1,2,1,2949120,32768,32768,{2,-5,25,24},{2,0,25,19},{250899,-337959},{46340,46340},{-46340,46340},1},
+    {2,256,-1,0,2,2,0,0,1,0,16384,16384,{-1,-1,9,10},{0,0,8,9},{65536,16384},{65536,0},{0,65536},1},
+    {255,3,10,11,3,3,0,3,2,8847360,8192,8192,{7,5,7,8},{7,5,7,8},{441644,155406},{-46340,46340},{-46340,-46340},1},
+    {192,85,799,599,4,4,1,1,1,0,4096,4096,{798,598,4,4},{798,598,2,2},{-61440,-61440},{65536,0},{0,65536},1}
+}};
+
+void mode2_nearest_fixture(const fs::path& root,bool projected=false){
     Bytes bp;
     const auto push=[&](int32_t value){
         if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
@@ -560,13 +584,31 @@ void mode2_nearest_fixture(const fs::path& root){
     constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
     call(0x90,0x50);
     auto first=true;
-    for(const auto& phase:MODE2_NEAREST_PHASES){
+    for(size_t index=0;index<MODE2_NEAREST_PHASES.size();++index){
+        if(projected&&std::find(MODE5_RAW_PHASES.begin(),MODE5_RAW_PHASES.end(),index)==MODE5_RAW_PHASES.end())continue;
+        const auto& phase=MODE2_NEAREST_PHASES[index];
         const auto sx=phase.fixed_x?phase.fixed_x:phase.scale_x*65536;
         const auto sy=phase.fixed_y?phase.fixed_y:phase.scale_y*65536;
         const auto bitmap=phase.source_format==1?16:12;
-        if(first){call(0x90,0x59,{phase.x,phase.y,bitmap,phase.pivot_x,phase.pivot_y,phase.rotation,sx,sy,phase.raster,phase.raw,phase.p,300});first=false;}
+        if(projected){
+            assert(sx==sy&&sx>=65536&&(sx%65536)==0);
+            const int32_t scale=sx/65536;
+            // The actual constructor projects the 16.16 vector around
+            // the 800x600 centre; z=-640*(scale-1) yields exact scale.
+            const int32_t x=(phase.x-400)*65536/scale,y=(phase.y-300)*65536/scale,z=-640*65536*(scale-1);
+            if(first)call(0x90,0x5c,{x,y,z,bitmap,-1,0,0,phase.pivot_x,phase.pivot_y,phase.rotation,640,1,phase.raster,phase.raw,phase.p,300});
+            else call(0x90,0x5c,{sprite,x,y,z,bitmap,-1,0,0,phase.pivot_x,phase.pivot_y,phase.rotation,640,1,phase.raster,phase.raw,phase.p,300});
+        }else if(first)call(0x90,0x59,{phase.x,phase.y,bitmap,phase.pivot_x,phase.pivot_y,phase.rotation,sx,sy,phase.raster,phase.raw,phase.p,300});
         else call(0x90,0x59,{sprite,phase.x,phase.y,bitmap,phase.pivot_x,phase.pivot_y,phase.rotation,sx,sy,phase.raster,phase.raw,phase.p,300});
-        call(0x90,0x54,{sprite,1});wait();
+        first=false;call(0x90,0x54,{sprite,1});wait();
+    }
+    if(projected){
+        for(const auto& phase:MODE5_FRACTION_PHASES){
+            const auto bitmap=phase.source_format==1?16:12;
+            call(0x90,0x5c,{sprite,phase.x,phase.y,-640*65536,bitmap,-1,0,0,phase.pivot_x,phase.pivot_y,phase.rotation,640,1,phase.raster,phase.raw,phase.p,300});
+            call(0x90,0x54,{sprite,1});wait();
+        }
+        bp.push_back(0x17);write_bp_archive(root,bp,nullptr);return;
     }
     // Keep the same authentic Sprite across native property events,
     // including writes which are pending until the next rebuild, and a
@@ -588,6 +630,39 @@ void mode2_nearest_fixture(const fs::path& root){
     call(0x90,0x38,{sprite,0x80,65536,-32768});
     call(0x90,0x59,{sprite,6,2,12,2,-1,-1966080,98304,163840,1,4,128,300});call(0x90,0x54,{sprite,1});wait();
     call(0x90,0x35,{sprite,256});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+void mode5_mip_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    // Actual authored raw bitmap, including every odd edge and byte lane.
+    for(const int32_t sf:{1,2}){
+        const auto bitmap=sf==1?16:12,tile=sf==1?17:13;
+        call(0x90,0x11,{bitmap,33,35,sf});call(0x90,0x11,{tile,1,1,sf});
+        for(int32_t y=0;y<35;++y)for(int32_t x=0;x<33;++x){
+            const uint32_t color=(((x*9+y*2+4)&255u)<<24)|(((x*17+y*3+1)&255u)<<16)|(((x*5+y*13+2)&255u)<<8)|((x*7+y*11+3)&255u);
+            call(0x90,0x13,{tile,static_cast<int32_t>(color)});call(0x90,0x18,{bitmap,x,y,tile,128,0});
+        }
+    }
+    constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    call(0x90,0x50);bool first=true;
+    for(const auto& phase:MODE5_MIP_PHASES){
+        const auto bitmap=phase.source_format==1?16:12;
+        const int32_t x=(phase.x-400)*65536,y=(phase.y-300)*65536,z=64*65536*((1<<phase.scale_x)-1);
+        if(first)call(0x90,0x5c,{x,y,z,bitmap,-1,0,0,phase.pivot_x,phase.pivot_y,phase.rotation,64,0,phase.raster,phase.raw,phase.p,300});
+        else call(0x90,0x5c,{sprite,x,y,z,bitmap,-1,0,0,phase.pivot_x,phase.pivot_y,phase.rotation,64,0,phase.raster,phase.raw,phase.p,300});
+        first=false;call(0x90,0x54,{sprite,1});call(0x80,0x5f);call(0x80,0x5f);
+    }
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
@@ -682,8 +757,11 @@ int main(int argc, char** argv) {
     if (argc==3&&std::string_view(argv[1])=="--window-selector-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));window_selector_fixture(root);return 0;
     }
-    if (argc==3&&std::string_view(argv[1])=="--mode2-nearest-fixture"){
-        const fs::path root(argv[2]);assert(fs::create_directory(root));mode2_nearest_fixture(root);return 0;
+    if (argc==3&&std::string_view(argv[1])=="--mode5-mip-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_mip_fixture(root);return 0;
+    }
+    if (argc==3&&(std::string_view(argv[1])=="--mode2-nearest-fixture"||std::string_view(argv[1])=="--mode5-raw-fixture")){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode2_nearest_fixture(root,std::string_view(argv[1])=="--mode5-raw-fixture");return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--blend-selector-fixture") {
         const fs::path root(argv[2]);
@@ -1645,22 +1723,25 @@ int main(int argc, char** argv) {
             assert(quit&&arithmetic&&exact>3);
         }
         std::puts("ETHORNELL_NATIVE_MODE2_IDENTITY=PASS SIX_ACTUAL_PLAIN_VS_IDENTITY_EXACT_IR_AND_TEXTURES");
-        {
-            const auto game=root/"mode2-nearest";mode2_nearest_fixture(game);
-            Session strict(api,game,root/"mode2-nearest-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+        for(const int family:{0,1,2}){
+            const bool projected=family!=0,mip=family==2;
+            const auto game=root/(mip?"mode5-mip":projected?"mode5-raw":"mode2-nearest");
+            if(mip)mode5_mip_fixture(game);else mode2_nearest_fixture(game,projected);
+            Session strict(api,game,root/(mip?"mode5-mip-save":projected?"mode5-raw-save":"mode2-nearest-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            const auto total=mip?MODE5_MIP_PHASES.size():projected?MODE5_TOTAL_PHASES:MODE2_TOTAL_PHASES;
             size_t count=0;
-            for(size_t tick=1;tick<=MODE2_TOTAL_PHASES*2;++tick){
+            for(size_t tick=1;tick<=total*2;++tick){
                 const auto step=strict.step(16000);strict.pcm(1000);
                 const auto phase_index=tick==1?size_t{0}:tick/2;
-                const bool phase_tick=tick==1||(tick%2==0&&tick<MODE2_TOTAL_PHASES*2);
-                const bool retained=phase_index>=MODE2_NEAREST_PHASES.size()&&
+                const bool phase_tick=tick==1||(tick%2==0&&tick<total*2);
+                const bool retained=!projected&&phase_index>=MODE2_NEAREST_PHASES.size()&&
                     (phase_index==77||phase_index==79||phase_index==80||phase_index==86);
                 const bool dirty=phase_tick&&!retained;
                 assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
                 assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
-                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==MODE2_TOTAL_PHASES*2));
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==total*2));
                 if(!dirty)continue;
-                const auto& phase=phase_index<MODE2_NEAREST_PHASES.size()?MODE2_NEAREST_PHASES.at(phase_index):MODE2_DYNAMIC_PHASES.at(phase_index-MODE2_NEAREST_PHASES.size());
+                const auto& phase=mip?MODE5_MIP_PHASES.at(phase_index):projected?(phase_index<MODE5_RAW_PHASES.size()?MODE2_NEAREST_PHASES.at(MODE5_RAW_PHASES.at(phase_index)):MODE5_FRACTION_PHASES.at(phase_index-MODE5_RAW_PHASES.size())):phase_index<MODE2_NEAREST_PHASES.size()?MODE2_NEAREST_PHASES.at(phase_index):MODE2_DYNAMIC_PHASES.at(phase_index-MODE2_NEAREST_PHASES.size());
                 ++count;
                 const bool direct=phase.source_format==2&&(phase.raw==0||phase.raw==1||phase.raw==0x20);
                 const bool visible=!(phase.p==256&&(phase.raw==0xf0||(phase.raw==0&&direct)||phase.raw==1||phase.raw==0x20));
@@ -1684,18 +1765,37 @@ int main(int argc, char** argv) {
                 if(visible)assert(json.find(rect)!=std::string_view::npos);
                 size_t source_count=0;
                 constexpr std::array<uint8_t,24> source{200,0,0,128,0,200,0,255,0,0,200,64,121,43,181,254,121,43,181,254,121,43,181,254};
+                Bytes mip_reference;
+                uint32_t mip_width=33,mip_height=35;
+                if(mip){
+                    for(uint32_t y=0;y<35;++y)for(uint32_t x=0;x<33;++x)for(auto lane:{x*17+y*3+1,x*5+y*13+2,x*7+y*11+3,x*9+y*2+4})
+                        mip_reference.push_back(static_cast<uint8_t>(lane));
+                    for(int level=0;level<phase.scale_x;++level){
+                        const uint32_t mw=(mip_width+1)/2,mh=(mip_height+1)/2;Bytes next;
+                        const auto value=[&](uint32_t x,uint32_t y,uint32_t c){return unsigned(mip_reference[(y*mip_width+x)*4+c]);};
+                        for(uint32_t y=0;y<mh;++y)for(uint32_t x=0;x<mw;++x)for(uint32_t c=0;c<4;++c){
+                            const auto x0=x*2,x1=std::min(x0+1,mip_width-1),y0=y*2,y1=std::min(y0+1,mip_height-1);
+                            // Original PAVGB vertical then horizontal, independent of producer.
+                            next.push_back(static_cast<uint8_t>(((value(x0,y0,c)+value(x0,y1,c)+1)/2+(value(x1,y0,c)+value(x1,y1,c)+1)/2+1)/2));
+                        }
+                        mip_reference=std::move(next);mip_width=mw;mip_height=mh;
+                    }
+                }
                 for(uint32_t n=0;n<view.texture_count;++n){
                     const auto& texture=view.textures[n];
-                    if(texture.width==3&&texture.height==2){
-                        assert(texture.byte_len==source.size());
-                        for(size_t byte=0;byte<source.size();++byte)if(phase.source_format==2||(byte%4)!=3)assert(source[byte]==texture.pixels[byte]);
+                    if(texture.width==(mip?mip_width:3)&&texture.height==(mip?mip_height:2)){
+                        const auto size=mip?mip_reference.size():source.size();
+                        assert(texture.byte_len==size);
+                        for(size_t byte=0;byte<size;++byte)if(phase.source_format==2||(byte%4)!=3)assert((mip?mip_reference[byte]:source[byte])==texture.pixels[byte]);
                         ++source_count;
                     }
                 }
                 assert(source_count==size_t(visible));
                 api.release_render_ir(strict.host.core_instance,&view);
             }
-            assert(count==MODE2_TOTAL_PHASES-4);
+            assert(count==total-(projected?0:4));
+            if(mip){std::puts("ETHORNELL_NATIVE_MODE5_MIP=PASS EIGHT_ACTUAL_ODD_SOURCE_PHASES FOUR_NATIVE_LEVELS EXACT_PAVGB_INVERSE_AND_OWNER");continue;}
+            if(projected){std::puts("ETHORNELL_NATIVE_MODE5_RAW=PASS FIFTEEN_ACTUAL_PROJECTED_PHASES FRACTIONAL_DISPLAY_PERSPECTIVE_LEVEL0 RGB_PROMOTION_DIRECT_ALPHA RAW_SOURCE_NO_PREBAKE");continue;}
             std::puts("ETHORNELL_NATIVE_MODE2_AXIS=PASS NINETY_ONE_ACTUAL_PHASES EIGHTY_SEVEN_SUBMISSIONS FOUR_RETAINED PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT RAW_SOURCE_NO_PREBAKE");
         }
         const auto game=root/"unrecovered-blend";

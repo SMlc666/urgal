@@ -407,6 +407,10 @@ def main() -> None:
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
     mode2_game = scratch / "mode2-nearest-game"
     run([proof,"--mode2-nearest-fixture",mode2_game],env=env,timeout=60)
+    mode5_game = scratch / "mode5-raw-game"
+    run([proof,"--mode5-raw-fixture",mode5_game],env=env,timeout=60)
+    mip_game = scratch / "mode5-mip-game"
+    run([proof,"--mode5-mip-fixture",mip_game],env=env,timeout=60)
     window_game = scratch / "window-game"
     run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
@@ -578,6 +582,67 @@ def main() -> None:
         if ("ETHORNELL_MODE2_AXIS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=182 DIRTY_FRAMES=87 PHASES=91 EXACT_RGBA CPU_SUBMISSIONS=0 PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT" not in nearest_gpu
                 or "SCRIPT ERROR" in nearest_gpu or "ObjectDB instance" in nearest_gpu):
             raise RuntimeError("Actual ordinary native nearest Sprite failed")
+        projected_reference=scratch/"mode5-raw-reference"
+        receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                     "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                     "--lib",*([] if args.debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                     env=dict(env,ETHORNELL_MODE5_RAW_REFERENCE_DIR=str(projected_reference)),capture=True,timeout=1800)
+        print(receipt,end="")
+        original=json.loads((nearest_reference/"manifest.json").read_text(encoding="utf-8"))
+        expected=[]
+        for i in (27,29,36,43,44,46,47,49,54,57,61,68):
+            row=dict(original["cases"][i],mode2_reference_index=i,file=f"frame-{len(expected)+1}.rgba")
+            if (projected_reference/row["file"]).read_bytes()!=(nearest_reference/original["cases"][i]["file"]).read_bytes():
+                raise RuntimeError("Projected integral reference differs from independent source-equivalent pixels")
+            expected.append(row)
+        for mode,p,sf,vector,pivot,rotation,rect,dest,start,dx,dy in (
+            (4,128,2,[-12926976,-9625600],[0,0],0,[5,6,5,3],[5,6,5,3],[-16384,-8192],[32768,0],[0,32768]),
+            (0,256,1,[-13123584,-9756672],[0,0],0,[-1,2,5,3],[0,2,4,3],[16384,-8192],[32768,0],[0,32768]),
+            (1,27,2,[13090816,9773056],[1,0],2949120,[797,596,6,6],[797,596,3,4],[59743,-110059],[23170,23170],[-23170,23170])):
+            expected.append(dict(mode=mode,effective=p,source_format=sf,vector_q16=vector,pivot=pivot,rotation=rotation,rect=rect,
+                                 destination=dest,start=start,step_x=dx,step_y=dy,filter=1,visible=True,file=f"frame-{len(expected)+1}.rgba"))
+        manifest=json.loads((projected_reference/"manifest.json").read_text(encoding="utf-8"))
+        if manifest!=dict(schema="ethornell.native-mode5-raw-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+                         width=800,height=600,cases=expected):
+            raise RuntimeError("Projected independent source/coordinate manifest differs")
+        projected_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                          godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                          "--script","res://tests/ethornell/timed_native_transition.gd","--",mode5_game,scratch/"projected-gpu-save",
+                          launcher_core.parent,"mode5-raw-vulkan",projected_reference],env=env,capture=True,timeout=120)
+        print(projected_gpu,end="")
+        if ("ETHORNELL_MODE5_RAW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=30 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 FRACTIONAL_PROJECTED_LEVEL0" not in projected_gpu
+                or "SCRIPT ERROR" in projected_gpu or "ObjectDB instance" in projected_gpu):
+            raise RuntimeError("Actual ordinary native projected Sprite failed")
+        mip_reference=scratch/"mode5-mip-reference"
+        receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                     "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                     "--lib",*([] if args.debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                     env=dict(env,ETHORNELL_MODE5_MIP_REFERENCE_DIR=str(mip_reference)),capture=True,timeout=1800)
+        print(receipt,end="")
+        cases=[]
+        for mode,p,sf,level,x,y,pivot,rotation,filter_,rect,dest,start,dx,dy in (
+            (4,128,2,1,5,7,[0,0],0,0,[5,7,17,18],[5,7,17,18],[0,0],[65536,0],[0,65536]),
+            (1,27,2,2,797,596,[2,1],2949120,1,[796,590,13,13],[796,590,4,10],[264472,-308002],[46340,46340],[-46340,46340]),
+            (128,0,2,3,0,5,[1,2],-5898240,0,[-4,4,5,6],[0,4,1,6],[-57344,16383],[0,-65536],[65536,0]),
+            (0,128,2,4,3,2,[0,0],-2949120,1,[1,2,4,4],[1,2,4,4],[-92681,92681],[46340,-46340],[46340,46340]),
+            (0,256,1,1,4,6,[2,1],2949120,1,[2,-5,25,24],[2,0,25,19],[250899,-337959],[46340,46340],[-46340,46340]),
+            (2,256,1,2,-1,0,[0,1],0,0,[-1,-1,9,10],[0,0,8,9],[65536,16384],[65536,0],[0,65536]),
+            (255,3,1,3,10,11,[3,2],8847360,0,[7,5,7,8],[7,5,7,8],[441644,155406],[-46340,46340],[-46340,-46340]),
+            (192,85,1,4,799,599,[1,1],0,1,[798,598,4,4],[798,598,2,2],[-61440,-61440],[65536,0],[0,65536])):
+            cases.append(dict(mode=mode,effective=p,source_format=sf,mip_level=level,x=x,y=y,pivot=pivot,rotation=rotation,filter=filter_,
+                              rect=rect,destination=dest,start=start,step_x=dx,step_y=dy,visible=True,file=f"frame-{len(cases)+1}.rgba"))
+        manifest=json.loads((mip_reference/"manifest.json").read_text(encoding="utf-8"))
+        if manifest!=dict(schema="ethornell.native-mode5-mip-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+                         width=800,height=600,cases=cases):
+            raise RuntimeError("Native mip independent source/coordinate manifest differs")
+        mip_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",mip_game,scratch/"mip-gpu-save",
+                    launcher_core.parent,"mode5-mip-vulkan",mip_reference],env=env,capture=True,timeout=120)
+        print(mip_gpu,end="")
+        if ("ETHORNELL_MODE5_MIP_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 FOUR_ODD_NATIVE_LEVELS_PAVGB" not in mip_gpu
+                or "SCRIPT ERROR" in mip_gpu or "ObjectDB instance" in mip_gpu):
+            raise RuntimeError("Actual ordinary native projected mip Sprite failed")
         window_reference = verify_window_native_reference(scratch,target,env,args.debug)
         window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,

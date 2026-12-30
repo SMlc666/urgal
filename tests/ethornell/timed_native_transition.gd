@@ -335,12 +335,12 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	var reference_cases: Array=[]
 	var reference_phase_ticks: Array[int]=[]
 	var prior_exact_pixels:=PackedByteArray()
-	var native_reference:=background in ["window","mode2-nearest"]
+	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip"]
 	if native_reference:
 		if reference_dir.is_empty(): return _fail(0,"Independent native reference is missing")
 		var manifest: Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
-		var expected_schema: String="ethornell.native-window-oracle.v1" if background=="window" else "ethornell.native-mode2-axis-oracle.v1"
-		var expected_cases:=85 if background=="window" else 91
+		var expected_schema: String="ethornell.native-window-oracle.v1" if background=="window" else ("ethornell.native-mode5-raw-oracle.v1" if background=="mode5-raw" else ("ethornell.native-mode5-mip-oracle.v1" if background=="mode5-mip" else "ethornell.native-mode2-axis-oracle.v1"))
+		var expected_cases:=85 if background=="window" else (15 if background=="mode5-raw" else (8 if background=="mode5-mip" else 91))
 		if not manifest is Dictionary or manifest.get("schema")!=expected_schema or not manifest.get("cases") is Array or manifest.cases.size()!=expected_cases:
 			return _fail(0,"Independent native reference is malformed")
 		reference_cases=manifest.cases
@@ -348,6 +348,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		background_dispatches.clear()
 		for i in reference_cases.size():
 			var row: Dictionary=reference_cases[i]
+			if row.get("file")!="frame-%d.rgba"%(i+1):
+				return _fail(0,"Independent reference filename disagrees with the authored phase")
 			var phase_tick:=1 if i==0 else i*2
 			reference_phase_ticks.append(phase_tick)
 			if row.get("submission",true): dirty_ticks.append(phase_tick)
@@ -374,8 +376,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		if not dirty:
 			if int(engine.get_runtime_status().resident_generation)!=accepted: return _fail(tick,"quiet RGBX tick submitted")
 			if native_reference and tick in reference_phase_ticks:
-				var retained_phase:=reference_phase_ticks.find(tick)+1
-				var retained_reference:=FileAccess.get_file_as_bytes(reference_dir.path_join("frame-%d.rgba"%retained_phase))
+				var retained_phase:=reference_phase_ticks.find(tick)
+				var retained_reference:=FileAccess.get_file_as_bytes(reference_dir.path_join(String(reference_cases[retained_phase].file)))
 				if retained_reference.size()!=FRAME_BYTES or retained_reference!=prior_exact_pixels:
 					return _fail(tick,"quiet native property changed the independently expected retained pixels")
 			continue
@@ -392,8 +394,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		var expected := PackedByteArray() if native_reference else (_backn_expected(dirty_ticks.find(tick)) if background=="backn" else (_backf_masked_expected(tick) if background=="backf-masked" else (_backf_sentinel_expected(tick) if background=="backf-sentinel" else (
 			_backf_expected(tick) if background=="backf" else (_backb_expected(tick) if background=="backb" else _rgbx_expected(tick))))))
 		if native_reference:
-			var phase:=reference_phase_ticks.find(tick)+1
-			expected=FileAccess.get_file_as_bytes(reference_dir.path_join("frame-%d.rgba"%phase))
+			var phase:=reference_phase_ticks.find(tick)
+			expected=FileAccess.get_file_as_bytes(reference_dir.path_join(String(reference_cases[phase].file)))
 		if expected.size()!=FRAME_BYTES: return _fail(tick,"Independent reference byte length differs")
 		if actual!=expected:
 			# Generated-only oracle failure: retain the first exact pixel so
@@ -410,16 +412,18 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
 	var background: String="backn" if args[3]=="backn-vulkan" else ("backf-masked" if args[3]=="backf-masked-vulkan" else ("backf-sentinel" if args[3]=="backf-sentinel-vulkan" else ("backb" if args[3]=="backb-vulkan" else ("backf" if args[3]=="backf-vulkan" else ""))))
 	if args[3]=="window-vulkan": background="window"
 	if args[3]=="mode2-nearest-vulkan": background="mode2-nearest"
+	if args[3]=="mode5-raw-vulkan": background="mode5-raw"
+	if args[3]=="mode5-mip-vulkan": background="mode5-mip"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -461,7 +465,11 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	if background=="mode2-nearest":
+	if background=="mode5-mip":
+		print("ETHORNELL_MODE5_MIP_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 FOUR_ODD_NATIVE_LEVELS_PAVGB")
+	elif background=="mode5-raw":
+		print("ETHORNELL_MODE5_RAW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=30 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 FRACTIONAL_PROJECTED_LEVEL0")
+	elif background=="mode2-nearest":
 		print("ETHORNELL_MODE2_AXIS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=182 DIRTY_FRAMES=87 PHASES=91 EXACT_RGBA CPU_SUBMISSIONS=0 PENDING_REBUILD_INVALID_RETAINED ROTATION_PIVOT_FRACTIONAL_Q16_NEAREST_Q4_BILINEAR RGB_PROMOTION_AND_DIRECT_ALPHA_LUT")
 	elif background=="window":
 		print("ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER")

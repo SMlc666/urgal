@@ -43,6 +43,17 @@ The generated real-codec fixture checks direct/attached, repeated and fresh
 Release, actual File.SaveObject/LoadObject, hide/show, and later new source
 load. It does not change Resource.Release or claim stock executable parity.
 
+Sprite.SetAlphaImage may require a different base canvas (e.g. a wipe mask
+with other dimensions). When the canvas actually changes, it uses the same
+successful transparent-black bitmap creation and retires the superseded
+decoded source and animation. An old animation cannot then overwrite the
+newly painted transition canvas or reappear through a save/restore. Matching
+dimensions, bypassed masks and missing masks retain the existing base/clock;
+clearing a mask leaves its base alone. The real-codec fixture checks ordinary
+CSX SetAlphaImage, FillRect, projected shader binding and saved mask canvas
+with independent generated Gray8 resources, without claiming dynamic paint
+serialization or stock executable parity.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.

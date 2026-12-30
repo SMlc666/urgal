@@ -507,6 +507,75 @@ no normalized fallback. Actual full resident RGBA and ordinary Vulkan
 gate remain required before hardware acceptance. Aux/filters, projected
 mode5/6, source cache/mips and non-display targets are separate branches.
 
+### Held native Sprite mode5 raw level-zero projected sampling
+
+The original 42E2D0 projected inclusive bounds and 42B767/419A10
+inverse sampling now share the typed fixed16 packet with mode2, but their
+geometry and owner checks remain distinct. Graph90:5C retains the actual
+primary bitmap generation; reconfiguration explicitly binds the new
+generation, while a progress write cannot revive a replaced descriptor.
+The constructor consumes the vector already rounded by the native
+fixed-position virtual setter. The resolved projected low words are
+sample origin offsets, separately from the scaled low words that round
+the bounds. Native 42EAF0 suppresses fractional sampling only when the
+0x8000 rounding gate is enabled and resolved Z is zero or its secondary
+rounding mode is one; 42B83D..42B905 adjusts only the inverse pivot at
+sub-unit source stretch, not the raster extent.
+
+The held source-only ordinary generated fixture now runs fifteen actual
+BURIKO projected VM phases, including twelve independently verified
+source-equivalent mode2 samples plus three genuine fractional projected
+coordinates, signed clipping and rotated coverage. All fifteen emit the
+same source1/2 typed packet and native parameters as the independent
+reference, retain raw texture bytes without a pre-baked raster, and
+compile through the ordinary Godot plan. The raw level-zero 0.8 downscale
+also has an actual VM control and independent original inverse receipt.
+The complete generated CPU-native suite and actual C++ bridge pass
+locally; the new ordinary Vulkan full RGBA comparison is wired but not
+yet run on a hosted hardware gate. The existing mode2 91-state ordinary
+hardware result is distinct.
+
+Only raw level-zero primary format1/2 without deformation, width-adjust,
+secondary cache, auxiliary filters/masks or non-display target is
+qualified here. Mip selection and exact cached source ownership,
+secondary crossfade, width-adjust/deformed projection and mode6 still
+need their own producer semantics and GPU evidence. No CPU display
+fallback or claim of all projected/effect branches is introduced.
+
+### Separate held raw mode5 mip source
+
+The actual mode5 selected-level routine 42F8A0 uses the inclusive 0x8000
+threshold and successive halves, bounded to the native descriptor chain
+that exists. The 42F580 allocation increments dimensions before shifting,
+so odd edges round upward. Original 41DD40/41DD60 uses two PAVGB byte
+stages (vertical then horizontal), not a floor average of four lanes.
+216 independent original mathematical bitmap controls, including both
+source formats, odd/extreme dimensions and mixed alpha, matched all
+rounded-model bytes; the previous sum>>2 differed at 60,218 byte
+positions. The unchanged odd-tail single-row/column semantics are verified.
+
+The mode5 raw single-primary mip producer now retains the selected mip
+bitmap as the same host-owned source texture, publishing only for actual
+level selection, cache rebind or explicit Graph90:53 rectangle refresh.
+Bitmap mutation/progress without refresh retains the previous source and
+its revision. Owner release evicts the mip, and a replaced source
+generation refuses the stale handle until explicit configure. The native
+42B8C6 inverse uses the selected level's shifted pivot and scale, without
+changing the original projected raster bounds. Exact original 33x35
+RGB/ARGB four-level source-byte digests and both end pixels are exercised
+through actual Graph90 VM reconfiguration and owner release/rebind.
+
+The separate generated BP ordinary C ABI fixture executes eight actual
+odd-source projected phases across all four levels, both source formats,
+clipped/rotated/nearest/Q4 samples and native integer final operators.
+Every source byte and exact typed inverse coordinates agree with
+independent original-derived receipts, and the ordinary Godot plan
+compiles all eight; no pre-baked transformed frame. The eight independent
+full RGBA images are generated and the actual ordinary Vulkan gate is
+wired, but **hosted mip GPU not yet run**. This does not turn existing
+deformed/secondary cache, mode6 or arbitrary effector CPU paths into
+GPU cases. Those remain separate source-qualified work.
+
 Remaining final-presentation matrix work is not “one missing selector”.
 Keep source-qualified modes distinct across:
 
