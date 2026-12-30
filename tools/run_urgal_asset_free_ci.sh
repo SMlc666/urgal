@@ -190,6 +190,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_musicu_anime_zero.gd \
     tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
     tests/kogado_hy/test_hy_owned_natural_window.gd \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
@@ -361,6 +362,11 @@ run_direct_case() {
     if [[ "$test" == tests/kogado_hy/test_hy_composite_trace.gd ]] &&
             { ! grep -Fxq 'Hy CPU composite trace generated controls: PASS' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
         echo 'Generated Hy composite trace controls did not complete.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_musicu_anime_zero.gd ]] && \
+            { ! grep -Fxq 'HY_ANIME_ZERO actual ordinary roles=8 failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
+        echo 'Generated MusicAnime ordinary-path checks did not complete.' >&2
         return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_lyric_quality.gd ]] && \

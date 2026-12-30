@@ -20,6 +20,7 @@ var _stopped := false
 var _output_delay := -1.0
 var _path := ""
 var _song_mode := 0
+var _animate_top_plane := true
 const WaitPage := preload("res://engines/kogado_hy/profiles/sr_wait_page.gd")
 var _wait: WaitPage
 var _swirl: FreePlaySwirl
@@ -84,6 +85,7 @@ func retire() -> void:
 	_prepared_song = {}
 	_swirl = null
 	host.musicu_renderer.clear_curtain()
+	host.musicu_renderer.anime_layer = null
 	_free_stage = false
 	_wait = null
 	if is_instance_valid(_source) and _source.finished.is_connected(_finished):
@@ -108,6 +110,7 @@ func begin(code: String, story: bool, mode: int = 0) -> bool:
 	audio.stop_bgm() # invalidate any in-flight decode and stop the previous scene's timebase
 	host.musicu_song_code = code
 	_song_mode = mode if story else 0
+	_animate_top_plane = host.config_state.anime_on == 1
 	host.musicu_return_to_avg = story
 	host.musicu_anim_accum = 0.0
 	host.musicu_anim_tick = 0
@@ -132,6 +135,11 @@ func begin(code: String, story: bool, mode: int = 0) -> bool:
 		return false
 	var dir := "Song/%s/" % code
 	var visuals_ready := host.musicu_renderer.load_song_visuals(archive, host.engine.codec)
+	var anime_error := host.musicu_renderer.anime_error()
+	if not anime_error.is_empty():
+		_fail("Song choreography unavailable: " + anime_error)
+		return false
+	host.musicu_renderer.begin_anime(_animate_top_plane)
 	if _song_mode != 0 and not visuals_ready:
 		_fail("Song image unavailable")
 		return false
@@ -167,6 +175,8 @@ func _prepared(result: Dictionary, request: int) -> void:
 	host.musicu_renderer.song_bg_surface = result.visual.song_bg_surface
 	host.musicu_renderer.song_title_surface = result.visual.song_title_surface
 	host.musicu_renderer.curtain_title = result.visual.curtain_title
+	host.musicu_renderer.anime_layer = result.visual.anime_layer
+	host.musicu_renderer.begin_anime(_animate_top_plane)
 	host.musicu_keysounds_loaded = result.count
 	audio.replace_keysound_bank(result.keys)
 	audio._cache_put(_path + "|0|-1", result.wav)
@@ -208,6 +218,7 @@ func _ready(wav: AudioStreamWAV, request: int) -> void:
 	var cfg := host.config_state
 	host.engine.musicu.project_chart(cfg.rank, (cfg.auto_adv if host.musicu_return_to_avg else cfg.auto_free) == 1)
 	host.engine.musicu.start_session()
+	host.musicu_renderer.begin_anime_perform()
 	host.musicu_renderer.render_musicu_frame(host.engine.musicu, 0)
 
 
