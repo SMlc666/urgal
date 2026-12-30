@@ -28,6 +28,16 @@ This stages the checksum-verified Linux YzkCodec, not the UrgalEntisCodec
 metadata probe. The latter alone cannot decode ERI/MIO/MEI. The asset-free
 test does not require the native Entis codec.
 
+Strict restore first validates and hydrates an isolated saved object graph.
+If a nested sprite image or alpha resource is missing or malformed, hydration
+stops before later typed fields or runtime registrations. The existing primary
+and backup selection remains unchanged: a valid backup can recover the
+saved state, otherwise the live destination is untouched. The real-codec
+generated recovery test creates its own authored File.SaveObject documents,
+varies only their generated media descriptor and verifies ordinary
+File.LoadObject refusal, valid backup, and later successful restore without
+Godot script exceptions.
+
 After preparation, run `godot --path .` and use **Open game folder…** to
 choose the desktop game directory. Canceling or picking an unrecognized folder
 leaves the launcher available for another attempt. To launch directly:

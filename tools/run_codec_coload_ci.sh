@@ -187,6 +187,18 @@ PYCODE
 [[ -n "$choice_methods" ]] || { echo 'No generated Entis choice tests' >&2; exit 1; }
 run_codec_batch choice 120 "$choice_methods"
 
+# Missing nested image media must fail cleanly: Godot can return zero
+# after logging a script exception even if ordinary backup recovery succeeds.
+restore_log="$run/entis-bitmap-restore-recovery.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_bitmap_restore_recovery.gd >"$restore_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$restore_log" ||
+    ! grep -Fxq 'PASS entis_bitmap_restore_recovery: actual file save, strict rejection, untouched live target, backup and later valid restore' "$restore_log"; then
+    cat "$restore_log" >&2
+    exit 1
+fi
+cat "$restore_log"
+
 # The full Runtime lane already provides the same isolated Xvfb/llvmpipe
 # setup as the standalone native font pixel test. Keep CLI headless by default.
 if [[ "${2:-}" == --require-entis-story-framebuffer ]]; then
