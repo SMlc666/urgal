@@ -134,18 +134,18 @@ class ResidentReplay:
 	# Executed on the real main graph only after an actual complete WIPE.
 	# This separate ownership control must not become any frame's work receipt.
 	func _direct_under_role_controls() -> bool:
-		var backend: UrgalSiglusRdGpuBackend = _renderer._rd_backend
-		var owner := backend._image_targets
-		var program := backend._sampled_wipe_direct
-		var ordinary := backend._producer_variant("sprite",backend._GLSL_SPRITE_2D,true,true,false)
+		var backend: Object = _renderer._rd_backend
+		var owner: Object = backend._image_targets
+		var program: Dictionary = backend._sampled_wipe_direct
+		var ordinary: Dictionary = backend._producer_variant("sprite",backend._GLSL_SPRITE_2D,true,true,false)
 		if program.is_empty() or not ordinary.ok or not backend.begin_frame_batch(true): return false
 		var extent := Vector2i(2,3)
-		var under := owner.create_cleared(extent,Color.RED)
-		var dest := owner.create_cleared(extent,Color.BLACK)
-		var sealed := owner.create_cleared(extent,Color.GREEN)
-		var wrong := owner.create_cleared(Vector2i(1,3),Color.BLUE)
-		var lease := owner.seal(sealed)
-		var passed := under.is_valid() and dest.is_valid() and sealed.is_valid() and wrong.is_valid() and lease!=null
+		var under: RID = owner.create_cleared(extent,Color.RED)
+		var dest: RID = owner.create_cleared(extent,Color.BLACK)
+		var sealed: RID = owner.create_cleared(extent,Color.GREEN)
+		var wrong: RID = owner.create_cleared(Vector2i(1,3),Color.BLUE)
+		var lease: RefCounted = owner.seal(sealed)
+		var passed: bool = under.is_valid() and dest.is_valid() and sealed.is_valid() and wrong.is_valid() and lease!=null
 		if passed:
 			# Old generic slot-1 rule refused this exact same-frame source.
 			passed = not owner.version_binding_valid(under) 				and backend._slot1_image_source_valid(program.shader,program.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,dest,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,wrong,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,_target,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,under,extent,dest) 				and backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,ordinary.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,program.pipeline,under,extent,dest)
