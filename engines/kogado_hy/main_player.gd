@@ -1346,6 +1346,7 @@ func _advance_avg_button_animation(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	_forms.sync_desktop_rhythm_recovery()
 	if perf_probe != null:
 		perf_probe.delivery(self)
 	if app_state != AppState.AVG or avg_menu_open or _page_wipe.active():

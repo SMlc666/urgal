@@ -442,10 +442,21 @@ func _run() -> void:
 		player._performance.begin("SR01", true)
 		await process_frame
 		await process_frame
-		var retry := host.mobile.overlay.get_node_or_null("Recovery/Retry") as Button
-		var leave := host.mobile.overlay.get_node_or_null("Recovery/Return") as Button
-		_check(retry != null and leave != null and not host.mobile.overlay.keys.visible, "Offer touch recovery instead of inert typing keys")
-		if retry and leave:
+		var retry := host.mobile.overlay.get_node_or_null("Recovery/Buttons/Retry") as Button
+		var leave := host.mobile.overlay.get_node_or_null("Recovery/Buttons/Return") as Button
+		var reason := host.mobile.overlay.get_node_or_null("Recovery/Reason") as Label
+		_check(retry != null and leave != null and reason != null and not host.mobile.overlay.keys.visible,
+			"Offer touch recovery instead of inert typing keys")
+		if retry and leave and reason:
+			_check(host.mobile.overlay.recovery == player._forms.get("_rhythm_recovery_view")
+				and reason.is_visible_in_tree() and reason.text == player._performance.error
+				and reason.accessibility_name == player._performance.error,
+				"Actual Story preparation failure reports its exact safe reason in one shared recovery view")
+			_check(host.mobile.overlay.get_global_rect().encloses(host.mobile.overlay.recovery.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(reason.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(retry.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(leave.get_global_rect()),
+				"Both mobile actions and error stay inside the actual visible overlay")
 			var old_request: int = player._performance._request
 			_check(retry.is_visible_in_tree() and retry.size.y >= 48 and leave.text == "返回标题", "Accessible retry and correct story action")
 			_tap(retry)
@@ -457,9 +468,19 @@ func _run() -> void:
 			_check(player._performance._request == active_request and player.app_state == KogadoHyMainPlayer.AppState.MUSICU, "Reject stale return from previous song preparation")
 			_tap(leave)
 			_check(player.app_state == KogadoHyMainPlayer.AppState.TITLE, "Story failure returns to title without fabricating a result")
+			await process_frame
+			_check(not reason.is_visible_in_tree() and reason.text.is_empty(), "Retired Story error is cleared")
 			var song := hy.path_join("Song/SR01")
 			DirAccess.make_dir_recursive_absolute(song)
-			Hy._write_pack(song.path_join("Song.pak"), "fixture", PackedByteArray([1]))
+			# A valid generated chart and static backdrop reach the
+			# deliberately unsupported nonzero-time program on the real
+			# asynchronous Free Play preparation path, not a fake error.
+			var backdrop := UrgalSurface.new(640, 300, Color8(33, 54, 75)).image.save_png_to_buffer()
+			Hy._write_pack_entries(song.path_join("Song.pak"), {
+				"song": "882000,10,key1,d".to_ascii_buffer(),
+				"songbg": backdrop, "songbg.jpg": backdrop,
+				"Anime.txt": ("[Load]\nBGPIC,0,songbg.jpg\n[Init]\nT0,BGPIC,0,0\n[Before]\n[Perform]\n" +
+					"T1,BGPIC,0,0\n[After]\n").to_ascii_buffer()})
 			_check(player.open_song_select(), "Synthetic song should be selectable")
 			player._performance.begin("SR01", false)
 			var pending_request: int = player._performance._request
@@ -471,6 +492,31 @@ func _run() -> void:
 					break
 			await process_frame
 			_check(leave.is_visible_in_tree() and leave.text == "返回选曲" and not host.mobile.overlay.keys.visible, "Free Play failure offers song selection")
+			_check(reason.is_visible_in_tree()
+				and player._performance.error == "Song choreography unavailable: anime_nonzero_timestamp_unimplemented"
+				and reason.text == player._performance.error
+				and reason.accessibility_name == player._performance.error
+				and host.mobile.overlay.recovery == player._forms.get("_rhythm_recovery_view"),
+				"New Free Play owner reports its longer actual choreography refusal")
+			_check(host.mobile.overlay.get_global_rect().encloses(host.mobile.overlay.recovery.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(reason.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(retry.get_global_rect())
+				and host.mobile.overlay.recovery.get_global_rect().encloses(leave.get_global_rect()),
+				"Long wrapped choreography reason keeps both mobile actions visible")
+			# Exercise the actual host resize path while the same failure
+			# is live; Android playing uses 1280x800, and the narrower
+			# landscape control catches stale wrapping minimum sizes.
+			var prior_scale := root.content_scale_size
+			for viewport: Vector2i in [Vector2i(1280, 800), Vector2i(720, 360), prior_scale]:
+				root.content_scale_size = viewport
+				await process_frame
+				await process_frame
+				_check(reason.text == player._performance.error and reason.is_visible_in_tree()
+					and host.mobile.overlay.get_global_rect().encloses(host.mobile.overlay.recovery.get_global_rect())
+					and host.mobile.overlay.recovery.get_global_rect().encloses(reason.get_global_rect())
+					and host.mobile.overlay.recovery.get_global_rect().encloses(retry.get_global_rect())
+					and host.mobile.overlay.recovery.get_global_rect().encloses(leave.get_global_rect()),
+					"Same failure stays fully visible through ordinary mobile viewport resize %s" % viewport)
 			_tap(leave)
 			_check(player.app_state == KogadoHyMainPlayer.AppState.SONG_SELECT and not player._performance.pending, "Return to Free Play without restarting audio")
 			player.enter_title()

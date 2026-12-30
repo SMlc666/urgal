@@ -30,11 +30,77 @@ var _slot_guard: Dictionary = {}
 var _game_exit_hover := ""
 var _song_select_ticks := 0
 var _song_select_tick_fraction := 0.0
+# One form-owned recovery view per ordinary player. Mobile mounts the
+# same view into its controls; desktop creates it only on actual failure.
+var _rhythm_recovery_view: Control
 
 
 func _init(host: KogadoHyMainPlayer, actions: FormActions) -> void:
 	player = host
 	commands = actions
+
+
+func _make_rhythm_recovery_view() -> Control:
+	if not is_instance_valid(_rhythm_recovery_view):
+		var script := load("res://engines/kogado_hy/mobile/rhythm_recovery.gd") as Script
+		_rhythm_recovery_view = script.new()
+	return _rhythm_recovery_view
+
+
+func claim_mobile_rhythm_recovery(container: Control) -> Control:
+	var view := _make_rhythm_recovery_view()
+	if view.get_parent() != null and view.get_parent() != player and view.get_parent() != container:
+		return null # A second mobile owner cannot steal the active view.
+	if view.is_connected("chosen", _recover_desktop_rhythm):
+		view.disconnect("chosen", _recover_desktop_rhythm)
+	if view.get_parent() == null:
+		container.add_child(view)
+	elif view.get_parent() != container:
+		view.call("sync", null)
+		view.reparent(container, false)
+	return view
+
+
+func release_mobile_rhythm_recovery(container: Control) -> void:
+	if not is_instance_valid(_rhythm_recovery_view) or _rhythm_recovery_view.get_parent() != container:
+		return
+	_rhythm_recovery_view.call("sync", null)
+	_rhythm_recovery_view.reparent(player, false)
+	_rhythm_recovery_view.connect("chosen", _recover_desktop_rhythm)
+
+
+func _recover_desktop_rhythm(retry: bool, owner: int, request: int) -> void:
+	if not is_instance_valid(_rhythm_recovery_view) or _rhythm_recovery_view.get_parent() != player \
+			or not player.is_inside_tree() or player.get_tree().paused or not player.is_visible_in_tree() \
+			or owner != player.get_instance_id() or request != player._performance._request \
+			or player.app_state != AppState.MUSICU or player._performance.pending or player._performance.error.is_empty():
+		return
+	player._performance.recover(retry)
+
+
+func sync_desktop_rhythm_recovery() -> void:
+	if not player.is_inside_tree():
+		return
+	var failed := player.app_state == AppState.MUSICU and not player._performance.pending and not player._performance.error.is_empty()
+	if not is_instance_valid(_rhythm_recovery_view):
+		if not failed:
+			return
+		var view := _make_rhythm_recovery_view()
+		player.add_child(view)
+		view.connect("chosen", _recover_desktop_rhythm)
+	# The mobile host owns layout and input while the very same view is
+	# mounted there. A normal desktop frame never creates a second one.
+	if _rhythm_recovery_view.get_parent() != player:
+		return
+	if not failed:
+		_rhythm_recovery_view.call("sync", null)
+		return
+	_rhythm_recovery_view.call("sync", player)
+	var area := Vector2(minf(640, maxf(0, player.size.x - 16)), minf(184, maxf(112, player.size.y * 0.4)))
+	_rhythm_recovery_view.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_rhythm_recovery_view.size = area
+	_rhythm_recovery_view.position = Vector2(maxf(0, (player.size.x - _rhythm_recovery_view.size.x) * 0.5),
+		maxf(0, player.size.y - _rhythm_recovery_view.size.y - 8))
 
 
 ## The active modal wins even when the underlying screen remains mounted.
