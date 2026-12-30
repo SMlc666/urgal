@@ -182,6 +182,10 @@ func is_bgm_unlocked(track_id: int) -> bool:
 func record_song_score(song_code: String, rank: int, score_val: int) -> bool:
 	if song_code.is_empty() or rank < 0 or rank > 2 or score_val <= 0 or score_val > 0x7fffffff:
 		return false
+	# No recovered eviction policy for the full native table; an existing
+	# identity can still improve, a new one cannot displace a saved record.
+	if not high_scores.has(song_code) and high_scores.size() >= HySaveFormat.MAX_RANK_SONGS:
+		return false
 	var arr: Array = high_scores.get(song_code, [0, 0, 0])
 	while arr.size() < 3:
 		arr.append(0)
