@@ -51,6 +51,7 @@ class ResidentReplay:
 	var _last_generation := 0
 	var _tested_failed_frame := false
 	var _direct := false
+	var _tested_direct_under_role := false
 
 	func _send(key: String, value: Dictionary) -> void:
 		_mutex.lock()
@@ -128,6 +129,35 @@ class ResidentReplay:
 		backend.finish_frame_batch()
 		var stats: Dictionary = batch.snapshot()
 		return painted and committed and stats.clears == 1 and stats.dispatches == 0 and stats.direct_image_presentations == 1 			and stats.buffer_resolves == 0 and stats.copies == 0 and stats.submits == 0 and stats.syncs == 0 and stats.readbacks == 0 			and _renderer.capture_resident_async(_wrong_size,1,_clear_only_captured)
+
+
+	# Executed on the real main graph only after an actual complete WIPE.
+	# This separate ownership control must not become any frame's work receipt.
+	func _direct_under_role_controls() -> bool:
+		var backend: UrgalSiglusRdGpuBackend = _renderer._rd_backend
+		var owner := backend._image_targets
+		var program := backend._sampled_wipe_direct
+		var ordinary := backend._producer_variant("sprite",backend._GLSL_SPRITE_2D,true,true,false)
+		if program.is_empty() or not ordinary.ok or not backend.begin_frame_batch(true): return false
+		var extent := Vector2i(2,3)
+		var under := owner.create_cleared(extent,Color.RED)
+		var dest := owner.create_cleared(extent,Color.BLACK)
+		var sealed := owner.create_cleared(extent,Color.GREEN)
+		var wrong := owner.create_cleared(Vector2i(1,3),Color.BLUE)
+		var lease := owner.seal(sealed)
+		var passed := under.is_valid() and dest.is_valid() and sealed.is_valid() and wrong.is_valid() and lease!=null
+		if passed:
+			# Old generic slot-1 rule refused this exact same-frame source.
+			passed = not owner.version_binding_valid(under) 				and backend._slot1_image_source_valid(program.shader,program.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,dest,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,wrong,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,_target,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,under,extent,dest) 				and backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,ordinary.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,program.pipeline,under,extent,dest)
+		if under.is_valid():
+			passed = owner.retire(under) and passed
+			passed = not backend._slot1_image_source_valid(program.shader,program.pipeline,under,extent,dest) and passed
+		if dest.is_valid(): passed = owner.retire(dest) and passed
+		if wrong.is_valid(): passed = owner.retire(wrong) and passed
+		if lease!=null: passed = owner.retire_version(lease) and passed
+		elif sealed.is_valid(): passed = owner.retire(sealed) and passed
+		backend.finish_frame_batch()
+		return passed and owner.transient_count()==0 and owner.version_count()==0
 
 
 	func _clear_only_captured(generation: int, bytes: PackedByteArray) -> void:
@@ -213,6 +243,11 @@ class ResidentReplay:
 						_renderer.capture_resident_async(_target, _last_generation, _captured) 						or _renderer.execute_resident_draw_plan(item.plan, _target, _last_generation).ok)):
 				_send(key, {"ok": false, "error": "Resident generation or async capture contract failed"})
 				return
+			if _direct and not _tested_direct_under_role and ResidentSessionContract.direct_scene_clears(item.plan)==3:
+				if not _direct_under_role_controls():
+					_send(key,{"ok":false,"error":"Actual direct UNDER source role/isolation controls failed"})
+					return
+				_tested_direct_under_role = true
 			var failure_control := false
 			if not _tested_failed_frame and batch.dispatches > 1:
 				if not (_fail_direct_frame(item.plan,generation,batch.dispatches) if _direct else _fail_partial_frame(item.plan,generation,batch.dispatches)):
@@ -276,7 +311,8 @@ class ResidentReplay:
 		_target = RID()
 		_wrong_size = RID()
 		_send("disposed", {"ok": ok and RenderingServer.get_rendering_device() != null,
-			"direct_legacy_absent":direct_legacy_absent,"wipe_compiled":wipe_compiled})
+			"direct_legacy_absent":direct_legacy_absent,"wipe_compiled":wipe_compiled,
+			"under_role_validated":_tested_direct_under_role})
 
 
 	func retirement_state() -> void:
@@ -1042,8 +1078,9 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	if not summary.get("ok", false) or not disposed.ok or not viewport_retired:
 		_fail_and_quit("Resident matrix failed: %s; disposal=%s; viewport retired=%s" % [str(summary), str(disposed), viewport_retired])
 		return false
-	if direct and (not disposed.get("direct_legacy_absent",false) or disposed.get("wipe_compiled") == ordinary_only):
-		_fail_and_quit("Strict direct owner compiled a legacy or unrelated WIPE pipeline")
+	if direct and (not disposed.get("direct_legacy_absent",false) or disposed.get("wipe_compiled") == ordinary_only
+			or disposed.get("under_role_validated") == ordinary_only):
+		_fail_and_quit("Strict direct owner compiled a legacy/unrelated WIPE or lacked actual UNDER role controls")
 		return false
 	var retired_viewports: int = int(summary.retired_viewports) + 1
 	if native_frames != null or direct:
@@ -1096,6 +1133,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		summary["clear_only_explicit_capture"] = 1
 		summary["direct_legacy_pipeline_absent"] = disposed.direct_legacy_absent
 		summary["direct_wipe_pipeline_compiled"] = disposed.wipe_compiled
+		summary["direct_under_role_validated"] = disposed.under_role_validated
 		summary["history_scene_only_indices"] = history_indices
 		summary["unqualified_history_indices"] = []
 		if ordinary_only:

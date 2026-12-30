@@ -1460,6 +1460,17 @@ func free_rt_buffer(rt_rid: RID) -> void:
 		_batch.retire(rt_rid, size)
 
 
+## Slot 1 has two distinct real shader contracts. Sprite/E-mote image
+## sources must always be sealed versions. The exact direct-WIPE program
+## instead reads its independently produced current-frame UNDER image.
+## A matching slot number alone must never grant that mutable image role.
+func _slot1_image_source_valid(shader: RID,pipeline: RID,source: RID,size: Vector2i,destination: RID) -> bool:
+	if _image_targets == null: return false
+	if not _sampled_wipe_direct.is_empty() and shader == _sampled_wipe_direct.shader and pipeline == _sampled_wipe_direct.pipeline:
+		return source != destination and _image_targets.matches(source,size) and _image_targets.matches(destination,size)
+	return _image_targets.version_binding_valid(source)
+
+
 ## Storage bindings stay in shader order. A RID is borrowed; a byte array is
 ## one dispatch-owned upload. The shared command batch retains all successful
 ## dispatch resources through the next fence; an unrecorded setup failure frees
@@ -1481,8 +1492,12 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 				if ids.size() != 1 or not _is_rt_image(ids[0]):
 					return {"ok": false, "error": "Invalid owned compute image binding"}
 				if i == 1:
-					if not _image_targets.version_binding_valid(ids[0]):
-						return {"ok": false, "error": "Unsealed or stale image source"}
+					var destination := RID()
+					if bindings[0] is RDUniform and bindings[0].uniform_type == RenderingDevice.UNIFORM_TYPE_IMAGE:
+						var target_ids: Array[RID] = bindings[0].get_ids()
+						if target_ids.size() == 1: destination = target_ids[0]
+					if not _slot1_image_source_valid(shader,pipeline,ids[0],Vector2i(fb_w,fb_h),destination):
+						return {"ok": false, "error": "Unsealed, stale or wrong-role compute image source"}
 				elif i not in [0,4] or not _image_targets.matches(ids[0], Vector2i(fb_w, fb_h)):
 					return {"ok": false, "error": "Invalid writable image or snapshot extent"}
 			elif binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
