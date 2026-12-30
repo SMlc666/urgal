@@ -798,6 +798,32 @@ owner still validates its no-WIPE/lazy-pipeline contract independently
 of all 59 actual mixed chronological scene-owner submissions. No local
 Godot actual GPU or physical Android result is claimed here.
 
+The rich local sampled history control now distinguishes two actual
+failure stages on the same native feedback frame. Malformed native
+WIPE constants are rejected by preflight before creating a new batch;
+all prior accepted image leases, backing RIDs, version metadata and batch
+counters must stay unchanged. A separately malformed final sprite has
+valid pass structure and fails only at affine parameter packing, after
+actual feedback and WIPE commands have been recorded. That late failure
+must preserve the same physical versions, leave zero transient targets,
+pending submissions or deferred resources, and retain the existing
+nonzero clear/dispatch assertions without any readback. The subsequent
+unmodified source frame still has the original strict independent
+pixel comparison and replaced-version retirement checks.
+
+Godot 4.7 (5b4e0cb0f) separately emits a shutdown-thread diagnostic
+in hosted X11 separate-render-thread runs; this was already observed
+after successful scene-owner retirement before product promotion.
+Upstream assigns the global RenderingDevice to the worker in
+`RenderingServerDefault::_assign_mt_ids`. Its worker shutdown does not
+reassign that borrowed global object's owner before display-server
+destruction on the main thread, where `RenderingDevice::finalize` checks
+the original thread. The existing Vulkan job includes an empty-project
+control which observes the actual global device on its render thread
+without any Urgal resources. Its shutdown warning is reported as
+observed or not reproduced, not suppressed; no engine-owned local
+device or resident image lifetime assertion is weakened.
+
 ### Ordinary native player on the direct resident graph (product promotion)
 
 The ordinary Siglus-family player now selects the real main

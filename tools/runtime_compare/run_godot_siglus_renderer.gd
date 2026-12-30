@@ -725,26 +725,48 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 		var rich_typed := sampled_wipe_required and manifest.has("sampled_rich_selected_indices")
 		var under_typed := sampled_wipe_required and manifest.has("sampled_under_selected_indices")
 		var feedback_rollback := false
+		var feedback_preflight := false
 		var previous_versions: Dictionary = renderer._emote_image_versions.duplicate() if rich_typed else {}
 		if rich_typed and _has_typed_feedback(plan):
-			if previous_versions.is_empty():
+			var prior := _typed_feedback_snapshot(renderer)
+			if previous_versions.is_empty() or prior.size() != previous_versions.size():
 				renderer.dispose_rd()
-				_fail_and_quit("Rich feedback control lacks previous actual image version")
+				_fail_and_quit("Rich feedback control lacks previous actual owned image version")
 				return false
-			var broken: Dictionary = plan.duplicate(true)
-			for p: Dictionary in broken.passes:
+			# Native option constants now have an explicit early qualification
+			# gate. Keep the original malformed effect as a stronger negative:
+			# refuse before any new batch, and keep every accepted physical lease.
+			var invalid_options: Dictionary = plan.duplicate(true)
+			for p: Dictionary in invalid_options.passes:
 				for cmd: Dictionary in p.commands:
-					if cmd.kind == "wipe_composite": cmd.uniforms.effect_option3 = [0,0,0,0] # valid structure; fail after staged prepass
-			var failed: Dictionary = renderer.execute_sampled_wipe_validation(broken)
+					if cmd.kind == "wipe_composite": cmd.uniforms.effect_option3 = [0,0,0,0]
+			var before_batch: Dictionary = renderer._rd_backend.get_batch_stats()
+			var failed: Dictionary = renderer.execute_sampled_wipe_validation(invalid_options)
+			feedback_preflight = not failed.ok and "Unexpected native WIPE effect constants" in failed.get("error","") \
+				and renderer._rd_backend.get_batch_stats() == before_batch \
+				and _typed_feedback_preserved(renderer,previous_versions,prior)
+			if not feedback_preflight:
+				renderer.dispose_rd()
+				_fail_and_quit("Malformed native WIPE effect preflight changed accepted typed history or performed new GPU work")
+				return false
+			# The distinct malformed final ordinary producer is structurally
+			# admitted, then fails only after the actual freshly staged feedback
+			# prepass and completed WIPE. Do not let an early rejection pass this.
+			var broken := ResidentSessionContract.direct_late_failure(plan)
+			if broken.is_empty():
+				renderer.dispose_rd()
+				_fail_and_quit("Rich feedback control lacks a real late source producer")
+				return false
+			failed = renderer.execute_sampled_wipe_validation(broken)
 			var failed_batch: Dictionary = renderer._rd_backend.get_batch_stats()
-			feedback_rollback = not failed.ok and "Unexpected native WIPE effect constants" in failed.get("error","") \
-				and renderer._emote_image_versions == previous_versions \
-				and renderer._rd_backend._image_targets.transient_count() == 0 \
-				and renderer._rd_backend.image_version_count() == previous_versions.size() \
-				and failed_batch.clears >= 3 and failed_batch.dispatches >= 2 and failed_batch.readbacks == 0
+			feedback_rollback = not failed.ok and "invalid affine transform" in failed.get("error","") \
+				and _typed_feedback_preserved(renderer,previous_versions,prior) \
+				and failed_batch.clears >= 3 and failed_batch.dispatches >= 2 and failed_batch.readbacks == 0 \
+				and failed_batch.get("active",true) == false and failed_batch.get("pending",-1) == 0 \
+				and failed_batch.get("deferred",-1) == 0
 			if not feedback_rollback:
 				renderer.dispose_rd()
-				_fail_and_quit("Actual failed typed feedback frame did not preserve accepted version")
+				_fail_and_quit("Actual late typed feedback failure did not preserve accepted physical version: %s; batch=%s" % [str(failed),str(failed_batch)])
 				return false
 		var start_us := Time.get_ticks_usec()
 		var exec_res: Dictionary = renderer.execute_sampled_wipe_validation(plan) if sampled_wipe_required else renderer.execute_draw_plan(plan)
@@ -789,6 +811,7 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 							renderer.dispose_rd()
 							_fail_and_quit("Replaced or inactive image version survived acceptance")
 							return false
+					if feedback_preflight: batch["feedback_preflight_refusal"] = true
 					if feedback_rollback: batch["feedback_failure_rollback"] = true
 					if exec_res.typed_emote_targets > 0:
 						var accepted_versions: Dictionary = renderer._emote_image_versions.duplicate()
@@ -869,6 +892,30 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 			out_dir,
 		]
 	)
+	return true
+
+
+# Snapshot immutable accepted version identity as scalar data and real lease
+# / backing RID. A shallow copy of dictionaries alone would conceal any
+# in-place mutation, so record the exact owner mapping independently.
+static func _typed_feedback_snapshot(renderer: UrgalSiglusGodotRendererScript) -> Dictionary:
+	var result := {}
+	for name: String in renderer._emote_image_versions:
+		var entry: Dictionary = renderer._emote_image_versions[name]
+		var lease: RefCounted = entry.get("image_lease")
+		if lease == null or not renderer._rd_backend.owns_image_version(lease): return {}
+		var rid: RID = renderer._rd_backend._image_targets._versions.get(lease,RID())
+		if not rid.is_valid(): return {}
+		result[name] = [lease,rid,entry.get("version"),entry.get("width"),entry.get("height"),entry.get("feedback_ready")]
+	return result
+
+
+static func _typed_feedback_preserved(renderer: UrgalSiglusGodotRendererScript, prior_entries: Dictionary, prior: Dictionary) -> bool:
+	if renderer._emote_image_versions != prior_entries or renderer._rd_backend._image_targets.transient_count() != 0 \
+			or renderer._rd_backend.image_version_count() != prior.size() or _typed_feedback_snapshot(renderer) != prior:
+		return false
+	for name: String in prior_entries:
+		if not is_same(renderer._emote_image_versions.get(name),prior_entries[name]): return false
 	return true
 
 

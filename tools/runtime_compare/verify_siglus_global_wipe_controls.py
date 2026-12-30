@@ -795,10 +795,11 @@ def verify_sampled_rich(ref: Path, cand: Path, baseline: Path) -> None:
             raise ValueError(f"rich frame {i}: wrong necessary snapshots/typed versions/lifetime")
         if emote and stats.get("same_version_reuse") is not True:
             raise ValueError(f"rich frame {i}: exact unchanged image version not proven")
-        if i==15 and stats.get("feedback_failure_rollback") is not True:
-            raise ValueError("actual retained feedback rollback not proven")
+        if i==15 and (stats.get("feedback_preflight_refusal") is not True
+                      or stats.get("feedback_failure_rollback") is not True):
+            raise ValueError("actual early malformed effect refusal and late retained feedback rollback not proven")
     print(f"[OK] {len(selected)} exact ordinary-to-typed rich producer frames; "
-          "7 mesh, 4 versioned E-mote (+ same-version and failed feedback rollback), "
+          "7 mesh, 4 versioned E-mote (+ same-version, early refusal and late feedback rollback), "
           "all real Overlay controls; no conversion copy or intermediate CPU readback")
 
 
