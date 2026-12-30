@@ -130,6 +130,17 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$released_bitmap_log"
 
+# Ordinary alpha mask canvas replacement must retire just the old bitmap owner.
+alpha_canvas_log="$run/entis-alpha-canvas-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_alpha_canvas_owner.gd >"$alpha_canvas_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$alpha_canvas_log" ||
+    ! grep -Fxq 'PASS entis_alpha_canvas_owner: actual mask replacement, authored paint, animation, saved canvas and retained-base controls' "$alpha_canvas_log"; then
+    cat "$alpha_canvas_log" >&2
+    exit 1
+fi
+cat "$alpha_canvas_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.

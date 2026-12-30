@@ -2801,25 +2801,23 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func set_alpha_image(alpha_res: Variant, alpha_range_value: int = 256) -> int:
-		alpha_resource = alpha_res as HostResource if alpha_res is HostResource else null
-		alpha_image = null
-		alpha_texture = null
-		alpha_range = alpha_range_value & 0xffffffff
-		if alpha_resource == null:
-			return 0
-		if alpha_resource.image == null and not alpha_resource.name.is_empty():
-			alpha_resource.load_image(alpha_resource.name)
-		if alpha_resource.image == null or alpha_resource.image.is_empty():
-			alpha_resource = null
-			return 0
-		alpha_image = alpha_resource.image
-		if alpha_range <= 256:
-			var mask_size := alpha_image.get_size()
+		var resource := alpha_res as HostResource if alpha_res is HostResource else null
+		var range_value := alpha_range_value & 0xffffffff
+		if resource != null and resource.image == null and not resource.name.is_empty():
+			resource.load_image(resource.name)
+		if resource != null and (resource.image == null or resource.image.is_empty()):
+			resource = null
+		if resource != null and range_value <= 256:
+			var mask_size := resource.image.get_size()
 			if image == null or image.get_size() != mask_size or image.get_format() != Image.FORMAT_RGBA8:
-				image = Image.create(mask_size.x, mask_size.y, false, Image.FORMAT_RGBA8)
-				image.fill(Color(0, 0, 0, 0))
-				texture = ImageTexture.create_from_image(image)
-				size = Vector2i(mask_size)
+				# Commit the replacement owner before changing the mask state.
+				if create_sprite(0x04000001, mask_size.x, mask_size.y) != 0:
+					return 0
+		alpha_resource = resource
+		alpha_image = resource.image if resource != null else null
+		alpha_texture = null
+		alpha_range = range_value
+		if alpha_image != null and alpha_range <= 256:
 			alpha_range = maxi(0, alpha_range)
 			var mask: Image = alpha_image.duplicate()
 			mask.convert(Image.FORMAT_RGBA8)
