@@ -205,7 +205,7 @@ func _legacy_draw(key: String, id: int, rect: Array, clip: Variant, coverage: in
 func _legacy_direct(primary: String, secondary: String, rect: Array, coverage: int, mix: int, crop := false) -> Dictionary:
 	var draw := _legacy_draw(primary,1,rect,null,coverage)
 	draw.blend = "legacy_rgbx_transition"
-	draw.native_rgbx_secondary = {"texture":secondary,"texture_id":2,"revision":"1","src":[0,0,1,1],"mix":mix}
+	draw["native_rgbx_secondary"] = {"texture":secondary,"texture_id":2,"revision":"1","src":[0,0,1,1],"mix":mix}
 	if crop:
 		draw.src = [0,0,6.0/7.0,2.0/3.0]
 		draw.native_rgbx_secondary.src = [1.0/7.0,1.0/3.0,6.0/7.0,2.0/3.0]
@@ -317,8 +317,10 @@ func _exercise_legacy_rgbx() -> bool:
 		var captured := capture.capture(fixture,{},generation)
 		var plan := {"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":64,
 			"logical_height":64,"logical_size":[64,64],"sequence":str(generation),"stream":"41","commands":case.commands}
-		if not captured.ok or not session.submit_owned(plan,captured.packet,generation,true):
-			good = false; break
+		if not captured.ok:
+			push_error("Exact RGBX fixture capture refused: " + case.name + ": " + str(captured.error)); good=false; break
+		if not session.submit_owned(plan,captured.packet,generation,true):
+			push_error("Exact RGBX fixture handoff refused: " + case.name); good=false; break
 		var rendered := await _wait(session,"render",generation)
 		var stats: Dictionary = rendered.get("submission_stats",{})
 		if not rendered.ok or stats.get("draw_lists")!=case.lists or stats.get("draw_calls")!=case.draws or stats.get("dispatches")!=case.dispatches:
