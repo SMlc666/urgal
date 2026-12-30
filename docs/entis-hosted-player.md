@@ -77,6 +77,21 @@ and playback preserve the prior native return conventions and channel logic.
 The real-codec fixture uses only generated audio and actual CSX calls, including
 SaveObject/LoadObject and live Dummy-player ownership.
 
+Ordinary form backgrounds and nonbutton image items retain their existing
+skin filename/archive/crop descriptor after successful CreateFormPage or
+SetSpriteImage. The same mounted-resource resolver used for button skin
+restoration reconstructs these visible bitmaps in a saved Sprite graph. A
+failed SetSpriteImage leaves the old art intact; an actual other bitmap
+source adoption or Release retires the former form art descriptor. Empty
+descriptors are omitted from non-form saves. Strict saved-form restoration
+rejects malformed, missing or conflicting recorded source descriptors
+before committing the staged graph; a later valid restore still works.
+The generated fixture covers page/background and cropped child replacements,
+the existing button skin control (including an authored button image override
+that does not acquire a separate ordinary source receipt), source retirement
+and failed restore into a live target. This reconstructs authored bitmap art, not mutable paint bytes
+or a previously held ResourceManager object.
+
 For Linux media and native save support, build and verify the Entis codec first
 using [the standalone instructions](../apps/entis/README.md). Then add
 `--linux-codec` to **both** preparation commands before the clean root import.
