@@ -982,11 +982,15 @@ different-stamp duplicate glyph allocations. Every initial allocation
 is actually byte-verified before coalescing. The next twelve distinct
 native generations preserve all 219 ordered key/extent/stamp rows,
 canonical immutable payload identity and complete native CPU raster.
-Only an exact same previously verified duplicate row with matching
-issued provenance *and* identical canonical Payload may avoid a repeat
-RGBA read; changed allocation/order/key or conflicting bytes remain
-re-read/refused. The actual scene now needs zero repeat native RGBA reads
-after the initial 219 validations. A separately generated native fully
+Only an opted-in capture stream on the script-free native bridge may
+borrow an independently verified duplicate row across strictly advancing
+positive native generations. The exact same issued provenance, ordinal
+and canonical Payload identity remain required. Ordinary capture,
+same-frame reacquisition, legacy and script peers keep their independent
+alias reread and conflicting-byte rejection (including a counterfeit
+unchanged stamp at a new generation). The actual source compares
+ordinary and same-frame alias rereads against zero repeat reads for the
+qualified advancing scene, after the initial 219 validations. A separately generated native fully
 revealed manual MESSAGE_KEY page is separately qualified below; it is
 not confused with the hard-WAIT admission.
 

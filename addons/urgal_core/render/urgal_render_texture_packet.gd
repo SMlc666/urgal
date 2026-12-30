@@ -118,7 +118,8 @@ static func _valid_provenance(stamp: String) -> bool:
 
 
 static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source: RefCounted,
-		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int) -> Dictionary:
+		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int,
+		allow_verified_native_duplicates := false) -> Dictionary:
 	if host == null or source == null or sequence_id <= 0 or expected_frame_index < -1 \
 			or (previous != null and (not previous.belongs_to(source) or sequence_id <= previous.sequence()
 				or (previous.native_frame_index() >= 0 and expected_frame_index < previous.native_frame_index()))):
@@ -133,6 +134,14 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	var frame_bytes := 0
 	var has_hash := host.has_method("get_render_ir_texture_hash")
 	var has_provenance := host.has_method("get_render_ir_texture_provenance")
+	# Only the native bridge itself issues owner-epoch/immutable-token
+	# stamps for its exact acquired frame. A script peer can advertise the
+	# same methods and counterfeit a stamp but has no such capability.
+	# Preserve the existing revalidation contract for ordinary capture,
+	# same-frame reacquisition, legacy sources and all script peers.
+	var reuse_native_duplicates := allow_verified_native_duplicates and has_provenance \
+		and host.is_class("UrgalCoreHost") and host.get_script() == null \
+		and previous != null and previous._frame_index > 0 and expected_frame_index > previous._frame_index
 	var provenance_present: Variant = null
 	var current_stamp_keys := {}
 	var descriptor_rows: Array = []
@@ -194,7 +203,7 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 		# immutable backing only with its own exact same issued descriptor,
 		# same source, same ordinal and same canonical Payload identity.
 		# Changed stamp/order/canonical allocation still requires a real read.
-		var prior_duplicate_verified: bool = not adjacent and not stamp.is_empty() and previous != null \
+		var prior_duplicate_verified: bool = reuse_native_duplicates and not adjacent and not stamp.is_empty() \
 			and i < previous._descriptor_rows.size() and previous._descriptor_rows[i] == descriptor \
 			and is_same(record,previous._by_key.get(key))
 		if record == null or (not adjacent and record._provenance != stamp and not prior_duplicate_verified):

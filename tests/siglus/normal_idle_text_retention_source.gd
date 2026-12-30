@@ -15,7 +15,10 @@ func _exercise(library: String, game: String, saves: String, reference: String, 
 	return ok
 
 func _source(core: Object, reference: String, scope: int) -> bool:
-	var stream := Capture.new()
+	var stream := Capture.new(true)
+	var default_stream := Capture.new()
+	var default_packet: Object
+	var default_alias_reads := -1
 	var first_packet: Object
 	var first_pixels := PackedByteArray()
 	var first_wait: Array
@@ -54,6 +57,26 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			signature=Idle.qualified_signature(encoded,norm.plan,generation,packet.packet)
 			if signature.is_empty(): return false
 			initial_qualify_us=Time.get_ticks_usec()-start
+			# Exact native repeat of the same acquired generation still
+			# validates every separate allocation that shares a content key.
+			# A separate capture owner cannot use the advancing-frame loan.
+			var same_frame := Capture.new(true)
+			var acquired := same_frame.capture(core,{},generation)
+			var repeated := same_frame.capture(core,{},generation)
+			var first_stamps := {}
+			var expected_reads := 0
+			for descriptor: Array in packet.packet._descriptor_rows:
+				if not first_stamps.has(descriptor[0]): first_stamps[descriptor[0]]=descriptor[3]
+				elif first_stamps[descriptor[0]]!=descriptor[3]: expected_reads+=1
+			if not acquired.ok or not repeated.ok or expected_reads<=0 or repeated.uploaded!=expected_reads \
+					or repeated.packet.names()!=acquired.packet.names() \
+					or repeated.packet.shares_exact_owned_payloads(acquired.packet,same_frame.source()): return false
+			for name:String in repeated.packet.names():
+				if repeated.packet.copy_rgba8(name)!=acquired.packet.copy_rgba8(name): return false
+			var default_first := default_stream.capture(core,{},generation)
+			if not default_first.ok or default_first.uploaded!=219: return false
+			default_packet=default_first.packet
+			default_alias_reads=expected_reads
 		else:
 			# Actual fast candidate source before any parsed plan exists.
 			var before := Time.get_ticks_usec()
@@ -78,6 +101,16 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			before=Time.get_ticks_usec()
 			if Idle.qualified_signature(encoded,norm.plan,generation,packet.packet)!=signature:return false
 			qualify_us+=Time.get_ticks_usec()-before
+			if default_packet!=null:
+				var default_next:=default_stream.capture(core,{},generation)
+				if not default_next.ok or default_next.uploaded!=default_alias_reads \
+						or not default_next.packet.shares_exact_owned_payloads(default_packet,default_stream.source()): return false
+				for name:String in default_next.packet.names():
+					if default_next.packet.copy_rgba8(name)!=packet.packet.copy_rgba8(name): return false
+				print("NATIVE_DUPLICATE_OWNER=PASS SCOPE=",scope," DEFAULT_ADVANCING_REREADS=",default_alias_reads,
+					" SAME_FRAME_REREADS=",default_alias_reads," OPTED_IN_ADVANCING_REREADS=",packet.uploaded)
+				default_packet=null
+				default_stream=null
 		if packet.packet._descriptor_rows.size()!=219 or packet.packet.names().size()!=52:return false
 		var pixels: PackedByteArray=core.acquire_framebuffer_rgba8()
 		if pixels.size()!=800*600*4:return false
@@ -255,7 +288,7 @@ func _motion(library: String, game: String, saves: String) -> bool:
 	if DirAccess.make_dir_recursive_absolute(saves)!=OK:return false
 	var core:Object=ClassDB.instantiate("UrgalCoreHost")
 	if not core.load_core(library) or not core.create_instance(game,saves,2,160,120):return false
-	var stream:=Capture.new()
+	var stream:=Capture.new(true)
 	var prior_packet:Object
 	var prior_signature:=""
 	var prior_wait:Array=[]

@@ -339,7 +339,7 @@ func attach_player(parent: Control) -> Error:
 	_player.add_child(display)
 	bind_framebuffer(display)
 	if resolved_render_mode != RENDER_MODE_CPU_FRAMEBUFFER:
-		_texture_capture = _TextureCapture.new()
+		_texture_capture = _TextureCapture.new(true)
 		_resident = _ResidentSession.new(display,func(): return UrgalSiglusGodotRenderer.new(true),_texture_capture.source(),true)
 
 	_audio_host.configure(48000, 0.05)

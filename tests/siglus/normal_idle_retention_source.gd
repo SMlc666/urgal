@@ -32,14 +32,15 @@ func _check(condition: bool, label: String) -> bool:
 
 func _packet_negatives() -> bool:
 	# Deliberate owner/provenance controls, not native product frame evidence.
-	for change in ["revision","legacy","duplicate_revision","duplicate_order","duplicate_bytes","alias"]:
+	for change in ["revision","legacy","duplicate_revision","duplicate_order","duplicate_bytes",
+			"duplicate_corrupt_same_frame","duplicate_corrupt_advanced","alias"]:
 		var fixture := RevisionSource.new()
-		var stream := Capture.new()
+		var stream := Capture.new(true) # even opted in, a script peer has no native capability
 		if change=="legacy": fixture.stamp=""
 		if change.begins_with("duplicate"): fixture.descriptors=2
 		var aliases := {"123456789abcdef0":PackedStringArray(["alternate"])} if change=="alias" else {}
 		var first := stream.capture(fixture,aliases,1)
-		fixture.frame=2
+		fixture.frame=1 if change=="duplicate_corrupt_same_frame" else 2
 		if change=="revision": fixture.stamp="1:2"
 		if change=="duplicate_revision": fixture.second_stamp="2:2"
 		if change=="duplicate_order":
@@ -48,19 +49,20 @@ func _packet_negatives() -> bool:
 		if change=="duplicate_bytes":
 			fixture.second_stamp="2:2"
 			fixture.second_bad=true
-		var second := stream.capture(fixture,aliases,2)
-		if change=="duplicate_bytes":
-			if not _check(first.ok and not second.ok,"changed duplicate revision bytes disagree"): return false
+		if change.begins_with("duplicate_corrupt"): fixture.second_bad=true
+		var second := stream.capture(fixture,aliases,fixture.frame)
+		if change=="duplicate_bytes" or change.begins_with("duplicate_corrupt"):
+			if not _check(first.ok and not second.ok,"untrusted duplicate bytes disagree: "+change): return false
 		elif not _check(first.ok and second.ok and not second.packet.shares_exact_owned_payloads(first.packet,stream.source()),change): return false
 		if change=="duplicate_revision" and not _check(second.uploaded==1,"changed duplicate revision actually reread"): return false
 	var fixture := RevisionSource.new()
 	fixture.descriptors=2
-	var stream := Capture.new()
+	var stream := Capture.new(true)
 	var first := stream.capture(fixture,{},1)
 	fixture.frame=2
 	var second := stream.capture(fixture,{},2)
-	return _check(first.ok and first.uploaded==2 and second.ok and second.uploaded==0 \
-		and second.packet.shares_exact_owned_payloads(first.packet,stream.source()),"both separately proven duplicate allocations retained in exact order")
+	return _check(first.ok and first.uploaded==2 and second.ok and second.uploaded==1 \
+		and second.packet.shares_exact_owned_payloads(first.packet,stream.source()),"script peer rereads independent alias; canonical backing remains exact")
 
 func _observation_negatives(raw: String, generation: int) -> bool:
 	for key in ["schema","frame","scope","offers","wait_sequence","consumed","consumed_wait_sequence","runtime_activity","proc_generation"]:
@@ -128,8 +130,8 @@ func _exercise(args: PackedStringArray) -> bool:
 	_core=ClassDB.instantiate("UrgalCoreHost")
 	if not _core.load_core(args[0]) or not _core.create_instance(args[1],args[2],2,1280,720):
 		printerr(_core.get_last_error()); return false
-	var stream := Capture.new()
-	var foreign := Capture.new()
+	var stream := Capture.new(true)
+	var foreign := Capture.new(true)
 	var first: Dictionary
 	var first_packet: Object
 	var first_identity: Array
