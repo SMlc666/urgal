@@ -108,6 +108,18 @@ for method in test_named_modal_discovered_buttons_consume_actual_command_fields 
         timeout --kill-after=5s 120s python3 -B -m unittest -v "test_compare.EntisGeneratedPortChannelTests.$method"
 done
 
+# A source replacement must not retain the prior frame's numeric identity.
+# The independently generated colored pixels make save/restore observable.
+animation_log="$run/entis-animation-source-identity.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_animation_source_identity.gd >"$animation_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$animation_log" ||
+    ! grep -Fxq 'PASS entis_animation_source_identity: actual distinct colored frames, source replacement, same-slice save/restore and re-entry' "$animation_log"; then
+    cat "$animation_log" >&2
+    exit 1
+fi
+cat "$animation_log"
+
 # The owned Start/continuation successors use real generated CSX, message
 # projection and negative controls. Each test method has its own deadline:
 # one cumulative 120s cap killed later layouts on a slower hosted runner.

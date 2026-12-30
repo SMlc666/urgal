@@ -1990,6 +1990,9 @@ class HostSprite extends RefCounted:
 				attached_resource = null
 				image = res["image"]
 				texture = res["texture"]
+				# The base image just changed; the old frame index is no longer
+				# a valid presentation receipt even when its numeric value fits.
+				animation_view_frame = -1
 				animation_frames = res.get("frames", [image]).duplicate()
 				animation_frame_sizes.clear()
 				for frame: Image in animation_frames:
@@ -2018,6 +2021,7 @@ class HostSprite extends RefCounted:
 				archive_hint = res.archive_name
 				image = res.image
 				texture = res.texture
+				animation_view_frame = -1
 				size = Vector2i(image.get_width(), image.get_height())
 				animation_frames = res.image_frames.duplicate()
 				animation_frame_sizes.clear()
@@ -2230,8 +2234,7 @@ class HostSprite extends RefCounted:
 		var sequence_length := animation_sequence.size()
 		if begin_sequence < 0:
 			begin_sequence = animation_begin_sequence
-		else:
-			begin_sequence = posmod(begin_sequence, sequence_length)
+		begin_sequence = posmod(begin_sequence, sequence_length)
 		animation_begin_sequence = begin_sequence
 		animation_start_sequence = begin_sequence
 		animation_elapsed_ms = 0.0
