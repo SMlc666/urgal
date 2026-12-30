@@ -95,6 +95,18 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
     timeout --kill-after=5s 120s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_recorded_named_modal_scope
 
+# Real authored Resource pixel arrays and attached animation must share only
+# their own authoritative private frame0 image and texture.
+resource_frame_log="$run/entis-resource-frame0-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_resource_frame0_owner.gd >"$resource_frame_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$resource_frame_log" ||
+    ! grep -Fxq 'PASS entis_resource_frame0_owner: actual mutable Resource pixels, default/explicit DrawImage, attached animation and independent decode owners' "$resource_frame_log"; then
+    cat "$resource_frame_log" >&2
+    exit 1
+fi
+cat "$resource_frame_log"
+
 # Live discovered technical button identities use the same ordinary
 # modal command route. Each generated right lane consumes actual GUI
 # commands, including duplicate refusal and known comparison evidence.
