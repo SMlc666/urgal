@@ -266,7 +266,7 @@ var _closed := false
 # Optional engine-qualified immutable last physical frame. Retaining it is
 # separate from a new GPU receipt, and bounded to a single accepted packet.
 var _retain_stateless := false
-var _accepted_plan: Dictionary = {}
+var _accepted_signature := ""
 var _accepted_packet: _Packet
 var _accepted_physical_generation := 0
 
@@ -321,13 +321,13 @@ func _detach(rid: RID) -> void:
 
 
 func _clear_retention() -> void:
-	_accepted_plan = {}
+	_accepted_signature = ""
 	_accepted_packet = null
 	_accepted_physical_generation = 0
 
 
 func _record_retention(rendered: Dictionary) -> void:
-	if not _retain_stateless or not _pending.retention_candidate \
+	if not _retain_stateless or _pending.retention_signature.is_empty() \
 			or not rendered.get("needs_scene_commit") is bool or rendered.needs_scene_commit: return
 	var stats: Variant = rendered.get("submission_stats")
 	if not stats is Dictionary or not stats.get("direct_image_presentations") is int \
@@ -336,35 +336,37 @@ func _record_retention(rendered: Dictionary) -> void:
 	for field in ["history_candidate_versions","history_reused_versions","history_retiring_versions","history_prior_versions",
 			"copies","image_copies","buffer_resolves","readbacks","submits","syncs"]:
 		if not stats.get(field) is int or stats[field] != 0: return
-	_accepted_plan = _pending.plan
+	_accepted_signature = _pending.retention_signature
 	_accepted_packet = _pending.packet
 	_accepted_physical_generation = _pending.generation
 
 
 ## Keep the exact already accepted image only. Engine supplies a strict
-## source-specific stateless plan comparison after qualifying its actual VM
+## exact source-specific stateless plan signature after qualifying its actual VM
 ## state. No new draw, texture bind, renderer call, acknowledgment or capture.
 ## A refused optimization simply takes the ordinary complete render path.
-func retain_unchanged(plan: Dictionary, packet: _Packet, generation: int, matcher: Callable) -> Dictionary:
-	if not _on_scene() or not _retain_stateless or _closed or _closing or _broken or is_pending() \
-			or _capture_generation != 0 or not is_instance_valid(_display) or not _displayed.is_valid() \
-			or _accepted_packet == null or _accepted_physical_generation <= 0 or generation <= _last_generation \
-			or packet == null or packet.native_frame_index() != generation or not _json_tree(plan,false) \
-			or not packet.shares_exact_owned_payloads(_accepted_packet,_source) or not matcher.is_valid():
+func matches_retained_signature(generation: int, signature: String) -> bool:
+	return _on_scene() and _retain_stateless and not _closed and not _closing and not _broken and not is_pending() \
+		and _capture_generation==0 and _accepted_packet!=null and _accepted_physical_generation>0 \
+		and generation>_last_generation and not signature.is_empty() and signature==_accepted_signature
+
+
+func retain_unchanged(logical_size: Vector2i, packet: _Packet, generation: int, signature: String) -> Dictionary:
+	if not matches_retained_signature(generation,signature) or not is_instance_valid(_display) or not _displayed.is_valid() \
+			or packet == null or packet.native_frame_index() != generation \
+			or not packet.shares_exact_owned_payloads(_accepted_packet,_source):
 		return {}
 	var size: Variant = _sizes.get(_displayed)
 	var wrapper: Texture2DRD = _wrappers.get(_displayed)
-	if not size is Vector2i or plan.get("logical_size") != [size.x,size.y] \
+	if not size is Vector2i or logical_size != size \
 			or wrapper == null or wrapper.texture_rd_rid != _displayed \
 			or _display.texture != wrapper or _display.surface != null or _display.logical_size != size:
 		return {}
-	var matches: Variant = matcher.call(_accepted_plan,_accepted_physical_generation,plan,generation)
-	if not matches is bool or not matches: return {}
 	_last_generation = generation # logical only; render owner remains at physical generation
 	return {"retained":true,"native_generation":generation,"physical_generation":_accepted_physical_generation,"size":size}
 
 
-func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false, retention_candidate := false) -> bool:
+func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false, retention_signature := "") -> bool:
 	if not _on_scene() or _closed or _closing or _broken or not is_instance_valid(_display) or is_pending() \
 			or generation <= _last_generation or packet == null or not packet.belongs_to(_source) \
 			or packet.native_frame_index() != generation or not _json_tree(plan, false):
@@ -387,7 +389,7 @@ func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture :=
 		_capture_displayed = false
 	_pending = {"generation": generation, "size": size, "plan": plan, "packet": packet,
 		"capture_wanted": capture, "capture_requested": requested,
-		"retention_candidate": retention_candidate}
+		"retention_signature": retention_signature}
 	_last_generation = generation
 	RenderingServer.call_on_render_thread(_worker.submit.bind(_epoch, generation, size, plan, packet, requested))
 	return true

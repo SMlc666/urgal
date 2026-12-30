@@ -11,14 +11,17 @@ class RevisionSource extends RefCounted:
 	var stamp := "1:1"
 	var hash_key := "123456789abcdef0"
 	var descriptors := 1
+	var second_stamp := "2:1"
+	var second_bad := false
 	func get_frame_index() -> int: return frame
 	func get_render_ir_texture_count() -> int: return descriptors
 	func get_render_ir_texture_key(_i: int) -> String: return "img_"+hash_key
 	func get_render_ir_texture_hash(_i: int) -> String: return hash_key
 	func get_render_ir_texture_width(_i: int) -> int: return 1
 	func get_render_ir_texture_height(_i: int) -> int: return 1
-	func get_render_ir_texture_provenance(_i: int) -> String: return stamp
-	func get_render_ir_texture_rgba8(_i: int) -> PackedByteArray: return PackedByteArray([1,2,3,255])
+	func get_render_ir_texture_provenance(i: int) -> String: return stamp if i==0 else second_stamp
+	func get_render_ir_texture_rgba8(i: int) -> PackedByteArray:
+		return PackedByteArray([9,2,3,255]) if i>0 and second_bad else PackedByteArray([1,2,3,255])
 
 var _core: Object
 var _checks := 0
@@ -29,18 +32,35 @@ func _check(condition: bool, label: String) -> bool:
 
 func _packet_negatives() -> bool:
 	# Deliberate owner/provenance controls, not native product frame evidence.
-	for change in ["revision","legacy","duplicate","alias"]:
+	for change in ["revision","legacy","duplicate_revision","duplicate_order","duplicate_bytes","alias"]:
 		var fixture := RevisionSource.new()
 		var stream := Capture.new()
 		if change=="legacy": fixture.stamp=""
-		if change=="duplicate": fixture.descriptors=2
+		if change.begins_with("duplicate"): fixture.descriptors=2
 		var aliases := {"123456789abcdef0":PackedStringArray(["alternate"])} if change=="alias" else {}
 		var first := stream.capture(fixture,aliases,1)
 		fixture.frame=2
 		if change=="revision": fixture.stamp="1:2"
+		if change=="duplicate_revision": fixture.second_stamp="2:2"
+		if change=="duplicate_order":
+			fixture.stamp="2:1"
+			fixture.second_stamp="1:1"
+		if change=="duplicate_bytes":
+			fixture.second_stamp="2:2"
+			fixture.second_bad=true
 		var second := stream.capture(fixture,aliases,2)
-		if not _check(first.ok and second.ok and not second.packet.shares_exact_owned_payloads(first.packet,stream.source()),change): return false
-	return true
+		if change=="duplicate_bytes":
+			if not _check(first.ok and not second.ok,"changed duplicate revision bytes disagree"): return false
+		elif not _check(first.ok and second.ok and not second.packet.shares_exact_owned_payloads(first.packet,stream.source()),change): return false
+		if change=="duplicate_revision" and not _check(second.uploaded==1,"changed duplicate revision actually reread"): return false
+	var fixture := RevisionSource.new()
+	fixture.descriptors=2
+	var stream := Capture.new()
+	var first := stream.capture(fixture,{},1)
+	fixture.frame=2
+	var second := stream.capture(fixture,{},2)
+	return _check(first.ok and first.uploaded==2 and second.ok and second.uploaded==0 \
+		and second.packet.shares_exact_owned_payloads(first.packet,stream.source()),"both separately proven duplicate allocations retained in exact order")
 
 func _observation_negatives(raw: String, generation: int) -> bool:
 	for key in ["schema","frame","scope","offers","wait_sequence","consumed","consumed_wait_sequence","runtime_activity","proc_generation"]:
@@ -58,8 +78,12 @@ func _observation_negatives(raw: String, generation: int) -> bool:
 	var identity := Idle.wait_identity(raw,generation)
 	return _check(not identity.is_empty() and Idle.wait_identity(JSON.stringify(changed),generation)!=identity,"different observed proc generation")
 
-func _plan_negatives(old: Dictionary, newest: Dictionary, generation: int) -> bool:
-	for control in ["extent","clear","geometry","alpha","descriptor","history","feedback","kind","mask","frame_index","unknown_uniform","command_order","type_coercion","float_delta"]:
+func _plan_negatives(newest: Dictionary, generation: int, packet: Object) -> bool:
+	var raw := JSON.stringify(newest,"",true)
+	var commands: int=newest.passes[0].commands.size()
+	var accepted := Idle.qualified_signature(raw,newest,generation,packet)
+	if not _check(not accepted.is_empty(),"known compact control source fully qualifies"): return false
+	for control in ["extent","clear","geometry","alpha","descriptor","history","feedback","kind","mask","frame_index","unknown_uniform","command_order","type_coercion","float_delta","nested","pivot"]:
 		var plan := newest.duplicate(true)
 		var command: Dictionary = plan.passes[0].commands[0]
 		match control:
@@ -77,7 +101,26 @@ func _plan_negatives(old: Dictionary, newest: Dictionary, generation: int) -> bo
 			"command_order": plan.passes[0].commands.append(command.duplicate(true))
 			"type_coercion": command.uniforms.reverse=false
 			"float_delta": command.transform.scale_x=1.00000000000001
-		if not _check(not Idle.plans_equal(old,1,plan,generation),control): return false
+			"nested": command.uniforms.alpha={"frame_index":generation}
+			"pivot": command.transform.pivot=[1,0,0]
+		var mutated := JSON.stringify(plan,"",true)
+		if not _check(Idle.candidate_signature(mutated,generation,commands)!=accepted,control): return false
+	var reordered := JSON.stringify({"passes":newest.passes,"logical_size":newest.logical_size,"schema_version":1},"",false)
+	if not _check(Idle.candidate_signature(reordered,generation,commands)!=accepted,"changed raw object order"): return false
+	var token := '"frame_index":%d,' % generation
+	var nasty: Array[String]=[
+		raw.replace(token,token+token), # duplicate same frame field
+		raw.replace('"alpha":255,','"alpha":255,"alpha":255,'), # decoded duplicate non-frame key
+		raw.replace('"alpha":','"\\u0061lpha":'), # escaped key
+		raw.replace('"sprite_quad"','"\\"frame_index\\":%d,"'%generation), # token text in string
+		raw.replace('"alpha":255,','"alpha":{"frame_index":%d,"value":255},'%generation),
+		raw.left(raw.length()-1), # malformed
+		raw.replace(token,'"frame_index":%d,'%(generation*10+1)) # exact numeric boundary
+	]
+	for bad: String in nasty:
+		if not _check(bad!=raw and Idle.candidate_signature(bad,generation,commands)!=accepted,"adversarial compact token"): return false
+		var normalized := UrgalRenderIR.normalize_json_draw_plan(bad)
+		if normalized.ok and not _check(Idle.qualified_signature(bad,normalized.plan,generation,packet).is_empty(),"ambiguous decoded source refused"):return false
 	return true
 
 func _exercise(args: PackedStringArray) -> bool:
@@ -90,6 +133,7 @@ func _exercise(args: PackedStringArray) -> bool:
 	var first: Dictionary
 	var first_packet: Object
 	var first_identity: Array
+	var signature := ""
 	var expected := PackedByteArray()
 	expected.resize(160*120*4)
 	for y in 120:
@@ -103,7 +147,8 @@ func _exercise(args: PackedStringArray) -> bool:
 		var flags: int = _core.step(16,generation*16)
 		if not _check(flags==3 and _core.get_frame_index()==generation,"actual hybrid frame flags and index") \
 				or not _check(_core.acquire_framebuffer_rgba8()==expected,"actual full independent authored raster"): return false
-		var norm := UrgalRenderIR.normalize_json_draw_plan(_core.acquire_render_ir_json())
+		var encoded: String=_core.acquire_render_ir_json()
+		var norm := UrgalRenderIR.normalize_json_draw_plan(encoded)
 		if not norm.ok: return false
 		var aliases := SiglusEngine._render_ir_aliases(norm.plan)
 		if not aliases.ok: return false
@@ -111,21 +156,23 @@ func _exercise(args: PackedStringArray) -> bool:
 		if not capture.ok: return false
 		var raw: String = _core.observe_input_json()
 		var identity := Idle.wait_identity(raw,generation)
-		if not _check(not identity.is_empty() and Idle.qualifies_plan(norm.plan,generation,capture.packet),"actual hard wait with complete native bindings"): return false
+		if not _check(not identity.is_empty(),"actual hard wait"): return false
 		if i==0:
 			first=norm.plan
+			signature=Idle.qualified_signature(encoded,norm.plan,generation,capture.packet)
+			if signature.is_empty(): return false
 			first_packet=capture.packet
 			first_identity=identity
 			continue
 		var compare_start := Time.get_ticks_usec()
-		var equal: bool = identity==first_identity and Idle.plans_equal(first,1,norm.plan,generation) \
+		var equal: bool = identity==first_identity and Idle.candidate_signature(encoded,generation,first.passes[0].commands.size())==signature \
 			and capture.packet.shares_exact_owned_payloads(first_packet,stream.source())
 		comparison_us += Time.get_ticks_usec()-compare_start
 		if not _check(equal and capture.uploaded==0,"actual new native frame has exact prior source payload and unchanged material"): return false
 		if i==36:
 			var other := foreign.capture(_core,aliases.aliases,generation)
 			if not _check(other.ok and not other.packet.shares_exact_owned_payloads(first_packet,stream.source()),"foreign actual capture owner") \
-					or not _observation_negatives(raw,generation) or not _plan_negatives(first,norm.plan,generation): return false
+					or not _observation_negatives(raw,generation) or not _plan_negatives(norm.plan,generation,capture.packet): return false
 	var source_us := Time.get_ticks_usec()-start_us
 	# Unrelated real input may leave *exactly* the same eligible source
 	# scene. The actual product test therefore requires a fresh physical
@@ -133,13 +180,14 @@ func _exercise(args: PackedStringArray) -> bool:
 	for generation in [38,39]:
 		if not _core.push_input_event(3,65,0.0,0.0,1 if generation==38 else 0): return false
 		if _core.step(16,generation*16)!=3: return false
-		var norm := UrgalRenderIR.normalize_json_draw_plan(_core.acquire_render_ir_json())
+		var encoded: String=_core.acquire_render_ir_json()
+		var norm := UrgalRenderIR.normalize_json_draw_plan(encoded)
 		if not norm.ok: return false
 		var aliases := SiglusEngine._render_ir_aliases(norm.plan)
 		if not aliases.ok: return false
 		var capture := stream.capture(_core,aliases.aliases,generation)
 		if not capture.ok: return false
-		if not _check(_core.acquire_framebuffer_rgba8()==expected and Idle.plans_equal(first,1,norm.plan,generation)
+		if not _check(_core.acquire_framebuffer_rgba8()==expected and Idle.candidate_signature(encoded,generation,first.passes[0].commands.size())==signature
 				and capture.packet.shares_exact_owned_payloads(first_packet,stream.source())
 				and Idle.wait_identity(_core.observe_input_json(),generation)==first_identity,
 				"real unrelated down/up leaves same source and offered wait"): return false
@@ -150,7 +198,8 @@ func _exercise(args: PackedStringArray) -> bool:
 	for generation in range(40,52):
 		var flags: int = _core.step(16,generation*16)
 		if flags<0: return false
-		var norm := UrgalRenderIR.normalize_json_draw_plan(_core.acquire_render_ir_json())
+		var encoded: String=_core.acquire_render_ir_json()
+		var norm := UrgalRenderIR.normalize_json_draw_plan(encoded)
 		if not norm.ok: return false
 		var aliases := SiglusEngine._render_ir_aliases(norm.plan)
 		if not aliases.ok: return false
@@ -158,7 +207,7 @@ func _exercise(args: PackedStringArray) -> bool:
 		if not capture.ok: return false
 		if _core.acquire_framebuffer_rgba8()!=expected:
 			changed=true
-			if not _check(not Idle.plans_equal(first,1,norm.plan,generation)
+			if not _check(Idle.candidate_signature(encoded,generation,first.passes[0].commands.size())!=signature
 					and not capture.packet.shares_exact_owned_payloads(first_packet,stream.source())
 					and Idle.wait_identity(_core.observe_input_json(),generation)!=first_identity,
 					"real Enter changed native image, source and wait"): return false

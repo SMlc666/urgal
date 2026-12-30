@@ -1133,6 +1133,25 @@ jobs:
           digest = hashlib.sha256(json.dumps(sequences[0], separators=(",", ":")).encode()).hexdigest()
           print(f"MWND_NEXT_CURRENT_GENERATED_PASS frames={len(sequences[0])} rows_sha256={digest}")
           PYEOF
+          # Same real authored text fixture plus explicit MESSAGE_KEY
+          # negative and a true X_EVE motion within one hard WAIT.
+          python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/message-key" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --message-key
+          python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/moving-wait" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --moving-wait
+          timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_idle_text_retention_source.gd -- \
+            "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/fixture" "$TMP_DIR/message-key" \
+            "$TMP_DIR/moving-wait" "$TMP_DIR/text-source-saves" "$TMP_DIR/text-native-reference.rgba"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          timeout --kill-after=5s 180s env VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 800x600x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_idle_text_retention.gd -- \
+            "$TMP_DIR/fixture" "$TMP_DIR/text-resident-saves" "$TMP_DIR/text-native-reference.rgba"
+          timeout --kill-after=5s 90s env VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1 \
+            xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_native_resident_launch.gd -- --require-vulkan --expect-motion-wait \
+            "$TMP_DIR/moving-wait" "$TMP_DIR/motion-resident-saves"
 
       - name: Report publisher benchmark scope
         run: |

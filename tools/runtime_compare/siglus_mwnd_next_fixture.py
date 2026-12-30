@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key].
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--moving-wait].
 """
 import pathlib
 import shutil
@@ -66,11 +66,25 @@ def pack_scene(code, names):
 
 
 
-if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] != "--message-key":
-    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [--message-key]")
-message_key = len(sys.argv) == 4
+if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in ("--message-key", "--moving-wait"):
+    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [--message-key|--moving-wait]")
+message_key = len(sys.argv) == 4 and sys.argv[3] == "--message-key"
+moving_wait = len(sys.argv) == 4 and sys.argv[3] == "--moving-wait"
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
+if moving_wait:
+    # Same public Code operation descriptors as fixture.rs's authored
+    # rect/hard wait: FRONT.OBJECT[0].CREATE_RECT then real X_EVE.SET
+    # (value, duration, delay, speed) before independent KEYLIST.WAIT_FORCE.
+    code = bytearray(b"\x01" + word(10))
+    code += command([38, 2, -1, 0, 40], 0, [(10, x) for x in (0, 0, 64, 64, 224, 32, 64, 255, 1)])
+    code += command([38, 2, -1, 0, 51, 0], 0, [(10, x) for x in (48, 96, 0, 0)])
+    code += command([24, 1], 0, [])
+    code += b"\x16"
+    (root / "Scene.pck").write_bytes(pack_scene(code, []))
+    (root / "Gameexe.ini").write_bytes(b'#SCREEN_SIZE=160,120\r\n#START_SCENE="start",0\r\n')
+    print("Generated true native moving rectangle during hard WAIT")
+    raise SystemExit(0)
 font = root / "font"
 font.mkdir(exist_ok=True)
 shutil.copyfile(sys.argv[2], font / "AuditSans.ttf")

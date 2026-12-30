@@ -6,10 +6,12 @@ extends SceneTree
 
 const Launcher := preload("res://scenes/urgal_main.tscn")
 const Retirement := preload("res://tests/fixture_audio_retirement.gd")
+const _IdleRetention := preload("res://engines/siglus/render/urgal_siglus_idle_retention.gd")
 var _launcher: UrgalLauncher
 var _engine: UrgalSiglusEngine
 var _hardware := false
 var _flat_quit := false
+var _motion_wait := false
 var _cpu_submissions := 0
 var _planes: Array[PackedByteArray] = []
 var _captures := 0
@@ -229,6 +231,30 @@ func _exercise(invalid_candidate: String) -> bool:
 			or _engine._resident_retained_frames!=_retained_ticks or _retained_ticks!=38 or _uncaptured_physical!=2): return false
 	return true
 
+# The actual generated event keeps the same hard WAIT while x moves
+# through six independently authored states. First physical qualifies;
+# five changed candidates do not; first repeated source physically
+# requalifies. Only later exact unchanged native generations may retain.
+func _exercise_motion_wait() -> bool:
+	if not _hardware:return false
+	var identity: Array=[]
+	for i in 7:
+		if not await _input_physical_frame():return false
+		var generation:=i+1
+		var raw:String=_engine.core_host.call("acquire_render_ir_json")
+		var plan:=UrgalRenderIR.normalize_json_draw_plan(raw)
+		var wait:=_IdleRetention.wait_identity(String(_engine.core_host.call("observe_input_json")),generation)
+		if i==0:identity=wait
+		if not plan.ok or wait.is_empty() or wait!=identity \
+				or plan.plan.passes[0].commands[0].transform.x!=mini(48,generation*8) \
+				or _engine._resident_accepted_commands!=(1 if i==0 or i==6 else 0):return false
+	if not await _idle_wait(6):return false
+	var captured:=await _frame()
+	return captured.get("ok",false) and captured.phase==0 and _uncaptured_physical==7 \
+		and _retained_ticks==6 and _captures==1 and _engine._resident_queued_frames==8 \
+		and _engine._resident_presented_frames==8
+
+
 # The repository AVG32 fixture deliberately finishes its authored script
 # in the first native tick. Post-quit oracle repeats are not normal player
 # frames. Verify real quit only after the last accepted resident receipt
@@ -257,10 +283,20 @@ func _run() -> void:
 	if _hardware: args.remove_at(args.find("--require-vulkan"))
 	_flat_quit = "--expect-flat-quit" in args
 	if _flat_quit: args.remove_at(args.find("--expect-flat-quit"))
+	_motion_wait="--expect-motion-wait" in args
+	if _motion_wait:args.remove_at(args.find("--expect-motion-wait"))
 	if args.size()!=2 or (_hardware and RenderingServer.get_rendering_device()==null):
 		_failure("generated fixture root, isolated saves root and actual Vulkan required")
 		quit(2); return
-	if not _flat_quit: _expected()
+	if _motion_wait:
+		var expected:=PackedByteArray()
+		expected.resize(160*120*4)
+		for y in 120:
+			for x in 160:
+				var color: Array=[224,32,64,255] if x>=48 and x<112 and y<64 else [0,0,0,255]
+				for c in 4:expected[(y*160+x)*4+c]=color[c]
+		_planes.append(expected)
+	elif not _flat_quit: _expected()
 	_launcher=Launcher.instantiate() as UrgalLauncher
 	root.add_child(_launcher)
 	_launcher.save_root=args[1]
@@ -279,7 +315,9 @@ func _run() -> void:
 		else: ok = ok and _engine.resolved_render_mode==UrgalSiglusEngine.RENDER_MODE_CPU_FRAMEBUFFER
 	var invalid_candidate := args[1].path_join("empty-candidate")
 	if DirAccess.make_dir_recursive_absolute(invalid_candidate)!=OK: ok = false
-	if ok: ok = await _exercise_flat_quit() if _flat_quit else await _exercise(invalid_candidate)
+	if ok:
+		if _motion_wait:ok=await _exercise_motion_wait()
+		else:ok=await _exercise_flat_quit() if _flat_quit else await _exercise(invalid_candidate)
 	if _launcher.active_engine!=null: _launcher.stop_game()
 	_launcher.queue_free()
 	ok = await retirement.wait_for_all(self) and ok
@@ -289,7 +327,10 @@ func _run() -> void:
 		await process_frame
 		while root.has_node("UrgalResidentRetirement") and Time.get_ticks_msec()<deadline: await process_frame
 		ok = ok and not root.has_node("UrgalResidentRetirement")
-	if _flat_quit:
+	if _motion_wait:
+		print("SIGLUS_MOTION_SAME_WAIT_GPU=","PASS" if ok else "FAIL"," ACTUAL_PHYSICAL=",_uncaptured_physical+_captures,
+			" RETAINED_NATIVE_TICKS=",_retained_ticks," CPU_SUBMISSIONS=",_cpu_submissions)
+	elif _flat_quit:
 		print("AVG32_NORMAL_OWNED_QUIT=", "PASS" if ok else "FAIL"," MODE=", "RESIDENT" if _hardware else "CPU",
 			" CPU_SUBMISSIONS=",_cpu_submissions," PIXEL_OBSERVER=NOT_RUN NATIVE_QUIT=FIRST_TICK")
 	else:

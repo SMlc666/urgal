@@ -18,7 +18,8 @@ var _sequence := 0
 var _frame_index := -1
 var _by_key: Dictionary = {}
 var _bindings: Dictionary = {}
-var _descriptor_count := 0
+var _descriptor_rows: Array = [] # exact native order: key,width,height,immutable allocation/revision
+var _complete_provenance := false
 
 
 func belongs_to(source: RefCounted) -> bool:
@@ -31,19 +32,21 @@ func names() -> Array: return _bindings.keys()
 
 
 ## Byte-identical keys alone are not ownership proof. Require every native
-## descriptor to carry the same issued immutable payload, with no duplicate
-## descriptors or alternate-name bindings whose allocation was coalesced.
+## descriptor to carry the same issued immutable provenance in the exact
+## native order, including all independently verified duplicate glyphs.
+## Alternate-name bindings are not qualified by this canonical path.
 ## V1/no-provenance deliberately cannot qualify this optimization.
 func shares_exact_owned_payloads(previous: UrgalRenderTexturePacket, source: RefCounted) -> bool:
 	if previous == null or not belongs_to(source) or not previous.belongs_to(source) \
 			or _sequence <= previous._sequence or previous._frame_index <= 0 or _frame_index <= previous._frame_index \
-			or _descriptor_count <= 0 or _descriptor_count != _bindings.size() \
-			or previous._descriptor_count != _descriptor_count or previous._bindings.size() != _bindings.size():
+			or not _complete_provenance or not previous._complete_provenance \
+			or _descriptor_rows.is_empty() or previous._descriptor_rows != _descriptor_rows \
+			or _by_key.size() != _bindings.size() or previous._by_key.size() != previous._bindings.size() \
+			or previous._bindings.size() != _bindings.size():
 		return false
 	for key: String in _bindings:
 		var payload: Payload = _bindings[key]
-		if payload == null or not _valid_provenance(payload._provenance) \
-				or not is_same(payload,previous._bindings.get(key)):
+		if payload == null or not is_same(payload,previous._bindings.get(key)):
 			return false
 	return true
 
@@ -132,6 +135,7 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	var has_provenance := host.has_method("get_render_ir_texture_provenance")
 	var provenance_present: Variant = null
 	var current_stamp_keys := {}
+	var descriptor_rows: Array = []
 	var count: Variant = host.call("get_render_ir_texture_count")
 	if not count is int or count < 0 or count > MAX_TEXTURE_DESCRIPTORS:
 		return _fail("Invalid native Render IR texture count")
@@ -172,6 +176,9 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 				if current_stamp_keys.get(stamp,shape)!=shape:
 					return _fail("Conflicting native texture provenance in one frame")
 				current_stamp_keys[stamp] = shape
+		var descriptor := [key,w,h,stamp]
+		descriptor.make_read_only()
+		descriptor_rows.append(descriptor)
 		var record: Payload = by_key.get(key)
 		var adjacent := record == null
 		if adjacent and previous != null:
@@ -183,7 +190,14 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 		# Cross-frame reuse requires the same owner-issued allocation when the
 		# producer supports it. A current alias claiming the same content key
 		# from another allocation must actually have identical pixels.
-		if record == null or (not adjacent and record._provenance != stamp):
+		# A previously verified duplicate may borrow the same canonical
+		# immutable backing only with its own exact same issued descriptor,
+		# same source, same ordinal and same canonical Payload identity.
+		# Changed stamp/order/canonical allocation still requires a real read.
+		var prior_duplicate_verified: bool = not adjacent and not stamp.is_empty() and previous != null \
+			and i < previous._descriptor_rows.size() and previous._descriptor_rows[i] == descriptor \
+			and is_same(record,previous._by_key.get(key))
+		if record == null or (not adjacent and record._provenance != stamp and not prior_duplicate_verified):
 			var pixels: Variant = host.call("get_render_ir_texture_rgba8", i)
 			if not pixels is PackedByteArray or pixels.size() != expected_bytes:
 				return _fail("Native Render IR texture '%s' has an invalid RGBA payload (expected %d bytes)" % [key, expected_bytes])
@@ -212,5 +226,7 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	packet._frame_index = expected_frame_index
 	packet._by_key = by_key
 	packet._bindings = bindings
-	packet._descriptor_count = count
+	descriptor_rows.make_read_only()
+	packet._descriptor_rows = descriptor_rows
+	packet._complete_provenance = provenance_present == true
 	return {"ok": true, "packet": packet, "uploaded": transferred}

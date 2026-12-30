@@ -458,8 +458,8 @@ class _StepCore extends RefCounted:
 # ordinary native movie and scene-owner tests execute the actual main graph.
 class _RefusingResidentEngine extends UrgalSiglusEngine:
 	var received: Array[Dictionary] = []
-	func _queue_resident_ir(plan: Dictionary,generation: int) -> bool:
-		received.append({"plan":plan,"generation":generation})
+	func _queue_resident_ir(plan: Dictionary,generation: int,raw: String,wait: Array,prior: Dictionary) -> bool:
+		received.append({"plan":plan,"generation":generation,"raw":raw,"wait":wait,"prior":prior})
 		_fail_step("Renderer cannot present this command")
 		return false
 
@@ -489,6 +489,7 @@ func _test_ir_step_has_no_fallback() -> void:
 		assert(engine.last_step_flags < 0 and not engine.last_error.is_empty() and mock.cpu_reads == 0,
 			"Missing, invalid or refused IR must not be reported as a successful CPU fallback")
 	assert(engine.received.size()==1 and engine.received[0].plan.logical_size==[4,4] and engine.received[0].generation==4
+		and engine.received[0].raw==mock.payload and engine.received[0].wait.is_empty() and engine.received[0].prior.is_empty()
 		and engine._reference_renderer==null,"One valid JSON plan reaches only the native resident handoff")
 	mock.flags = UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
 	engine.tick(0.016)
