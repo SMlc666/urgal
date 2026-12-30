@@ -65,6 +65,18 @@ for first in "$entis" "$urgal"; do
     echo "PASS codec co-load: first=$first"
 done
 
+# The ordinary Title font chooser must reproject already retained authored
+# message glyphs without rebuilding unchanged runs on a later append.
+font_profile_log="$run/entis-retained-font-profile.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_retained_font_profile.gd >"$font_profile_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$font_profile_log" ||
+    ! grep -Fxq 'PASS entis_retained_font_profile: actual Title font confirmation, retained layout and unchanged append' "$font_profile_log"; then
+    cat "$font_profile_log" >&2
+    exit 1
+fi
+cat "$font_profile_log"
+
 # Generated file-backed sprites use this same codec-enabled entry point.
 # A plain passing exit without completing the restored animation is not enough.
 bitmap_log="$run/entis-loaded-bitmap-owner.log"

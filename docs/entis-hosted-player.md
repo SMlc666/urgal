@@ -21,6 +21,17 @@ overlay; all changes go in the original sources and require restaging and
 reimporting. Generated files with local edits are not overwritten. Run with
 the editor closed. The shared CP932 table stays at its normal root path.
 
+Retained positioned MessageSprite runs use the same confirmed font profile
+revision as the current glyph surface. Closing the actual Title font chooser
+therefore reapplies the selected local face to old text immediately, without
+changing authored contents or cursor positions. The retained group and each
+label remember the revision, so a cancelled chooser or later unchanged append
+does not retheme or reshape existing glyph layouts. The real-codec generated
+Title regression uses the existing geometric two-face TTC fixture and actual
+FontSettings selection, covered/uncovered glyphs, and label identity. This
+verifies projected local glyph ownership and metrics, not handset scanout or
+stock Windows font metrics.
+
 An explicitly loaded Resource owns one private mutable base image, also
 used by its frame zero; other frames and independently loaded Resources
 do not share this mutable ownership. Sprite animation and restoration reuse
