@@ -261,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample,native_rgbx_horizontal_filter, ..
+                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample,native_rgbx_horizontal_filter,native_rgbx_mosaic,native_rgbx_displacement, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -336,6 +336,16 @@ impl PlanHost {
                         }
                         Ok::<_,(Cow<'static,str>,i32)>(value)
                     }).transpose()?;
+                    let displacement=native_rgbx_displacement.map(|displacement|{
+                        let entry=|id|->Result<Value,_>{
+                            let map=by_id.get(&id).ok_or(BAD)?;
+                            Ok(json!({"texture":map.frame().key(),"texture_id":map.info().id,
+                                "revision":map.info().revision.to_string(),"format":4}))
+                        };
+                        Ok::<_,(Cow<'static,str>,i32)>(json!({"kind":"displacement","map":entry(displacement.map_texture)?,
+                            "second":displacement.second_texture.map(entry).transpose()?,"level":displacement.level,
+                            "bilinear":displacement.bilinear}))
+                    }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,
                         "revision":tex.info().revision.to_string(),
@@ -351,6 +361,9 @@ impl PlanHost {
                         "native_rgbx_vector_sample":vector,
                         "native_rgbx_horizontal_filter":native_rgbx_horizontal_filter.map(|filter|json!({
                             "kind":"horizontal_q16","level":filter.level,"clamp_edges":filter.clamp_edges})) ,
+                        "native_rgbx_displacement":displacement,
+                        "native_rgbx_mosaic":native_rgbx_mosaic.map(|mosaic|json!({
+                            "kind":"mosaic","level":mosaic.level,"average":mosaic.average,"transparency":mosaic.transparency})),
                         "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*native_rgbx_parameter),
                     })
                 }

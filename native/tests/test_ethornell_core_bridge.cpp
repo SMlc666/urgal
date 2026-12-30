@@ -830,6 +830,93 @@ void sprite_vector_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+// Actual main-display BackMsc. Both selected bitmap generations and
+// native mosaic style0/1, both endpoint copies, alias and sentinels.
+constexpr std::array<std::array<uint8_t,3>,12> BACKMSC_COLORS{{
+    {255,253,199},{17,211,93},{90,3,241},{255,35,99},
+    {7,150,64},{201,120,5},{111,111,199},{251,19,37},
+    {11,239,201},{61,79,200},{230,125,27},{4,93,117}
+}};
+void backmsc_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    const auto configure=[&](int32_t back,int32_t style,int32_t level,int32_t linked){call(0x90,0x4a,{10,back,style,level,linked});};
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x11,{11,800,600,1});
+    call(0x90,0x11,{12,200,200,1});call(0x90,0x11,{13,800,600,1});call(0x90,0x13,{13,0x0050b432});
+    for(size_t i=0;i<BACKMSC_COLORS.size();++i){
+        const auto& rgb=BACKMSC_COLORS[i];
+        const uint32_t color=0x99000000u|(uint32_t(rgb[0])<<16)|(uint32_t(rgb[1])<<8)|uint32_t(rgb[2]);
+        call(0x90,0x13,{12,static_cast<int32_t>(color)});
+        call(0x90,0x18,{10,static_cast<int32_t>(i%4)*200,static_cast<int32_t>(i/4)*200,12,128,0});
+        const auto j=11-i;
+        call(0x90,0x18,{11,static_cast<int32_t>(j%4)*200,static_cast<int32_t>(j/4)*200,12,128,0});
+    }
+    call(0x90,0x50);call(0x90,0x56,{0,0,13,128,0,10});call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
+    call(0x90,0x09,{100});configure(11,0,0,0);call(0x90,0x4c,{1,1});wait();
+    call(0x90,0x32,{0,31});wait();call(0x90,0x32,{0,256});wait();
+    configure(11,1,31,0);wait();call(0x90,0x32,{0,255});wait();call(0x90,0x32,{0,256});wait();
+    configure(11,0,27,1);wait();configure(11,1,128,1);wait();configure(10,1,255,1);wait();
+    configure(0x7000,1,64,1);wait();configure(0x7001,1,64,1);wait();
+    configure(11,0,256,1);wait();configure(11,1,27,1);wait();
+    call(0x90,0x11,{11,800,600,1});call(0x90,0x13,{11,0x00dcaa0a});wait(); // stale secondary skips only back
+    configure(11,1,27,1);wait();configure(11,1,27,0);wait();
+    call(0x90,0x11,{11,800,600,1});call(0x90,0x13,{11,0x000b2233});wait(); // quiet unlinked secondary
+    call(0x90,0x4c,{1,0});wait(); // inactive black
+    call(0x90,0x4c,{0,1});wait(); // draw disabled lower sprite
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0014a050});call(0x90,0x4c,{1,1});wait(); // stale primary black
+    configure(11,0,0,0);wait(); // new primary generation
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+// Native BackDST uses raw signed format-4 displacement maps, generated
+// by real Graph91:10. Exercise all wrapper branches and map ownership.
+void backdst_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    const auto configure=[&](int32_t second,int32_t level,int32_t bilinear){call(0x90,0x45,{10,20,second,level,bilinear});};
+    const auto zoom=[&](int32_t map,int32_t cx,int32_t cy,int32_t sx,int32_t sy){call(0x91,0x10,{map,cx,cy,sx,sy});};
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x11,{12,200,200,1});
+    for(size_t i=0;i<BACKMSC_COLORS.size();++i){
+        const auto& rgb=BACKMSC_COLORS[i];
+        const uint32_t color=0x99000000u|(uint32_t(rgb[0])<<16)|(uint32_t(rgb[1])<<8)|uint32_t(rgb[2]);
+        call(0x90,0x13,{12,static_cast<int32_t>(color)});
+        call(0x90,0x18,{10,static_cast<int32_t>(i%4)*200,static_cast<int32_t>(i/4)*200,12,128,0});
+    }
+    call(0x90,0x11,{20,800,600,4});call(0x90,0x11,{21,800,600,4});
+    zoom(20,-2,1,801,599);zoom(21,3,-2,799,603);
+    call(0x90,0x4c,{1,1});
+    configure(-1,0,0);wait();
+    call(0x90,0x32,{0,1});wait();call(0x90,0x32,{0,27});wait();call(0x90,0x32,{0,256});wait();
+    configure(-1,256,1);wait();call(0x90,0x32,{0,128});wait();
+    configure(21,0,1);wait();call(0x90,0x32,{0,27});wait();call(0x90,0x32,{0,256});wait();
+    zoom(20,2,-3,805,597);wait(); // unselected endpoint map mutation is quiet
+    zoom(21,-5,4,797,605);wait(); // selected endpoint map mutation is fresh
+    call(0x90,0x32,{0,128});wait();configure(21,128,0);wait();
+    call(0x90,0x32,{0,256});wait();
+    call(0x90,0x11,{20,800,600,4});wait(); // original checks unselected allocation too: black
+    zoom(20,2,-3,805,597);configure(21,0,0);wait();
+    configure(21,255,1);wait();call(0x90,0x4c,{1,0});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
 // Actual BackGRD native source: eight full-height RGBX stripes with
 // odd byte values, including boundaries across 64-pixel shader blocks.
 constexpr std::array<std::array<uint8_t,3>,8> BACKGRD_COLORS{{
@@ -1082,6 +1169,12 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-mode1-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_mode1_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backdst-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backdst_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backmsc-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backmsc_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backgrd-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backgrd_fixture(root);return 0;
@@ -2172,6 +2265,109 @@ int main(int argc, char** argv) {
             }
             assert(phase==12);
             std::puts("ETHORNELL_NATIVE_SPRITE_VECTOR=PASS TWELVE_ACTUAL_PHASES RETAINED_MAP_AND_WAVE_Q16_Q4_EXACT_FORMAT_FLAG_CLIP");
+        }
+        {
+            const auto game=root/"backdst";backdst_fixture(game);
+            Session strict(api,game,root/"backdst-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,17> dirty_ticks{1,3,5,7,9,11,13,15,17,21,23,25,27,29,31,33,35};
+            constexpr std::array<size_t,17> textures{1,2,2,2,2,2,2,3,2,2,3,3,2,1,2,3,1};
+            constexpr std::array<int,17> levels{0,1,27,256,256,128,256,27,256,256,128,128,256,0,256,255,0};
+            constexpr std::array<bool,17> linear{false,false,false,false,true,true,true,true,true,true,true,false,false,false,false,true,false};
+            constexpr std::array<std::array<int32_t,4>,4> maps{{{-2,1,801,599},{3,-2,799,603},{2,-3,805,597},{-5,4,797,605}}};
+            size_t phase=0;
+            for(int tick=1;tick<=37;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=std::find(dirty_ticks.begin(),dirty_ticks.end(),tick)!=dirty_ticks.end();
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==37));
+                if(!dirty)continue;
+                const auto i=phase++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(view.texture_count==textures.at(i));
+                if(levels.at(i)==0)assert(json.find("\"kind\":\"displacement\"")==std::string_view::npos);
+                else{
+                    assert(json.find("\"kind\":\"displacement\"")!=std::string_view::npos);
+                    assert(json.find("\"level\":"+std::to_string(levels.at(i)))!=std::string_view::npos);
+                    assert(json.find(linear.at(i)?"\"bilinear\":true":"\"bilinear\":false")!=std::string_view::npos);
+                }
+                size_t map_count=0,primary_count=0;
+                const auto word=[](const uint8_t* p){return static_cast<int16_t>(static_cast<uint16_t>(p[0])|(static_cast<uint16_t>(p[1])<<8));};
+                for(size_t j=0;j<view.texture_count;++j){
+                    const auto& tex=view.textures[j];
+                    if(tex.width==1&&tex.height==1){assert(tex.byte_len==4&&tex.pixels[0]==0&&tex.pixels[1]==0&&tex.pixels[2]==0&&tex.pixels[3]==255);continue;}
+                    assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4);
+                    const std::array<uint8_t,3> initial{tex.pixels[0],tex.pixels[1],tex.pixels[2]};
+                    if(initial==BACKMSC_COLORS.front()){
+                        ++primary_count;
+                        for(size_t y=0;y<600;++y)for(size_t x=0;x<800;++x){
+                            const auto rgb=BACKMSC_COLORS.at((y/200)*4+x/200);const auto at=(y*800+x)*4;
+                            assert(tex.pixels[at]==rgb[0]&&tex.pixels[at+1]==rgb[1]&&tex.pixels[at+2]==rgb[2]);
+                        }
+                    }else{
+                        ++map_count;
+                        const auto ix=std::find_if(maps.begin(),maps.end(),[&](auto q){return word(tex.pixels)==q[0]*16&&word(tex.pixels+2)==q[1]*16;});
+                        assert(ix!=maps.end());const auto q=*ix;
+                        for(int32_t y=0;y<600;++y)for(int32_t x=0;x<800;++x){
+                            const auto at=static_cast<size_t>(y*800+x)*4;
+                            assert(word(tex.pixels+at)==16*(q[0]-x)+16*x*q[2]/800);
+                            assert(word(tex.pixels+at+2)==16*(q[1]-y)+16*y*q[3]/600);
+                        }
+                    }
+                }
+                assert(map_count==textures.at(i)-1&&primary_count==size_t(i!=13&&i!=16));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==17);
+            std::puts("ETHORNELL_NATIVE_BACKDST=PASS SEVENTEEN_ACTUAL_PHASES EXACT_RAW_MAP_WORDS_SINGLE_DUAL_ENDPOINTS_GENERATION");
+        }
+        {
+            const auto game=root/"backmsc";backmsc_fixture(game);
+            Session strict(api,game,root/"backmsc-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,20> dirty_ticks{1,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,34,36,38,40};
+            constexpr std::array<size_t,20> mosaics{0,1,1,1,1,1,2,2,2,1,1,0,2,1,2,1,0,0,0,0};
+            constexpr std::array<size_t,20> textures{2,2,2,2,2,2,3,3,2,3,3,2,3,2,3,2,2,1,2,2};
+            size_t phase=0;
+            for(int tick=1;tick<=42;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=std::find(dirty_ticks.begin(),dirty_ticks.end(),tick)!=dirty_ticks.end();
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==42));
+                if(!dirty)continue;
+                const auto i=phase++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const auto occurrences=[&](std::string_view needle){
+                    size_t n=0,pos=0;while((pos=json.find(needle,pos))!=std::string_view::npos){++n;pos+=needle.size();}return n;
+                };
+                assert(occurrences("\"kind\":\"mosaic\"")==mosaics.at(i));
+                assert(view.texture_count==textures.at(i));
+                // Only raw native source allocations or exact literal
+                // sentinel, no materialized full mosaic intermediate.
+                for(size_t j=0;j<view.texture_count;++j){
+                    const auto& tex=view.textures[j];
+                    if(tex.width==1&&tex.height==1){
+                        assert(tex.byte_len==4&&tex.pixels[3]==255&&(tex.pixels[0]==0||tex.pixels[0]==255)
+                            &&tex.pixels[1]==tex.pixels[0]&&tex.pixels[2]==tex.pixels[0]);
+                        continue;
+                    }
+                    assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4);
+                    const std::array<uint8_t,3> initial{tex.pixels[0],tex.pixels[1],tex.pixels[2]};
+                    const bool first=initial==BACKMSC_COLORS.front(),second=initial==BACKMSC_COLORS.back();
+                    assert((first||second||initial==std::array<uint8_t,3>{80,180,50}
+                        ||initial==std::array<uint8_t,3>{220,170,10}||initial==std::array<uint8_t,3>{20,160,80}));
+                    for(size_t y=0;y<600;++y)for(size_t x=0;x<800;++x){
+                        const auto tile=(y/200)*4+x/200;const size_t at=(y*800+x)*4;
+                        const auto rgb=first?BACKMSC_COLORS.at(tile):second?BACKMSC_COLORS.at(11-tile):initial;
+                        assert(tex.pixels[at]==rgb[0]&&tex.pixels[at+1]==rgb[1]&&tex.pixels[at+2]==rgb[2]);
+                    }
+                }
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==20);
+            std::puts("ETHORNELL_NATIVE_BACKMSC=PASS TWENTY_ACTUAL_PHASES RAW_ROLE_GENERATION_MOSAIC_STYLES_LINKED_SENTINEL_STALE_QUIET");
         }
         {
             const auto game=root/"backgrd";backgrd_fixture(game);

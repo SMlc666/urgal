@@ -893,6 +893,55 @@ frames. **Actual hosted hardware acceptance remains required.** Other
 private target layouts and unbounded native parameter flags remain
 separately unqualified.
 
+### Held native BackMsc two-role mosaic target
+
+Actual Graph90:4A accepts styles 0 and 1 via the original configure
+setter; the older metadata incorrectly declared style zero only.
+The checked primary and optional linked secondary each retain their
+own allocation generation. Stale secondary skips only that pass;
+stale primary or inactive target clears black; draw-disabled exposes the
+lower object. Link zero ignores the secondary; link one writes the
+secondary with level 256-p (or literal black/white sentinel), then
+primary with level p and destination-retention weight p. The effective
+parameter comes from the mode-specific native GetMaskAlpha.
+
+2,472 independent generated original kernel cases agreed exactly on
+all bytes. Style zero repeats the descriptor-local block's top-left
+texel. Style one performs a two-stage native Q16 reciprocal average:
+each row uses unsigned 16-bit sum, coefficient
+min(65535, floor(65536/n)+1), and ((sum+1)*coefficient+1)>>16;
+the vertical step first saturates the row-total to signed 32767.
+An intermediate 256 is preserved through interpolation before the final
+byte saturation. Nonzero block uses signed Q8 destination mix;
+level zero invokes the separate literal-copy/Q7 route. Weight256 is
+a true no-op. Native nonzero clipping starts at the full source
+descriptor local origin; level-zero copy with insufficient destination
+extent and unqualified nonzero capture origin remain explicit refusals.
+
+The shared resident executor issues one dispatch per genuine source
+role and one invocation per disjoint block. Each actual source texel
+is sampled at most once for the block accumulation; each output pixel
+is written once. No full-frame CPU pre-bake or extra GPU device/image.
+The exact Graph91 capture helper is explicit source materialization,
+not an ordinary fallback. Standalone legacy style1 is still explicitly
+unqualified rather than silently rendering its former style0 image.
+
+Actual ordinary authored run: 42 VM ticks, 20 dirty images (both
+styles, two retained roles, same-key alias, sentinels, p endpoints,
+stale secondary vs primary, inactive/draw-disabled and new generation).
+Before the same-step shared selected-source refresh, secondary release
+appeared one tick late and primary release generated a duplicate;
+corrected receipts at the same actual VM boundary and unlinked
+replacement is quiet. Native C ABI verifies only raw owned source
+bytes and exact kernel roles; actual Godot packet/plan accepts all
+20. Small Graph91 full pixels and high 257x257 signed-saturation/
+intermediate-256 cases pass; new independent analytic tile oracle
+produces 20 full 800x600 RGBA references and five additional actual
+Vulkan Stage2/3 checks. Local full library 1261 + 3 host integrations,
+native bridge, wrapper Clippy, strict plan and GLSL compile passed.
+**Actual official GPU validation remains required.** Arbitrary
+private-target layout/origin and other native effects remain distinct.
+
 Mode6's original projective kernel 42BBB4 -> 4103A0 uses packed RCPPS,
 a Newton step, four-lane accumulated floating-point coordinates and Q15
 weights. The existing portable implementation explicitly substitutes an
@@ -961,6 +1010,47 @@ requires 16 actual VM steps, 13 dirty resident RGBA frames and zero CPU
 frame submissions with both exact kernels. At local preparation these
 actual hosted GPU results are **pending**; headless plan compilation
 cannot replace them.
+
+### Held native BackDST signed displacement target
+
+`Graph90:45` transfers the qualified screen-sized format1 source and selected
+format4 displacement map(s) into the existing main-device resident executor,
+not a CPU-baked frame. Map channels are two signed little-endian 16-bit words;
+the packet retains the exact independent allocation/revision. Both configured
+map allocation generations must remain current even at either dual endpoint.
+The unused endpoint map's *content* can change without a new frame; a stale
+required allocation instead produces the original black inactive background.
+
+Source-backed dispatch distinguishes: no-map p0 literal copy; single map
+weighted nearest (round before signed shift); full endpoint Q4 bilinear;
+partial single-map Q3-to-Q4 bilinear; and signed packed dual-map partial
+nearest/bilinear, including wrapped differences and nearest rounding. Dual
+p0/p256 select one full map rather than applying the partial kernel. Source,
+map and destination are clipped together, and every out-of-descriptor tap is
+zero rather than reading the un-clipped allocation. Graph91 explicit capture
+uses these same semantics, without making the ordinary resident display CPU.
+
+The native `Graph91:10` zoom producer now uses unsigned wrapped accumulation
+and the actual low-word write rather than saturating signed displacement.
+Blank/cleared/copied exact maps retain their qualification; legacy unresolved
+map generators `Graph91:11..17` cannot silently become a qualified BackDST
+sampled source. Original source arithmetic was checked with independent
+synthetic descriptors (4275 displacement cells/cases in the five kernels,
+1200 padded/wrapping zoom maps), with no protected game pixels or assets
+included in the fixtures.
+
+Local actual native VM: 37 steps/17 dirty packets with complete raw source
+and map word verification, quiet unselected mutation, fresh selected
+revision, stale required map and inactive background. Script-visible actual
+Graph91 capture: 72 exact full small images over single/dual × nearest/Q4 ×
+parameter endpoints/middle × three clipped origins. Strict typed plan admission
+rejects aliased source-as-map, malformed/foreign map declarations, unknown
+producer, invalid levels and dual endpoint dispatch. The next **hosted**
+ordinary Vulkan gate requires all 17 independently authored 800×600 RGBA
+frames, zero CPU submissions, prior matrices unchanged; the independent
+main-device Stage2/Stage3 matrix additionally requires five new signed/clip/
+dual cases. Headless plan checks are not pixels or device acceptance.
+
 
 ## 5. Completion conditions
 

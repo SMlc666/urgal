@@ -108,7 +108,7 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 		return _fail("Declared affine texture is absent from exact native packet")
 	if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]:
 		return _compile_legacy_rgb_alpha7(command, descriptor, size, packet)
-	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null:
+	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null:
 		return _fail("Native nearest axes require the exact legacy RGBX router")
 	var quad: Variant = command.get("quad")
 	var points: Array[Vector2] = []
@@ -380,6 +380,46 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		@warning_ignore("integer_division")
 		var reciprocal:=((131072/(2*radius+1))+2)&65535
 		axis_constants=Vector4i(radius,int(horizontal.clamp_edges),reciprocal,0)
+	var mosaic: Variant=command.get("native_rgbx_mosaic")
+	if mosaic!=null:
+		if not copy_interpolation or int(command.native_blend)!=0x80 or not command.ignore_source_alpha \
+				or int(command.native_bitmap_format)!=1 or coverage!=0 or float(command.opacity)!=1.0 \
+				or command.sampling!="nearest" or axis!=null or vector!=null or horizontal!=null or sprite or masked or direct \
+				or command.get("native_rgbx_secondary")!=null or not mosaic is Dictionary \
+				or mosaic.get("kind")!="mosaic" or not _int(mosaic.get("level"),0,256) \
+				or not _int(mosaic.get("transparency"),0,255) or not mosaic.get("average") is bool:
+			return _fail("Unqualified native mosaic RGBX filter")
+		# Native mosaic blocks start at the full source descriptor's
+		# local origin, not the destination's clipped offset. Level zero
+		# calls a separate unbounded copy/Q7 helper: admit it only when
+		# the actual destination can contain the full source descriptor.
+		if int(mosaic.level)==0 and dst.size!=source_extent:
+			return _fail("Unqualified native level-zero mosaic clipped copy")
+		clipped_source=source_origin
+		axis_constants=Vector4i(int(mosaic.level)+1,int(mosaic.average),int(mosaic.transparency),0)
+	var displacement: Variant=command.get("native_rgbx_displacement")
+	if displacement!=null:
+		if not copy_interpolation or int(command.native_blend)!=0x80 or not command.ignore_source_alpha \
+				or int(command.native_bitmap_format)!=1 or coverage!=0 or float(command.opacity)!=1.0 \
+				or command.sampling!="nearest" or axis!=null or vector!=null or horizontal!=null or mosaic!=null or sprite or masked or direct \
+				or command.get("native_rgbx_secondary")!=null or not displacement is Dictionary \
+				or displacement.get("kind")!="displacement" or not _int(displacement.get("level"),1,256) \
+				or not displacement.get("bilinear") is bool:
+			return _fail("Unqualified native RGBX displacement")
+		var second_map:Variant=displacement.get("second")
+		if second_map!=null and int(displacement.level)==256:
+			return _fail("Native displacement endpoints select one actual map")
+		for input:Variant in [displacement.get("map"),second_map] if second_map!=null else [displacement.get("map")]:
+			if not input is Dictionary or not _content_key(input.get("texture")) or input.texture==command.texture or not _int(input.get("texture_id"),1,4294967295) \
+					or not _decimal(input.get("revision")) or not _int(input.get("format"),4,4):
+				return _fail("Native signed displacement map descriptor malformed")
+			var desc:=packet.entry(input.texture)
+			if desc.is_empty() or desc.native_key!=input.texture or Vector2i(int(desc.width),int(desc.height))!=source_extent:
+				return _fail("Native displacement map extent differs")
+		secondary_key=displacement.map.texture
+		coefficient_key=second_map.texture if second_map!=null else secondary_key
+		secondary_origin=dst.position-origin
+		axis_constants=Vector4i(int(displacement.level),int(displacement.bilinear),int(second_map!=null),0)
 	var virtual_mix: Variant=axis.get("source_mix") if axis!=null else null
 	if virtual_mix!=null:
 		if direct or masked or int(axis.source_format)!=1 or not virtual_mix is Dictionary \
@@ -469,13 +509,16 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	elif command.get("native_rgbx_secondary")!=null:
 		return _fail("Single bitmap draw cannot borrow a second source")
 	if masked and (dst.size.x<=0 or dst.size.y<=0): return {"ok":true,"invisible":true}
-	var operation := 260 if horizontal!=null else (259 if sprite_direct else (258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct))))
+	var operation := 262 if displacement!=null else (261 if mosaic!=null else (260 if horizontal!=null else (259 if sprite_direct else (258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct))))))
 	var constants := PackedInt32Array([dst.position.x,dst.position.y,dst.size.x,dst.size.y,
 		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation,
 		axis_constants.x,axis_constants.y,axis_constants.z,axis_constants.w,axis_steps.x,axis_steps.y,axis_steps.z,axis_steps.w,axis_bounds.x,axis_bounds.y,axis_bounds.z,axis_bounds.w])
 	var draw: Dictionary={"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
 	if horizontal!=null:draw.compute_span=64
+	if mosaic!=null:
+		draw.compute_span=axis_constants.x
+		draw.compute_rows=axis_constants.x
 	return {"ok":true,"draw":draw}
 
 

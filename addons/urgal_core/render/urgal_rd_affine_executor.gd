@@ -182,9 +182,91 @@ void native_horizontal_filter(ivec2 lane){
 		sum+=native_horizontal_tap(x+radius+1,lane.y);
 	}
 }
+uvec3 native_mosaic_average(uvec3 sum,uint count){
+	uint coefficient=min(65535u,65536u/count+1u);
+	return (sum*coefficient+coefficient+1u)>>16u;
+}
+void native_mosaic(ivec2 lane){
+	// One invocation owns its disjoint destination block. Compute
+	// each original source texel once; retain a 3-channel row sum,
+	// then overwrite/mix the whole block. No CPU or full-frame
+	// filtered intermediate and no cross-block writes.
+	int block=p.axis.x;
+	ivec2 start=lane*block;
+	if(any(greaterThanEqual(start,p.dest.zw)))return;
+	ivec2 extent=min(ivec2(block),p.dest.zw-start);
+	ivec3 source;
+	if(p.axis.y==0||block==1){
+		source=ivec3(floor(texelFetch(source_image,p.src.xy+start,0).rgb*255.0+0.5));
+	}else{
+		uvec3 vertical=uvec3(0);
+		for(int y=0;y<extent.y;y++){
+			uvec3 row=uvec3(0);
+			for(int x=0;x<extent.x;x++){
+				row+=uvec3(floor(texelFetch(source_image,p.src.xy+start+ivec2(x,y),0).rgb*255.0+0.5));
+			}
+			vertical+=native_mosaic_average(row&uvec3(65535),uint(extent.x));
+		}
+		// The native PACKSSDW before the vertical multiply saturates
+		// at signed 32767, not the unsigned 16-bit max.
+		source=ivec3(native_mosaic_average(min(vertical,uvec3(32767)),uint(extent.y)));
+	}
+	int weight=block==1?p.axis.z>>1:p.axis.z;
+	int shift=block==1?7:8;
+	for(int y=0;y<extent.y;y++)for(int x=0;x<extent.x;x++){
+		ivec2 target=p.dest.xy+start+ivec2(x,y);
+		ivec4 before=ivec4(floor(imageLoad(target_image,target)*255.0+0.5));
+		// Retain the full intermediate word through interpolation;
+		// in rare high-value blocks the average is 256, not 255.
+		before.rgb=clamp(source+(((before.rgb-source)*weight)>>shift),ivec3(0),ivec3(255));
+		imageStore(target_image,target,vec4(before)/255.0);
+	}
+}
+ivec2 native_displacement_words(sampler2D image,ivec2 point){
+	uvec4 bytes=uvec4(floor(texelFetch(image,point,0)*255.0+0.5));
+	return ivec2(native_signed_word(bytes.x,bytes.y),native_signed_word(bytes.z,bytes.w));
+}
+ivec2 native_wrap_words(ivec2 v){return ivec2(uvec2(v)<<16)>>16;}
+ivec4 native_displacement_texel(ivec2 point){
+	if(any(lessThan(point,ivec2(0)))||any(greaterThanEqual(point,p.dest.zw)))return ivec4(0);
+	return ivec4(floor(texelFetch(source_image,p.src.xy+point,0)*255.0+0.5));
+}
+void native_displacement(ivec2 local){
+	if(any(greaterThanEqual(local,p.dest.zw)))return;
+	ivec2 point=p.src.zw+local;
+	ivec2 first=native_displacement_words(secondary_image,point);
+	int level=p.axis.x;
+	bool linear=p.axis.y!=0;
+	ivec2 delta;
+	if(p.axis.z!=0){
+		ivec2 second=native_displacement_words(coefficient_image,point);
+		// The native two-map PMULHW subtracts full signed words
+		// with wrap before the first arithmetic right shift.
+		ivec2 q=native_wrap_words((first>>1)+((native_wrap_words(second-first)*(level<<7))>>16));
+		delta=linear?q<<1:native_wrap_words(q+ivec2(4))>>3;
+	}else if(linear){
+		// Full endpoint keeps all four fractional bits. Weighted
+		// one-map kernel quantizes to Q3, then expands to Q4.
+		delta=level==256?first:((first*level)>>9)<<1;
+	}else{
+		delta=(first*level+ivec2(8))>>12;
+	}
+	ivec4 sampled;
+	if(linear){
+		ivec2 xy=local+(delta>>4),fraction=delta&ivec2(15);
+		ivec4 top=native_q4_lerp(native_displacement_texel(xy),native_displacement_texel(xy+ivec2(1,0)),fraction.x);
+		ivec4 bottom=native_q4_lerp(native_displacement_texel(xy+ivec2(0,1)),native_displacement_texel(xy+ivec2(1,1)),fraction.x);
+		sampled=native_q4_lerp(top,bottom,fraction.y);
+	}else sampled=native_displacement_texel(local+delta);
+	ivec2 target=p.dest.xy+local;
+	vec4 before=imageLoad(target_image,target);
+	imageStore(target_image,target,vec4(vec3(sampled.rgb)/255.0,before.a));
+}
 void main() {
 	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
 	if(p.level.w==260){native_horizontal_filter(local);return;}
+	if(p.level.w==261){native_mosaic(local);return;}
+	if(p.level.w==262){native_displacement(local);return;}
 	if(any(greaterThanEqual(local,p.dest.zw))) return;
 	ivec2 target=p.dest.xy+local;
 	uvec4 s=native_rgbx_sample(local);
@@ -604,7 +686,8 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			_rd.compute_list_set_push_constant(commands,draw.constants,draw.constants.size())
 			var extent: Vector2i = draw.scissor.size
 			var span: int=draw.get("compute_span",1)
-			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/float(8*span)),ceili(float(extent.y)/8.0),1)
+			var rows: int=draw.get("compute_rows",1)
+			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/float(8*span)),ceili(float(extent.y)/float(8*rows)),1)
 			_rd.compute_list_end()
 			var uploads: Array[RID] = []
 			_batch.recorded_dispatch(prepared[index],uploads,0)

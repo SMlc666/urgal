@@ -65,6 +65,13 @@ separate features and are not implemented here.
   bytes is performed. The auxiliary eight bytes are not interpreted
   or generated for native online submission. New entries use spaces
   until a separately supported name-entry feature supplies initials.
+- The native table can hold 256 unique four-byte song codes. No native
+  full-table eviction policy has been recovered. The port therefore
+  admits new scores through slot 256, permits an existing code to improve
+  at capacity, and refuses new identities at capacity rather than silently
+  losing an existing save record. The encoder independently rejects an
+  oversized dictionary before writing any file. This is a preservation
+  rule, not an assertion of the unknown original overflow behavior.
 - 44F240 counts eligible entries then computes (N+9)/10;
   44F2AC selects the corresponding ten sorted codes.
   40E78C (AL=0) requires the installed `Song/<code>/Song.pak`, not
@@ -152,3 +159,11 @@ metadata, missing art and captured-release cancellation. No original
 assets are required in CI. This establishes the local production route,
 not an actual commercial original double-process frame comparison,
 native sound playback timing, online ranking or native name-entry flow.
+
+`test_hy_ranking_capacity.gd` cold-boots a generated full native score
+file, drives actual Free Play as a new song and as an existing song,
+checks natural results and local Ranking card/score pixels, and compares
+all 256 code/score/auxiliary records. The full-table new identity is
+refused without changing the existing file; the existing score changes
+only its four-byte score word. Both measures use a generated single-note
+chart and silent PCM. No stock parity or eviction behavior is inferred.

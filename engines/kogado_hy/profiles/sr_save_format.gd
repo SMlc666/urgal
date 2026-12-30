@@ -24,6 +24,7 @@ const SYS_STRUCT_SIZE := 0x3470
 # Native local ranking callbacks: Normal=0, Hard=1, Easy=2 (4504FD,
 # 450579, 4505F1). The engine/config API is Easy, Normal, Hard.
 const NATIVE_RANK_BANK := [2, 0, 1]
+const MAX_RANK_SONGS := 256
 const RANK_RECORD_SIZE := 16
 const RANK_METADATA_SIZE := 12
 
@@ -54,6 +55,10 @@ static func build_srsys(
 	high_scores: Dictionary = {},
 	rank_metadata: Dictionary = {}
 ) -> PackedByteArray:
+	# The native table has no space for a 257th record. Never silently
+	# discard a loaded score to make an oversized dictionary fit.
+	if high_scores.size() > MAX_RANK_SONGS:
+		return PackedByteArray()
 	var sys_buf := PackedByteArray()
 	sys_buf.resize(SYS_STRUCT_SIZE)
 	sys_buf.fill(0)
@@ -71,8 +76,6 @@ static func build_srsys(
 	song_keys.sort()
 	var slot := 0
 	for sk in song_keys:
-		if slot >= 256:
-			break
 		var code_str := String(sk)
 		var ascii := code_str.to_ascii_buffer()
 		for ci in range(mini(4, ascii.size())):
@@ -142,7 +145,7 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 			cg_ids.append(i)
 	var high_scores: Dictionary = {}
 	var rank_metadata: Dictionary = {}
-	for slot in range(256):
+	for slot in range(MAX_RANK_SONGS):
 		if raw[0x18 + slot * 4] == 0:
 			break
 		var code_bytes := raw.slice(0x18 + slot * 4, 0x18 + slot * 4 + 4)

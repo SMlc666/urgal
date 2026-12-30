@@ -221,6 +221,80 @@ func _horizontal_draw(key:String,id:int,rect:Array,clip:Variant,level:int,edge:b
 	return draw
 
 
+func _mosaic_draw(key:String,id:int,rect:Array,clip:Variant,level:int,average:bool,transparency:int)->Dictionary:
+	var draw:=_legacy_draw(key,id,rect,clip,256,false,1,128)
+	draw.blend="legacy_rgbx_copy_interpolation"
+	draw["native_rgbx_mosaic"]={"kind":"mosaic","level":level,"average":average,"transparency":transparency}
+	return draw
+
+
+func _displacement_draw(key:String,id:int,rect:Array,clip:Variant,level:int,linear:bool,first:String,second:Variant=null)->Dictionary:
+	var draw:=_legacy_draw(key,id,rect,clip,256,false,1,128)
+	draw.blend="legacy_rgbx_copy_interpolation"
+	draw["native_rgbx_displacement"]={"kind":"displacement","level":level,"bilinear":linear,
+		"map":{"texture":first,"texture_id":4,"revision":"1","format":4},
+		"second":null if second==null else {"texture":second,"texture_id":5,"revision":"1","format":4}}
+	return draw
+
+
+func _displacement_tap(source:PackedByteArray,actual:Rect2i,origin:Vector2i,col:int,row:int,c:int)->int:
+	if col<0 or row<0 or col>=actual.size.x or row>=actual.size.y:return 0
+	return source[((actual.position.y-origin.y+row)*7+actual.position.x-origin.x+col)*4+c]
+
+
+func _displacement_value(source:PackedByteArray,rows:Dictionary,draw:Dictionary,actual:Rect2i,origin:Vector2i,x:int,y:int,c:int)->int:
+	var filter:Dictionary=draw.native_rgbx_displacement
+	var first:PackedByteArray=rows[filter.map.texture]
+	var second:PackedByteArray=rows[filter.second.texture] if filter.second!=null else PackedByteArray()
+	var at:=((y-origin.y)*7+x-origin.x)*4
+	var delta:=Vector2i.ZERO
+	for axis in 2:
+		var a:=first.decode_s16(at+axis*2)
+		var level:=int(filter.level)
+		if not second.is_empty():
+			var diff:=posmod(second.decode_s16(at+axis*2)-a+32768,65536)-32768
+			var q:=posmod(floori(a/2.0)+floori(float(diff*level*128)/65536.0)+32768,65536)-32768
+			delta[axis]=2*q if filter.bilinear else floori(float(posmod(q+4+32768,65536)-32768)/8.0)
+		elif filter.bilinear:delta[axis]=a if level==256 else 2*floori(float(a*level)/512.0)
+		else:delta[axis]=floori(float(a*level+8)/4096.0)
+	var col:=x-actual.position.x
+	var row:=y-actual.position.y
+	if not filter.bilinear:return _displacement_tap(source,actual,origin,col+delta.x,row+delta.y,c)
+	col+=floori(delta.x/16.0)
+	row+=floori(delta.y/16.0)
+	var fx:=posmod(delta.x,16)
+	var fy:=posmod(delta.y,16)
+	var a:=_displacement_tap(source,actual,origin,col,row,c)
+	var b:=_displacement_tap(source,actual,origin,col+1,row,c)
+	var d:=_displacement_tap(source,actual,origin,col,row+1,c)
+	var e:=_displacement_tap(source,actual,origin,col+1,row+1,c)
+	var top:=a+floori(float((b-a)*fx)/16.0)
+	var bottom:=d+floori(float((e-d)*fx)/16.0)
+	return top+floori(float((bottom-top)*fy)/16.0)
+
+
+# Independent scalar block reference, sampled per output pixel on the
+# tiny seven-by-three generated source (not the shared block executor).
+func _mosaic_source_value(source:PackedByteArray,draw:Dictionary,actual:Rect2i,x:int,y:int,c:int)->int:
+	var filter:Dictionary=draw.native_rgbx_mosaic
+	var step:=int(filter.level)+1
+	var left:=floori(float(x-actual.position.x)/step)*step
+	var top:=floori(float(y-actual.position.y)/step)*step
+	var right:=mini(actual.size.x,left+step)
+	var bottom:=mini(actual.size.y,top+step)
+	var sx:=roundi(float(draw.src[0])*7.0)
+	var sy:=roundi(float(draw.src[1])*3.0)
+	if not filter.average or step==1:return int(source[((sy+top)*7+sx+left)*4+c])
+	var vertical:=0
+	var horizontal_coefficient:=mini(65535,floori(65536.0/(right-left))+1)
+	var vertical_coefficient:=mini(65535,floori(65536.0/(bottom-top))+1)
+	for row in range(top,bottom):
+		var sum:=0
+		for col in range(left,right):sum+=int(source[((sy+row)*7+sx+col)*4+c])
+		vertical+=floori(float(((sum&65535)+1)*horizontal_coefficient+1)/65536.0)
+	return floori(float((mini(vertical,32767)+1)*vertical_coefficient+1)/65536.0)
+
+
 func _legacy_expected(base: PackedByteArray, commands: Array, rows: Dictionary) -> PackedByteArray:
 	var result := base.duplicate()
 	for draw: Dictionary in commands.slice(1):
@@ -240,6 +314,17 @@ func _legacy_expected(base: PackedByteArray, commands: Array, rows: Dictionary) 
 				var sy := y-origin.y+roundi(float(draw.src[1])*3.0)
 				var src := (sy*7+sx)*4
 				var dst := (y*64+x)*4
+				if draw.get("native_rgbx_displacement") is Dictionary:
+					for c in 3:result[dst+c]=_displacement_value(source,rows,draw,actual,origin,x,y,c)
+					continue
+				if draw.get("native_rgbx_mosaic") is Dictionary:
+					var filter:Dictionary=draw.native_rgbx_mosaic
+					var weight:=int(filter.transparency)>>1 if int(filter.level)==0 else int(filter.transparency)
+					var denominator:=128.0 if int(filter.level)==0 else 256.0
+					for c in range(3):
+						var sampled:=_mosaic_source_value(source,draw,actual,x,y,c)
+						result[dst+c]=clampi(sampled+floori(float((int(result[dst+c])-sampled)*weight)/denominator),0,255)
+					continue
 				if draw.get("native_rgbx_horizontal_filter") is Dictionary:
 					var filter: Dictionary=draw.native_rgbx_horizontal_filter
 					var radius:=mini(int(filter.level),255)
@@ -313,9 +398,22 @@ func _exercise_legacy_rgbx() -> bool:
 		b.append_array(PackedByteArray([255-i*7%256,i*63%256,220-i*5,alphas[(i+5)%alphas.size()]]))
 	var fill := PackedByteArray()
 	for i in 21: fill.append_array(PackedByteArray([201,17,119,255]))
-	var rows := {key_a:a,key_b:b,key_fill:fill}
+	var key_map_a:="img_000000000000a104"
+	var key_map_b:="img_000000000000a105"
+	var map_a:=PackedByteArray()
+	var map_b:=PackedByteArray()
+	map_a.resize(84)
+	map_b.resize(84)
+	var offsets:=[-32768,32767,-33,-17,-15,-8,-1,0,1,7,15,16,17,25,31]
+	for i in 21:
+		map_a.encode_s16(i*4,offsets[i%offsets.size()])
+		map_a.encode_s16(i*4+2,offsets[(i+3)%offsets.size()])
+		map_b.encode_s16(i*4,offsets[(i+5)%offsets.size()])
+		map_b.encode_s16(i*4+2,offsets[(i+8)%offsets.size()])
+	var rows := {key_a:a,key_b:b,key_fill:fill,key_map_a:map_a,key_map_b:map_b}
 	fixture.rows.assign([{"key":key_a,"width":7,"height":3,"rgba":a},
-		{"key":key_b,"width":7,"height":3,"rgba":b},{"key":key_fill,"width":7,"height":3,"rgba":fill}])
+		{"key":key_b,"width":7,"height":3,"rgba":b},{"key":key_fill,"width":7,"height":3,"rgba":fill},
+		{"key":key_map_a,"width":7,"height":3,"rgba":map_a},{"key":key_map_b,"width":7,"height":3,"rgba":map_b}])
 	var clear := [235.0/255.0,73.0/255.0,49.0/255.0,1.0]
 	var background := PackedByteArray()
 	for i in 64*64: background.append_array(PackedByteArray([235,73,49,255]))
@@ -342,6 +440,20 @@ func _exercise_legacy_rgbx() -> bool:
 		{"name":"horizontal_clamp_255_odd","commands":[base,_horizontal_draw(key_b,2,[4,2,7,3],null,255,true)],"dispatches":1,"lists":1,"draws":0},
 		{"name":"horizontal_zero_pad_256_tail","commands":[base,_horizontal_draw(key_a,1,[6,6,7,3],[7,6,5,3],256,false)],"dispatches":1,"lists":1,"draws":0},
 		{"name":"horizontal_clamp_63_crop","commands":[base,_horizontal_draw(key_b,2,[2,1,7,3],[3,2,3,2],63,true)],"dispatches":1,"lists":1,"draws":0},
+	])
+	cases.append_array([
+		{"name":"mosaic_top_left_clipped_descriptor","commands":[base,_mosaic_draw(key_a,1,[-2,4,7,3],[0,4,5,3],1,false,27)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"mosaic_average_q16_odd_tail","commands":[base,_mosaic_draw(key_b,2,[4,2,7,3],null,1,true,0)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"mosaic_average_max_clipped_q8","commands":[base,_mosaic_draw(key_a,1,[6,6,7,3],[7,6,5,2],256,true,128)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"mosaic_level_zero_q7","commands":[base,_mosaic_draw(key_b,2,[1,2,7,3],null,0,true,27)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"mosaic_ordered_two_roles_alias","commands":[base,_mosaic_draw(key_a,1,[0,1,7,3],null,255,true,0),_mosaic_draw(key_a,1,[0,1,7,3],null,1,false,255),_legacy_draw(key_fill,3,[3,3,7,3],null,256,true)],"dispatches":2,"lists":2,"draws":1},
+	])
+	cases.append_array([
+		{"name":"displacement_weighted_nearest","commands":[base,_displacement_draw(key_a,1,[-2,4,7,3],[0,4,5,3],27,false,key_map_a)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"displacement_full_q4","commands":[base,_displacement_draw(key_b,2,[5,2,7,3],null,256,true,key_map_a)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"displacement_partial_q3","commands":[base,_displacement_draw(key_a,1,[5,2,7,3],[6,2,5,2],255,true,key_map_a)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"displacement_dual_wrap_nearest","commands":[base,_displacement_draw(key_b,2,[0,1,7,3],null,128,false,key_map_a,key_map_b)],"dispatches":1,"lists":1,"draws":0},
+		{"name":"displacement_dual_q4_clip_order","commands":[base,_displacement_draw(key_a,1,[0,1,7,3],null,1,true,key_map_a,key_map_b),_displacement_draw(key_b,2,[2,2,7,3],[3,2,5,3],255,true,key_map_a,key_map_b)],"dispatches":2,"lists":1,"draws":0},
 	])
 	var good := true
 	for i in cases.size():
@@ -379,6 +491,8 @@ func _exercise_legacy_rgbx() -> bool:
 	if good and receipt.ok:
 		print("ETHORNELL_LEGACY_RGBX_GPU=PASS CASES=6 INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ORDERED_MIXED")
 		print("ETHORNELL_NATIVE_HORIZONTAL_GPU=PASS CASES=4 UNSIGNED_Q16_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME CLIPPED_EDGES")
+		print("ETHORNELL_NATIVE_MOSAIC_GPU=PASS CASES=5 Q16_Q7_Q8_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ALIAS_ORDERED")
+		print("ETHORNELL_NATIVE_DISPLACEMENT_GPU=PASS CASES=5 SIGNED_Q4_Q3_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME CLIPPED_DUAL")
 	return good and receipt.ok
 
 

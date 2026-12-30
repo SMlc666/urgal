@@ -35,6 +35,14 @@ class GeneratedMaskHost extends GeneratedHost:
 		return coeff
 
 
+class GeneratedDisplacementHost extends GeneratedMaskHost:
+	func get_render_ir_texture_width(_index:int)->int: return 2
+	func get_render_ir_texture_height(_index:int)->int: return 2
+	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==2:return PackedByteArray([255,255,1,0,16,0,240,255,0,128,255,127,0,0,0,0])
+		return super.get_render_ir_texture_rgba8(index)
+
+
 class GeneratedVectorHost extends GeneratedHost:
 	func get_render_ir_texture_count() -> int: return 3
 	func get_render_ir_texture_key(index:int)->String:
@@ -525,6 +533,61 @@ func _initialize() -> void:
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,packet,11).ok)
 	print("NATIVE_HORIZONTAL_Q16_PLAN=PASS DESCRIPTOR_LOCAL_CLIP_UNSIGNED_RECIPROCAL_BOUNDED_SEGMENTS_NEGATIVES")
+	var mosaic:=gradation.duplicate(true)
+	mosaic.erase("native_rgbx_horizontal_filter")
+	mosaic.native_rgbx_mosaic={"kind":"mosaic","level":256,"average":true,"transparency":27}
+	legacy_plan.commands[1]=mosaic
+	var compiled_mosaic:=Plan.compile(legacy_plan,packet,11)
+	assert(compiled_mosaic.ok and compiled_mosaic.draws.size()==1 and compiled_mosaic.draws[0].compute_span==257 and compiled_mosaic.draws[0].compute_rows==257)
+	assert(compiled_mosaic.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,0,0,0,0,0,1,0,261,257,1,27,0,0,0,0,0,0,0,0,0]))
+	for invalid:Array in [["level",0],["level",257],["level",1.5],["transparency",256],["transparency",-1],["average",1],["kind","generic"]]:
+		var changed:=mosaic.duplicate(true)
+		changed.native_rgbx_mosaic[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	for invalid:Array in [["native_bitmap_format",2],["native_blend",0xf0],["native_bitmap_parameter",1],["sampling","linear"],
+		["native_rgbx_horizontal_filter",gradation.native_rgbx_horizontal_filter]]:
+		var changed:=mosaic.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	mosaic.rect=[0,2,2,2]
+	mosaic.clip=null
+	mosaic.native_rgbx_mosaic.level=0
+	legacy_plan.commands[1]=mosaic
+	var zero_mosaic:=Plan.compile(legacy_plan,packet,11)
+	assert(zero_mosaic.ok and zero_mosaic.draws[0].compute_span==1 and zero_mosaic.draws[0].constants.to_int32_array()[14]==27)
+	print("NATIVE_MOSAIC_PLAN=PASS SOURCE_ORIGIN_DISJOINT_BLOCKS_Q7_Q8_EXCLUSIVE_NEGATIVES")
+	var displacement:=mosaic.duplicate(true)
+	displacement.erase("native_rgbx_mosaic")
+	displacement.rect=[0,0,2,2]
+	displacement.clip=[1,0,1,2]
+	displacement["native_rgbx_displacement"]={"kind":"displacement","level":27,"bilinear":true,
+		"map":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2","format":4},
+		"second":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3","format":4}}
+	var displacement_packet:=Capture.new().capture(GeneratedDisplacementHost.new(),{},11)
+	assert(displacement_packet.ok)
+	var displacement_plan:=legacy_plan.duplicate(true)
+	displacement_plan.logical_width=2
+	displacement_plan.logical_height=2
+	displacement_plan.commands[1]=displacement
+	var compiled_displacement:=Plan.compile(displacement_plan,displacement_packet.packet,11)
+	assert(compiled_displacement.ok and compiled_displacement.draws.size()==1)
+	var words:PackedInt32Array=compiled_displacement.draws[0].constants.to_int32_array()
+	assert(words.slice(0,8)==PackedInt32Array([1,0,1,2,1,0,1,0]) and words.slice(11,16)==PackedInt32Array([262,27,1,1,0]))
+	for invalid:Array in [["level",0],["level",256],["level",1.5],["bilinear",1],["kind","generic"],
+		["map",{"texture":displacement.texture,"texture_id":1,"revision":"1","format":4}],
+		["second",{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3","format":3}]]:
+		var changed:=displacement.duplicate(true)
+		changed.native_rgbx_displacement[invalid[0]]=invalid[1]
+		displacement_plan.commands[1]=changed
+		assert(not Plan.compile(displacement_plan,displacement_packet.packet,11).ok)
+	displacement_plan.commands[1]=displacement
+	assert(not Plan.compile(displacement_plan,vector_packet.packet,11).ok)
+	displacement.native_rgbx_displacement.second=null
+	displacement.native_rgbx_displacement.level=256
+	assert(Plan.compile(displacement_plan,displacement_packet.packet,11).ok)
+	print("NATIVE_DISPLACEMENT_PLAN=PASS CLIPPED_RAW_MAP_WORDS_SINGLE_DUAL_ENDPOINTS_ALIAS_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

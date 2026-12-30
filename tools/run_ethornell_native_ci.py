@@ -27,6 +27,156 @@ TIMED_FRAME_BYTES = 800 * 600 * 4
 WINDOWS = os.name == "nt"
 
 
+def write_backmsc_reference(directory: Path) -> None:
+    """Independent analytic tile intersection oracle; no engine/shader output."""
+    colors = [(255,253,199),(17,211,93),(90,3,241),(255,35,99),
+              (7,150,64),(201,120,5),(111,111,199),(251,19,37),
+              (11,239,201),(61,79,200),(230,125,27),(4,93,117)]
+    front, back = colors, colors[::-1]
+    lower = (80,180,50)
+    changed_back = [(220,170,10)] * 12
+    changed_front = [(20,160,80)] * 12
+    # One actual VM configuration per independently expected dirty frame.
+    # An unlinked source replacement at tick32 has no submission.
+    phases = [
+        (1,0,False,None,front), (2,31,False,None,front),
+        (4,256,False,None,front), (6,31,True,None,front),
+        (8,255,True,None,front), (10,256,True,None,front),
+        (12,27,False,back,front), (14,128,True,back,front),
+        (16,255,True,front,front), (18,64,True,0,front),
+        (20,64,True,255,front), (22,256,False,back,front),
+        (24,27,True,back,front), (26,27,True,"stale",front),
+        (28,27,True,changed_back,front), (30,27,True,None,front),
+        (34,0,False,None,"black"), (36,0,False,None,"disabled"),
+        (38,0,False,None,"black"), (40,0,False,None,changed_front),
+    ]
+    width, height = 800, 600
+    def pixels(rgb):
+        return bytes((*rgb,255)) * (width*height)
+    def fill(out, x, y, w, h, rgb):
+        row = bytes((*rgb,255)) * w
+        for yy in range(y,y+h):
+            start=(yy*width+x)*4
+            out[start:start+len(row)]=row
+    def native_color(palette, x, y, w, h, average):
+        if not average:
+            return palette[(y//200)*4+x//200]
+        # Intersections with original authored constant tiles, independent
+        # of per-texel GPU accumulation or CPU capture output.
+        coefficient=lambda n:min(65535,65536//n+1)
+        hx=coefficient(w); hy=coefficient(h)
+        result=[]
+        for channel in range(3):
+            vertical=0
+            for tr in range(3):
+                rows=max(0,min(y+h,(tr+1)*200)-max(y,tr*200))
+                if rows==0: continue
+                total=sum(max(0,min(x+w,(tc+1)*200)-max(x,tc*200))*palette[tr*4+tc][channel] for tc in range(4))
+                vertical+=rows*(((total%65536+1)*hx+1)//65536)
+            result.append(((min(vertical,32767)+1)*hy+1)//65536)
+        return result
+    def apply(out,palette,level,average,k):
+        if k==256: return
+        if level==0 and k==0:
+            for i,rgb in enumerate(palette):
+                fill(out,(i%4)*200,(i//4)*200,200,200,rgb)
+            return
+        step=level+1
+        for y in range(0,height,step):
+            h=min(step,height-y)
+            for x in range(0,width,step):
+                w=min(step,width-x)
+                color=native_color(palette,x,y,w,h,average)
+                if k==0:
+                    fill(out,x,y,w,h,[min(255,v) for v in color])
+                    continue
+                weight=k//2 if level==0 else k
+                denominator=128 if level==0 else 256
+                lookup=[bytes(min(255,max(0,v+(d-v)*weight//denominator)) for d in range(256)) for v in color]
+                for yy in range(y,y+h):
+                    start=(yy*width+x)*4
+                    end=start+w*4
+                    for ch in range(3):
+                        out[start+ch:end:4]=out[start+ch:end:4].translate(lookup[ch])
+    directory.mkdir()
+    cases=[]
+    for index,(tick,level,average,second,primary) in enumerate(phases):
+        output=bytearray(pixels(lower))
+        if primary=="black":
+            output[:]=pixels((0,0,0))
+        elif primary!="disabled":
+            if type(second) is int:
+                output[:]=pixels((second,second,second))
+            elif isinstance(second,list):
+                apply(output,second,256-level,average,0)
+            apply(output,primary,level,average,level if second is not None else 0)
+        name=f"frame-{index+1}.rgba"
+        (directory/name).write_bytes(output)
+        cases.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backmsc-tile-oracle.v1",
+        "width":width,"height":height,"cases":cases}),encoding="utf-8")
+
+
+def write_backdst_reference(directory: Path) -> None:
+    """Analytic authored tile/map oracle independent of resident executor."""
+    colors = [(255,253,199),(17,211,93),(90,3,241),(255,35,99),
+              (7,150,64),(201,120,5),(111,111,199),(251,19,37),
+              (11,239,201),(61,79,200),(230,125,27),(4,93,117)]
+    a,b,c,d=(-2,1,801,599),(3,-2,799,603),(2,-3,805,597),(-5,4,797,605)
+    cases = [(1,0,None,None,False),(3,1,a,None,False),(5,27,a,None,False),
+             (7,256,a,None,False),(9,256,a,None,True),(11,128,a,None,True),
+             (13,256,a,None,True),(15,27,a,b,True),(17,256,b,None,True),
+             (21,256,d,None,True),(23,128,c,d,True),(25,128,c,d,False),
+             (27,256,d,None,False),(29,0,"black",None,False),(31,256,c,None,False),
+             (33,255,c,d,True),(35,0,"black",None,False)]
+    def s16(x): return (x+32768)%65536-32768
+    def delta(index,axis,p,first,second,linear):
+        if first is None: return 0
+        n=(800,600)[axis]
+        def word(config): return s16((config[axis]-index)*16+index*config[axis+2]*16//n)
+        x=word(first)
+        if second is not None:
+            # Two-map signed packed high-word arithmetic is not a
+            # weighted sum of already-rounded coordinate offsets.
+            q=s16(x//2+(s16(word(second)-x)*p*128)//65536)
+            return q*2 if linear else s16(q+4)//8
+        if linear: return x if p==256 else (x*p//512)*2
+        return (x*p+8)//4096
+    def axis_entries(axis,p,first,second,linear):
+        n=(800,600)[axis]
+        def tile(i):return i//200 if 0<=i<n else -1
+        result=[]
+        for i in range(n):
+            displacement=delta(i,axis,p,first,second,linear)
+            if linear:
+                whole,frac=divmod(displacement,16)
+                result.append((tile(i+whole),tile(i+whole+1),frac))
+            else:
+                result.append((tile(i+displacement),-1,0))
+        return result
+    zero=(0,0,0)
+    def mix(a,b,f):return tuple(x+(y-x)*f//16 for x,y in zip(a,b))
+    directory.mkdir(); manifest=[]
+    for phase,(tick,p,first,second,linear) in enumerate(cases):
+        if first=="black": pixels=bytes((0,0,0,255))*(800*600)
+        else:
+            x_entries=axis_entries(0,p,first,second,linear)
+            y_entries=axis_entries(1,p,first,second,linear)
+            def color(row,col): return colors[row*4+col] if row>=0 and col>=0 else zero
+            horizontal={row:[mix(color(row,a),color(row,b),f) for a,b,f in x_entries]
+                        for row in (-1,0,1,2)}
+            rows={}
+            for a,b,f in set(y_entries):
+                if f==0: rows[a,b,f]=bytes(v for rgb in horizontal[a] for v in (*rgb,255))
+                else: rows[a,b,f]=bytes(v for top,bottom in zip(horizontal[a],horizontal[b]) for v in (*mix(top,bottom,f),255))
+            pixels=b"".join(rows[entry] for entry in y_entries)
+        name=f"frame-{phase+1}.rgba"
+        (directory/name).write_bytes(pixels)
+        manifest.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backdst-oracle.v1",
+        "width":800,"height":600,"cases":manifest}),encoding="utf-8")
+
+
 def run(args: list[object], *, env=None, capture=False, timeout=1800) -> str:
     try:
         result = subprocess.run(
@@ -415,6 +565,10 @@ def main() -> None:
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
     sprite_mode1_game = scratch / "sprite-mode1-game"
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    backdst_game = scratch / "backdst-game"
+    run([proof,"--backdst-fixture",backdst_game],env=env,timeout=60)
+    backmsc_game = scratch / "backmsc-game"
+    run([proof,"--backmsc-fixture",backmsc_game],env=env,timeout=60)
     backgrd_game = scratch / "backgrd-game"
     run([proof,"--backgrd-fixture",backgrd_game],env=env,timeout=60)
     backd_game = scratch / "backd-game"
@@ -733,6 +887,26 @@ def main() -> None:
         if ("ETHORNELL_SPRITE_MASK_NORMAL=PASS BACKEND=VULKAN VM_STEPS=44 DIRTY_FRAMES=22 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q12_AND_FORMAT2_INTERMEDIATE" not in sprite_mask_gpu
                 or "SCRIPT ERROR" in sprite_mask_gpu or "ObjectDB instance" in sprite_mask_gpu):
             raise RuntimeError("Actual ordinary native Sprite mode3 mask failed")
+        backdst_reference=scratch/"backdst-reference"
+        write_backdst_reference(backdst_reference)
+        backdst_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backdst_game,scratch/"backdst-gpu-save",
+                               launcher_core.parent,"backdst-vulkan",backdst_reference],env=env,capture=True,timeout=120)
+        print(backdst_gpu,end="")
+        if ("ETHORNELL_BACKDST_NORMAL=PASS BACKEND=VULKAN VM_STEPS=37 DIRTY_FRAMES=17 EXACT_RGBA CPU_SUBMISSIONS=0 SIGNED_Q4_Q3_SINGLE_DUAL" not in backdst_gpu
+                or "SCRIPT ERROR" in backdst_gpu or "ObjectDB instance" in backdst_gpu):
+            raise RuntimeError("ordinary native BackDST Vulkan comparison failed")
+        backmsc_reference=scratch/"backmsc-reference"
+        write_backmsc_reference(backmsc_reference)
+        backmsc_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backmsc_game,scratch/"backmsc-gpu-save",
+                               launcher_core.parent,"backmsc-vulkan",backmsc_reference],env=env,capture=True,timeout=120)
+        print(backmsc_gpu,end="")
+        if ("ETHORNELL_BACKMSC_NORMAL=PASS BACKEND=VULKAN VM_STEPS=42 DIRTY_FRAMES=20 EXACT_RGBA CPU_SUBMISSIONS=0 Q16_Q7_Q8_BOTH_ROLES" not in backmsc_gpu
+                or "SCRIPT ERROR" in backmsc_gpu or "ObjectDB instance" in backmsc_gpu):
+            raise RuntimeError("ordinary native BackMsc Vulkan comparison failed")
         backgrd_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                                godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
                                "--script","res://tests/ethornell/timed_native_transition.gd","--",backgrd_game,scratch/"backgrd-gpu-save",
