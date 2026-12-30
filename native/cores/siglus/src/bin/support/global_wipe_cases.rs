@@ -509,7 +509,8 @@ pub(super) fn build_transparent_alpha(
                 .as_ref()
                 .and_then(|h| vm.ctx.images.get(h))
                 .context("native alpha96 source texture missing")?;
-            if image.rgba.chunks_exact(4).any(|p| p[3] != 96) {
+            let (pixels, remainder) = image.rgba.as_chunks::<4>();
+            if !remainder.is_empty() || pixels.iter().any(|p| p[3] != 96) {
                 bail!("Native moving source alpha changed from authored 96");
             }
         }
