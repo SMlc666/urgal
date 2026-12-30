@@ -501,6 +501,29 @@ class TestIndependentRectangleReference(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rectangle candidate failed"):
             global_wipe.verify_rectangle_pixels(expected, expected, bytes(wrong), w, h, 137)
 
+    def test_type215_inclusive_midpoint_top_row_is_not_an_oracle_exception(self) -> None:
+        # Actual Vulkan baseline lost row 0 for both existing matrix extents.
+        # Exact logical midpoint top=1/2 includes every pixel center on it.
+        for w, h in ((64, 48), (65, 49)):
+            ir, textures = self._scene(w, h)
+            for mode in (0, 1, 2):
+                for direction in (0, 1):
+                    u = {"wipe_type": 215, "progress": .5,
+                         "option": [mode, direction, 0, 1, 65, 8]}
+                    expected, edges = global_wipe.moving_rect_pixels(ir, u, textures, w, h)
+                    self.assertEqual(edges[0][1], .5)
+                    moving, base = ((textures["new"], textures["old"]) if direction == 0
+                                    else (textures["old"], textures["new"]))
+                    first = moving if mode == 0 else bytes(round((a+b)/2) for a,b in zip(moving, base))
+                    self.assertEqual(expected[:4*w], first * w)
+                    # Old normalized shader exposed the entire unmoved base row.
+                    wrong = base * w + expected[4*w:]
+                    global_wipe.verify_rectangle_pixels(expected, expected, expected, w, h, 215)
+                    for ref, cand, role in ((wrong, expected, "reference"),
+                                            (expected, wrong, "candidate")):
+                        with self.assertRaisesRegex(ValueError, "rectangle " + role + " failed"):
+                            global_wipe.verify_rectangle_pixels(expected, ref, cand, w, h, 215)
+
     def test_independent_and_pairwise_keep_existing_one_lsb_limit(self) -> None:
         expected = bytes((100, 100, 100, 255))
         plus = bytes((101, 100, 100, 255))
