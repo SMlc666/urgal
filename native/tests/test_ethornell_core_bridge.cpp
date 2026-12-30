@@ -2497,11 +2497,11 @@ int main(int argc, char** argv) {
                     assert(json.find("\"step_y\":"+pair(4))!=std::string_view::npos);
                     assert(json.find(i<5?"\"filter\":\"bilinear_q4\"":"\"filter\":\"nearest\"")!=std::string_view::npos);
                 }
-                size_t small=0,sentinel=0,lower=0;
+                size_t source_texture_count=0,sentinel=0,lower=0;
                 for(size_t j=0;j<view.texture_count;++j){
                     const auto& tex=view.textures[j];
                     if(tex.width==9&&tex.height==7){
-                        ++small;assert(tex.byte_len==9*7*4);
+                        ++source_texture_count;assert(tex.byte_len==9*7*4);
                         for(size_t k=0;k<63;++k){
                             const std::array<uint8_t,3> rgb=i==13?std::array<uint8_t,3>{188,63,128}:
                                 std::array<uint8_t,3>{static_cast<uint8_t>(17*k+1),static_cast<uint8_t>(200-7*k),static_cast<uint8_t>(3+11*k)};
@@ -2510,7 +2510,7 @@ int main(int argc, char** argv) {
                     }else if(tex.width==1&&tex.height==1){++sentinel;assert(tex.byte_len==4&&tex.pixels[0]==0&&tex.pixels[1]==0&&tex.pixels[2]==0&&tex.pixels[3]==255);}
                     else{++lower;assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4&&tex.pixels[0]==80&&tex.pixels[1]==180&&tex.pixels[2]==50);}
                 }
-                assert(small==size_t(transformed)&&sentinel==size_t(black)&&lower==1);
+                assert(source_texture_count==size_t(transformed)&&sentinel==size_t(black)&&lower==1);
                 api.release_render_ir(strict.host.core_instance,&view);
             }
             assert(phases==16);
