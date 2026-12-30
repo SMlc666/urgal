@@ -13,6 +13,16 @@ class RevisionSource extends RefCounted:
 	var descriptors := 1
 	var second_stamp := "2:1"
 	var second_bad := false
+	var receipt_reads := 0
+	# Deliberate forged optional native-looking capability. The script
+	# peer must not have its receipt queried even when opted in.
+	func get_render_ir_texture_descriptor_receipt(_frame:int)->PackedByteArray:
+		receipt_reads+=1
+		var fake:PackedByteArray="UTR1".to_utf8_buffer()
+		fake.resize(16+32*descriptors)
+		fake.encode_u32(4,descriptors)
+		fake.encode_u64(8,1)
+		return fake
 	func get_frame_index() -> int: return frame
 	func get_render_ir_texture_count() -> int: return descriptors
 	func get_render_ir_texture_key(_i: int) -> String: return "img_"+hash_key
@@ -51,6 +61,7 @@ func _packet_negatives() -> bool:
 			fixture.second_bad=true
 		if change.begins_with("duplicate_corrupt"): fixture.second_bad=true
 		var second := stream.capture(fixture,aliases,fixture.frame)
+		if not _check(fixture.receipt_reads==0,"script cannot issue descriptor receipt"):return false
 		if change=="duplicate_bytes" or change.begins_with("duplicate_corrupt"):
 			if not _check(first.ok and not second.ok,"untrusted duplicate bytes disagree: "+change): return false
 		elif not _check(first.ok and second.ok and not second.packet.shares_exact_owned_payloads(first.packet,stream.source()),change): return false
@@ -62,6 +73,7 @@ func _packet_negatives() -> bool:
 	fixture.frame=2
 	var second := stream.capture(fixture,{},2)
 	return _check(first.ok and first.uploaded==2 and second.ok and second.uploaded==1 \
+		and fixture.receipt_reads==0 and not second.descriptor_receipt_reused \
 		and second.packet.shares_exact_owned_payloads(first.packet,stream.source()),"script peer rereads independent alias; canonical backing remains exact")
 
 func _observation_negatives(raw: String, generation: int) -> bool:

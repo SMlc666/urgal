@@ -53,7 +53,8 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			var aliases := SiglusEngine._render_ir_aliases(norm.plan)
 			if not aliases.ok or not aliases.aliases.is_empty(): return false
 			packet=stream.capture(core,aliases.aliases,generation)
-			if not packet.ok or packet.uploaded!=219:return false
+			if not packet.ok or packet.uploaded!=219 or packet.descriptor_receipt_reused \
+					or packet.packet._native_descriptor_receipt.size()!=16+219*32:return false
 			signature=Idle.qualified_signature(encoded,norm.plan,generation,packet.packet)
 			if signature.is_empty(): return false
 			initial_qualify_us=Time.get_ticks_usec()-start
@@ -68,7 +69,8 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			for descriptor: Array in packet.packet._descriptor_rows:
 				if not first_stamps.has(descriptor[0]): first_stamps[descriptor[0]]=descriptor[3]
 				elif first_stamps[descriptor[0]]!=descriptor[3]: expected_reads+=1
-			if not acquired.ok or not repeated.ok or expected_reads<=0 or repeated.uploaded!=expected_reads \
+			if not acquired.ok or not repeated.ok or acquired.descriptor_receipt_reused or repeated.descriptor_receipt_reused \
+					or expected_reads<=0 or repeated.uploaded!=expected_reads \
 					or repeated.packet.names()!=acquired.packet.names() \
 					or repeated.packet.shares_exact_owned_payloads(acquired.packet,same_frame.source()): return false
 			for name:String in repeated.packet.names():
@@ -86,7 +88,9 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			packet=stream.capture(core,{},generation)
 			capture_us+=Time.get_ticks_usec()-before
 			before=Time.get_ticks_usec()
-			if not packet.ok or packet.uploaded!=0 or candidate!=signature \
+			if not packet.ok or packet.uploaded!=0 or not packet.descriptor_receipt_reused or candidate!=signature \
+					or not is_same(packet.packet._descriptor_rows,first_packet._descriptor_rows) \
+					or not is_same(packet.packet._bindings,first_packet._bindings) \
 					or not packet.packet.shares_exact_owned_payloads(first_packet,stream.source()): return false
 			compare_us+=Time.get_ticks_usec()-before
 			fast_us+=Time.get_ticks_usec()-start
@@ -103,12 +107,13 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			qualify_us+=Time.get_ticks_usec()-before
 			if default_packet!=null:
 				var default_next:=default_stream.capture(core,{},generation)
-				if not default_next.ok or default_next.uploaded!=default_alias_reads \
+				if not default_next.ok or default_next.uploaded!=default_alias_reads or default_next.descriptor_receipt_reused \
 						or not default_next.packet.shares_exact_owned_payloads(default_packet,default_stream.source()): return false
 				for name:String in default_next.packet.names():
 					if default_next.packet.copy_rgba8(name)!=packet.packet.copy_rgba8(name): return false
 				print("NATIVE_DUPLICATE_OWNER=PASS SCOPE=",scope," DEFAULT_ADVANCING_REREADS=",default_alias_reads,
-					" SAME_FRAME_REREADS=",default_alias_reads," OPTED_IN_ADVANCING_REREADS=",packet.uploaded)
+					" SAME_FRAME_REREADS=",default_alias_reads," OPTED_IN_ADVANCING_REREADS=",packet.uploaded,
+					" EXACT_DESCRIPTOR_RECEIPT_REUSED=",packet.descriptor_receipt_reused)
 				default_packet=null
 				default_stream=null
 		if packet.packet._descriptor_rows.size()!=219 or packet.packet.names().size()!=52:return false
@@ -166,7 +171,8 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 	if not aliases.ok:return false
 	var packet:=stream.capture(core,aliases.aliases,generation)
 	changing_us=Time.get_ticks_usec()-start
-	if not packet.ok or core.acquire_framebuffer_rgba8()==first_pixels or packet.packet.shares_exact_owned_payloads(first_packet,stream.source()):return false
+	if not packet.ok or packet.descriptor_receipt_reused or core.acquire_framebuffer_rgba8()==first_pixels \
+			or packet.packet.shares_exact_owned_payloads(first_packet,stream.source()):return false
 	if scope==Idle.MESSAGE_KEY:
 		# New genuine PAGE occurrence must develop its own wait sequence,
 		# different exact complete source and new actual glyph allocations.

@@ -431,7 +431,7 @@ struct MethodCallSpec {
     bool is_static = false;
 };
 // Fixed storage keeps userdata pointers stable across all registrations.
-constexpr size_t kRegisteredMethodCount = 74;
+constexpr size_t kRegisteredMethodCount = 75;
 std::array<MethodCallSpec, kRegisteredMethodCount> method_specs{};
 size_t method_spec_count = 0;
 
