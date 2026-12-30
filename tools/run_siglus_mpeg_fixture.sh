@@ -21,5 +21,5 @@ for kind in audible silent; do
         -f mpeg "$game/mov/generated-cue.mpg"
 done
 timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path . \
-    --script res://tests/siglus/normal_mpeg_movie_playback.gd -- \
+    --script res://tests/siglus/normal_native_movie_playback.gd -- \
     "$scratch/audible" "$scratch/silent" "$scratch/saves"

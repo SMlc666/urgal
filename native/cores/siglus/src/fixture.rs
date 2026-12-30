@@ -662,10 +662,19 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
 /// A normal MOV.PLAY_WAIT followed by a forced key wait. The test runner
 /// creates its own mathematical color video (with or without a test tone).
 pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_movie_fixture(dir, 1)
+}
+
+pub fn write_siglus_movie_repeat_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_movie_fixture(dir, 2)
+}
+
+fn write_siglus_movie_fixture(dir: &Path, repeats: usize) -> io::Result<()> {
     write_siglus_fixture(dir, 320, 240)?;
-    let start = Code::default()
-        .line(1)
-        .typed_command(
+    let mut code = Code::default();
+    code.line(1);
+    for _ in 0..repeats {
+        code.typed_command(
             &[codes::ELM_GLOBAL_MOV, codes::ELM_MOV_PLAY_WAIT],
             &[
                 (codes::FM_STR, 0),
@@ -674,7 +683,9 @@ pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
                 (codes::FM_INT, 160),
                 (codes::FM_INT, 120),
             ],
-        )
+        );
+    }
+    let start = code
         .command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[])
         .eof();
     let menu = Code::default().line(7).eof();
