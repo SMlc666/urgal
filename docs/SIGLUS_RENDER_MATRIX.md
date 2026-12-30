@@ -526,3 +526,220 @@ one aggregate fence and no outstanding transient targets. Unknown paths
 are not counted. Real Godot RD integration and physical Android storage
 image read/write, sampling and lifetime behavior remain mandatory before
 production promotion; headless checks never report GPU success.
+
+
+### Direct sampled transition output on the owned presentation graph (qualification)
+
+The preceding typed attachments still wrote the completed swapchain into
+packed storage before a final output operation. For strictly qualified,
+independent full-size WIPE scenes and their sprite/mesh continuation, the
+same compute shader now writes every pixel directly into the existing
+scene session's non-displayed RGBA8 presentation image. The common resident
+target owner loans that exact image and current size/generation to its
+already-owned command batch; the typed transient table borrows rather
+than allocates or retires the actual output. The same image is read/written
+in place by OVER, with the existing necessary pre-group Overlay snapshot
+if its established semantics require one. There is no buffer-to-image
+resolve, copy-format conversion, ordinary readback, additional rendering
+device, local fence, cache, or parallel renderer. The main graph records
+direct-presentation and resolve counters separately from the existing
+local compute-only fence receipt.
+
+The loan invalidates prior spare observability immediately, because a
+failed direct frame may have written pixels before a later command
+refused. Only the exact frame owner, size, generation and active batch
+epoch may use it; a loan cannot release/seal the resident RID, a completed
+write proof permits one direct publication, and failure returns it without
+making either old overwritten or failed generation capturable. Previously
+queued observer snapshots are independent and remain valid. The scene
+session stages only into its non-displayed spare; it preserves the old
+visible target until the actual Texture2DRD binding acknowledgment, then
+reuses both targets. No retained E-mote image history is qualified here:
+the four versioned rich prepasses remain explicitly unadmitted until
+their image version transaction can commit at this same scene
+acknowledgment instead of an earlier render submission.
+
+Local independent same-device Vulkan source proof validated all fifteen
+exact shader variants, including the existing WIPE shader's direct image
+output variant. The generated move/scale/raster 270 frames at 64x48/65x49
+and independently exact native CPU+WGPU basic sequences (36 frames) were
+byte-exact. On the same actual compiled typed producer source the 24
+no-history rich controls were unchanged byte-for-byte. All five direct source series used exactly two persistent physical output
+images each (330/330 frames exact against the established typed output);
+there were no output resolves or conversion copies. Their 23 necessary
+Overlay snapshots were all same-format image-to-image copies; basic
+needed none. The single explicit test capture per frame is an observer,
+not part of ordinary presentation. This confirms shader and physical
+image allocation/dispatch behavior on local Mesa Vulkan, not actual Godot
+or physical Android qualification.
+
+The existing hosted Vulkan gate reuses all independently verified typed
+references, without generating another native oracle: all 270 sampled,
+all 36 basic, and each of the 24 qualified rich frames must match exact
+main-graph capture. A raw capture matrix never binds its repeatedly
+written image to the display; the same existing scene-owned session
+independently verifies distinct actual canvases, frozen packets,
+non-displayed spare writes, late failure after real commands, pending
+observer preservation, ping-pong identity, resize and close. The four
+unqualified history plans cannot be counted as direct output.
+Unsupported real RGBA8 storage/linear-sampling/copy capability returns a
+refusal (not equivalent software success). The production path remains
+unchanged pending actual Godot hosted and physical Android proof, complete
+native VM/scene pacing, and the retained-history acknowledgment contract.
+
+### Scene-acknowledged retained image versions (subsequent qualification)
+
+The four generated versioned E-mote plans omitted from the raw direct
+capture path above can use the same physical transition image and common
+scene-owned presentation session. The producer's completed image is sealed
+as a provisional GPU lease. A candidate is validated while its frame owns
+the mutable resources, then validated again after the command batch closes.
+Its history transaction is separate from its staged final output image.
+It cannot change the renderer's accepted history, permit a next frame, or
+be cleared by another texture packet before the exact scene decision.
+
+The scene owner validates the actual Texture2DRD binding and, only for real
+history replacement/retirement, requests one explicit render-thread
+finalization for its exact epoch, target, generation and previous display
+owner. The old presentation references remain owned until the finalized
+receipt returns. A stateful acceptance does not expose a completed frame or
+its observer capture before this receipt. No GPU fence, intermediate
+readback, shadow CPU history, pixel copy or additional renderer is needed.
+A same-version immutable reuse changes no history and retains the original
+stateless handoff without the extra stateful acknowledgment. If the scene
+rejects a valid completed candidate or closes while a new texture binding
+is pending, the renderer discards provisional versions and invalidates
+that image generation; already queued observer bytes cannot be admitted
+as a successful scene observation. Mismatched finalization is terminal;
+old owned presentation references can be restored without re-rendering
+while the session retains both targets for safe close.
+
+The independent local Vulkan proof extends the same exact source-packed
+direct shader run to all 28 rich frames, including actual versioned
+source plans 1, 5, 100, 101. All 28 old typed → direct output RGBA8 frames
+are byte-exact on the local device. Four same-version physical rerenders
+reuse their exact retained source image with no prepass recreation. 32
+accepted direct frames reuse exactly two physical final images. In the
+actual 100→101 feedback case, both a late producer failure and a separately
+completed final spare followed by simulated *scene decision discard*
+preserve the actual previous version-100 image; no output observation
+or accepted spare advance occurs until the successful same-plan retry.
+These are real offscreen Vulkan dispatch, image lifetime and fixture
+results, not a local Godot scene acceptance measurement. All 23 required
+Overlay snapshots stay same-format; no output resolve or conversion.
+Prior independent native WGPU residual limits for rich frames are unchanged.
+
+The existing hosted actual Godot direct gate keeps the 24 no-history rich
+raw capture controls and additionally submits the full chronological
+28-frame rich sequence to the existing scene-owned session. It verifies
+actual exact canvases/observer bytes, four fresh version transactions,
+four immutable same-version repeats (no stateful commit), five stateful
+commit/retirement decisions, late malformed producer after real feedback,
+valid completed GPU candidate refused by the scene, exact fresh retry
+against the still-accepted old version, and a fresh version discarded on
+close before the real binding barrier accepts it. It explicitly checks the
+pending stateful phase does not expose the scene owner generation or
+capture. Headless checks cover source eligibility/protocol refusal, not
+successful GPU scene output. Hosted complete matrix and physical Android,
+native VM pacing and production promotion remain separately required.
+
+### GPU-cleared UNDER attachment on the direct graph (subsequent qualification)
+
+The direct main graph now writes the independent full-size UNDER pass into
+the same shared mutable RGBA8 storage image owner used for current/next,
+rather than creating and uploading a full packed CPU clear. The compositor
+loads the exact integer pixel through storage-image access and the same
+UNORM8 quantization; it does not filter or convert UNDER. It explicitly
+requires three distinct typed source images and the exact borrowed final
+destination. The existing local typed reference retains the packed UNDER
+buffer, so its comparison is independent from this new representation.
+The direct receipts must record three real scene clears, plus any genuinely
+fresh E-mote prepass clears; every required Overlay snapshot is now a
+same-format image-to-image copy. No new device, extra resolve or readback.
+
+Independent actual local Vulkan compared the exact previous compiled
+direct-output SPIR-V module with the new typed-UNDER variant, reusing the
+other exact producer source and immutable parameters. All 334 authored
+frames at 64x48/65x49 (270 simple, 36 basic, 28 rich) are byte-exact across
+that representation change. All 306 simple/basic frames are also exact
+independent native output; rich keeps the same prior independent WGPU
+limits (19 byte-exact, remainder max3). The four real history versions,
+same-version repeats and both previous-version rollback controls stay
+exact. The final two resident image identities do not change.
+
+A focused **constructed** control reuses all fifteen existing generated
+ordinary Overlay command sets, putting their unchanged draw order and
+clear on UNDER. Both affected scenes are transparent, and the compositor
+is an actual authored type200 alpha-over control (WIPE1 deliberately
+ignores UNDER and would produce a vacuous transparent image). The
+independent original ordinary reference has 46,080 nonzero-alpha pixels
+over the fifteen frames, including the actual 2,064 partial-alpha pixels
+and one opaque-black Overlay case. All fifteen constructed outputs match
+that independent original generated reference and the old/new actual
+Vulkan shader outputs byte-for-byte. Their seventeen necessary backdrop
+snapshots change from packed buffer copies to same-format image copies
+without adding another copy. The existing hosted matrix reconstructs
+this exact source-derived control, compares its independent original
+ordinary/typed-buffer baseline byte-exact, then the actual direct image
+and normal scene-owner receipts with all seventeen snapshots, no resolves
+or local fences. A clear-only or all-transparent result cannot pass.
+
+Avoiding a full 1920x1080 packed RGBA8 UNDER seed removes 8,294,400 bytes
+of CPU clear/upload data per qualified logical frame (calculated from
+extent/format, not a measured FPS, driver-transfer or Android claim).
+Actual hosted Godot and physical Android still must pass; this does not
+qualify additional untested native effect families or product pacing.
+
+### Direct ordinary authored scenes (subsequent qualification)
+
+Ordinary native main passes now use the same strict direct resident
+graph, without converting a normal plan into a synthetic WIPE or
+resolving packed output. Its explicit authored main clear writes the
+borrowed final RGBA8 image through the actual shared image owner. A
+clear-only frame can seal that written loan with zero shader dispatches.
+Ordinary sprite, mask, Overlay, mesh, E-mote and versioned prepass
+producers reuse the same integer-preserving typed shaders, texture owner,
+required snapshots and scene-acknowledged history transaction. An
+independent main pass must have an explicit clear and exact swapchain
+extent; an unrelated pass/source cannot be mistaken for a qualified
+one. Strict direct owners allocate only direct-storage targets and do
+not instantiate the legacy packed sprite or output resolve pipeline.
+The common image capability is checked on the real owner. Producer
+variants compile on their first actual draw, and the WIPE variant only
+on its first actual WIPE, not on an ordinary or clear-only frame.
+
+The local exact source-packed Vulkan proof selects the **51 unmodified
+ordinary plans** from the existing 59-frame generated/native WGPU
+sequence. All 51 packed-baseline → direct-image frames are byte-exact,
+including the real four retained E-mote versions and both rollback
+controls. There are 55 accepted direct frames with four same-version
+reuses on two actual final images; the 17 necessary Overlay snapshots
+remain, now same-format image copies rather than packed buffers. 34 of
+the 51 frames also match the independent native WGPU output byte-for-byte;
+the remaining prior rich comparison limit (maximum 3 channel LSBs)
+is unchanged, not waived. No extra output resolve, conversion copy or
+ordinary readback is used. Three separately constructed analytical
+13x9 clear-only controls (opaque color, partial alpha, transparent
+black) matched independently calculated exact uniform RGBA8, old packed
+and new direct Vulkan output, with no producer or snapshot commands.
+These are actual offscreen Vulkan GPU-API computations on local Mesa,
+not a local Godot main-graph or physical Android qualification.
+
+The existing hosted Vulkan matrix now also replays those same
+51 ordinary source plans against the already generated independent
+ordinary Godot reference, through the actual direct image owner.
+It uses 47 no-history raw captures and all 51 normal scene-session
+submissions, including the four stateful plans, previous-version
+rejection/retry, same-version reuse, and ownership/retirement controls.
+The strict owner additionally proves exact clear-only output after an
+explicit observer capture with zero producer dispatch, resolve, copy or
+local fence. The ordinary-only owner must never compile the unused
+legacy or WIPE pipelines; the prior actual WIPE matrix must compile its
+WIPE pipeline when needed. The eight actual WIPE frames remain outside
+the ordinary count and must not be counted as ordinary success;
+three source mask-900 transition plans are still unqualified by the
+strict direct graph. Existing CPU/packed reference comparisons remain
+separate from this new hardware route. Product promotion, full native
+VM/scene pacing and supported device/Android qualification remain
+separate gates; an unsupported branch does not become a success by
+falling back.

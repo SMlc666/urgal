@@ -332,8 +332,12 @@ void main() {
 const _GLSL_WIPE_COMPOSITE := """#version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
+""" + _GLSL_TARGET_BINDING + """
+#ifdef URGAL_IMAGE_UNDER
+layout(set = 0, binding = 1, rgba8) readonly uniform image2D under_image;
+#else
 layout(set = 0, binding = 1, std430) readonly buffer UnderBuf { uint under_px[]; };
+#endif
 #ifdef URGAL_SAMPLED_SCENES
 layout(set = 0, binding = 2) uniform sampler2D curr_texture;
 layout(set = 0, binding = 3) uniform sampler2D next_texture;
@@ -344,7 +348,7 @@ layout(set = 0, binding = 3, std430) readonly buffer NextBuf { uint next_px[]; }
 layout(set = 0, binding = 4) uniform sampler2D mask_texture;
 layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[]; };
 
-""" + _GLSL_COMMON + """
+""" + _GLSL_COMMON + _GLSL_TARGET_ACCESS + """
 
 // Use the native texture sampler and explicit pixel derivatives. The
 // external mask is RGBA8 with the mip chain owned by the texture cache.
@@ -731,7 +735,13 @@ void main() {
 	int opt0 = int(wipe_option(0));
 
 	int idx = py * fb_w + px;
+	#ifdef URGAL_IMAGE_UNDER
+	// Read the same exact integer RGBA8 pixel, preserving the established
+	// packed-source quantization rather than introducing a filtered lookup.
+	vec4 under_c = unpack_rgba8(pack_rgba8(imageLoad(under_image, ivec2(px, py))));
+	#else
 	vec4 under_c = unpack_rgba8(under_px[idx]);
+	#endif
 	vec4 curr_c = scene_px(true, idx);
 	vec4 next_c = scene_px(false, idx);
 
@@ -778,7 +788,7 @@ void main() {
 		vec4 fb_mix = mix(next_c, curr_c, progress);
 		out_c = alpha_over_rgba(under_c, fb_mix);
 	}
-	target_px[idx] = pack_rgba8(out_c);
+	target_write(idx, fb_w, pack_rgba8(out_c));
 }
 """
 
@@ -1108,12 +1118,16 @@ const _TextureCache := preload("res://addons/urgal_core/render/urgal_rd_texture_
 var _rd: RenderingDevice = null
 var _device_thread := 0
 var _global_graph := false
+var _strict_direct_graph := false
+var _device_ready := false
 var _resident: _ResidentTargets
 var _batch: _CommandBatch
 const _ImageTargets := preload("res://addons/urgal_core/render/urgal_rd_transient_image_targets.gd")
 var _image_targets: _ImageTargets
+var _typed_image_ready := false
 var _image_producers: Dictionary[String, Dictionary] = {}
 var _sampled_wipe: Dictionary = {}
+var _sampled_wipe_direct: Dictionary = {}
 var _rt_bytes: Dictionary = {}
 var _device_name: String = ""
 var _init_error: String = ""
@@ -1145,7 +1159,7 @@ func _init(bindings: _TextureBindings = null) -> void:
 
 
 func is_ready() -> bool:
-	return _rd != null and _sprite_pipeline.is_valid()
+	return _rd != null and _device_ready
 
 
 func get_device_name() -> String:
@@ -1176,38 +1190,43 @@ func initialize() -> Dictionary:
 	if local == null:
 		_init_error = "RenderingServer.create_local_rendering_device() returned null (Vulkan driver not active)"
 		return {"ok": false, "error": _init_error}
-	return _initialize_device(local, false)
+	return _initialize_device(local, false,false)
 
 
-func initialize_main_graph() -> Dictionary:
+func initialize_main_graph(require_direct := false) -> Dictionary:
 	if not RenderingServer.is_on_render_thread():
 		return {"ok": false, "error": "Resident renderer requires the main render thread"}
 	if is_ready():
-		return {"ok": _resident_owner_ready(), "device_name": _device_name}
+		return {"ok": _resident_owner_ready() and require_direct == _strict_direct_graph, "device_name": _device_name}
 	var global := RenderingServer.get_rendering_device()
 	if global == null:
 		return {"ok": false, "error": "Main RenderingDevice unavailable"}
-	return _initialize_device(global, true)
+	return _initialize_device(global, true,require_direct)
 
 
-func _initialize_device(device: RenderingDevice, global_graph: bool) -> Dictionary:
+func _initialize_device(device: RenderingDevice, global_graph: bool, strict_direct: bool) -> Dictionary:
 	_rd = device
 	_device_thread = OS.get_thread_caller_id()
 	_global_graph = global_graph
+	_strict_direct_graph = global_graph and strict_direct
+	_device_ready = false
 	_batch = _CommandBatch.new(_rd, _global_graph)
 	_device_name = _rd.get_device_name()
-	var s1 := _compile_compute(_GLSL_SPRITE_2D, "sprite_2d")
-	if not bool(s1.get("ok", false)):
-		dispose()
-		return s1
-	_sprite_shader = s1["shader"]
-	_sprite_pipeline = s1["pipeline"]
+	# Strict direct owners do not instantiate an unused packed renderer
+	# or resolve pipeline. Their typed producers compile as first needed.
+	if not _strict_direct_graph:
+		var s1 := _compile_compute(_GLSL_SPRITE_2D, "sprite_2d")
+		if not s1.ok:
+			dispose()
+			return s1
+		_sprite_shader = s1.shader
+		_sprite_pipeline = s1.pipeline
 
 	# This first resident contract admits ordinary 2D only. Do not compile
 	# unused local-history/wipe/mesh pipelines into the main graph yet.
 	if _global_graph:
 		_resident = _ResidentTargets.new()
-		var initialized := _resident.initialize(_rd)
+		var initialized := _resident.initialize(_rd,not _strict_direct_graph,_batch)
 		if not initialized.ok:
 			dispose()
 			return initialized
@@ -1237,6 +1256,7 @@ func _initialize_device(device: RenderingDevice, global_graph: bool) -> Dictiona
 		_init_error = "Failed to initialize the shared texture device cache"
 		dispose()
 		return {"ok": false, "error": _init_error}
+	_device_ready = true
 	return {"ok": true, "device_name": _device_name}
 
 
@@ -1261,21 +1281,34 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 ## Explicit local validation path: no fallback on unsupported image formats.
 ## All work still uses the existing device, cache and command batch.
-func enable_sampled_wipe_targets() -> Dictionary:
-	if not is_ready() or _global_graph or not on_device_owner_thread():
-		return {"ok": false, "error": "Sampled WIPE requires owned local Vulkan"}
-	if not _sampled_wipe.is_empty(): return {"ok": true}
-	_image_targets = _ImageTargets.new(_rd, _batch, _texture_cache)
-	if not _image_targets.supported():
-		return {"ok": false, "error": "RGBA8 storage/linear-sampling/clear unsupported"}
-	var sprite := _producer_variant("sprite", _GLSL_SPRITE_2D)
-	if not sprite.ok: return sprite
-	var wipe := _compile_compute(_GLSL_WIPE_COMPOSITE.replace("#version 450", "#version 450\n#define URGAL_SAMPLED_SCENES"), "sampled wipe")
-	if not wipe.ok:
-		return wipe
-	_sampled_wipe = wipe
-	return {"ok": true}
+func _typed_targets_enabled() -> bool:
+	return _image_targets != null and _typed_image_ready
 
+
+func enable_sampled_wipe_targets() -> Dictionary:
+	return enable_typed_targets(true)
+
+
+## Ordinary direct frames only need the shared image owner and producer
+## variants. Compile a WIPE pipeline lazily on the first actual WIPE.
+func enable_typed_targets(require_wipe: bool) -> Dictionary:
+	if not is_ready() or not on_device_owner_thread() or (_global_graph and not _resident_owner_ready()):
+		return {"ok": false, "error": "Typed images require exact owned Vulkan graph"}
+	if not _typed_targets_enabled():
+		_image_targets = _ImageTargets.new(_rd, _batch, _texture_cache)
+		if not _image_targets.supported() or (_global_graph and not _resident.direct_storage_supported()):
+			return {"ok": false, "error": "RGBA8 storage/linear-sampling/clear unsupported"}
+		_typed_image_ready = true
+	if not require_wipe: return {"ok":true}
+	if (_global_graph and not _sampled_wipe_direct.is_empty()) or (not _global_graph and not _sampled_wipe.is_empty()):
+		return {"ok":true}
+	var defines := "\n#define URGAL_SAMPLED_SCENES"
+	if _global_graph: defines += "\n#define URGAL_IMAGE_TARGET\n#define URGAL_IMAGE_UNDER"
+	var wipe := _compile_compute(_GLSL_WIPE_COMPOSITE.replace("#version 450", "#version 450"+defines), "sampled wipe")
+	if not wipe.ok: return wipe
+	if _global_graph: _sampled_wipe_direct = wipe
+	else: _sampled_wipe = wipe
+	return {"ok": true}
 
 func _producer_variant(kind: String, source: String, image_target := true, image_source := false, image_overlay := false) -> Dictionary:
 	var defines := ("\n#define URGAL_IMAGE_TARGET" if image_target else "") \
@@ -1290,7 +1323,11 @@ func _producer_variant(kind: String, source: String, image_target := true, image
 
 
 func create_rt_image(size: Vector2i, clear: Color, copy_source := false) -> RID:
-	return _image_targets.create_cleared(size, clear, copy_source) if not _sampled_wipe.is_empty() else RID()
+	return _image_targets.create_cleared(size, clear, copy_source) if _typed_targets_enabled() else RID()
+
+
+func clear_rt_image(target: RID, size: Vector2i, color: Color) -> bool:
+	return _typed_targets_enabled() and _image_targets.clear_attachment(target,size,color)
 
 
 func _is_rt_image(rid: RID) -> bool:
@@ -1299,6 +1336,10 @@ func _is_rt_image(rid: RID) -> bool:
 
 func seal_image_version(target: RID) -> RefCounted:
 	return _image_targets.seal(target) if _image_targets != null else null
+
+
+func can_stage_image_version(lease: RefCounted) -> bool:
+	return _image_targets != null and _image_targets.can_stage(lease)
 
 
 func can_publish_image_version(lease: RefCounted) -> bool:
@@ -1419,6 +1460,17 @@ func free_rt_buffer(rt_rid: RID) -> void:
 		_batch.retire(rt_rid, size)
 
 
+## Slot 1 has two distinct real shader contracts. Sprite/E-mote image
+## sources must always be sealed versions. The exact direct-WIPE program
+## instead reads its independently produced current-frame UNDER image.
+## A matching slot number alone must never grant that mutable image role.
+func _slot1_image_source_valid(shader: RID,pipeline: RID,source: RID,size: Vector2i,destination: RID) -> bool:
+	if _image_targets == null: return false
+	if not _sampled_wipe_direct.is_empty() and shader == _sampled_wipe_direct.shader and pipeline == _sampled_wipe_direct.pipeline:
+		return source != destination and _image_targets.matches(source,size) and _image_targets.matches(destination,size)
+	return _image_targets.version_binding_valid(source)
+
+
 ## Storage bindings stay in shader order. A RID is borrowed; a byte array is
 ## one dispatch-owned upload. The shared command batch retains all successful
 ## dispatch resources through the next fence; an unrecorded setup failure frees
@@ -1440,8 +1492,12 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 				if ids.size() != 1 or not _is_rt_image(ids[0]):
 					return {"ok": false, "error": "Invalid owned compute image binding"}
 				if i == 1:
-					if not _image_targets.version_binding_valid(ids[0]):
-						return {"ok": false, "error": "Unsealed or stale image source"}
+					var destination := RID()
+					if bindings[0] is RDUniform and bindings[0].uniform_type == RenderingDevice.UNIFORM_TYPE_IMAGE:
+						var target_ids: Array[RID] = bindings[0].get_ids()
+						if target_ids.size() == 1: destination = target_ids[0]
+					if not _slot1_image_source_valid(shader,pipeline,ids[0],Vector2i(fb_w,fb_h),destination):
+						return {"ok": false, "error": "Unsealed, stale or wrong-role compute image source"}
 				elif i not in [0,4] or not _image_targets.matches(ids[0], Vector2i(fb_w, fb_h)):
 					return {"ok": false, "error": "Invalid writable image or snapshot extent"}
 			elif binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
@@ -1483,7 +1539,10 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 			_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
 			_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 			_rd.compute_list_end()
-			_batch.recorded_dispatch(uniform_set, uploads, upload_bytes)
+			var written := RID()
+			if bindings[0] is RDUniform and bindings[0].uniform_type == RenderingDevice.UNIFORM_TYPE_IMAGE:
+				written = bindings[0].get_ids()[0]
+			_batch.recorded_dispatch(uniform_set, uploads, upload_bytes, written)
 			return result
 	for rid: RID in uploads:
 		_rd.free_rid(rid)
@@ -1512,7 +1571,7 @@ func dispatch_sprite_2d(
 	if _is_image_source(mask_key,textures):
 		return {"ok": false, "error": "Typed mask source not yet qualified"}
 	if image_target or image_source:
-		if _sampled_wipe.is_empty(): return {"ok": false, "error": "Typed image path not enabled"}
+		if not _typed_targets_enabled(): return {"ok": false, "error": "Typed image path not enabled"}
 		var size := Vector2i(fb_w, fb_h)
 		var target: Variant = _image_targets.storage_uniform(0,target_rid,size) if image_target else target_rid
 		var source: Variant = _image_source(tex_key,textures,Vector2i(int(params_f32[2]),int(params_f32[3]))) if image_source else _ensure_tex_rid(tex_key,textures)
@@ -1525,6 +1584,8 @@ func dispatch_sprite_2d(
 			if backdrop == null: return {"ok": false, "error": "Invalid typed Overlay backdrop"}
 		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
 			target, source, _ensure_tex_rid(mask_key,textures), params_f32.to_byte_array(), backdrop])
+	if _strict_direct_graph or not _sprite_pipeline.is_valid():
+		return {"ok":false,"error":"Strict direct graph requires an owned sprite image"}
 	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 		overlay_backdrop if overlay else _dummy_rid,
@@ -1560,13 +1621,23 @@ func dispatch_wipe_composite(
 		return {"ok": false, "error": "Wipe mask sampled texture creation failed"}
 	if _is_rt_image(curr_rid) or _is_rt_image(next_rid):
 		var size := Vector2i(fb_w, fb_h)
-		if _sampled_wipe.is_empty() or curr_rid == next_rid or not _image_targets.matches(curr_rid, size) or not _image_targets.matches(next_rid, size):
-			return {"ok": false, "error": "Invalid sampled scene pair"}
+		var direct := _is_rt_image(target_rid)
+		var variant := _sampled_wipe_direct if direct else _sampled_wipe
+		if variant.is_empty() or curr_rid == next_rid or not _image_targets.matches(curr_rid, size) or not _image_targets.matches(next_rid, size):
+			return {"ok": false, "error": "Invalid sampled scene pair or destination"}
 		var curr := _image_targets.sampled_uniform(2, curr_rid, size, true)
 		var next := _image_targets.sampled_uniform(3, next_rid, size, true)
-		if curr == null or next == null: return {"ok": false, "error": "Sampled scene ownership invalid"}
-		return _dispatch_compute(_sampled_wipe.shader, _sampled_wipe.pipeline, fb_w, fb_h, [
-			target_rid, under_rid, curr, next, uniform, params_f32.to_byte_array()])
+		var dest: Variant = _image_targets.storage_uniform(0,target_rid,size) if direct else target_rid
+		var under: Variant = under_rid
+		if direct:
+			if under_rid in [target_rid,curr_rid,next_rid] or not _image_targets.matches(under_rid,size):
+				return {"ok":false,"error":"Direct resident UNDER image ownership invalid"}
+			under = _image_targets.storage_uniform(1,under_rid,size)
+		if curr == null or next == null or dest == null or under == null: return {"ok": false, "error": "Sampled scene/destination ownership invalid"}
+		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
+			dest, under, curr, next, uniform, params_f32.to_byte_array()])
+	if _strict_direct_graph:
+		return {"ok":false,"error":"Strict direct graph requires actual typed WIPE scenes"}
 	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
 		target_rid, under_rid, curr_rid, next_rid, uniform, params_f32.to_byte_array(),
 	])
@@ -1599,6 +1670,13 @@ func dispatch_mesh_3d(
 		if not variant.ok: return variant
 		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
 			writable, uniform, verts_f32.to_byte_array(), params_f32.to_byte_array()])
+	if _strict_direct_graph:
+		return {"ok":false,"error":"Strict direct graph requires an owned mesh image"}
+	if not _mesh3d_pipeline.is_valid():
+		var mesh := _compile_compute(_GLSL_MESH_3D,"mesh_3d")
+		if not mesh.ok: return mesh
+		_mesh3d_shader = mesh.shader
+		_mesh3d_pipeline = mesh.pipeline
 	return _dispatch_compute(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
 		target_rid, uniform, verts_f32.to_byte_array(), params_f32.to_byte_array(),
 	])
@@ -1653,13 +1731,44 @@ func dispatch_emote_sprite(
 		if not variant.ok: return variant
 		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
 			target, source, verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil])
+	if _strict_direct_graph:
+		return {"ok":false,"error":"Strict direct graph requires an owned E-mote image"}
+	if not _emote_pipeline.is_valid():
+		var emote := _compile_compute(_GLSL_EMOTE_SPRITE,"emote_sprite")
+		if not emote.ok: return emote
+		_emote_shader = emote.shader
+		_emote_pipeline = emote.pipeline
 	return _dispatch_compute(_emote_shader, _emote_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil,
 	])
 
 
 func allocate_resident_target(size: Vector2i) -> RID:
-	return _resident.allocate(size) if _resident_owner_ready() else RID()
+	if not _resident_owner_ready(): return RID()
+	var direct := _resident.direct_storage_supported()
+	if _strict_direct_graph and not direct: return RID()
+	return _resident.allocate(size,false,direct)
+
+
+func begin_direct_resident(target: RID, size: Vector2i, generation: int) -> RefCounted:
+	if not _resident_owner_ready() or not _typed_targets_enabled(): return null
+	var token := _resident.begin_storage(target,size,generation,_batch)
+	if token == null: return null
+	if not _image_targets.borrow_resident(_resident,token,target,size,generation):
+		_resident.end_storage(token,target,size,generation,_batch,false)
+		return null
+	return token
+
+
+func finish_direct_resident(token: RefCounted, target: RID, size: Vector2i, generation: int, accepted: bool) -> bool:
+	if not _resident_owner_ready() or _image_targets == null: return false
+	var returned := _image_targets.return_resident(target,token)
+	var ended := _resident.end_storage(token,target,size,generation,_batch,accepted and returned)
+	return returned and ended
+
+
+func invalidate_resident_generation(target: RID, size: Vector2i, generation: int) -> bool:
+	return _resident_owner_ready() and _resident.invalidate_generation(target,size,generation)
 
 
 func accepts_resident_target(target: RID, size: Vector2i, generation: int) -> bool:
@@ -1689,14 +1798,17 @@ func dispose() -> void:
 	if _image_targets != null:
 		_image_targets.dispose()
 		_image_targets = null
+	_typed_image_ready = false
 	var variants := _image_producers.values()
 	variants.append(_sampled_wipe)
+	variants.append(_sampled_wipe_direct)
 	for variant: Dictionary in variants:
 		if not variant.is_empty():
 			_rd.free_rid(variant.pipeline)
 			_rd.free_rid(variant.shader)
 	_image_producers.clear()
 	_sampled_wipe.clear()
+	_sampled_wipe_direct.clear()
 	_texture_cache.dispose()
 	# All normal frame temporaries have already been retired. A global
 	# owner also closes any exceptional remaining tracked target here.
@@ -1723,6 +1835,8 @@ func dispose() -> void:
 	var rd_to_free := _rd
 	var local := not _global_graph
 	_rd = null
+	_device_ready = false
+	_strict_direct_graph = false
 	_device_thread = 0
 	_global_graph = false
 	if local: rd_to_free.free()

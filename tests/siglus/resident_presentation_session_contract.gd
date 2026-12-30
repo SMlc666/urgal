@@ -28,13 +28,26 @@ static func _wait(tree: SceneTree, session: Session, mode: String, generation :=
 	return {"ok": false, "error": "Actual resident session receipt timed out: " + mode}
 
 
-static func _surface(tree: SceneTree, size: Vector2i) -> Dictionary:
+# Actual GPU work and Texture2DRD marker happen first. This test-only
+# scene refusal changes no renderer/device result and fabricates no pixels.
+class RefusingDisplay extends Framebuffer:
+	var refuse_next := false
+	var refusals := 0
+	func present_resident(resident: Texture2DRD, size: Vector2i) -> bool:
+		if refuse_next:
+			refuse_next = false
+			refusals += 1
+			return false
+		return super.present_resident(resident,size)
+
+
+static func _surface(tree: SceneTree, size: Vector2i, allow_scene_refusal := false) -> Dictionary:
 	var viewport := SubViewport.new()
 	viewport.size = size
 	viewport.disable_3d = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	tree.root.add_child(viewport)
-	var display := Framebuffer.new()
+	var display: Framebuffer = RefusingDisplay.new() if allow_scene_refusal else Framebuffer.new()
 	viewport.add_child(display)
 	display.size = Vector2(size)
 	display.configure(size.x, size.y)
@@ -89,8 +102,46 @@ static func _canvas_matches(tree: SceneTree, actual: Dictionary, reference: Dict
 static func _fail(error: String) -> Dictionary: return {"ok": false, "error": error}
 
 
+## A structurally valid draw after the complete direct WIPE output, so the
+## candidate spare actually changes before its late transform refusal.
+static func direct_late_failure(plan: Dictionary) -> Dictionary:
+	var bad: Dictionary = plan.duplicate(true)
+	var malformed := {}
+	for p: Dictionary in bad.passes:
+		for cmd: Dictionary in p.commands:
+			if cmd.kind == "sprite_2d":
+				malformed = cmd.duplicate(true)
+				break
+		if not malformed.is_empty(): break
+	if malformed.is_empty(): return {}
+	malformed.transform = {"scale":[1.0]}
+	malformed.pass_name = "main"
+	malformed.render_target = "swapchain"
+	var tail: Dictionary = bad.passes.back()
+	if tail.name == "wipe_composite":
+		bad.passes.append({"name":"main","render_target":"swapchain","clear_color":null,"commands":[malformed]})
+	else:
+		if tail.render_target != "swapchain" or tail.name != "main": return {}
+		tail.commands.append(malformed)
+	return bad
+
+
+static func direct_scene_clears(plan: Dictionary) -> int:
+	for p: Dictionary in plan.passes:
+		for cmd: Dictionary in p.commands:
+			if cmd.kind == "wipe_composite": return 3
+	return 1
+
+
+static func _direct_receipt(receipt: Dictionary, direct: bool, plan: Dictionary) -> bool:
+	if not direct: return true
+	var stats: Dictionary = receipt.get("submission_stats",{})
+	return stats.get("direct_image_presentations") == 1 and stats.get("buffer_resolves") == 0 \
+		and stats.get("clears",0) >= direct_scene_clears(plan) and stats.get("copies") == stats.get("image_copies") and stats.get("readbacks") == 0 and stats.get("submits") == 0 and stats.get("syncs") == 0
+
+
 static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream: TextureCapture,
-		lease: Object, frames: Array, actual: Dictionary, reference: Dictionary, size: Vector2i) -> Dictionary:
+		lease: Object, frames: Array, actual: Dictionary, reference: Dictionary, size: Vector2i, direct := false) -> Dictionary:
 	var a: Dictionary = frames[0]
 	var b: Dictionary = {}
 	for row: Dictionary in frames:
@@ -100,7 +151,7 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if not one.ok: return one
 	var plan1: Dictionary = a.plan.duplicate(true)
 	if not local.apply_native_texture_packet(one.packet).ok: return _fail("Local packet reference failed")
-	var local1 := local.execute_draw_plan(plan1)
+	var local1 := local.execute_sampled_wipe_validation(plan1) if direct and direct_scene_clears(plan1)==3 else local.execute_draw_plan(plan1)
 	if not local1.ok or local1.rgba8 != a.expected: return _fail("Independent local first source frame differs")
 	var old_cpu: Texture2D = actual.display.texture
 	if not session.submit_owned(plan1, one.packet, 1, true) or not session.is_pending() \
@@ -114,7 +165,7 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if session.submit_owned(plan2, two.packet, 2, true) or plan2.is_read_only():
 		return _fail("One-flight session admitted or mutated an overlapping submission")
 	var first := await _wait(tree, session, "render")
-	if not first.ok or first.generation != 1 or first.capture_status != "pending" or first.size != size:
+	if not first.ok or not _direct_receipt(first,direct,plan1) or first.generation != 1 or first.capture_status != "pending" or first.size != size:
 		return _fail("Actual resident session first render receipt failed: " + str(first))
 	# Deliberately retain the single authorized observer until after the next
 	# frame is actually displayed. Another requested capture must report busy,
@@ -124,7 +175,7 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if first_canvas.is_empty() or actual.display.surface != null: return _fail("First scene binding not actually displayed")
 
 	if not local.apply_native_texture_packet(two.packet).ok: return _fail("Local second reference packet failed")
-	var local2 := local.execute_draw_plan(plan2)
+	var local2 := local.execute_sampled_wipe_validation(plan2) if direct and direct_scene_clears(plan2)==3 else local.execute_draw_plan(plan2)
 	if not local2.ok or local2.rgba8 != b.expected or not session.submit_owned(plan2, two.packet, 2, true):
 		return _fail("Independent local or resident second frame failed")
 	# Await actual display frames *without* polling/accepting the new receipt;
@@ -133,7 +184,7 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if held_canvas != first_canvas or actual.display.texture != first_wrapper or session.displayed_rid() != first.rid:
 		return _fail("Pending resident frame overwrote the old displayed image")
 	var second := await _wait(tree, session, "render")
-	if not second.ok or second.generation != 2 or second.rid == first.rid or second.size != size \
+	if not second.ok or not _direct_receipt(second,direct,plan2) or second.generation != 2 or second.rid == first.rid or second.size != size \
 			or second.capture_status != "busy" or session.take_capture(2).ok:
 		return _fail("Second accepted session frame lost its independent target or stole a pending observer")
 	var captured := await _wait(tree, session, "capture", 1)
@@ -147,7 +198,7 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if not three.ok or not session.submit_owned(a.plan.duplicate(true), three.packet, 3, true):
 		return _fail("Third resident repaint could not enqueue")
 	var third := await _wait(tree, session, "render")
-	if not third.ok or third.generation != 3 or third.rid != first.rid or actual.display.texture != first_wrapper \
+	if not third.ok or not _direct_receipt(third,direct,a.plan) or third.generation != 3 or third.rid != first.rid or actual.display.texture != first_wrapper \
 			or third.capture_status != "pending":
 		return _fail("Resident session did not reuse first target/wrapper or admit a fresh observer after retirement")
 	captured = await _wait(tree, session, "capture", 3)
@@ -159,17 +210,18 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	if not four.ok or not session.submit_owned(b.plan.duplicate(true), four.packet, 4):
 		return _fail("Unobserved ordinary frame could not enqueue")
 	var fourth := await _wait(tree, session, "render")
-	if not fourth.ok or fourth.generation != 4 or fourth.rid != second.rid or actual.display.texture != second_wrapper \
+	if not fourth.ok or not _direct_receipt(fourth,direct,b.plan) or fourth.generation != 4 or fourth.rid != second.rid or actual.display.texture != second_wrapper \
 			or fourth.capture_status != "not_requested" or session.take_capture(4).ok \
 			or (await _canvas_matches(tree, actual, reference, size, b.expected)) != second_canvas:
 		return _fail("Ordinary unobserved frame failed or performed an unrequested capture")
 
 	var five := _capture(stream, lease, a, 5)
-	var bad: Dictionary = a.plan.duplicate(true)
-	bad.schema_version = -1
+	var bad: Dictionary = direct_late_failure(a.plan) if direct else a.plan.duplicate(true)
+	if bad.is_empty(): return _fail("Missing direct late failure control")
+	if not direct: bad.schema_version = -1
 	if not five.ok or not session.submit_owned(bad, five.packet, 5, true): return _fail("Actual invalid render control not queued")
 	var refused := await _wait(tree, session, "render")
-	if refused.ok or refused.get("generation") != 5 or refused.get("packet") != five.packet \
+	if refused.ok or (direct and "invalid affine transform" not in refused.get("error","")) or refused.get("generation") != 5 or refused.get("packet") != five.packet \
 			or not is_same(refused.get("plan"), bad) or session.take_capture(5).ok \
 			or actual.display.texture != second_wrapper or session.displayed_rid() != second.rid \
 			or (await _canvas_pixels(tree, actual.viewport)) != second_canvas:
@@ -184,12 +236,12 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 	resized.logical_size = [new_size.x, new_size.y]
 	if not six.ok or not local.apply_native_texture_packet(six.packet).ok:
 		return _fail("Resized local reference could not bind owned packet")
-	var local6 := local.execute_draw_plan(resized)
+	var local6 := local.execute_sampled_wipe_validation(resized) if direct and direct_scene_clears(resized)==3 else local.execute_draw_plan(resized)
 	if not local6.ok or not session.submit_owned(resized, six.packet, 6, true): return _fail("Resized actual resident frame not queued")
 	if actual.display.texture != second_wrapper or (await _canvas_pixels(tree, actual.viewport)) != second_canvas:
 		return _fail("Pending resize replaced the old visible frame")
 	var sixth := await _wait(tree, session, "render")
-	if not sixth.ok or sixth.generation != 6 or sixth.size != new_size or sixth.rid == second.rid \
+	if not sixth.ok or not _direct_receipt(sixth,direct,resized) or sixth.generation != 6 or sixth.size != new_size or sixth.rid == second.rid \
 			or first_wrapper.get_size() != Vector2.ZERO or second_wrapper.get_size() != Vector2.ZERO:
 		return _fail("Resize did not bind a new target then detach both old wrappers")
 	captured = await _wait(tree, session, "capture", 6)
@@ -219,19 +271,19 @@ static func _exercise(tree: SceneTree, session: Session, local: Renderer, stream
 		"resized_visible_exact": true, "close_during_binding": true, "one_in_flight": true}
 
 
-static func verify(tree: SceneTree, frames: Array, lease: Object, size: Vector2i) -> Dictionary:
+static func verify(tree: SceneTree, frames: Array, lease: Object, size: Vector2i, direct := false) -> Dictionary:
 	var actual := _surface(tree, size)
 	var reference := _surface(tree, size)
 	var submissions := [0]
 	actual.display.canvas_submitted.connect(func(_s: int, _t: int, _img: Image): submissions[0] += 1)
 	var stream := TextureCapture.new()
-	var session := Session.new(actual.display, func() -> Object: return Renderer.new(), stream.source())
+	var session := Session.new(actual.display, func() -> Object: return Renderer.new(direct), stream.source())
 	var local := Renderer.new()
 	var ready := local.set_backend_mode("rd_vulkan")
 	var result := ready
 	if ready.ok:
 		if local.bind_native_texture_stream(stream.source()):
-			result = await _exercise(tree, session, local, stream, lease, frames, actual, reference, size)
+			result = await _exercise(tree, session, local, stream, lease, frames, actual, reference, size,direct)
 		else: result = _fail("Session independent local renderer could not bind source")
 	if not session._closed:
 		if not session._closing: session.begin_close()
@@ -241,6 +293,186 @@ static func verify(tree: SceneTree, frames: Array, lease: Object, size: Vector2i
 	var retired := await retire_viewports(tree, [actual.viewport, reference.viewport])
 	if result.ok and not retired: result = _fail("Resident session viewports did not retire")
 	if result.ok and submissions[0] != 0: result = _fail("Resident session emitted unowned CPU presentation")
+	if result.ok:
+		result["cpu_submissions"] = 0
+		if direct: result["direct_write_receipts"] = 5
+		result["retired_viewports"] = 2
+	return result
+
+
+static func _history_versions(plan: Dictionary) -> Dictionary:
+	var versions := {}
+	for p: Dictionary in plan.passes:
+		if p.has("target_version"):
+			versions[p.render_target] = {"version":p.target_version,"size":p.target_size}
+	return versions
+
+
+static func _history_feedback(plan: Dictionary) -> bool:
+	for p: Dictionary in plan.passes:
+		for cmd: Dictionary in p.commands:
+			if cmd.kind != "emote_sprite": continue
+			if bool(cmd.uniforms.get("is_feedback",false)): return true
+			for group: Dictionary in cmd.uniforms.get("stencil_groups",[]):
+				for source: Dictionary in group.get("sources",[]):
+					if bool(source.get("is_feedback",false)): return true
+	return false
+
+
+static func _history_change(prior: Dictionary, next: Dictionary) -> Dictionary:
+	var produced := 0
+	var reused := 0
+	var retiring := 0
+	for name: String in next:
+		if prior.get(name,{}) == next[name]: reused += 1
+		else: produced += 1
+	for name: String in prior:
+		if prior[name] != next.get(name,{}): retiring += 1
+	return {"produced":produced,"reused":reused,"retiring":retiring,"prior":prior.size(),"next":next.size()}
+
+
+static func _history_receipt_matches(receipt: Dictionary, expected: Dictionary, plan: Dictionary) -> bool:
+	if not receipt.ok or not _direct_receipt(receipt,true,plan): return false
+	var stats: Dictionary = receipt.get("submission_stats",{})
+	if stats.get("clears") != direct_scene_clears(plan) + expected.produced or stats.get("history_candidate_versions") != expected.produced or stats.get("history_reused_versions") != expected.reused 			or stats.get("history_retiring_versions") != expected.retiring or stats.get("history_prior_versions") != expected.prior:
+		return false
+	if expected.produced + expected.retiring == 0:
+		return not receipt.has("scene_commit_stats") # exact reuse has no extra stateful round trip
+	var commit: Dictionary = receipt.get("scene_commit_stats",{})
+	return commit == {"published_versions":expected.produced,"discarded_versions":0,"reused_versions":expected.reused,
+		"retired_versions":expected.retiring,"retained_versions":expected.next}
+
+
+static func _history_render(tree: SceneTree, session: Session, stream: TextureCapture, lease: Object,
+		row: Dictionary, generation: int, plan: Dictionary, expected: Dictionary,
+		actual: Dictionary, reference: Dictionary, size: Vector2i) -> Dictionary:
+	var packet := _capture(stream,lease,row,generation)
+	if not packet.ok: return packet
+	var previous_rid := session.displayed_rid()
+	if not session.submit_owned(plan,packet.packet,generation,true): return _fail("Chronological history frame not queued")
+	if expected.produced + expected.retiring > 0:
+		# A real rendered frame and accepted wrapper are not yet a completed
+		# history receipt. Observe the exact asynchronous CPU commit phase,
+		# which may never publish a capture or advance the scene owner early.
+		var deadline := Time.get_ticks_msec()+8000
+		while session._scene_commit.is_empty() and Time.get_ticks_msec()<deadline:
+			if not session.poll().is_empty(): return _fail("History frame completed before exact scene commit")
+			if session._scene_commit.is_empty(): await tree.process_frame
+		if session._scene_commit.is_empty() or not session.is_pending() 				or session.displayed_rid() != previous_rid or session.take_capture(generation).ok:
+			return _fail("The pending stateful scene advanced or admitted observation before commit")
+	var receipt := await _wait(tree,session,"render")
+	if not _history_receipt_matches(receipt,expected,plan) or receipt.generation != generation 			or receipt.capture_status != "pending": return _fail("Actual scene history commit receipt differs: "+str(receipt))
+	var observed := await _wait(tree,session,"capture",generation)
+	if not observed.ok or observed.bytes != row.expected: return _fail("Actual history resident capture differs from independently verified local output")
+	var canvas := await _canvas_matches(tree,actual,reference,size,row.expected)
+	if canvas.is_empty(): return _fail("Actual acknowledged version or ordinary successor canvas differs")
+	return {"ok":true,"canvas":canvas,"receipt":receipt}
+
+
+static func _exercise_history(tree: SceneTree, session: Session, stream: TextureCapture, lease: Object,
+		frames: Array, actual: Dictionary, reference: Dictionary, size: Vector2i) -> Dictionary:
+	var generation := 0
+	var prior := {}
+	var canvas := PackedByteArray()
+	var accepted := 0
+	var new_version_frames := 0
+	var reuse_frames := 0
+	var commits := 0
+	var failed_feedback := 0
+	var scene_refusals := 0
+	var close_row := {}
+	var display: RefusingDisplay = actual.display
+	for row: Dictionary in frames:
+		var versions := _history_versions(row.plan)
+		var change := _history_change(prior,versions)
+		if _history_feedback(row.plan) and change.produced > 0:
+			if prior.is_empty() or canvas.is_empty() or failed_feedback != 0:
+				return _fail("Expected one real previous-version feedback replacement")
+			var old_rid := session.displayed_rid()
+			var old_texture := display.texture
+			# The malformed final producer follows the actual freshly staged
+			# feedback image and actual WIPE; the old prior must survive.
+			generation += 1
+			var first := _capture(stream,lease,row,generation)
+			var bad := direct_late_failure(row.plan)
+			if not first.ok or bad.is_empty() or not session.submit_owned(bad,first.packet,generation,true):
+				return _fail("Actual late feedback failure control not queued")
+			var refused := await _wait(tree,session,"render")
+			if refused.ok or "invalid affine transform" not in refused.get("error","") or refused.get("generation") != generation 					or session.take_capture(generation).ok or session.displayed_rid() != old_rid or display.texture != old_texture 					or (await _canvas_pixels(tree,actual.viewport)) != canvas:
+				return _fail("Late feedback failure replaced accepted scene or admitted stale capture")
+			failed_feedback += 1
+			# The next candidate really finishes rendering with the same old
+			# prior, then the scene refuses the valid new attachment. This
+			# proves a completed GPU frame is not a history commit.
+			generation += 1
+			var second := _capture(stream,lease,row,generation)
+			display.refuse_next = true
+			if not second.ok or not session.submit_owned(row.plan.duplicate(true),second.packet,generation,true):
+				return _fail("Actual scene refusal control not queued")
+			refused = await _wait(tree,session,"render")
+			var work: Dictionary = refused.get("submission_stats",{})
+			if refused.ok or "binding could not be accepted" not in refused.get("error","") 					or not _direct_receipt(refused,true,row.plan) or work.get("history_candidate_versions") != change.produced 					or work.get("history_prior_versions") != change.prior or refused.has("scene_commit_stats") 					or display.refusals != 1 or session.take_capture(generation).ok 					or session.displayed_rid() != old_rid or display.texture != old_texture 					or (await _canvas_pixels(tree,actual.viewport)) != canvas:
+				return _fail("Completed rejected scene committed feedback or changed the old display")
+			scene_refusals += 1
+		generation += 1
+		var rendered := await _history_render(tree,session,stream,lease,row,generation,row.plan.duplicate(true),change,actual,reference,size)
+		if not rendered.ok: return rendered
+		canvas = rendered.canvas
+		accepted += 1
+		commits += int(change.produced + change.retiring > 0)
+		prior = versions
+		if change.produced > 0:
+			if close_row.is_empty(): close_row = row
+			new_version_frames += 1
+			# Identical source version reuses its accepted image, no additional
+			# stateful round trip, and independently matches actual canvas.
+			generation += 1
+			var same := _history_change(prior,versions)
+			var again := await _history_render(tree,session,stream,lease,row,generation,row.plan.duplicate(true),same,actual,reference,size)
+			if not again.ok or again.canvas != canvas or same.produced != 0 or same.reused != versions.size():
+				return _fail("Same-version accepted resident image rerendered or changed pixels")
+			canvas = again.canvas
+			reuse_frames += 1
+	if accepted != frames.size() or new_version_frames != 4 or reuse_frames != 4 or commits != 5 or failed_feedback != 1 or scene_refusals != 1 			or not prior.is_empty() or close_row.is_empty():
+		return _fail("Incomplete actual chronological E-mote version/control coverage")
+	# A distinct resized output produces a fresh version but remains in the
+	# real queued Texture2DRD setter/barrier phase. Close must discard it.
+	generation += 1
+	var close_packet := _capture(stream,lease,close_row,generation)
+	var close_plan: Dictionary = close_row.plan.duplicate(true)
+	close_plan.logical_size = [size.x+1,size.y+1]
+	var visible := display.texture
+	if not close_packet.ok or not session.submit_owned(close_plan,close_packet.packet,generation,true):
+		return _fail("Versioned close control could not enqueue")
+	var deadline := Time.get_ticks_msec()+8000
+	while session._binding.is_empty() and Time.get_ticks_msec()<deadline:
+		if not session.poll().is_empty(): return _fail("Versioned close lacked separate actual binding barrier")
+		if session._binding.is_empty(): await tree.process_frame
+	if session._binding.is_empty() or display.texture != visible or session._scene_commit.size() != 0 or not session.begin_close():
+		return _fail("Versioned scene advanced before close of pending binding")
+	var closed := await _wait(tree,session,"close")
+	if not closed.ok or closed.get("discarded_versions") != 1 or display.texture != null or session.take_capture(generation).ok:
+		return _fail("Closing an unaccepted actual version did not discard its candidate")
+	return {"ok":true,"exact_chronological_frames":accepted,"fresh_version_frames":new_version_frames,
+		"same_version_exact_repeats":reuse_frames,"stateful_commits":commits,
+		"late_feedback_rollback":failed_feedback,"complete_scene_refusal_rollback":scene_refusals,
+		"close_discarded_versions":closed.discarded_versions}
+
+
+static func verify_history_series(tree: SceneTree, frames: Array, lease: Object, size: Vector2i) -> Dictionary:
+	var actual := _surface(tree,size,true)
+	var reference := _surface(tree,size)
+	var submissions := [0]
+	actual.display.canvas_submitted.connect(func(_s: int,_t: int,_image: Image): submissions[0] += 1)
+	var stream := TextureCapture.new()
+	var session := Session.new(actual.display,func() -> Object: return Renderer.new(true),stream.source())
+	var result := await _exercise_history(tree,session,stream,lease,frames,actual,reference,size)
+	if not session._closed:
+		if not session._closing: session.begin_close()
+		var disposed := await _wait(tree,session,"close")
+		if result.ok and not disposed.ok: result = disposed
+	var retired := await retire_viewports(tree,[actual.viewport,reference.viewport])
+	if result.ok and (not retired or submissions[0] != 0): result = _fail("History scene emitted CPU output or failed actual retirement")
 	if result.ok:
 		result["cpu_submissions"] = 0
 		result["retired_viewports"] = 2

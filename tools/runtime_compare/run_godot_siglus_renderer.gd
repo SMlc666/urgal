@@ -7,6 +7,7 @@ const TexturePacket := preload("res://addons/urgal_core/render/urgal_render_text
 const TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const ResidentSessionContract := preload("res://tests/siglus/resident_presentation_session_contract.gd")
 const ResidentTargets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
+const CommandBatch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 
 ## Godot 4.7 runner for UrgalSiglusGodotRendererScript (supports Vulkan RenderingDevice GPU
 ## execution via `--backend rd_vulkan` as well as headless `--backend software`).
@@ -49,6 +50,8 @@ class ResidentReplay:
 	var _wrong_size := RID()
 	var _last_generation := 0
 	var _tested_failed_frame := false
+	var _direct := false
+	var _tested_direct_under_role := false
 
 	func _send(key: String, value: Dictionary) -> void:
 		_mutex.lock()
@@ -62,8 +65,9 @@ class ResidentReplay:
 		_mutex.unlock()
 		return result
 
-	func initialize(size: Vector2i, static_rows: Array, source_token: RefCounted) -> void:
-		_renderer = UrgalSiglusGodotRendererScript.new()
+	func initialize(size: Vector2i, static_rows: Array, source_token: RefCounted, direct := false) -> void:
+		_direct = direct
+		_renderer = UrgalSiglusGodotRendererScript.new(direct)
 		var init := _renderer.initialize_resident_on_render_thread()
 		if not init.ok:
 			_send("init", init)
@@ -81,19 +85,107 @@ class ResidentReplay:
 			return
 		_target = _renderer.allocate_resident_target(size)
 		_wrong_size = _renderer.allocate_resident_target(size + Vector2i(1, 0))
+		if _direct and (_target.is_valid() and not _renderer._rd_backend._resident._targets[_target].direct_storage):
+			_send("init", {"ok":false,"error":"Main graph direct storage image capability unavailable"})
+			return
 		var third := _renderer.allocate_resident_target(size)
 		if third.is_valid():
 			_renderer.release_resident_target(third)
 			_send("init", {"ok": false, "error": "Resident owner admitted unbounded presentation targets"})
 			return
+		if _direct and (not _target.is_valid() or not _wrong_size.is_valid() or not _direct_owner_controls(size)):
+			_send("init",{"ok":false,"error":"Direct resident actual owner/lease negative control failed"})
+			return
 		_send("init", {"ok": _target.is_valid() and _wrong_size.is_valid(),
 			"rid": _target, "device": _renderer.get_rd_device_name()})
+
+	# Actual owned RenderingDevice allocation/lease, with no fake GPU
+	# dispatch or reported frame. The following real frame must still work.
+	func _direct_owner_controls(size: Vector2i) -> bool:
+		var backend := _renderer._rd_backend
+		if not backend.enable_typed_targets(false).ok or not backend._strict_direct_graph 				or backend._sprite_pipeline.is_valid() or backend._resident._pipeline.is_valid() 				or not backend._sampled_wipe_direct.is_empty(): return false
+		var owner: ResidentTargets = backend._resident
+		var batch: CommandBatch = backend._batch
+		var foreign := CommandBatch.new(RenderingServer.get_rendering_device(),true)
+		if not foreign.begin(true): return false
+		var foreign_refused: bool = owner.begin_storage(_target,size,1,foreign) == null
+		foreign.finish()
+		if not foreign_refused or not backend.begin_frame_batch(true): return false
+		var wrong_refused: bool = backend.begin_direct_resident(_wrong_size,size,1) == null
+		var loan: RefCounted = backend.begin_direct_resident(_target,size,1)
+		var refused := false
+		if loan != null:
+			refused = backend._image_targets.matches(_target,size) 				and not owner.storage_loan_valid(RefCounted.new(),_target,size,1,batch) 				and not owner.storage_loan_valid(loan,_target,size+Vector2i(1,0),1,batch) 				and not owner.storage_loan_valid(loan,_target,size,2,batch) 				and backend.begin_direct_resident(_target,size,2) == null 				and not backend.release_resident_target(_target) 				and not backend._image_targets.retire(_target) 				and backend._image_targets.seal(_target) == null 				and not backend.finish_direct_resident(RefCounted.new(),_target,size,1,true) 				and backend._image_targets.matches(_target,size) 				and not backend.finish_direct_resident(loan,_target,size,1,true) # no actual producer
+		backend.finish_frame_batch()
+		if not (wrong_refused and refused and not owner._targets[_target].observable 				and owner._targets[_target].loan == null and owner._targets[_target].generation == 0 				and backend._image_targets.transient_count() == 0 and not batch.has_recorded_image_write(_target) 				and batch.snapshot().direct_image_presentations == 0 and batch.snapshot().dispatches == 0):
+			return false
+		# A genuinely clear-only ordinary output is a valid direct image
+		# producer: no fabricated dispatch or copy may be needed for proof.
+		var clear_size := size+Vector2i(1,0)
+		if not backend.begin_frame_batch(true): return false
+		var clear_loan: RefCounted = backend.begin_direct_resident(_wrong_size,clear_size,1)
+		var painted: bool = clear_loan != null and backend.clear_rt_image(_wrong_size,clear_size,Color8(19,37,71,255))
+		var committed: bool = clear_loan != null and backend.finish_direct_resident(clear_loan,_wrong_size,clear_size,1,painted)
+		backend.finish_frame_batch()
+		var stats: Dictionary = batch.snapshot()
+		return painted and committed and stats.clears == 1 and stats.dispatches == 0 and stats.direct_image_presentations == 1 			and stats.buffer_resolves == 0 and stats.copies == 0 and stats.submits == 0 and stats.syncs == 0 and stats.readbacks == 0 			and _renderer.capture_resident_async(_wrong_size,1,_clear_only_captured)
+
+
+	# Executed on the real main graph only after an actual complete WIPE.
+	# This separate ownership control must not become any frame's work receipt.
+	func _direct_under_role_controls() -> bool:
+		var backend: Object = _renderer._rd_backend
+		var owner: Object = backend._image_targets
+		var program: Dictionary = backend._sampled_wipe_direct
+		var ordinary: Dictionary = backend._producer_variant("sprite",backend._GLSL_SPRITE_2D,true,true,false)
+		if program.is_empty() or not ordinary.ok or not backend.begin_frame_batch(true): return false
+		var extent := Vector2i(2,3)
+		var under: RID = owner.create_cleared(extent,Color.RED)
+		var dest: RID = owner.create_cleared(extent,Color.BLACK)
+		var sealed: RID = owner.create_cleared(extent,Color.GREEN)
+		var wrong: RID = owner.create_cleared(Vector2i(1,3),Color.BLUE)
+		var lease: RefCounted = owner.seal(sealed)
+		var passed: bool = under.is_valid() and dest.is_valid() and sealed.is_valid() and wrong.is_valid() and lease!=null
+		if passed:
+			# Old generic slot-1 rule refused this exact same-frame source.
+			passed = not owner.version_binding_valid(under) 				and backend._slot1_image_source_valid(program.shader,program.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,dest,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,wrong,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,_target,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,program.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,under,extent,dest) 				and backend._slot1_image_source_valid(ordinary.shader,ordinary.pipeline,sealed,extent,dest) 				and not backend._slot1_image_source_valid(program.shader,ordinary.pipeline,under,extent,dest) 				and not backend._slot1_image_source_valid(ordinary.shader,program.pipeline,under,extent,dest)
+		if under.is_valid():
+			passed = owner.retire(under) and passed
+			passed = not backend._slot1_image_source_valid(program.shader,program.pipeline,under,extent,dest) and passed
+		if dest.is_valid(): passed = owner.retire(dest) and passed
+		if wrong.is_valid(): passed = owner.retire(wrong) and passed
+		if lease!=null: passed = owner.retire_version(lease) and passed
+		elif sealed.is_valid(): passed = owner.retire(sealed) and passed
+		backend.finish_frame_batch()
+		return passed and owner.transient_count()==0 and owner.version_count()==0
+
+
+	func _clear_only_captured(generation: int, bytes: PackedByteArray) -> void:
+		_send("clear_only",{"ok":true,"generation":generation,"bytes":bytes})
 
 	func _captured(generation: int, bytes: PackedByteArray) -> void:
 		_send("capture_%d" % generation, {"ok": true, "bytes": bytes})
 
 	func _captured_retained(generation: int, bytes: PackedByteArray) -> void:
 		_send("retained_%d" % generation, {"ok": true, "bytes": bytes})
+
+	func _fail_direct_frame(plan: Dictionary, generation: int, valid_dispatches: int) -> bool:
+		var rejected := ResidentSessionContract.direct_late_failure(plan)
+		if rejected.is_empty() or not _renderer.resident_direct_plan_supported(rejected): return false
+		var failure := _renderer.execute_resident_draw_plan(rejected,_target,generation+1)
+		var batch: Dictionary = _renderer._rd_backend.get_batch_stats()
+		var record: Dictionary = _renderer._rd_backend._resident._targets[_target]
+		# The earlier valid capture was already queued, but a newly requested
+		# capture of overwritten/failed spare contents must never impersonate
+		# either generation. No direct success receipt or resolve was recorded.
+		return not failure.ok and "invalid affine transform" in failure.get("error","") \
+			and batch.dispatches >= valid_dispatches and not batch.active and not batch.pending and not batch.deferred \
+			and not batch.submits and not batch.syncs and not batch.readbacks and not batch.direct_image_presentations and not batch.buffer_resolves \
+			and not record.observable and record.loan == null and record.generation == generation \
+			and _renderer._rd_backend._image_targets.transient_count() == 0 \
+			and not _renderer.capture_resident_async(_target,generation,_captured_retained) \
+			and not _renderer.capture_resident_async(_target,generation+1,_captured_retained)
+
 
 	func _fail_partial_frame(plan: Dictionary, generation: int, valid_dispatches: int) -> bool:
 		# Append a malformed affine command after actual successful ordinary
@@ -127,7 +219,7 @@ class ResidentReplay:
 					_send(key, transfer)
 					return
 			if _last_generation == 0:
-				if _renderer.execute_draw_plan(item.plan).ok 						or _renderer.execute_resident_draw_plan(item.plan, _wrong_size, generation).ok 						or _renderer.capture_resident_async(_target, generation, _captured):
+				if _renderer.execute_draw_plan(item.plan).ok 						or _renderer.execute_resident_draw_plan(item.plan, _wrong_size, generation + 1).ok 						or _renderer.capture_resident_async(_target, generation, _captured):
 					_send(key, {"ok": false, "error": "Unowned/uncaptured resident target was admitted"})
 					return
 				if not _renderer.release_resident_target(_wrong_size) 						or _renderer.release_resident_target(_wrong_size):
@@ -139,25 +231,33 @@ class ResidentReplay:
 				_send(key, submitted)
 				return
 			var batch: Dictionary = submitted.get("batch_stats", {})
-			if submitted.texture_rid != _target or submitted.generation != generation 					or submitted.execution_backend != "rd_vulkan_resident" or submitted.has("rgba8") 					or not _renderer.get_last_frame_capture().is_empty() or batch.is_empty() 					or batch.active or batch.pending != 0 or batch.deferred != 0 					or batch.submits != 0 or batch.syncs != 0 or batch.readbacks != 0 					or batch.dispatches < 1 or not _renderer._rd_backend._rt_bytes.is_empty():
+			if submitted.texture_rid != _target or submitted.generation != generation 					or submitted.execution_backend != "rd_vulkan_resident" or submitted.has("rgba8") 					or not _renderer.get_last_frame_capture().is_empty() or batch.is_empty() 					or batch.active or batch.pending != 0 or batch.deferred != 0 					or batch.submits != 0 or batch.syncs != 0 or batch.readbacks != 0 					or (batch.dispatches < 1 and (not _direct or batch.clears < 1)) or not _renderer._rd_backend._rt_bytes.is_empty():
 				_send(key, {"ok": false, "error": "Resident submission did not close the real main graph"})
 				return
 			# Schedule the exact request-time snapshot *before* writing the
 			# next generation, without a blocking readback or local device.
+			if _direct and (batch.direct_image_presentations != 1 or batch.buffer_resolves != 0 or batch.clears != ResidentSessionContract.direct_scene_clears(item.plan) or batch.copies != batch.image_copies or _renderer._rd_backend._image_targets.transient_count() != 0):
+				_send(key,{"ok":false,"error":"Actual direct resident output used a resolve or retained transient"})
+				return
 			if not _renderer.capture_resident_async(_target, generation, _captured) 					or (_last_generation > 0 and (
 						_renderer.capture_resident_async(_target, _last_generation, _captured) 						or _renderer.execute_resident_draw_plan(item.plan, _target, _last_generation).ok)):
 				_send(key, {"ok": false, "error": "Resident generation or async capture contract failed"})
 				return
+			if _direct and not _tested_direct_under_role and ResidentSessionContract.direct_scene_clears(item.plan)==3:
+				if not _direct_under_role_controls():
+					_send(key,{"ok":false,"error":"Actual direct UNDER source role/isolation controls failed"})
+					return
+				_tested_direct_under_role = true
 			var failure_control := false
 			if not _tested_failed_frame and batch.dispatches > 1:
-				if not _fail_partial_frame(item.plan, generation, batch.dispatches):
+				if not (_fail_direct_frame(item.plan,generation,batch.dispatches) if _direct else _fail_partial_frame(item.plan,generation,batch.dispatches)):
 					_send(key, {"ok": false, "error": "Actual partial main-graph frame did not close/retain prior output"})
 					return
 				_tested_failed_frame = true
 				failure_control = true
 			_last_generation = generation
 			_send(key, {"ok": true, "dispatches": batch.dispatches, "copies": batch.copies,
-				"failure_control": failure_control})
+				"image_copies":batch.image_copies,"failure_control": failure_control,"direct":_direct})
 
 	func _budget_captured(generation: int, bytes: PackedByteArray, slot: int) -> void:
 		_send("budget_%d" % slot, {"ok": true, "generation": generation, "bytes": bytes})
@@ -196,7 +296,13 @@ class ResidentReplay:
 
 	func dispose_on_render_thread() -> void:
 		var ok := true
+		var direct_legacy_absent := false
+		var wipe_compiled := false
 		if _renderer != null:
+			if _direct and _renderer._rd_backend != null:
+				var backend := _renderer._rd_backend
+				direct_legacy_absent = backend._strict_direct_graph and not backend._sprite_pipeline.is_valid() 					and not backend._resident._pipeline.is_valid() and not backend._wipe_pipeline.is_valid()
+				wipe_compiled = not backend._sampled_wipe_direct.is_empty()
 			if _target.is_valid(): ok = _renderer.release_resident_target(_target) and ok
 			if _wrong_size.is_valid(): ok = _renderer.release_resident_target(_wrong_size) and ok
 			_renderer.dispose_rd()
@@ -204,7 +310,9 @@ class ResidentReplay:
 			_renderer = null
 		_target = RID()
 		_wrong_size = RID()
-		_send("disposed", {"ok": ok and RenderingServer.get_rendering_device() != null})
+		_send("disposed", {"ok": ok and RenderingServer.get_rendering_device() != null,
+			"direct_legacy_absent":direct_legacy_absent,"wipe_compiled":wipe_compiled,
+			"under_role_validated":_tested_direct_under_role})
 
 
 	func retirement_state() -> void:
@@ -372,6 +480,8 @@ func _run() -> void:
 	var synchronous_dispatch := false
 	var balanced_dispatch := false
 	var resident_static_check := false
+	var resident_direct_check := false
+	var resident_ordinary_direct_check := false
 	var sampled_wipe_required := false
 	var idx: int = 0
 	while idx < user_args.size():
@@ -384,6 +494,15 @@ func _run() -> void:
 			idx += 1
 		elif a == "--sampled-wipe-required":
 			sampled_wipe_required = true
+			idx += 1
+		elif a == "--resident-direct-check":
+			resident_static_check = true
+			resident_direct_check = true
+			idx += 1
+		elif a == "--resident-direct-ordinary-check":
+			resident_static_check = true
+			resident_direct_check = true
+			resident_ordinary_direct_check = true
 			idx += 1
 		elif a == "--resident-static-check":
 			resident_static_check = true
@@ -435,7 +554,7 @@ func _run() -> void:
 		if backend_mode != "rd_vulkan" or synchronous_dispatch or balanced_dispatch or verify_emote_gpu:
 			_fail_and_quit("Resident check requires actual main Vulkan, not another execution mode")
 			return
-		if await _resident_static_check(oracle_dir, out_dir, positional[2], manifest, textures):
+		if await _resident_static_check(oracle_dir, out_dir, positional[2], manifest, textures,resident_direct_check,resident_ordinary_direct_check):
 			quit(0)
 		return
 
@@ -603,6 +722,7 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 			lease_uploads.append(expected_uploads)
 			lease_retirements.append(retired)
 		var rich_typed := sampled_wipe_required and manifest.has("sampled_rich_selected_indices")
+		var under_typed := sampled_wipe_required and manifest.has("sampled_under_selected_indices")
 		var feedback_rollback := false
 		var previous_versions: Dictionary = renderer._emote_image_versions.duplicate() if rich_typed else {}
 		if rich_typed and _has_typed_feedback(plan):
@@ -656,7 +776,7 @@ func _replay_sequence(renderer: Object, oracle_dir: String, out_dir: String, bac
 				batch["sampled_wipe_targets"] = exec_res.sampled_wipe_targets
 				batch["typed_emote_targets"] = exec_res.typed_emote_targets
 				batch["retained_image_versions"] = exec_res.retained_image_versions
-				if not rich_typed and (batch.clears != 2 or batch.copies != 0 or batch.image_copies != 0
+				if not rich_typed and not under_typed and (batch.clears != 2 or batch.copies != 0 or batch.image_copies != 0
 						or exec_res.typed_emote_targets != 0 or exec_res.retained_image_versions != 0):
 					renderer.dispose_rd()
 					_fail_and_quit("Simple sampled WIPE acquired an unqualified history/copy")
@@ -800,11 +920,18 @@ func _drain_resident_graph(replay: ResidentReplay) -> Dictionary:
 
 
 func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: String,
-		manifest: Dictionary, textures: Array) -> bool:
+		manifest: Dictionary, textures: Array, direct := false, ordinary_only := false) -> bool:
 	var size := Vector2i(int(manifest.width), int(manifest.height))
 	var local: Variant = _read_json_file(local_dir.path_join("manifest.json"))
 	if not local is Dictionary or local.get("execution_backend") != "rd_vulkan" 			or int(local.get("width", 0)) != size.x or int(local.get("height", 0)) != size.y 			or int(local.get("frame_count", 0)) != int(manifest.frame_count):
 		_fail_and_quit("Missing matching already-verified actual local RD reference")
+		return false
+	if ordinary_only:
+		if not direct or int(manifest.frame_count) != 59 or local.get("sampled_wipe_required",false) 				or manifest.has("sampled_rich_selected_indices"):
+			_fail_and_quit("Ordinary direct requires the unmodified full actual ordinary reference")
+			return false
+	elif direct and local.get("sampled_wipe_required") != true:
+		_fail_and_quit("Direct main graph requires independently verified strict local typed reference")
 		return false
 	var descriptors := {}
 	var static_rows := []
@@ -828,10 +955,38 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	var validator := UrgalSiglusGodotRendererScript.new()
 	var frames: Array = []
 	var distinct: Dictionary = {}
+	var history_indices: Array = []
+	var history_series: Array = []
+	var outside_ordinary: Array = []
+	var rich_direct := direct and (ordinary_only or manifest.has("sampled_rich_selected_indices"))
 	for i in int(manifest.frame_count):
 		var ir_text := FileAccess.get_file_as_string(oracle_dir.path_join("frame_%d_ir.json" % i))
 		var plan: Variant = _coerce_json_ints(JSON.parse_string(ir_text))
-		if not validator.resident_plan_supported(plan):
+		var source_history := false
+		if direct:
+			var prepared := validator._prepare_plan(plan,false)
+			if not prepared.ok:
+				_fail_and_quit("Unexpected invalid actual direct source frame %d: %s" % [i,str(prepared)])
+				return false
+			var has_wipe := false
+			for pass_row: Dictionary in prepared.rd_passes:
+				if pass_row.pass_kind == "wipe_composite": has_wipe = true
+			if ordinary_only and has_wipe:
+				# This gate tests all genuine ordinary rich plans without
+				# any fixed-front wrapper. Wipe families keep their own
+				# separate actual coverage; do not count them here.
+				outside_ordinary.append(i)
+				continue
+			var qualification := validator._resident_direct_scope(plan,prepared)
+			if not qualification.ok:
+				_fail_and_quit("Unexpected unqualified direct source frame %d: %s" % [i,str(qualification)])
+				return false
+			for pass_row: Dictionary in prepared.rd_passes:
+				if pass_row.pass_kind == "emote_compose": source_history = true
+			if source_history and not rich_direct:
+				_fail_and_quit("Unexpected versioned source outside chronological rich scene matrix")
+				return false
+		elif not validator.resident_plan_supported(plan):
 			continue
 		if ir_text != FileAccess.get_file_as_string(local_dir.path_join("frame_%d_ir.json" % i)):
 			_fail_and_quit("Resident input plan differs from verified local plan")
@@ -850,8 +1005,19 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 					return false
 				seen[key] = true
 				rows.append(descriptors[key])
-		frames.append({"plan": plan, "generation": i + 1, "index": i,
-			"textures": rows, "expected": expected})
+		var frame_row := {"plan":plan,"generation":i+1,"index":i,"textures":rows,"expected":expected}
+		if rich_direct:
+			history_series.append(frame_row)
+		if source_history:
+			history_indices.append(i) # versioned draws must use the scene-owned transaction, never raw replay
+		else:
+			frames.append(frame_row)
+	if direct:
+		var history_wanted := 4 if rich_direct else 0
+		var wanted_frames := int(manifest.frame_count)-outside_ordinary.size()
+		if (ordinary_only and (outside_ordinary.size()!=8 or wanted_frames!=51)) 				or history_indices.size()!=history_wanted or frames.size()+history_indices.size()!=wanted_frames 				or (rich_direct and history_series.size()!=wanted_frames):
+			_fail_and_quit("Incomplete direct main-graph qualified source coverage")
+			return false
 	if frames.size() < 2 or distinct.size() < 2:
 		_fail_and_quit("Resident matrix requires at least two genuinely different ordinary frames")
 		return false
@@ -867,8 +1033,19 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		lease.directory = oracle_dir
 	var replay := ResidentReplay.new()
 	RenderingServer.call_on_render_thread(replay.initialize.bind(size, static_rows,
-		stream.source() if stream != null else null))
+		stream.source() if stream != null else null,direct))
 	var init := await _wait_resident(replay, "init")
+	if direct and init.ok:
+		var clear_result := await _wait_resident(replay,"clear_only")
+		var clear_bytes := PackedByteArray()
+		clear_bytes.resize((size.x+1)*size.y*4)
+		for i in range(0,clear_bytes.size(),4):
+			clear_bytes[i]=19
+			clear_bytes[i+1]=37
+			clear_bytes[i+2]=71
+			clear_bytes[i+3]=255
+		if not clear_result.ok or clear_result.generation != 1 or clear_result.bytes != clear_bytes:
+			init = {"ok":false,"error":"Actual ordinary clear-only resident image differs from independent RGBA"}
 	var display: FramebufferScript
 	var surface_tex: Texture2DRD
 	var viewport: SubViewport
@@ -888,7 +1065,7 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 		display.size = Vector2(size)
 		display.configure(size.x, size.y) # actual prior CPU texture, reused on fallback
 		summary = await _compare_resident_pairs(replay, frames, size, display, surface_tex, viewport,
-			static_rows, stream, lease)
+			static_rows, stream, lease,direct)
 	else:
 		summary = init
 	# Detach the real Texture2DRD before retiring owned global target RIDs.
@@ -901,18 +1078,47 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	if not summary.get("ok", false) or not disposed.ok or not viewport_retired:
 		_fail_and_quit("Resident matrix failed: %s; disposal=%s; viewport retired=%s" % [str(summary), str(disposed), viewport_retired])
 		return false
+	if direct and (not disposed.get("direct_legacy_absent",false) or disposed.get("wipe_compiled") == ordinary_only
+			or disposed.get("under_role_validated") == ordinary_only):
+		_fail_and_quit("Strict direct owner compiled a legacy/unrelated WIPE or lacked actual UNDER role controls")
+		return false
 	var retired_viewports: int = int(summary.retired_viewports) + 1
-	if native_frames != null:
+	if native_frames != null or direct:
 		var session_lease := NativeLeaseFrame.new()
 		session_lease.directory = oracle_dir
-		var session_result := await ResidentSessionContract.verify(self, frames, session_lease, size)
+		# The ordinary direct-static controls also go through the existing
+		# scene-owned ping-pong session; static fixtures export their full
+		# immutable descriptor set, not a live native-source frame lease.
+		var scene_frames := frames
+		if native_frames == null:
+			scene_frames = []
+			for row: Dictionary in frames:
+				var scene_row := row.duplicate()
+				scene_row.textures = textures
+				scene_frames.append(scene_row)
+		var session_result := await ResidentSessionContract.verify(self, scene_frames, session_lease, size,direct)
 		if not session_result.ok:
 			_fail_and_quit("Actual resident presentation session failed: " + str(session_result))
 			return false
+		session_result["source_binding"] = "generated_static_descriptor_set" if native_frames == null else "native_frame_lease"
 		summary["session"] = session_result
 		retired_viewports += int(session_result.retired_viewports)
+	if rich_direct:
+		var history_lease := NativeLeaseFrame.new()
+		history_lease.directory = oracle_dir
+		var history_rows := []
+		for row: Dictionary in history_series:
+			var scene_row := row.duplicate()
+			if native_frames == null: scene_row.textures = textures
+			history_rows.append(scene_row)
+		var history_result := await ResidentSessionContract.verify_history_series(self,history_rows,history_lease,size)
+		if not history_result.ok:
+			_fail_and_quit("Actual chronological history scene failed: "+str(history_result))
+			return false
+		summary["history_scene"] = history_result
+		retired_viewports += int(history_result.retired_viewports)
 	var retirement := await _drain_resident_graph(replay)
-	if not retirement.ok or retired_viewports != (4 if native_frames != null else 2):
+	if not retirement.ok or retired_viewports != (5 if rich_direct else (3 if direct else (4 if native_frames != null else 2))):
 		_fail_and_quit("Actual resident teardown did not close: %s" % str(retirement))
 		return false
 	summary["retired_viewports"] = retired_viewports
@@ -921,6 +1127,18 @@ func _resident_static_check(oracle_dir: String, local_dir: String, report_dir: S
 	summary["width"] = size.x
 	summary["height"] = size.y
 	summary["actual_main_graph"] = true
+	if direct:
+		summary["direct_resident_storage"] = true
+		summary["clear_only_direct_exact"] = true
+		summary["clear_only_explicit_capture"] = 1
+		summary["direct_legacy_pipeline_absent"] = disposed.direct_legacy_absent
+		summary["direct_wipe_pipeline_compiled"] = disposed.wipe_compiled
+		summary["direct_under_role_validated"] = disposed.under_role_validated
+		summary["history_scene_only_indices"] = history_indices
+		summary["unqualified_history_indices"] = []
+		if ordinary_only:
+			summary["direct_ordinary_source_frames"] = history_series.size()
+			summary["outside_ordinary_wipe_indices"] = outside_ordinary
 	if DirAccess.make_dir_recursive_absolute(report_dir) != OK:
 		_fail_and_quit("Cannot create resident result directory")
 		return false
@@ -1007,7 +1225,7 @@ func _render_local_fallback(row: Dictionary, display: FramebufferScript, surface
 
 func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector2i,
 		display: FramebufferScript, surface_tex: Texture2DRD, viewport: SubViewport,
-		static_rows: Array, stream: TextureCapture, lease: NativeLeaseFrame) -> Dictionary:
+		static_rows: Array, stream: TextureCapture, lease: NativeLeaseFrame, direct := false) -> Dictionary:
 	var observations := [0, PackedByteArray()]
 	display.canvas_submitted.connect(func(_seq: int, _time: int, image: Image) -> void:
 		observations[0] += 1
@@ -1015,6 +1233,7 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	var indices := []
 	var dispatches := 0
 	var copies := 0
+	var image_copies := 0
 	var failed_frame_controls := 0
 	for first in range(0, frames.size(), 2):
 		var pair := frames.slice(first, mini(first + 2, frames.size()))
@@ -1031,7 +1250,9 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			if not captured.ok or captured.get("bytes") != row.expected:
 				return {"ok": false, "error": "Actual main-graph RGBA mismatch at frame %d" % row.index,
 					"diff": _resident_diff(row.expected, captured.get("bytes"))}
-			if submitted.failure_control:
+			if submitted.failure_control and direct:
+				failed_frame_controls += 1
+			elif submitted.failure_control:
 				var retained := await _wait_resident(replay, "retained_%d" % row.generation)
 				if not retained.ok or retained.get("bytes") != row.expected:
 					return {"ok": false, "error": "Failed actual frame replaced the prior resident generation",
@@ -1040,11 +1261,12 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 			indices.append(row.index)
 			dispatches += int(submitted.dispatches)
 			copies += int(submitted.copies)
-		if first == 0:
+			image_copies += int(submitted.image_copies)
+		if first == 0 and not direct:
 			for i in 3: await process_frame
 			if not display.present_resident(surface_tex, size):
 				return {"ok": false, "error": "Actual Texture2DRD could not bind the presentation surface"}
-		if display.texture != surface_tex or display.surface != null or observations[0] != 0:
+		if not direct and (display.texture != surface_tex or display.surface != null or observations[0] != 0):
 			return {"ok": false, "error": "Resident submission exposed stale CPU presentation"}
 	if failed_frame_controls != 1:
 		return {"ok": false, "error": "Resident matrix lacks a genuine partial-frame cleanup control"}
@@ -1066,6 +1288,17 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	var captured_again := await _wait_resident(replay, "budget_3")
 	if not captured_again.ok or captured_again.get("generation") != last.generation or captured_again.get("bytes") != last.expected:
 		return {"ok": false, "error": "Resident capture budget failed to admit fresh exact request after retirement"}
+	if direct:
+		# Raw capture matrix never binds the repeatedly overwritten target to
+		# the displayed scene. Actual canvas/ping-pong transactions, with
+		# old displayed target protected, are run through the shared session.
+		if observations[0] != 0 or display.texture == surface_tex:
+			return {"ok":false,"error":"Direct raw capture was exposed as a displayed frame"}
+		return {"ok":true,"exact_frames":indices.size(),"frame_indices":indices,"dispatches":dispatches,"copies":copies,"image_copies":image_copies,
+			"explicit_async_captures":indices.size()+4,"capture_bound_verified":true,
+			"failed_spare_generation_invalidated":failed_frame_controls,"ordinary_cpu_readbacks":0,"explicit_local_submits":0,"explicit_local_syncs":0,
+			"direct_raw_capture_not_displayed":true,"cpu_fallback_rebound":false,"direct_image_presentations":indices.size(),
+			"buffer_resolves":0,"native_packet_handoff":stream != null,"retired_viewports":0}
 	# Independently present two genuinely different already-verified
 	# ordinary reference frames through the old ImageTexture and the same
 	# resident Texture2DRD. These additional presentation checks are not
@@ -1127,6 +1360,8 @@ func _compare_resident_pairs(replay: ResidentReplay, frames: Array, size: Vector
 	if exact_canvas_frames != 2 or display.present_resident(surface_tex, size + Vector2i(1,0)):
 		reference.queue_free()
 		return {"ok": false, "error": "Resident canvas or size-ownership mismatch"}
+
+
 	# The first choice is independently known to differ from the last
 	# displayed resident frame, so a stale resident image cannot pass.
 	var before_fallback_reads := lease.reads if lease != null else 0

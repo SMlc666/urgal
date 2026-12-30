@@ -6,6 +6,7 @@ extends RefCounted
 ## Shader writes, clear, snapshot and sampling share one physical RID/batch.
 const Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 const Cache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
+const Resident := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
 const USAGE := RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 var _rd: RenderingDevice
 var _batch: Batch
@@ -35,7 +36,11 @@ func supported(copy_source := false) -> bool:
 
 
 func owns(rid: RID) -> bool:
-	return _on_owner() and _targets.has(rid) and not _batch.is_retired(rid)
+	if not _on_owner() or not _targets.has(rid) or _batch.is_retired(rid): return false
+	var entry: Dictionary = _targets[rid]
+	if entry.get("resident") != null:
+		return entry.resident.storage_loan_valid(entry.loan,rid,entry.size,entry.generation,_batch)
+	return true
 
 
 func matches(rid: RID, size: Vector2i) -> bool:
@@ -43,15 +48,42 @@ func matches(rid: RID, size: Vector2i) -> bool:
 		and _targets[rid].epoch == _batch.active_frame_epoch(_rd)
 
 
-func _allocate(size: Vector2i, copy_source: bool) -> RID:
-	if not supported(copy_source) or not _batch.owns_active_frame(_rd) or size.x <= 0 or size.y <= 0 or size.x > 8192 or size.y > 8192:
-		return RID()
-	var current_epoch := _batch.active_frame_epoch(_rd)
-	if _epoch != current_epoch:
+func _enter_frame() -> bool:
+	var epoch := _batch.active_frame_epoch(_rd)
+	if epoch <= 0: return false
+	if _epoch != epoch:
 		for entry: Dictionary in _targets.values():
-			if not entry.retained: return RID() # earlier frame teardown not complete
-		_epoch = current_epoch
+			if not entry.retained: return false
+		_epoch = epoch
 		_allocated_bytes = 0
+	return true
+
+
+## The final presentation backing belongs to the existing ping-pong
+## resident owner, not to this frame's transient allocation table. Borrow
+## through its exact active main-graph token and return only the record.
+func borrow_resident(owner: Resident, token: RefCounted, target: RID, size: Vector2i, generation: int) -> bool:
+	if not _on_owner() or owner == null or not owner.storage_loan_valid(token,target,size,generation,_batch) \
+			or _targets.has(target) or not _enter_frame():
+		return false
+	var bytes := size.x * size.y * 4
+	if _retained_bytes + _allocated_bytes + bytes > Batch.MAX_RETIRED_BYTES: return false
+	_targets[target] = {"size":size,"epoch":_epoch,"copy_source":true,"retained":false,"lease":null,
+		"resident":owner,"loan":token,"generation":generation}
+	_allocated_bytes += bytes
+	return true
+
+
+func return_resident(target: RID, token: RefCounted) -> bool:
+	if not owns(target) or _targets[target].get("resident") == null or _targets[target].loan != token:
+		return false
+	_targets.erase(target)
+	return true
+
+
+func _allocate(size: Vector2i, copy_source: bool) -> RID:
+	if not supported(copy_source) or size.x <= 0 or size.y <= 0 or size.x > 8192 or size.y > 8192 or not _enter_frame():
+		return RID()
 	var bytes := size.x * size.y * 4
 	# Include allocations already retired in this frame. A logical main
 	# graph flush is not a real physical memory fence.
@@ -70,13 +102,19 @@ func _allocate(size: Vector2i, copy_source: bool) -> RID:
 	return target
 
 
+func clear_attachment(target: RID, size: Vector2i, color: Color) -> bool:
+	if not matches(target,size) or not _batch.reserve_upload(0): return false
+	if _rd.texture_clear(target,color,0,1,0,1) != OK: return false
+	_batch.recorded_clear(target)
+	return true
+
+
 func create_cleared(size: Vector2i, color: Color, copy_source := false) -> RID:
 	var target := _allocate(size, copy_source)
 	if not target.is_valid(): return RID()
-	if _rd.texture_clear(target, color, 0, 1, 0, 1) != OK:
+	if not clear_attachment(target,size,color):
 		retire(target)
 		return RID()
-	_batch.recorded_clear()
 	return target
 
 
@@ -120,7 +158,7 @@ func sampled_uniform(binding: int, target: RID, size: Vector2i, linear: bool) ->
 ## A completed transient target stops being writable before any source
 ## borrow. The exact object identity is returned, never a caller-asserted RID.
 func seal(target: RID) -> RefCounted:
-	if not owns(target) or not matches(target, _targets[target].size): return null
+	if not owns(target) or _targets[target].get("resident") != null or not matches(target, _targets[target].size): return null
 	var token := RefCounted.new()
 	_targets[target].lease = token
 	_versions[token] = target
@@ -142,6 +180,17 @@ func version_uniform(binding: int, token: RefCounted, size: Vector2i) -> RDUnifo
 	uniform.binding = binding
 	uniform.add_id(rid)
 	return uniform
+
+
+## Validate the exact still-provisional seal before the current frame closes,
+## so a direct destination cannot be declared successfully produced while
+## its required history candidate is already invalid.
+func can_stage(token: RefCounted) -> bool:
+	if token == null or not _batch.owns_active_frame(_rd): return false
+	var rid: RID = _versions.get(token,RID())
+	if not owns(rid): return false
+	var entry: Dictionary = _targets[rid]
+	return entry.lease == token and not entry.retained and entry.epoch == _batch.active_frame_epoch(_rd)
 
 
 ## Publication is deliberately after the actual closed frame; a provisional
@@ -187,7 +236,7 @@ func transient_count() -> int:
 
 
 func retire(target: RID) -> bool:
-	if not owns(target): return false
+	if not owns(target) or _targets[target].get("resident") != null: return false
 	var entry: Dictionary = _targets[target]
 	var size: Vector2i = entry.size
 	var bytes := size.x * size.y * 4
