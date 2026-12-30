@@ -1058,7 +1058,9 @@ func close_system_screen() -> void:
 	_map_save_dialog_owner_id = 0
 	if app_state == AppState.CONFIG_MENU:
 		if sys_return_state != AppState.MAP_SELECT or config_state.to_dict() != _map_config_before:
-			config_state.save_to_sandbox(saves)
+			var err := config_state.save_to_sandbox(saves)
+			if err != OK:
+				push_warning("[HyPlayer] Could not save both configuration files (%s)" % error_string(err))
 			apply_config()
 		_map_config_before.clear()
 	var to_title := app_state == AppState.CONFIG_MENU and sys_return_state == AppState.TITLE
