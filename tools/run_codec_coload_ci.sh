@@ -148,6 +148,17 @@ run_codec_batch() {
 }
 run_codec_batch story 240 "$story_methods"
 
+# Source descriptors must survive failed decoding and real save/restore.
+source_log="$run/entis-bitmap-source-replace.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_bitmap_source_replace.gd >"$source_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$source_log" ||
+    ! grep -Fxq 'PASS entis_bitmap_source_replace: actual source transition, rejected decode, save and reload' "$source_log"; then
+    cat "$source_log" >&2
+    exit 1
+fi
+cat "$source_log"
+
 # Verify real generated Entis choice ownership with both codecs loaded, then
 # use the same normal owned child in the independent reference explorer.
 choice_log="$run/entis-owned-choice.log"

@@ -284,10 +284,10 @@ class HostResource extends RefCounted:
 		image_total_time_ms = 0
 
 	func load_image(filename: String) -> int:
-		name = filename
 		if host != null:
 			var res := host.load_image(filename, archive_name)
 			if res.get("ok", false):
+				name = filename
 				image = NativeDecodedBitmap.owned_copy(res["image"])
 				texture = ImageTexture.create_from_image(image)
 				image_frames.clear()
@@ -1981,10 +1981,13 @@ class HostSprite extends RefCounted:
 		return NativeTextStyle.apply_message_overrides(style, _decode_current_message()) if is_message_sprite else style
 
 	func load_image(p_filename: String, prepared: Dictionary = {}) -> int:
-		filename = p_filename
 		if host != null:
 			var res := host.load_image(p_filename, archive_hint) if prepared.is_empty() else host._load_image_internal(p_filename, archive_hint, prepared)
 			if res.get("ok", false):
+				# The save descriptor must identify the newly committed bitmap,
+				# not a superseded attachment or a rejected load request.
+				filename = p_filename
+				attached_resource = null
 				image = res["image"]
 				texture = res["texture"]
 				animation_frames = res.get("frames", [image]).duplicate()
@@ -2007,12 +2010,12 @@ class HostSprite extends RefCounted:
 
 	func attach_image(res: Variant) -> void:
 		if res is HostResource:
-			attached_resource = res
-			filename = res.name
-			archive_hint = res.archive_name
 			if res.image == null and not res.name.is_empty():
 				res.load_image(res.name)
 			if res.image != null:
+				attached_resource = res
+				filename = res.name
+				archive_hint = res.archive_name
 				image = res.image
 				texture = res.texture
 				size = Vector2i(image.get_width(), image.get_height())
