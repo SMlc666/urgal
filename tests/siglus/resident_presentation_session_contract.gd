@@ -118,7 +118,7 @@ static func direct_late_failure(plan: Dictionary) -> Dictionary:
 	malformed.pass_name = "main"
 	malformed.render_target = "swapchain"
 	var tail: Dictionary = bad.passes.back()
-	if tail.name == "wipe_composite":
+	if tail.name in ["wipe_composite","page_wipe_300","page_wipe_301"]:
 		bad.passes.append({"name":"main","render_target":"swapchain","clear_color":null,"commands":[malformed]})
 	else:
 		if tail.render_target != "swapchain" or tail.name != "main": return {}
@@ -129,7 +129,7 @@ static func direct_late_failure(plan: Dictionary) -> Dictionary:
 static func direct_scene_clears(plan: Dictionary) -> int:
 	for p: Dictionary in plan.passes:
 		for cmd: Dictionary in p.commands:
-			if cmd.kind == "wipe_composite": return 3
+			if cmd.kind in ["wipe_composite","page_wipe"]: return 3
 	return 1
 
 

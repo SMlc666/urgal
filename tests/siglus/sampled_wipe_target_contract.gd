@@ -56,7 +56,25 @@ static func run(check: Callable, vulkan: bool) -> void:
 	check.call(not _admitted(r, invalid), "Cross-target/history draw not admitted")
 	invalid = plan.duplicate(true)
 	invalid.passes[3].commands[0].uniforms.wipe_type = 230
-	check.call(not _admitted(r, invalid), "Unqualified WIPE effect not admitted")
+	check.call(not _admitted(r, invalid), "Native mosaic without its actual effect constants is refused")
+	invalid = plan.duplicate(true)
+	invalid.passes[3].commands[0].uniforms.wipe_type = 777
+	check.call(not _admitted(r, invalid), "Unknown transition selector is never qualified")
+	invalid = plan.duplicate(true)
+	invalid.passes[3].commands[0].uniforms.wipe_type = 900
+	invalid.passes[3].commands[0].uniforms.option = [1]
+	invalid.passes[3].commands[0].texture_keys.mask = "native-mask"
+	check.call(_admitted(r, invalid) and not r._sampled_wipe_scope(invalid,r.build_rd_pass_descriptors(invalid)).upstream_reference_fallback,
+		"Actual immutable external mask binding is admitted without reference fallback")
+	invalid.passes[3].commands[0].texture_keys.mask = null
+	check.call(_admitted(r, invalid) and r._sampled_wipe_scope(invalid,r.build_rd_pass_descriptors(invalid)).upstream_reference_fallback,
+		"Absent authored mask explicitly carries upstream-reference fallback instead of claiming original effect")
+	invalid.passes[3].commands[0].texture_keys.mask = "rt_current"
+	check.call(not _admitted(r, invalid), "Mutable target cannot masquerade as immutable wipe mask")
+	invalid = plan.duplicate(true)
+	invalid.passes[3].commands[0].kind = "page_wipe"
+	invalid.passes[3].commands[0].uniforms.wipe_type = 300
+	check.call(not _admitted(r, invalid), "Approximate page without native projected geometry is refused")
 	var cold := Images.new(null, null, null)
 	check.call(not cold.supported() and not cold.create_cleared(Vector2i(1,1), Color.RED).is_valid()
 		and not cold.retire(RID()), "No device or owner cannot fabricate typed image")

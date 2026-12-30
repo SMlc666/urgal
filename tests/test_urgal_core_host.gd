@@ -427,12 +427,18 @@ class _StepCore extends RefCounted:
 	var payload := ""
 	var flags := UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
 	var cpu_reads := 0
+	var steps := 0
+	var stepped_ms := 0
 
 	func is_instance_active() -> bool:
 		return true
 
-	func step(_delta_ms: int, _now_ms: int) -> int:
+	func step(delta_ms: int, _now_ms: int) -> int:
+		steps += 1
+		stepped_ms += delta_ms
 		return flags
+
+	func get_frame_index() -> int: return steps
 
 	func acquire_render_ir_json() -> String:
 		return payload
@@ -448,21 +454,33 @@ class _StepCore extends RefCounted:
 		return 1
 
 
-class _RefusingRenderer extends UrgalSiglusGodotRenderer:
-	var detail_requests: Array[bool] = []
+# Unit protocol refusal only: no claim of successful GPU work. The real
+# ordinary native movie and scene-owner tests execute the actual main graph.
+class _RefusingResidentEngine extends UrgalSiglusEngine:
+	var received: Array[Dictionary] = []
+	func _queue_resident_ir(plan: Dictionary,generation: int) -> bool:
+		received.append({"plan":plan,"generation":generation})
+		_fail_step("Renderer cannot present this command")
+		return false
 
-	func execute_draw_plan(_plan: Variant, _target_fb: Variant = null, detailed: bool = true) -> Dictionary:
-		detail_requests.append(detailed)
-		return {"ok": false, "error": "Renderer cannot present this command"}
+
+class _PendingResident extends UrgalResidentPresentationSession:
+	var reply: Dictionary = {}
+	func _init() -> void: super(null,Callable(),RefCounted.new())
+	func is_pending() -> bool: return true
+	func poll() -> Dictionary:
+		var result := reply
+		reply = {}
+		return result
 
 
 func _test_ir_step_has_no_fallback() -> void:
-	var engine := UrgalSiglusEngine.new()
+	var engine := _RefusingResidentEngine.new()
 	var mock := _StepCore.new()
-	var refusing := _RefusingRenderer.new()
 	engine.is_booted = true
 	engine.core_host = mock
-	engine.renderer = refusing
+	engine.resolved_render_mode = UrgalSiglusEngine.RENDER_MODE_RENDER_IR
+	mock.flags = UrgalSiglusEngine.IR_DIRTY
 	for payload: String in ["", "{no}", "{}", JSON.stringify({
 		"schema_version": 1, "logical_width": 4, "logical_height": 4, "sprites": [],
 	})]:
@@ -470,15 +488,37 @@ func _test_ir_step_has_no_fallback() -> void:
 		engine.tick(0.016)
 		assert(engine.last_step_flags < 0 and not engine.last_error.is_empty() and mock.cpu_reads == 0,
 			"Missing, invalid or refused IR must not be reported as a successful CPU fallback")
-	assert(refusing.detail_requests == [false], "Valid JSON must reach normal rendering once, without generating inspector descriptors")
+	assert(engine.received.size()==1 and engine.received[0].plan.logical_size==[4,4] and engine.received[0].generation==4
+		and engine._reference_renderer==null,"One valid JSON plan reaches only the native resident handoff")
+	mock.flags = UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
+	engine.tick(0.016)
+	assert(engine.last_step_flags<0 and mock.cpu_reads==0 and engine.received.size()==1,
+		"IR-only selection refuses unexpected native CPU flag before another handoff")
+	# A pending render is real clock ownership: no next native step or CPU
+	# read before a receipt. A failed receipt is terminal to ordinary host.
+	var in_flight := _PendingResident.new()
+	engine._resident = in_flight
+	engine.last_step_flags = 0
+	var prior_steps := mock.steps
+	var prior_clock := engine.virtual_clock_ms
+	engine.tick(0.016)
+	engine.tick(0.017)
+	assert(mock.steps == prior_steps and engine.virtual_clock_ms == prior_clock and is_equal_approx(engine._sub_ms,33.0)
+		and mock.cpu_reads==0,"Pending native scene retains elapsed time without advancing VM or fallback")
+	in_flight.reply = {"ok":false,"error":"Actual resident rejected frame"}
+	engine.tick(0.001)
+	assert(engine.last_step_flags<0 and engine.last_error=="Actual resident rejected frame"
+		and mock.steps==prior_steps and mock.cpu_reads==0,"A refused asynchronous receipt cannot advance native VM or present CPU")
+	engine._resident = null
+	engine.resolved_render_mode = UrgalSiglusEngine.RENDER_MODE_CPU_FRAMEBUFFER
 	mock.flags = UrgalSiglusEngine.FRAME_DIRTY
 	engine.tick(0.016)
-	assert(engine.last_step_flags == mock.flags and engine.last_error.is_empty() and mock.cpu_reads == 1,
+	assert(engine.last_step_flags == mock.flags and engine.last_error.is_empty() and mock.cpu_reads == 1 and engine._cpu_presented_frames==1,
 		"An explicitly selected native CPU frame remains legal")
 	assert(not UrgalSiglusGodotRenderer.new().set_backend_mode("software").ok,
 		"The production renderer cannot opt into scalar test rendering")
 	_passed_sections += 1
-	print("[PASS] Siglus IR missing, malformed, normalization failure, and render refusal stop the step; CPU mode remains usable")
+	print("[PASS] Siglus IR malformed/unexpected CPU/async refusal stops VM without fallback; existing CPU mode remains explicit")
 
 
 func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:

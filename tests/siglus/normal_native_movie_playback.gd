@@ -37,24 +37,42 @@ func _run() -> void:
 # Observe only the normal native frame flags and the actual renderer's receipt;
 # headless CPU controls remain separate from Vulkan no-fallback acceptance.
 func _observe_render(engine: UrgalSiglusEngine, witness: Dictionary) -> void:
-	var flags := engine.last_step_flags
-	if flags < 0:
-		witness["failed"] = true
+	var status := engine.get_runtime_status()
+	if engine.last_step_flags < 0:
+		witness.failed = true
 		return
-	if (flags & (UrgalSiglusEngine.FRAME_DIRTY | UrgalSiglusEngine.IR_DIRTY)) == 0:
-		return
-	var index := int(engine.core_host.call("get_frame_index"))
-	if index == int(witness["last_index"]):
-		return
-	witness["last_index"] = index
-	if (flags & UrgalSiglusEngine.FRAME_DIRTY) != 0:
-		witness["cpu"] += 1
-	if (flags & UrgalSiglusEngine.IR_DIRTY) != 0:
-		witness["ir"] += 1
-		if engine.renderer.get_last_execution_backend() == "rd_vulkan":
-			witness["gpu"] += 1
-		else:
-			witness["failed"] = true
+	witness.cpu = status.cpu_presented_frames
+	witness.ir = status.resident_queued_frames
+	witness.gpu = status.resident_presented_frames
+	if status.resident_generation > 0:
+		var stats: Dictionary = status.resident_submission_stats
+		if engine.framebuffer.surface != null or not engine.framebuffer.texture is Texture2DRD 				or engine._reference_renderer != null or stats.get("direct_image_presentations") != 1 				or stats.get("buffer_resolves") != 0 or stats.get("readbacks") != 0 				or stats.get("submits") != 0 or stats.get("syncs") != 0:
+			witness.failed = true
+
+
+# Independent test-only observation of the actually accepted native
+# hardware image; ordinary presentation performs no readback or CPU image.
+func _observe_color(engine: UrgalSiglusEngine, witness: Dictionary, hardware: bool) -> Variant:
+	if not hardware:
+		var surface := engine.framebuffer.surface
+		return surface.image.get_pixel(80,60) if surface != null and surface.image != null else null
+	if engine._capture_generation <= 0:
+		engine.request_native_frame_capture()
+		return null
+	var captured := engine.take_native_frame_capture(engine._capture_generation)
+	if captured.is_empty(): return null
+	if not captured.get("ok",false):
+		witness.failed = true
+		return null
+	var size: Vector2i = captured.get("size",Vector2i.ZERO)
+	var pixels: PackedByteArray = captured.get("bytes",PackedByteArray())
+	if size.x <= 80 or size.y <= 60 or pixels.size() != size.x*size.y*4:
+		witness.failed = true
+		return null
+	var offset := (60*size.x+80)*4
+	witness.captures += 1
+	engine.request_native_frame_capture()
+	return Color8(pixels[offset],pixels[offset+1],pixels[offset+2],pixels[offset+3])
 
 
 func _exercise(game: String, saves: String, audible: bool,
@@ -72,8 +90,13 @@ func _exercise(game: String, saves: String, audible: bool,
 	var mode := engine.resolved_render_mode
 	var mode_ok := not require_vulkan or (
 		mode == UrgalSiglusEngine.RENDER_MODE_RENDER_IR
-		and engine.render_backend_reason == "vulkan_rd_compute_ready")
-	var render_witness := {"last_index": -1, "gpu": 0, "cpu": 0, "ir": 0, "failed": false}
+		and engine.render_backend_reason == "vulkan_main_graph_selected")
+	var render_witness := {"gpu":0,"cpu":0,"ir":0,"failed":false,"captures":0}
+	var cpu_submissions := [0]
+	if require_vulkan:
+		engine.framebuffer.canvas_submitted.connect(func(_n,_t,_image): cpu_submissions[0]+=1)
+		if not engine.request_native_frame_capture() or engine.request_native_frame_capture():
+			render_witness.failed = true
 	await process_frame
 	if launcher.active_engine == engine:
 		_observe_render(engine, render_witness)
@@ -96,17 +119,16 @@ func _exercise(game: String, saves: String, audible: bool,
 		if launcher.active_engine != engine:
 			break
 		_observe_render(engine, render_witness)
-		var color := engine.framebuffer.surface.image.get_pixel(80, 60)
-		var is_green := color.g > 0.25 and color.g - color.r > 0.2
-		var is_red := color.r > 0.5 and color.r - color.g > 0.2
-		green_seen = green_seen or is_green
-		red_seen = red_seen or is_red
-		if is_green:
-			last_color = 1
-		elif is_red:
-			if last_color == 1:
-				completed_cycles += 1
-			last_color = 2
+		var color: Variant = _observe_color(engine,render_witness,require_vulkan)
+		if color is Color:
+			var is_green: bool = color.g > 0.25 and color.g - color.r > 0.2
+			var is_red: bool = color.r > 0.5 and color.r - color.g > 0.2
+			green_seen = green_seen or is_green
+			red_seen = red_seen or is_red
+			if is_green: last_color = 1
+			elif is_red:
+				if last_color == 1: completed_cycles += 1
+				last_color = 2
 		if (engine.last_step_flags & UrgalSiglusEngine.AUDIO_ACTIVE) != 0:
 			active_rows += 1
 		var status := engine.get_runtime_status()
@@ -119,6 +141,7 @@ func _exercise(game: String, saves: String, audible: bool,
 	# Actual mixer drain and retired fade completion, not a fixed virtual delay.
 	# A source which never advanced past its movie wait cannot pass this check.
 	var drained := false
+	var image_closed := false
 	var frames := 0
 	var consumed := 0
 	var inactive_deadline := Time.get_ticks_msec() + 2000
@@ -128,6 +151,8 @@ func _exercise(game: String, saves: String, audible: bool,
 			if launcher.active_engine != engine:
 				break
 			_observe_render(engine, render_witness)
+			var color: Variant = _observe_color(engine,render_witness,require_vulkan)
+			if color is Color: image_closed = maxf(color.r,maxf(color.g,color.b)) < 0.1
 			var status := engine.get_runtime_status()
 			frames = int(status["software_audio_frames"])
 			consumed = int(status["software_audio_consumed_frames"])
@@ -136,27 +161,45 @@ func _exercise(game: String, saves: String, audible: bool,
 				break
 
 	var stable := false
-	var image_closed := false
 	if drained:
 		var retained_frames := frames
-		await create_timer(0.15).timeout
-		if launcher.active_engine == engine:
-			_observe_render(engine, render_witness)
+		var stable_until := Time.get_ticks_msec()+150
+		var stable_deadline := Time.get_ticks_msec()+2000
+		while launcher.active_engine == engine and Time.get_ticks_msec()<stable_deadline:
+			await process_frame
+			if launcher.active_engine != engine: break
+			_observe_render(engine,render_witness)
+			var color: Variant = _observe_color(engine,render_witness,require_vulkan)
+			if color is Color: image_closed = maxf(color.r,maxf(color.g,color.b)) < 0.1
 			var status := engine.get_runtime_status()
-			stable = (engine.last_step_flags & UrgalSiglusEngine.AUDIO_ACTIVE) == 0 \
-				and int(status["software_audio_frames"]) == retained_frames
-			var color := engine.framebuffer.surface.image.get_pixel(80, 60)
-			image_closed = maxf(color.r, maxf(color.g, color.b)) < 0.1
+			stable = (engine.last_step_flags & UrgalSiglusEngine.AUDIO_ACTIVE) == 0 and int(status.software_audio_frames)==retained_frames
+			if not stable or (Time.get_ticks_msec()>=stable_until and image_closed): break
+	# Retire the real in-flight final frame without inventing another elapsed
+	# native tick, so accepted/queued counts cannot silently hide a failure.
+	if require_vulkan and launcher.active_engine == engine:
+		launcher.set_process(false)
+		var settle_deadline := Time.get_ticks_msec()+8000
+		while engine._resident != null and engine._resident.is_pending() and Time.get_ticks_msec()<settle_deadline:
+			await process_frame
+			launcher._process(0.0)
+			if launcher.active_engine != engine: break
+		if launcher.active_engine==engine: _observe_render(engine,render_witness)
 	var audio_ok := active_rows > 0 and frames >= minimum_frames and peak > 0.01 if audible \
 		else active_rows == 0 and frames == 0 and peak == 0.0
 	var render_ok: bool = not bool(render_witness["failed"]) and mode_ok and (
 		not require_vulkan or (int(render_witness["gpu"]) > 0
 			and int(render_witness["gpu"]) == int(render_witness["ir"])
-			and int(render_witness["cpu"]) == 0))
+			and int(render_witness["cpu"]) == 0 and cpu_submissions[0]==0 and render_witness.captures>0
+		and launcher.active_engine==engine and engine._resident!=null and not engine._resident.is_pending()))
 	launcher.stop_game()
 	var stopped := launcher.active_engine == null
 	launcher.queue_free()
 	var retired := await retirement.wait_for_all(self)
+	if require_vulkan:
+		var close_deadline := Time.get_ticks_msec()+8000
+		while root.has_node("UrgalResidentRetirement") and Time.get_ticks_msec()<close_deadline:
+			await process_frame
+		retired = retired and not root.has_node("UrgalResidentRetirement")
 	var ok: bool = green_seen and red_seen and completed_cycles == expected_cycles \
 		and reached and drained and stable and image_closed and audio_ok and stopped and retired and render_ok
 	print("SIGLUS_NORMAL_MOVIE=", "PASS" if ok else "FAIL", " case=", game.get_file(),
@@ -166,5 +209,6 @@ func _exercise(game: String, saves: String, audible: bool,
 		" peak=", peak, " drained=", drained, " stable=", stable,
 		" closed=", image_closed, " stopped=", stopped, " retired=", retired,
 		" mode=", mode, " gpu=", render_witness["gpu"], " cpu=", render_witness["cpu"],
+		" explicit_captures=",render_witness.captures," actual_cpu_submissions=",cpu_submissions[0],
 		" require_vulkan=", require_vulkan, " render_ok=", render_ok)
 	return ok

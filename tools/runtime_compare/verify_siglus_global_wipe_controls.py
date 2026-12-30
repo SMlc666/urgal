@@ -322,7 +322,7 @@ def verify_page_geometry(cmd: dict, kind: int) -> None:
             raise ValueError("native page quad's shared vertices diverge")
 
 
-def verify(ref: Path, cand: Path) -> None:
+def verify(ref: Path, cand: Path, strict_all: bool = False) -> None:
     rm, ri, rf = _load_sequence(ref)
     cm, ci, cf = _load_sequence(cand)
     for key in ("width", "height", "frame_count", "frame_indices"):
@@ -488,6 +488,8 @@ def verify(ref: Path, cand: Path) -> None:
                       "reference_rectangle_boundary_failures": [],
                       "stage3_strict_qualified": not failed_temporal,
                       "stage3_strict_failures": failed_temporal}, indent=2))
+    if strict_all and (known_edges or failed_temporal or strict != len(ri)):
+        raise ValueError("complete typed scene reference failed unchanged full strict frame/temporal gate")
     print("[OK] actual VM progress, strict non-boundary frames, exact independent mosaic and strict rectangle controls")
 
 
@@ -619,6 +621,39 @@ def stage_sampled_reference(ref: Path, staged: Path) -> None:
         for suffix in ("_ir.json", "_fb.rgba"):
             shutil.copyfile(ref/f"frame_{old}{suffix}", staged/f"frame_{out}{suffix}")
     print(f"[OK] staged {len(selected)} actual authored samples in {len(groups)} full sequences; 502 other frames excluded")
+
+
+def stage_sampled_candidate(full: Path, staged: Path, selected_ref: Path) -> None:
+    """Reuse exact selected frames of a complete qualified typed execution."""
+    fm, fi, ff = _load_sequence(full)
+    sm, si, _ = _load_sequence(selected_ref)
+    indices = sm.get("sampled_wipe_selected_indices", [])
+    if (fm["frame_count"] != 637 or sm["frame_count"] != 135
+            or len(indices) != 135 or len(set(indices)) != 135
+            or any(type(i) is not int or i < 0 or i >= 637 for i in indices)
+            or fm.get("execution_backend") != "rd_vulkan"
+            or fm.get("sampled_wipe_required") is not True
+            or fm.get("rd_dispatch_mode") != "batch" or not fm.get("rd_device_name")
+            or len(fm.get("rd_batch_frames", [])) != 637
+            or (fm["width"], fm["height"]) != (sm["width"], sm["height"])
+            or sm["frame_indices"] != [fm["frame_indices"][i] for i in indices]):
+        raise ValueError("selected control requires the complete actual typed frame sequence")
+    if any(not diff_draw_plans(fi[source], si[n]).ok for n, source in enumerate(indices)):
+        raise ValueError("selected candidate does not name its exact original source plans")
+    if staged.resolve() in (full.resolve(), selected_ref.resolve()) or (staged.exists() and any(staged.iterdir())):
+        raise ValueError("selected candidate output must be an independent empty directory")
+    staged.mkdir(parents=True, exist_ok=True)
+    result = dict(fm, frame_count=135, frame_indices=sm["frame_indices"],
+                  rd_batch_frames=[fm["rd_batch_frames"][i] for i in indices])
+    for key in ("native_texture_uploads", "native_texture_retirements", "native_sampled_masks"):
+        if key in fm:
+            if len(fm[key]) != 637: raise ValueError("incomplete actual typed texture sequence")
+            result[key] = [fm[key][i] for i in indices]
+    (staged / "manifest.json").write_text(json.dumps(result))
+    for n, i in enumerate(indices):
+        for suffix in ("_ir.json","_fb.rgba"):
+            shutil.copyfile(full/f"frame_{i}{suffix}", staged/f"frame_{n}{suffix}")
+    print("[OK] reused 135 independently selected frames from the complete actual typed execution")
 
 
 def _sampled_batch_matches(plan: dict, stats: dict) -> bool:
@@ -760,10 +795,11 @@ def verify_sampled_rich(ref: Path, cand: Path, baseline: Path) -> None:
             raise ValueError(f"rich frame {i}: wrong necessary snapshots/typed versions/lifetime")
         if emote and stats.get("same_version_reuse") is not True:
             raise ValueError(f"rich frame {i}: exact unchanged image version not proven")
-        if i==15 and stats.get("feedback_failure_rollback") is not True:
-            raise ValueError("actual retained feedback rollback not proven")
+        if i==15 and (stats.get("feedback_preflight_refusal") is not True
+                      or stats.get("feedback_failure_rollback") is not True):
+            raise ValueError("actual early malformed effect refusal and late retained feedback rollback not proven")
     print(f"[OK] {len(selected)} exact ordinary-to-typed rich producer frames; "
-          "7 mesh, 4 versioned E-mote (+ same-version and failed feedback rollback), "
+          "7 mesh, 4 versioned E-mote (+ same-version, early refusal and late feedback rollback), "
           "all real Overlay controls; no conversion copy or intermediate CPU readback")
 
 
@@ -904,7 +940,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lifecycle", action="store_true")
     mode.add_argument("--stage-sampled-reference", action="store_true")
+    mode.add_argument("--stage-sampled-candidate", action="store_true")
     mode.add_argument("--verify-sampled", action="store_true")
+    mode.add_argument("--verify-complete-typed", action="store_true")
     mode.add_argument("--stage-sampled-rich-reference", action="store_true")
     mode.add_argument("--verify-sampled-rich", action="store_true")
     mode.add_argument("--stage-under-overlay-reference",action="store_true")
@@ -912,7 +950,12 @@ if __name__ == "__main__":
     parser.add_argument("--baseline",type=Path)
     parser.add_argument("--resident-report",type=Path)
     args = parser.parse_args()
-    if args.stage_under_overlay_reference:
+    if args.stage_sampled_candidate:
+        if args.baseline is None: parser.error("sampled candidate stage requires exact selected input reference")
+        stage_sampled_candidate(args.ref,args.cand,args.baseline)
+    elif args.verify_complete_typed:
+        verify(args.ref,args.cand,strict_all=True)
+    elif args.stage_under_overlay_reference:
         if args.baseline is None: parser.error("UNDER stage requires the existing actual sampled move reference")
         stage_under_overlay_reference(args.ref,args.cand,args.baseline)
     elif args.verify_under_overlay:

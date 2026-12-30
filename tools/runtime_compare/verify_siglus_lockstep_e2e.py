@@ -20,7 +20,7 @@ import json
 import statistics
 from pathlib import Path
 import sys
-from typing import Any, Sequence
+from typing import Any, Sequence, Mapping
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -324,6 +324,33 @@ def _verify_generated_mesh_controls(
     }
 
 
+def verify_resident_launcher_manifest(manifest: Mapping[str, Any]) -> None:
+    """Require actual scene-owner receipts, not an isolated plan replay."""
+    count = manifest.get("frame_count")
+    rows = manifest.get("resident_rows")
+    step = manifest.get("native_step_ms")
+    if (manifest.get("capture_origin") != "urgal_launcher_gpu_resident"
+            or type(manifest.get("cpu_submissions")) is not int or manifest["cpu_submissions"] != 0
+            or manifest.get("resident_retired") is not True
+            or not isinstance(manifest.get("device"), str) or not manifest["device"]
+            or type(count) is not int or count < 1
+            or type(rows) is not list or len(rows) != count
+            or type(step) is not int or not 1 <= step <= 1000
+            or manifest.get("frame_indices") != list(range(1, count + 1))):
+        raise ValueError("candidate did not come from complete actual native resident launcher ownership")
+    fields = {"generation", "native_flags", "virtual_clock_ms", "direct_image_presentations",
+              "buffer_resolves", "readbacks", "submits", "syncs", "copies", "image_copies", "clears", "dispatches"}
+    for i, row in enumerate(rows):
+        if (type(row) is not dict or set(row) != fields
+                or any(type(v) is not int or v < 0 for v in row.values())
+                or row["generation"] != i + 1 or row["virtual_clock_ms"] != (i + 1) * step
+                or row["native_flags"] & 3 != 2 or row["native_flags"] & 16
+                or row["direct_image_presentations"] != 1
+                or any(row[k] != 0 for k in ("buffer_resolves", "readbacks", "submits", "syncs"))
+                or row["copies"] != row["image_copies"] or row["clears"] < 1):
+            raise ValueError(f"resident launcher frame {i}: invalid direct ownership, clock, or ordinary work receipt")
+
+
 def verify_lockstep_sequences(
     ref_dir: str | Path,
     cand_dir: str | Path,
@@ -335,6 +362,7 @@ def verify_lockstep_sequences(
     max_max_delta: int = 0,
     run_negative_checks: bool = True,
     expect_launcher: bool = False,
+    expect_resident_launcher: bool = False,
     require_draw_omission: bool = False,
     require_generated_mesh: bool = False,
 ) -> dict[str, Any]:
@@ -346,8 +374,12 @@ def verify_lockstep_sequences(
 
     ref_manifest, ref_irs, ref_fbs = _load_sequence(ref_path)
     cand_manifest, cand_irs, cand_fbs = _load_sequence(cand_path)
+    if expect_launcher and expect_resident_launcher:
+        raise ValueError("CPU and resident launcher evidence are separate")
     if expect_launcher and cand_manifest.get("capture_origin") != "urgal_launcher_cpu":
         raise ValueError("candidate did not come from the production Urgal launcher")
+    if expect_resident_launcher:
+        verify_resident_launcher_manifest(cand_manifest)
 
     for key in ("width", "height", "frame_count", "frame_indices"):
         if ref_manifest[key] != cand_manifest[key]:
@@ -560,6 +592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-max-delta", type=int, default=0)
     parser.add_argument("--skip-negative-checks", action="store_true")
     parser.add_argument("--expect-launcher", action="store_true")
+    parser.add_argument("--expect-resident-launcher", action="store_true")
     parser.add_argument("--require-draw-omission", action="store_true")
     parser.add_argument("--require-generated-mesh", action="store_true")
     dispatch_group = parser.add_mutually_exclusive_group()
@@ -583,6 +616,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_max_delta=args.max_max_delta,
                 run_negative_checks=not args.skip_negative_checks,
                 expect_launcher=args.expect_launcher,
+                expect_resident_launcher=args.expect_resident_launcher,
                 require_draw_omission=args.require_draw_omission,
                 require_generated_mesh=args.require_generated_mesh,
             )
