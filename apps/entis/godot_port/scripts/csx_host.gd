@@ -641,11 +641,11 @@ class HostInputFilter extends RefCounted:
 					var output_key := parser.get_named_attribute_value("key")
 					if output_device == "joystick":
 						var query_index := HostInputMapping.output_query_index(output_key)
-						var assignment := HostInputMapping.decode_assignment(str(current.get("input_device", "")), str(current.get("input_key", "")))
-						if query_index >= 0 and not assignment.is_empty():
+						var assignments := HostInputMapping.decode_assignments(str(current.get("input_device", "")), str(current.get("input_key", "")))
+						if query_index >= 0 and not assignments.is_empty():
 							var key_name := "button:%d" % query_index
 							var mappings: Array = input_assignments.get(key_name, [])
-							mappings.append(assignment)
+							mappings.append_array(assignments)
 							input_assignments[key_name] = mappings
 		return 0
 

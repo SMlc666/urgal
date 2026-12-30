@@ -179,6 +179,35 @@ func _test_universal_patch_stack_in_launcher() -> bool:
 	launcher._unhandled_input(enter)
 	launcher._process(0.016)
 	assert(fb.get_pixel(1, 0).b8 == 0, "Native core missed key up")
+	# The actual hosted native core receives the same unambiguous standard VK
+	# domain as the Entis XML reader, not merely a standalone enum lookup.
+	for pair: Array in [[KEY_KP_0,0x60],[KEY_KP_9,0x69],[KEY_KP_MULTIPLY,0x6a],[KEY_KP_ADD,0x6b],
+			[KEY_KP_SUBTRACT,0x6d],[KEY_KP_PERIOD,0x6e],[KEY_KP_DIVIDE,0x6f],[KEY_F13,0x7c],[KEY_F24,0x87],
+			[KEY_CLEAR,0x0c],[KEY_ALT,0x12],[KEY_PAUSE,0x13],[KEY_CAPSLOCK,0x14],[KEY_PRINT,0x2c],
+			[KEY_HELP,0x2f],[KEY_MENU,0x5d],[KEY_NUMLOCK,0x90],[KEY_SCROLLLOCK,0x91],[KEY_INSERT,0x2d],
+			[KEY_KP_ENTER,0x0d],[KEY_META,0x5b]]:
+		var standard := InputEventKey.new()
+		standard.keycode = pair[0]
+		standard.pressed = true
+		launcher._unhandled_input(standard)
+		launcher._process(0.016)
+		fb = game.framebuffer.surface.image
+		assert(fb.get_pixel(0,0).b8 == pair[1] and fb.get_pixel(1,0).b8 == 1,
+			"Native hosted core missed standard VK %02x" % pair[1])
+		standard.pressed = false
+		launcher._unhandled_input(standard)
+		launcher._process(0.016)
+		fb = game.framebuffer.surface.image
+		assert(fb.get_pixel(0,0).b8 == pair[1] and fb.get_pixel(1,0).b8 == 0,
+			"Native hosted core missed released standard VK %02x" % pair[1])
+	var oem := InputEventKey.new()
+	oem.keycode = KEY_SEMICOLON
+	oem.pressed = true
+	launcher._unhandled_input(oem)
+	launcher._process(0.016)
+	fb = game.framebuffer.surface.image
+	assert(fb.get_pixel(0,0).b8 == 0x5b and fb.get_pixel(1,0).b8 == 0, "Do not infer an OEM VK")
+	print("PASS hosted native standard VK routes: 21 press/release pairs and unmapped OEM")
 	var status := game.get_runtime_status()
 	assert(int(status["software_audio_frames"]) > 0 and float(status["software_audio_peak"]) > 0.1, "No native PCM reached Godot playback")
 

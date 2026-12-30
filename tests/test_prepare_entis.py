@@ -18,6 +18,7 @@ class PrepareEntis(unittest.TestCase):
         "save/save_sandbox.gd",
         "vfs/urgal_resource_path.gd",
         "audio/urgal_pcm_generator_sink.gd",
+        "input/urgal_win32_keys.gd",
     )
 
     def setUp(self):
