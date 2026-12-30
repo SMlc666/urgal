@@ -6901,6 +6901,10 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			sprite.alpha_resource = alpha as HostResource if alpha is HostResource else null
 			if data.get("alpha_resource") != null and not alpha is HostResource:
 				_set_restore_error(context, "HostSprite alpha_resource 不是 HostResource。")
+			# A failed nested resource already invalidates this staged graph.
+			# Further deserialize_value calls purposely return null on error.
+			if not str(context.get("error", "")).is_empty():
+				return null
 			sprite.alpha_range = int(data.get("alpha_range", 256))
 			sprite.animation_loop_count = int(data.get("animation_loop_count", 0))
 			sprite.animation_elapsed_ms = maxf(0.0, float(data.get("animation_elapsed_ms", 0.0)))
@@ -6962,6 +6966,8 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 					sprite.tone_filter.host = sprite.host
 			elif data.get("tone_filter") != null:
 				_set_restore_error(context, "HostSprite tone_filter 不是 HostToneFilter。")
+			if not str(context.get("error", "")).is_empty():
+				return null
 			if sprite.message_pending and sprite.host != null and not context.get("defer_runtime_bindings", false):
 				sprite.host.active_messages[sprite.get_instance_id()] = weakref(sprite)
 			sprite.fields = deserialize_value(data.get("fields", {}), vm, context) if data.get("fields", {}) is Dictionary else {}
