@@ -18,6 +18,8 @@ var _sequence := 0
 var _frame_index := -1
 var _by_key: Dictionary = {}
 var _bindings: Dictionary = {}
+var _descriptor_rows: Array = [] # exact native order: key,width,height,immutable allocation/revision
+var _complete_provenance := false
 
 
 func belongs_to(source: RefCounted) -> bool:
@@ -27,6 +29,26 @@ func belongs_to(source: RefCounted) -> bool:
 func sequence() -> int: return _sequence
 func native_frame_index() -> int: return _frame_index
 func names() -> Array: return _bindings.keys()
+
+
+## Byte-identical keys alone are not ownership proof. Require every native
+## descriptor to carry the same issued immutable provenance in the exact
+## native order, including all independently verified duplicate glyphs.
+## Alternate-name bindings are not qualified by this canonical path.
+## V1/no-provenance deliberately cannot qualify this optimization.
+func shares_exact_owned_payloads(previous: UrgalRenderTexturePacket, source: RefCounted) -> bool:
+	if previous == null or not belongs_to(source) or not previous.belongs_to(source) \
+			or _sequence <= previous._sequence or previous._frame_index <= 0 or _frame_index <= previous._frame_index \
+			or not _complete_provenance or not previous._complete_provenance \
+			or _descriptor_rows.is_empty() or previous._descriptor_rows != _descriptor_rows \
+			or _by_key.size() != _bindings.size() or previous._by_key.size() != previous._bindings.size() \
+			or previous._bindings.size() != _bindings.size():
+		return false
+	for key: String in _bindings:
+		var payload: Payload = _bindings[key]
+		if payload == null or not is_same(payload,previous._bindings.get(key)):
+			return false
+	return true
 
 
 func entry(name: String) -> Dictionary:
@@ -96,7 +118,8 @@ static func _valid_provenance(stamp: String) -> bool:
 
 
 static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source: RefCounted,
-		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int) -> Dictionary:
+		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int,
+		allow_verified_native_duplicates := false) -> Dictionary:
 	if host == null or source == null or sequence_id <= 0 or expected_frame_index < -1 \
 			or (previous != null and (not previous.belongs_to(source) or sequence_id <= previous.sequence()
 				or (previous.native_frame_index() >= 0 and expected_frame_index < previous.native_frame_index()))):
@@ -111,8 +134,17 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	var frame_bytes := 0
 	var has_hash := host.has_method("get_render_ir_texture_hash")
 	var has_provenance := host.has_method("get_render_ir_texture_provenance")
+	# Only the native bridge itself issues owner-epoch/immutable-token
+	# stamps for its exact acquired frame. A script peer can advertise the
+	# same methods and counterfeit a stamp but has no such capability.
+	# Preserve the existing revalidation contract for ordinary capture,
+	# same-frame reacquisition, legacy sources and all script peers.
+	var reuse_native_duplicates := allow_verified_native_duplicates and has_provenance \
+		and host.is_class("UrgalCoreHost") and host.get_script() == null \
+		and previous != null and previous._frame_index > 0 and expected_frame_index > previous._frame_index
 	var provenance_present: Variant = null
 	var current_stamp_keys := {}
+	var descriptor_rows: Array = []
 	var count: Variant = host.call("get_render_ir_texture_count")
 	if not count is int or count < 0 or count > MAX_TEXTURE_DESCRIPTORS:
 		return _fail("Invalid native Render IR texture count")
@@ -153,6 +185,9 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 				if current_stamp_keys.get(stamp,shape)!=shape:
 					return _fail("Conflicting native texture provenance in one frame")
 				current_stamp_keys[stamp] = shape
+		var descriptor := [key,w,h,stamp]
+		descriptor.make_read_only()
+		descriptor_rows.append(descriptor)
 		var record: Payload = by_key.get(key)
 		var adjacent := record == null
 		if adjacent and previous != null:
@@ -164,7 +199,14 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 		# Cross-frame reuse requires the same owner-issued allocation when the
 		# producer supports it. A current alias claiming the same content key
 		# from another allocation must actually have identical pixels.
-		if record == null or (not adjacent and record._provenance != stamp):
+		# A previously verified duplicate may borrow the same canonical
+		# immutable backing only with its own exact same issued descriptor,
+		# same source, same ordinal and same canonical Payload identity.
+		# Changed stamp/order/canonical allocation still requires a real read.
+		var prior_duplicate_verified: bool = reuse_native_duplicates and not adjacent and not stamp.is_empty() \
+			and i < previous._descriptor_rows.size() and previous._descriptor_rows[i] == descriptor \
+			and is_same(record,previous._by_key.get(key))
+		if record == null or (not adjacent and record._provenance != stamp and not prior_duplicate_verified):
 			var pixels: Variant = host.call("get_render_ir_texture_rgba8", i)
 			if not pixels is PackedByteArray or pixels.size() != expected_bytes:
 				return _fail("Native Render IR texture '%s' has an invalid RGBA payload (expected %d bytes)" % [key, expected_bytes])
@@ -193,4 +235,7 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	packet._frame_index = expected_frame_index
 	packet._by_key = by_key
 	packet._bindings = bindings
+	descriptor_rows.make_read_only()
+	packet._descriptor_rows = descriptor_rows
+	packet._complete_provenance = provenance_present == true
 	return {"ok": true, "packet": packet, "uploaded": transferred}

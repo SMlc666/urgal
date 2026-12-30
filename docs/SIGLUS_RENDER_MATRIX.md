@@ -899,3 +899,211 @@ gate passed, handset performance, original commercial game parity, or
 that flat RealLive/AVG32 VM pixel generation itself is hardware
 rasterization. Formal actual device/platform/Android evidence remains
 required before acceptance.
+
+### Exact immutable manual-WAIT presentation retention
+
+A distinct native frame is not necessarily a different image. The ordinary
+resident session may retain the exact already accepted scene for the next
+logical native generation, but only when the **real native ABI observation**
+still offers the same exact manual hard DECIDE or independently qualified
+fully revealed MESSAGE_KEY wait (scope/activity, offers, wait sequence and
+observed process generation), no action was consumed, no input was
+admitted since the physical submission, and no observer/active audio/quit
+is pending. Absence of the optional native observation tail is not evidence.
+
+The narrowly qualified plan is a single independently cleared normal
+sprite pass, with exactly the same known plan/material/geometry fields,
+ordered commands and immutable native image bindings. Only the emission
+`frame_index`, which the sprite packer and shaders do not consume, may
+advance. Every binding must retain the same actual owner-issued immutable
+payload allocation/revision and every native descriptor's exact ordered
+key/extent/allocation/revision, including independently verified duplicate
+glyph descriptors. Legacy V1, empty or alternate alias bindings, changed
+descriptor/order/stamp, another owner, unknown fields, masks, other
+blend/mesh producers, history/feedback, effects or changed logical extent
+refuse retention and take the existing full render path.
+
+The common resident scene owner checks the live attached wrapper and
+physical RID, true previous direct-work receipt, zero version/history
+and copy/resolve/fence/readback counts, no pending capture or in-flight
+submission, and strict increasing logical generation. It retains at most
+one accepted source packet and complete native compact source signature,
+drops them when a new physical submission is queued or the owner closes,
+and does not call the rendering worker or change the wrapper on a retained
+logical receipt. The real
+native VM and fractional clock still advance. Native audio/physical input
+delivery are unchanged. `resident_generation` and physical queue/present
+counts remain actual completed work; separate
+`resident_visual_generation`/`resident_retained_frames` describe the
+unchanged image qualified for a later native logical frame. Explicit
+capture always needs a new physical submission.
+
+The existing generated 96ms native WIPE fixture exposes 37 genuine hard
+WAIT frames with independent authored full-plane RGBA8: all 37 actual
+native Hybrid rasters are byte-exact, and all 36 subsequent distinct
+generations carry identical stateless plans (except frame index) and the
+same native issued source payload. Two actual unrelated A down/up frames
+also leave identical image/wait/source, but must render physically due to
+the real input admission. A genuine Enter produces different native
+image, texture provenance and wait. Source controls cover missing/changed
+observation, changed extent/geometry/material/texture revision, different
+owner, legacy provenance, duplicate/alias bindings, history/feedback/mask,
+unknown fields and exact type/value changes (214 assertions after
+including ordered duplicate revision/byte and adversarial source-token
+controls). Local compact comparison of 36 plain sprite source/owner
+packets took about 0.5ms total; this is not mobile FPS or actual resident
+scene timing.
+
+The same 37 actual native source plans were exercised through the existing
+production descriptor packers and independent local offscreen Vulkan
+shader harness. Old packed and direct image actual outputs both match
+all 37 independent native planes byte-for-byte, with no copies/feedback
+and only two physical final images in the full direct baseline. Thus the
+same accepted image is a valid pixel invariant for these qualified plans,
+not a local Godot or Android performance claim. The existing hosted
+ordinary Vulkan launcher test must separately prove 38 native logical
+WAIT ticks retain their actual attached image without new physical
+submissions, two nonobserver real input frames require physical work
+(including a release admitted while the previous frame is in flight),
+and explicit fresh observers compare exact authored pixels after skipped
+generations. All prior chronological WIPE, input and retirement controls
+remain. The initial hard-WAIT control excludes other native scope/activity
+pairs. The independently qualified manual MESSAGE_KEY case below is a
+different exact scope, not generic admission of activity8 or scope2.
+Active audio, other dynamic/effect/engine families and commercial game
+parity remain outside this qualification.
+
+#### Complete static glyph page and changing same-WAIT controls
+
+The existing authored 109-character MWND page at 800x600 reaches native
+hard WAIT on frame30 when advanced at 128ms per native tick. Its real 219
+draw/descriptor rows include 52 canonical image bindings and 167
+different-stamp duplicate glyph allocations. Every initial allocation
+is actually byte-verified before coalescing. The next twelve distinct
+native generations preserve all 219 ordered key/extent/stamp rows,
+canonical immutable payload identity and complete native CPU raster.
+Only an opted-in capture stream on the script-free native bridge may
+borrow an independently verified duplicate row across strictly advancing
+positive native generations. The exact same issued provenance, ordinal
+and canonical Payload identity remain required. Ordinary capture,
+same-frame reacquisition, legacy and script peers keep their independent
+alias reread and conflicting-byte rejection (including a counterfeit
+unchanged stamp at a new generation). The actual source compares
+ordinary and same-frame alias rereads against zero repeat reads for the
+qualified advancing scene, after the initial 219 validations. A separately generated native fully
+revealed manual MESSAGE_KEY page is separately qualified below; it is
+not confused with the hard-WAIT admission.
+
+A real accepted compact source is first fully validated against a narrow
+known schema. Every dictionary key count, scalar leaf/known string, clip,
+explicit 2D pivot and exact frame-index field is checked; duplicate,
+escaped, whitespace-ambiguous or nested/unknown fields refuse. The
+complete exact compact byte string replaces only the literal
+frame-index numeric token with its known key/comma boundary, once per
+required command. All other bytes, including order, types, exact float
+spelling, material and source bindings remain unchanged; no hash or
+approximate comparison. A later frame may avoid another JSON parse only
+if that candidate signature matches the previously physically accepted
+validated signature and the real WAIT/input/observer and current full
+immutable texture ownership also match. Any difference takes existing
+full plan parsing/rendering, including a changed-provenance packet
+already captured against the exact canonical bindings. Requalification
+occurs at real new waits/input/observer requests or after a changed
+physical source actually repeats. Continually changing sources record
+only a cheap unqualified probe, never a retained physical proof.
+
+The exact text fast source path (native raw acquisition, real WAIT,
+signature and complete owner packet capture/comparison) measured about
+62.0ms for twelve local ticks (~5.17ms each). Ordinary JSON parse and
+alias enumeration alone were about 90.2ms/12 (~7.51ms each, excluding
+acquisition/capture/render); full initial candidate qualification was
+17.6ms, with separate additional schema qualification 71.9ms/12 in the
+deliberate repeated control (not charged per retained frame). Real
+unrelated A down/up leave identical source/wait/pixels and must both
+physically render; a true Enter changes native source and full raster
+and takes normal parsing/capture (local changed source 0.44ms). These
+are actual generated local source measurements, not a phone or hosted
+GPU frame timing.
+
+The independently authored real X_EVE control moves a red rectangle
+x=8,16,24,32,40,48 then remains stable during the *same* actual hard
+WAIT. All thirteen native 160x120 full planes match the independent
+analytic rectangle. The hosted ordinary device test must accept the
+first seven real physical frames, qualify only the initial and
+repeated seventh source (not the five changing successors), retain
+the six later native generations with the same live displayed RID, and
+perform a fresh eighth physical observer with the exact final authored
+full plane. This is actual native state plus future hosted device count
+acceptance, not a hand-authored replay.
+
+Two real complete 219-draw text source frames were independently
+source-packed and executed through actual local Vulkan old packed/direct
+shaders: both physical outputs are byte-identical to each other and
+to the same-device prior packed outputs (2/2); no copy/feedback; two
+physical final images. **Native CPU versus both GPU outputs differs**
+at 2,196 pixels (2,182 max1, 14 max2; alpha exact; exact nonblack
+bounds and high-ink >=128 support). Do not describe this distinct
+CPU/GPU source rounding limitation as pixel parity or relax another
+matrix gate. The added actual hosted text test must compare every byte
+of fresh actual GPU observations before/after twelve retained native
+ticks, require the independently observed exact alpha/high-ink
+support/nonblack extent for its first actual GPU capture, force new
+physical submissions for real input and explicit observers, and verify
+a genuine changed next page. Actual hosted Godot text retention/device
+gates and Android performance remain NOT_RUN locally.
+
+#### Fully revealed manual MESSAGE_KEY: actual source and next-page boundaries
+
+On the accepted fork source, the native offered-decide gate assigns the
+message occurrence only after the actual reveal procedure pops. It requires
+the message window to be waiting with all text visible, no relevant
+stage-button focus, no nowait/script auto/system auto/voice-auto, and
+the ordinary skip/modal/interception checks. The real message offer is
+Enter only. Thus the retained source qualification requires exactly
+scope2 + activity8 + offer1, the exact current generation, nonzero native
+wait sequence and no consumed action or consumed sequence. It does not
+admit a guessed pointer, active reveal, automatic key waits or unknown
+activities. The actual audio/quit step flags retain their existing
+refusal; source equality never suppresses a native step or mixer work.
+
+The independent authored R/PAGE fixture provides the same 219 ordered
+descriptors / 52 canonical bindings at native frame30 as the hard wait.
+All 13 actual complete 800x600 native rasters are exact; no repeated
+RGBA reads. Twelve local full candidate acquisitions took 63.9ms
+(~5.33ms/tick), versus 92.0ms (~7.67ms/tick) for ordinary parse and
+alias enumeration alone. Actual unrelated A down/up and pointer motion
+preserve the offered wait and full source but require new physical
+submission by the input-count rule. Altering the actual message
+observation to pointer offers 2/3 (or no offer) is refused. A real
+Enter consumes actual wait sequence1, then real PAGE reveal changes
+the source and emits distinct wait2 with 512 new native RGBA reads
+during the transition.
+
+Separate actual authored source controls: the first Enter during
+incomplete reveal makes the first wait visible at frame5 without any
+consumed receipt; a second Enter releases that wait with the exact
+consumed sequence, followed by 11 newly revealing frames and fresh
+wait2. Temporary script auto mode with 4,096ms minimum yielded 26 real
+activity8/no-manual-offer frames, then natural changed source and the
+separately authored hard wait3, with zero input receipts. A generated
+isolated calibration tone yielded four active mixer/manual-message
+frames, all refused. Pulling native PCM had measured peak
+0.2899169921875; after the actual mixer drained, precisely the same
+source/manual wait1 became eligible. No stock game sound is involved.
+
+The real complete two-page native source was separately packed and
+executed by the actual local Vulkan old packed/direct image shaders.
+Both page outputs are exact A/B (2/2), zero copies or feedback, two
+physical final images. Native CPU/GPU differences remain a separate
+rounding limitation (max2 at 2,196 and 703 pixels respectively);
+each page independently matches alpha, high-ink >=128 and nonblack
+bounds (50,400..749,549). The existing hosted text gate now executes
+a separate normal MESSAGE_KEY launcher, requires thirty-frame reveal
+and first physical accepted wait, twelve logical retentions with the
+same actual GPU image, real pointer/key and explicit observer physical
+work, actual next-page consumption with a fresh physical submission
+through revealing frames, and exact complete second GPU page before/
+after one retained native generation. The independent native ink
+constraints remain for both pages. Hosted Godot and Android are
+NOT_RUN locally; these local timings and offscreen shader proofs are
+not phone FPS, stock game parity, or CPU/GPU byte parity.

@@ -11,6 +11,12 @@ var _source := RefCounted.new()
 var _previous: _Packet
 var _host: WeakRef
 var _sequence := 0
+var _reuse_verified_native_duplicates := false
+
+## Independent duplicate allocations require the native owner capability
+## and an advancing generation in addition to this caller's opt in.
+func _init(reuse_verified_native_duplicates := false) -> void:
+	_reuse_verified_native_duplicates = reuse_verified_native_duplicates
 
 func source() -> RefCounted: return _source
 
@@ -20,7 +26,7 @@ func capture(host: Object, aliases_by_hash: Dictionary, expected_frame_index := 
 	if host == null or (_host != null and _host.get_ref() != host):
 		return {"ok": false, "error": "Native texture capture cannot replace its owned host"}
 	var result := _Packet._capture_complete(host, aliases_by_hash,
-		_source, _sequence + 1, _previous, expected_frame_index)
+		_source, _sequence + 1, _previous, expected_frame_index, _reuse_verified_native_duplicates)
 	if result.ok:
 		if _host == null: _host = weakref(host)
 		_previous = result.packet

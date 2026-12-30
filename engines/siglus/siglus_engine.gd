@@ -9,6 +9,7 @@ const InstallationProbe := preload("res://engines/siglus/installation_probe.gd")
 const _RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd")
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const _ResidentSession := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
+const _IdleRetention := preload("res://engines/siglus/render/urgal_siglus_idle_retention.gd")
 const _ResidentRetirement := preload("res://addons/urgal_core/render/urgal_resident_retirement.gd")
 
 const DEFAULT_WIDTH: int = 1280
@@ -66,6 +67,16 @@ var _resident_pending_size := Vector2i.ZERO
 var _resident_submission_stats: Dictionary = {}
 var _resident_queued_frames := 0
 var _resident_presented_frames := 0
+var _resident_visual_generation := 0 # latest logical visual receipt
+var _resident_retained_frames := 0 # no new GPU work claimed
+var _resident_pending_wait: Array = []
+var _resident_pending_input := -1
+var _resident_pending_commands := 0
+var _resident_pending_probe := ""
+var _resident_accepted_wait: Array = []
+var _resident_accepted_input := -1
+var _resident_accepted_commands := 0
+var _resident_accepted_probe := ""
 var _cpu_presented_frames := 0
 var _pending_quit := false
 var _capture_requested := false
@@ -328,8 +339,8 @@ func attach_player(parent: Control) -> Error:
 	_player.add_child(display)
 	bind_framebuffer(display)
 	if resolved_render_mode != RENDER_MODE_CPU_FRAMEBUFFER:
-		_texture_capture = _TextureCapture.new()
-		_resident = _ResidentSession.new(display,func(): return UrgalSiglusGodotRenderer.new(true),_texture_capture.source())
+		_texture_capture = _TextureCapture.new(true)
+		_resident = _ResidentSession.new(display,func(): return UrgalSiglusGodotRenderer.new(true),_texture_capture.source(),true)
 
 	_audio_host.configure(48000, 0.05)
 	_audio_player = AudioStreamPlayer.new()
@@ -350,6 +361,16 @@ func _reset_resident_status() -> void:
 	_resident_submission_stats = {}
 	_resident_queued_frames = 0
 	_resident_presented_frames = 0
+	_resident_visual_generation = 0
+	_resident_retained_frames = 0
+	_resident_pending_wait = []
+	_resident_pending_input = -1
+	_resident_pending_commands = 0
+	_resident_pending_probe = ""
+	_resident_accepted_wait = []
+	_resident_accepted_input = -1
+	_resident_accepted_commands = 0
+	_resident_accepted_probe = ""
 	_cpu_presented_frames = 0
 	_pending_quit = false
 	_capture_requested = false
@@ -394,6 +415,15 @@ func _accept_resident(receipt: Dictionary) -> bool:
 		_fail_step("Native Siglus resident presentation lost its exact image owner or direct work receipt")
 		return false
 	_resident_generation = _resident_pending_generation
+	_resident_visual_generation = _resident_generation
+	_resident_accepted_wait = _resident_pending_wait
+	_resident_accepted_input = _resident_pending_input
+	_resident_accepted_commands = _resident_pending_commands
+	_resident_accepted_probe = _resident_pending_probe
+	_resident_pending_wait = []
+	_resident_pending_input = -1
+	_resident_pending_commands = 0
+	_resident_pending_probe = ""
 	_resident_pending_generation = 0
 	_resident_pending_size = Vector2i.ZERO
 	_resident_submission_stats = stats
@@ -404,8 +434,44 @@ func _accept_resident(receipt: Dictionary) -> bool:
 	return true
 
 
-func _queue_resident_ir(plan: Dictionary, generation: int) -> bool:
-	if _resident == null or _texture_capture == null or generation <= _resident_generation:
+func _native_retention_wait(generation: int) -> Array:
+	# A real, independently offered manual wait is necessary, never
+	# guessed from repeated source or elapsed time. Avoid even reading the
+	# observation while active audio/quit explicitly requires a render.
+	if (last_step_flags & (AUDIO_ACTIVE|QUIT_REQUESTED)) != 0 or not core_host.has_method("observe_input_json"):
+		return []
+	return _IdleRetention.frame_wait_identity(String(core_host.call("observe_input_json")),generation,last_step_flags)
+
+
+# No new plan is admitted by this shortcut. Only complete exact compact
+# source bytes matching the already physically accepted known schema may
+# avoid a second JSON parse. All native texture descriptors still capture
+# from the current owner; any changed provenance takes the normal renderer.
+func _try_retain_known_source(raw: String, generation: int, wait: Array) -> Dictionary:
+	if _resident==null or _texture_capture==null or framebuffer==null or _capture_requested \
+			or _capture_generation!=0 or wait.is_empty() or wait!=_resident_accepted_wait \
+			or _resident_accepted_commands<=0 or _input_bridge.get_dispatched_count()!=_resident_accepted_input:
+		return {}
+	var signature := _IdleRetention.candidate_signature(raw,generation,_resident_accepted_commands)
+	if not _resident.matches_retained_signature(generation,signature): return {"probe":signature,"probe_commands":_resident_accepted_commands}
+	# The exact accepted schema binds only native canonical img_ names.
+	var captured := _texture_capture.capture(core_host,{},generation)
+	if not captured.ok:
+		_fail_step(String(captured.get("error","Native retained texture capture failed")))
+		return {"failed":true}
+	var retained := _resident.retain_unchanged(framebuffer.logical_size,captured.packet,generation,signature)
+	if retained.is_empty(): return {"packet":captured.packet,"probe":signature,"probe_commands":_resident_accepted_commands}
+	if retained.get("retained")!=true or retained.get("native_generation")!=generation \
+			or retained.get("physical_generation")!=_resident_generation or retained.get("size")!=framebuffer.logical_size:
+		_fail_step("Native Siglus retained scene lost its exact accepted physical receipt")
+		return {"failed":true}
+	_resident_visual_generation=generation
+	_resident_retained_frames+=1
+	return {"retained":true}
+
+
+func _queue_resident_ir(plan: Dictionary, generation: int, raw: String, wait: Array, prior: Dictionary) -> bool:
+	if _resident == null or _texture_capture == null or generation <= _resident_visual_generation:
 		_fail_step("Native Siglus has no current owned resident presentation")
 		return false
 	var aliases := _render_ir_aliases(plan)
@@ -413,15 +479,44 @@ func _queue_resident_ir(plan: Dictionary, generation: int) -> bool:
 		_fail_step(aliases.error)
 		return false
 	# Capture exact immutable native plan/packet before any next VM step.
-	var packet := _texture_capture.capture(core_host,aliases.aliases,generation)
+	# A declined fast retention already captured the same canonical packet
+	# for this native generation; do not recapture or skip actual validation.
+	var packet: Dictionary
+	var prior_packet: Variant=prior.get("packet")
+	if prior_packet!=null:
+		if not aliases.aliases.is_empty():
+			_fail_step("Native retained canonical signature changed its source aliases")
+			return false
+		packet={"ok":true,"packet":prior_packet}
+	else:
+		packet=_texture_capture.capture(core_host,aliases.aliases,generation)
 	if not packet.ok:
 		_fail_step(String(packet.get("error","Native Render IR texture capture failed")))
 		return false
 	var requested := _capture_requested
-	if not _resident.submit_owned(plan,packet.packet,generation,requested):
+	var input_count := _input_bridge.get_dispatched_count()
+	# Continuously changing visuals in the same observed wait must not
+	# repeatedly pay full source qualification. At a new wait/input/observer
+	# boundary qualify once. Otherwise only a repeated *physically accepted*
+	# raw candidate earns qualification. An unqualified probe cannot retain.
+	var probe := ""
+	var signature := ""
+	var commands := 0
+	if not wait.is_empty() and plan.passes.size()==1 and plan.passes[0] is Dictionary \
+			and plan.passes[0].get("commands") is Array:
+		commands=plan.passes[0].commands.size()
+		probe=String(prior.get("probe","")) if prior.get("probe_commands")==commands else _IdleRetention.candidate_signature(raw,generation,commands)
+		if not probe.is_empty() and (requested or wait!=_resident_accepted_wait or input_count!=_resident_accepted_input \
+				or probe==_resident_accepted_probe):
+			signature=_IdleRetention.qualified_signature(raw,plan,generation,packet.packet)
+	if not _resident.submit_owned(plan,packet.packet,generation,requested,signature):
 		_fail_step("Native Siglus resident plan was not accepted")
 		return false
 	_resident_pending_generation = generation
+	_resident_pending_wait = wait
+	_resident_pending_commands = commands if not signature.is_empty() else 0
+	_resident_pending_probe = probe
+	_resident_pending_input = input_count
 	_resident_pending_size = Vector2i(plan.logical_size[0],plan.logical_size[1])
 	_resident_queued_frames += 1
 	_capture_requested = false
@@ -502,14 +597,18 @@ func tick(delta_sec: float) -> void:
 		if ir_json.is_empty():
 			_fail_step("Native core marked Render IR dirty without providing a frame")
 			return
-		var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
-		if not bool(norm.get("ok", false)):
-			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
-			return
-		if resolved_render_mode == RENDER_MODE_CPU_FRAMEBUFFER:
-			_fail_step("Native Siglus returned IR to a CPU-only session")
-			return
-		if not _queue_resident_ir(norm.plan,native_frame_index): return
+		var wait := _native_retention_wait(native_frame_index) if _resident!=null else []
+		var retained := _try_retain_known_source(ir_json,native_frame_index,wait)
+		if retained.get("failed",false): return
+		if not retained.get("retained",false):
+			var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
+			if not bool(norm.get("ok", false)):
+				_fail_step(String(norm.get("error", "Invalid Render IR frame")))
+				return
+			if resolved_render_mode == RENDER_MODE_CPU_FRAMEBUFFER:
+				_fail_step("Native Siglus returned IR to a CPU-only session")
+				return
+			if not _queue_resident_ir(norm.plan,native_frame_index,ir_json,wait,retained): return
 	elif (last_step_flags & FRAME_DIRTY) != 0:
 		if resolved_render_mode != RENDER_MODE_CPU_FRAMEBUFFER:
 			_fail_step("Native Siglus hardware mode returned no IR for its dirty frame")
@@ -597,7 +696,9 @@ func get_runtime_status() -> Dictionary:
 	base["resolved_render_mode"] = resolved_render_mode
 	base["render_backend_reason"] = render_backend_reason
 	base["render_backend"] = _RenderBackend.get_adapter_info()
-	base["resident_generation"] = _resident_generation
+	base["resident_generation"] = _resident_generation # actual physical presentation only
+	base["resident_visual_generation"] = _resident_visual_generation
+	base["resident_retained_frames"] = _resident_retained_frames
 	base["resident_pending_generation"] = _resident_pending_generation
 	base["resident_submission_stats"] = _resident_submission_stats.duplicate()
 	# Native upstream fallback is not a CPU render fallback and must not be
