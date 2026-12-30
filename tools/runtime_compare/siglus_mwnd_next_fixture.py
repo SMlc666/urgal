@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--moving-wait].
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--message-font-change|--moving-wait].
 """
 import math
 import pathlib
@@ -68,11 +68,11 @@ def pack_scene(code, names):
 
 
 
-modes = ("--message-key", "--message-auto", "--message-audio", "--moving-wait")
+modes = ("--message-key", "--message-auto", "--message-audio", "--message-font-change", "--moving-wait")
 if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in modes:
     raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [" + "|".join(modes) + "]")
 mode = sys.argv[3] if len(sys.argv) == 4 else ""
-message_key = mode in ("--message-key", "--message-auto", "--message-audio")
+message_key = mode in ("--message-key", "--message-auto", "--message-audio", "--message-font-change")
 moving_wait = mode == "--moving-wait"
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
@@ -95,6 +95,14 @@ shutil.copyfile(sys.argv[2], font / "AuditSans.ttf")
 names = ["DejaVu Sans",
          "A clear morning lights the hallway. I check the clock, close the door, and take a deep breath before leaving.",
          "Zebras cross a quiet field after dusk."]
+if mode == "--message-font-change":
+    # Same mixed-script line after actual R/CLEAR/MSG_BLOCK and font
+    # selection. Both primary faces have Latin ink; the engine resolves
+    # CJK through its independent fallback path.
+    serif = pathlib.Path(sys.argv[2]).with_name("DejaVuSerif.ttf")
+    shutil.copyfile(serif, font / "AuditSerif.ttf")
+    text = "A中A中A中A中A中A中A中A中A中A中"
+    names = ["DejaVu Sans", text, text, "DejaVu Serif"]
 # Actual current public Code::typed_command_overload descriptors.
 # PRINT has an extra native DWORD read-flag index; without it the next
 # opcode's first four bytes are consumed as read-flag and the VM hits NONE.
@@ -140,6 +148,8 @@ else:
 code += b"\x01" + word(20)
 code += command([11], 0, [])
 code += command([84], 0, [])
+if mode == "--message-font-change":
+    code += command([64, 87], 0, [(20, 3)])  # Actual SCRIPT font selection.
 code += command([12], 0, [(20, 2)]) + word(1)
 if message_key:
     code += command([115], 0, [])  # Native PAGE, independent message-key occurrence.

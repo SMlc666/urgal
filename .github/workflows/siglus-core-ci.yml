@@ -1159,6 +1159,10 @@ jobs:
           python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/moving-wait" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --moving-wait
           python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/message-auto" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --message-auto
           python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/message-audio" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --message-audio
+          python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/message-font-change" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --message-font-change
+          timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/normal_mwnd_glyph_owner_source.gd -- \
+            "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/message-key" "$TMP_DIR/message-font-change" "$TMP_DIR/glyph-owner-saves"
           timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tests/siglus/normal_idle_text_retention_source.gd -- \
             "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/fixture" "$TMP_DIR/message-key" \
