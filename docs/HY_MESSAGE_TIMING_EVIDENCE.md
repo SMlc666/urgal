@@ -34,6 +34,26 @@ dispatch ignores the reveal input, and a pending choice is selected only by an
 enabled row, not by a general background click. The new synthetic test covers
 these, equal elapsed time at known factors, zero and the bracket exception.
 
+## Private port configuration recovery
+
+On normal Option Exit, the private installation profile already publishes
+`SRConfig.json` and its `SR.ini` compatibility representation using two
+independent atomic file replacements. The valid primary JSON remains
+first, including the old literal `auto_delay` key. If it is absent or
+unusable, the bounded, usable private `SR.ini` is read with the same native
+key parser (including legacy `High`/`OFF` and literal milliseconds). The
+source installation's INI is only the last fallback. Recovery never
+rewrites either private file or the installation; a malformed local mirror
+is not partially applied. Either write failure is returned and reported,
+and the surviving valid representation is still usable.
+
+`test_hy_config_recovery.gd` drives ordinary authored Option input, saves
+both representations, cold-boots the generated installation with the
+various primary/mirror combinations and independently blocks each atomic
+destination. It checks the entire effective configuration, source-file
+preservation and failure truthfulness. This is a port persistence rule,
+not new evidence about the original's error handling.
+
 ## Separate native follow-ups
 
 - Manual MesLook: TSubWinUnit DFM `OnClick` -> `431BB8`, registration
