@@ -34,6 +34,11 @@ func submit(work: Callable, done: Callable) -> void:
 	_next_notify = done
 
 
+# A cancelled worker may still drain, but cannot replace the current slot.
+func has_publishable_job() -> bool:
+	return not _released and (_notify.is_valid() or _next_notify.is_valid())
+
+
 func cancel() -> void:
 	_notify = Callable()
 	_next_work = Callable()

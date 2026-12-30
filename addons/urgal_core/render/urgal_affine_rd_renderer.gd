@@ -76,7 +76,7 @@ func execute_resident_draw_plan(raw: Dictionary, target: RID, generation: int) -
 	var framebuffer := _targets.framebuffer(target,size,generation)
 	if not framebuffer.is_valid(): return _fail("Affine target owner or size mismatch")
 	if not _batch.begin(true): return _fail("Affine batch already active")
-	var recorded := _executor.record(framebuffer,compiled.clear,compiled.draws,_bindings.render_entries())
+	var recorded := _executor.record(framebuffer,compiled.clear,compiled.draws,_bindings.render_entries(),target,_targets)
 	if not recorded.ok:
 		_batch.finish()
 		return recorded

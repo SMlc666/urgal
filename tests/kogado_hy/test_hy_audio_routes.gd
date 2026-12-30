@@ -185,11 +185,13 @@ func _worker_and_clock() -> void:
 	await process_frame
 	await process_frame
 	check(completed.is_empty() and mixer.bgm_player.stream == null, "frames proceed while retired decode is still active")
+	check(mixer.current_bgm_presence() == null, "pending latest BGM is unknown, not stopped")
 	blocked.release.post()
 	var observed := await _await_condition(func(): return not completed.is_empty())
 	check(observed and completed == ["latest"] and mixer.last_bgm_path == latest and mixer.bgm_player.playing
 		and mixer.bgm_player.stream.data.size() == 88200 and main_codec.calls == 0,
 		"only latest result starts playback through its own native codec; no calls on main codec")
+	check(mixer.current_bgm_presence() == true, "actual current playback qualifies after its own decode")
 	# Real worker completion vs synchronous replacement of the same
 	# generated ADP1. The sync path must retire a queued predecessor,
 	# but publish the exact same PCM, loop and ordinary gain.
@@ -210,6 +212,7 @@ func _worker_and_clock() -> void:
 		and mixer.bgm_player.stream == synchronous and is_equal_approx(mixer.bgm_player.volume_linear, worker_gain)
 		and mixer.last_bgm_path == latest and mixer._async_generation == pending_generation + 1,
 		"sync replacement installs the same decoded PCM/loop and retires pending worker generation")
+	check(mixer.current_bgm_presence() == true, "cancelled draining decoder cannot weaken current slot coverage")
 	pending.release.post()
 	check(await _await_condition(func(): return worker._task < 0) and completed == ["latest"]
 		and mixer.bgm_player.stream == synchronous, "drained predecessor may not overwrite synchronous playback")
@@ -220,11 +223,13 @@ func _worker_and_clock() -> void:
 	clock.start()
 	await create_timer(0.05).timeout
 	clock.pause()
+	check(mixer.current_bgm_presence() == null, "paused BGM is not an observed stopped slot")
 	var hold := clock.get_time_sec()
 	await create_timer(0.05).timeout
 	check(hold == clock.get_time_sec(), "paused live clock does not add elapsed mixer time")
 	clock.resume()
 	check(not mixer.bgm_player.stream_paused, "resume restores the real stream")
+	check(mixer.current_bgm_presence() == true, "resume restores current playing witness")
 	check(mixer.push_video_pcm_bytes(PackedByteArray([0,0,0,0])) == 0,
 		"absent playback cannot report accepted video samples")
 
@@ -292,6 +297,7 @@ func _title_bgm() -> void:
 	var title_loop := a.bgm_player.stream as AudioStreamWAV
 	var generation := a._async_generation
 	check(title_loop != null and a.last_bgm_path == path and a.bgm_player.playing, "Title explicitly requests original Track14")
+	check(a.current_bgm_presence() == true, "already-running Title loop is actual playback without a new START")
 	if title_loop != null:
 		check(title_loop.loop_mode == AudioStreamWAV.LOOP_FORWARD and title_loop.loop_end == 44100,
 			"Title loops exact PCM extent")
@@ -310,9 +316,11 @@ func _title_bgm() -> void:
 	p.submit_title_return()
 	check(a.bgm_player.stream == title_loop and a._async_generation == generation and a.bgm_player.playing,
 		"Redraw, modals and Album tour retain the same playback, not only the same cached bytes")
+	check(a.current_bgm_presence() == true, "existing menu return keeps the independent current slot witness")
 	p.open_music_mode()
 	check(not a.bgm_player.playing and a._fading_bgm.stream == title_loop and a._fading_bgm.playing,
 		"Music menu fades outgoing Title playback while independent transport stays stopped")
+	check(a.current_bgm_presence() == false, "outgoing-only fade does not count as current playback or silence")
 	p.enter_title()
 	check(a.bgm_player.stream == title_loop and a.bgm_player.playing and a._async_generation > generation,
 		"Genuine re-entry starts a new playback on the same cached loop")
@@ -338,6 +346,7 @@ func _title_bgm() -> void:
 	absent.enter_title()
 	check(absent.app_state == absent.AppState.TITLE and not absent.audio_mgr.bgm_player.playing,
 		"Missing audio never blocks Title")
+	check(absent.audio_mgr.current_bgm_presence() == false, "missing title loop is observed stopped; no pending decode")
 	absent.free()
 
 

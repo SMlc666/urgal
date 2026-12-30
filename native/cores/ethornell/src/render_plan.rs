@@ -9,7 +9,7 @@ use ethornell_vm::{
     render::{HostPlanBlend, RenderCommand, TextureHandle, TextureId},
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 use urgal_core_host::{
     abi::*,
     render::{
@@ -53,6 +53,15 @@ fn to_descriptor(desc: TextureRevision) -> HostPlanTexture {
         height: desc.height,
         opaque: desc.opaque,
     }
+}
+
+fn unrecovered_blend_error(selector: i32, draw_index: usize) -> (Cow<'static, str>, i32) {
+    (
+        Cow::Owned(format!(
+            "unrecovered native blend selector {selector} (draw {draw_index})"
+        )),
+        URGAL_CORE_ERR_UNSUPPORTED,
+    )
 }
 
 struct Store {
@@ -168,9 +177,12 @@ impl PlanHost {
         &mut self,
         plan: HostRenderPlan,
         frame_index: u64,
-    ) -> Result<PlanFrame, (&'static str, i32)> {
+    ) -> Result<PlanFrame, (Cow<'static, str>, i32)> {
         if self.failed || plan.sequence() <= self.last_sequence {
-            return Err(("stale native draw plan", URGAL_CORE_ERR_INTERNAL));
+            return Err((
+                Cow::Borrowed("stale native draw plan"),
+                URGAL_CORE_ERR_INTERNAL,
+            ));
         }
         let result = self.capture_inner(plan, frame_index);
         match &result {
@@ -184,18 +196,14 @@ impl PlanHost {
         &self,
         plan: HostRenderPlan,
         frame_index: u64,
-    ) -> Result<PlanFrame, (&'static str, i32)> {
-        const BAD: (&str, i32) = ("invalid native draw plan", URGAL_CORE_ERR_INTERNAL);
-        const UNSUPPORTED: (&str, i32) = (
-            "unrecovered native blend selector",
-            URGAL_CORE_ERR_UNSUPPORTED,
+    ) -> Result<PlanFrame, (Cow<'static, str>, i32)> {
+        const BAD: (Cow<'static, str>, i32) = (
+            Cow::Borrowed("invalid native draw plan"),
+            URGAL_CORE_ERR_INTERNAL,
         );
         let state = self.store.borrow();
         if state.failed || plan.stream_id() != state.textures.stream() || plan.sequence() == 0 {
             return Err(BAD);
-        }
-        if plan.has_unrecovered_blend() {
-            return Err(UNSUPPORTED);
         }
         let [width, height] = plan.size();
         if width == 0
@@ -205,6 +213,20 @@ impl PlanHost {
             || plan.commands().len() > 65_536
         {
             return Err(BAD);
+        }
+        // Preserve the actual numeric selector and ordered draw ordinal, not
+        // script text, texture names, pixels or private asset paths. Strict
+        // IR still refuses the entire unproved frame and does not replay.
+        if let Some((draw_index, selector)) =
+            plan.commands()
+                .iter()
+                .enumerate()
+                .find_map(|(index, entry)| match entry.blend {
+                    Some(HostPlanBlend::Unrecovered(raw)) => Some((index, raw)),
+                    _ => None,
+                })
+        {
+            return Err(unrecovered_blend_error(selector, draw_index));
         }
         let revisions = plan
             .textures()
@@ -225,10 +247,13 @@ impl PlanHost {
             if let Some(prior) = by_hash.insert(frame.hash, frame)
                 && !frame.matches(prior)
             {
-                return Err(("texture content key collision", URGAL_CORE_ERR_INTERNAL));
+                return Err((
+                    Cow::Borrowed("texture content key collision"),
+                    URGAL_CORE_ERR_INTERNAL,
+                ));
             }
         }
-        let draws = plan.commands().iter().map(|entry| {
+        let draws = plan.commands().iter().enumerate().map(|(draw_index, entry)| {
             Ok(match &entry.draw {
                 RenderCommand::Clear { color } if entry.blend.is_none() => {
                     json!({"op":"clear","color":color})
@@ -236,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, ..
+                    linear_sampling, clip, blend_mode, legacy_rgb_alpha7, native_rgbx_transition, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -245,9 +270,16 @@ impl PlanHost {
                         Some(HostPlanBlend::Additive) => "additive",
                         Some(HostPlanBlend::Subtractive) => "subtractive",
                         Some(HostPlanBlend::ConstantInterpolation) => "constant_interpolation",
-                        Some(HostPlanBlend::Unrecovered(_)) => return Err(UNSUPPORTED),
+                        Some(HostPlanBlend::LegacyRgbAlpha7) => "legacy_rgb_alpha7",
+                        Some(HostPlanBlend::LegacyRgbxTransition) => "legacy_rgbx_transition",
+                        Some(HostPlanBlend::Unrecovered(raw)) => return Err(unrecovered_blend_error(raw, draw_index)),
                         None => return Err(BAD),
                     };
+                    let secondary = native_rgbx_transition.map(|transition| {
+                        let texture = by_id.get(&transition.secondary_texture).ok_or(BAD)?;
+                        Ok::<_,(Cow<'static,str>,i32)>(json!({"texture":texture.frame().key(),"texture_id":texture.info().id,
+                            "revision":texture.info().revision.to_string(),"src":transition.secondary_src,"mix":transition.mix}))
+                    }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,
                         "revision":tex.info().revision.to_string(),
@@ -256,6 +288,9 @@ impl PlanHost {
                         "opacity":opacity,"ignore_source_alpha":ignore_source_alpha,
                         "sampling":if *linear_sampling {"linear"} else {"nearest"},
                         "blend":blend,"native_blend":blend_mode,"rasterized_text":entry.rasterized_text,
+                        "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_transition") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
+                        "native_rgbx_secondary":secondary,
+                        "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*legacy_rgb_alpha7),
                     })
                 }
                 _ => return Err(BAD),

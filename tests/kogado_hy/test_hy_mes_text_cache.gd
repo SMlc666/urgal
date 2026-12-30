@@ -328,6 +328,9 @@ func _letter_script(kind: String, rows: int, cols: int) -> PackedByteArray:
 		prior.append_array(row)
 	var table := data.size()
 	var appended := "82b182b3" if kind == "beat_rewrite" else "82ab8142"
+	if kind.begins_with("long"):
+		var line := "82a082a282a482a682a882a9".repeat(4).substr(0, 20 * 4)
+		appended = line + "0a" + line + "0a" + line
 	for word: PackedByteArray in [prior, appended.hex_decode()]:
 		var at := data.size()
 		data.resize(at + 2)
@@ -516,6 +519,204 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 
 
 
+# Optional local timing control with real installed font atlas lookup. CI's
+# unconditional pixel proof does not assume the host has CJK fonts.
+class CountedSystemLetterFont extends HyBitmapFont:
+	var glyph_visits := 0
+	func _init() -> void:
+		var face := SystemFont.new()
+		face.font_names = PackedStringArray(["Noto Sans CJK JP"])
+		super(20, [face], face)
+	func _get_glyph(codepoint: int) -> Dictionary:
+		glyph_visits += 1
+		return super._get_glyph(codepoint)
+
+
+# Ablate only live cache promotion. The same old settled prefix remains
+# available, and all real VM, Window and renderer paths stay active.
+class WaitOnlyNovelCache extends SubWin:
+	func _draw_novel_text(dst: UrgalSurface, font: HyBitmapFont, visible: String, bounds: Rect2i,
+			steady_tone: Rect2i, waiting: bool) -> void:
+		if waiting or visible.is_empty():
+			super._draw_novel_text(dst, font, visible, bounds, steady_tone, waiting)
+			return
+		var key := _mes_text_key.duplicate()
+		var face := _mes_text_font
+		var base := _mes_text_base
+		var result := _mes_text_result
+		super._draw_novel_text(dst, font, visible, bounds, steady_tone, false)
+		_mes_text_key = key
+		_mes_text_font = face
+		_mes_text_base = base
+		_mes_text_result = result
+
+
+func _long_letter_trace(kind: String, ablate: bool, preserve_pixels: bool) -> Dictionary:
+	var p := LetterPlayer.new()
+	if not Isolation.attach(root, p):
+		p.free()
+		return {}
+	p.set_process(false)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	var fb := p.framebuffer
+	fb.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	fb.position = Vector2.ZERO
+	fb.size = Vector2(640, 480)
+	p.engine.profile = SrTitleProfile.new()
+	p.system_data.authored_reads.load_from(p.saves)
+	p.engine.vm = SR01ScriptVM.new()
+	p._connect_vm_signals()
+	var vm := p.engine.vm
+	var sr := p.surface_renderer
+	if ablate:
+		var panel := WaitOnlyNovelCache.new()
+		panel.bind(Isolation.Forms.subwin(), sr.load_surface, sr.blend_codec)
+		sr._subwin = panel
+	var ui := sr._avg_panels()
+	var font: Variant = CountedSystemLetterFont.new() if kind == "long_actual_font" else VisitFont.new()
+	if font is VisitFont:
+		font.letter = true # Overlapping semi-transparent ink/shadows, not a byte copy.
+	sr.font = font
+	p.config_state.set_slider_value("text_speed", 100)
+	var source := LetterSource.new()
+	source.image = _letter_script(kind, 6, 24)
+	p.vfs.mount_provider("Script", source)
+	sr._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, Color.SADDLE_BROWN)
+	_check(p.start_new_game("letter-test"), "generated long letter enters the ordinary scene loader")
+	for i in 12:
+		if vm.revealing_text:
+			break
+		p._process(1.0 / 30.0)
+	p._process(35.0)
+	p._process(1.0 / 30.0)
+	_check(vm.novel_mode and vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length(),
+		"long letter starts at actual settled WAIT")
+	var marks := []
+	var pixels: Array[PackedByteArray] = []
+	var delivery := [0]
+	var submit := func(sequence: int, _stamp: int, image: Image) -> void:
+		marks.append([delivery[0], sequence, vm.pc, int(p.avg_visible_chars), vm.waiting_click,
+			vm.click_wait_epoch, vm.pause_phase])
+		if preserve_pixels:
+			pixels.append(image.get_data())
+	fb.canvas_submitted.connect(submit)
+	fb.perf_sample = true
+	var idle_visits: int = font.glyph_visits
+	var idle_us: Array[int] = []
+	for i in 21:
+		delivery[0] += 1
+		var previous := marks.size()
+		p._process(1.0 / 30.0)
+		if marks.size() != previous:
+			idle_us.append(p.compose_us)
+	idle_visits = font.glyph_visits - idle_visits
+	var stable_wait := vm.click_wait_epoch
+	var before := int(p.avg_visible_chars)
+	var before_visit: int = font.glyph_visits
+	delivery[0] += 1
+	var begin := Time.get_ticks_usec()
+	_letter_click()
+	var tap_us := Time.get_ticks_usec() - begin
+	_check(vm.revealing_text and not vm.waiting_click and int(p.avg_visible_chars) == before + 2,
+		"one physical click releases the old WAIT and positions two authored rows without first new ink")
+	before = int(p.avg_visible_chars)
+	var tap_visits: int = font.glyph_visits - before_visit
+	var next_us: Array[int] = []
+	var skip := false
+	var changed_font := false
+	var changed_underlay := false
+	var old_tone_generation := -1
+	var active_frames := 0
+	for i in 300:
+		if vm.waiting_click:
+			break
+		delivery[0] += 1
+		var previous := marks.size()
+		var appended := int(p.avg_visible_chars) - before
+		if kind == "long_skip" and appended >= 22 and not skip:
+			_letter_key(KEY_CTRL, true)
+			skip = true
+		if kind == "long_font" and appended >= 22 and not changed_font:
+			font.style = 3
+			font.fallback_face.changed.emit()
+			p.avg_dirty = true
+			changed_font = true
+		if kind == "long_underlay" and appended >= 22 and not changed_underlay:
+			old_tone_generation = ui._tone_generation
+			vm.active_bg = -2 if vm.active_bg == -3 else -3
+			p.avg_dirty = true
+			changed_underlay = true
+		p._process(0.0 if skip else 1.0 / 30.0)
+		if skip:
+			_letter_key(KEY_CTRL, false)
+		if marks.size() != previous:
+			next_us.append(p.compose_us)
+			active_frames += 1
+	_check(vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length() and vm.click_wait_epoch == stable_wait + 1,
+		"long append settles at exactly the next authored WAIT")
+	_check(int(p.avg_visible_chars) - before == 62, "complete authored append contains 60 cells and two embedded newlines")
+	if kind == "long_skip":
+		_check(skip and not p.avg_skip_mode and not p._skip_requested(), "ordinary Ctrl release cannot retain skip")
+	if kind == "long_font":
+		_check(changed_font, "font revision changed during actual partial reveal")
+	if kind == "long_underlay":
+		_check(changed_underlay and ui._tone_generation > old_tone_generation,
+			"changed underlay actually invalidates the old exact retained tone during reveal")
+	if kind == "long_actual_font":
+		_check(font.missing.is_empty() and font.has_stable_glyphs(ui._mes_text_key[0]),
+			"installed font benchmark used real, stable, covered glyphs rather than missing boxes")
+	var count: int = font.glyph_visits - before_visit
+	var result := {"marks": marks, "pixels": pixels, "visits": count, "idle_visits": idle_visits,
+		"tap_visits": tap_visits, "tap_us": tap_us, "idle_us": idle_us, "next_us": next_us,
+		"active_frames": active_frames}
+	fb.canvas_submitted.disconnect(submit)
+	p.free()
+	return result
+
+
+func _median_time(values: Array) -> float:
+	var sorted := values.duplicate()
+	sorted.sort()
+	if sorted.is_empty():
+		return -1.0
+	return (sorted[(sorted.size() - 1) / 2] + sorted[sorted.size() / 2]) / 2.0
+
+
+func _long_letter_prefix() -> void:
+	# Compare every full frame, including idle marker, newly painted cell,
+	# last cell/released state and next distinct WAIT. Use ablation only for
+	# byte proof; the optional benchmark below runs the unmodified production
+	# path, so baseline/candidate can be measured as two separate exact builds.
+	var kinds := ["long", "long_skip", "long_font", "long_underlay"]
+	if OS.get_cmdline_user_args().has("--actual-font"):
+		kinds.append("long_actual_font")
+	for kind in kinds:
+		var old := _long_letter_trace(kind, true, true)
+		var next := _long_letter_trace(kind, false, true)
+		_check(not old.is_empty() and not next.is_empty() and old.marks == next.marks and old.pixels == next.pixels,
+			"long reveal %s exact full RGBA and per-delivery WAIT/PC/order" % kind)
+		if old.is_empty() or next.is_empty():
+			continue
+		_check(old.idle_visits == 0 and next.idle_visits == 0 and old.tap_visits == 0 and next.tap_visits == 0,
+			"settled idle and next tap still reuse the same complete prefix")
+		if kind == "long":
+			_check(old.visits > 1500 and next.visits < 600, "long monotonic reveal scales with bounded appended ink visits, not the triangular suffix")
+		print("long Novel ", kind, " exact frames=", next.marks.size(), " glyph visits ", old.visits, " -> ", next.visits,
+			" idle=", next.idle_visits, " tap=", next.tap_visits)
+
+
+func _long_letter_benchmark() -> void:
+	var kind := "long_actual_font" if OS.get_cmdline_user_args().has("--actual-font") else "long"
+	for i in 4:
+		var run := _long_letter_trace(kind, false, false)
+		if run.is_empty():
+			continue
+		print("long Novel production bench round=", i, " frames=", run.active_frames,
+			" idle submissions=", run.idle_us.size(), " idle median_us=", _median_time(run.idle_us),
+			" tap_us=", run.tap_us, " glyph visits=", run.visits, " reveal median_us=", _median_time(run.next_us),
+			" reveal sum_us=", run.next_us.reduce(func(a, b): return a + b, 0))
+
+
 func _letter_prefix() -> void:
 	var near := 152.0 - 1e-12
 	_check(HyConfigState.step_typewriter_reveal(near, 0.0, 500) == near,
@@ -564,6 +765,14 @@ func _letter_prefix() -> void:
 
 
 func _run() -> void:
+	if OS.get_cmdline_user_args().has("--long-letter-measure"):
+		_long_letter_benchmark()
+		quit(0 if failures == 0 else 1)
+		return
+	_long_letter_prefix()
+	if OS.get_cmdline_user_args().has("--long-letter-only"):
+		quit(0 if failures == 0 else 1)
+		return
 	var font := VisitFont.new()
 	_frame_cache(font)
 	_backdrop_live(false)

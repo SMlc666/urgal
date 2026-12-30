@@ -33,15 +33,20 @@ original-runtime parity.
   Texture2DRD sampled by the normal canvas; the CPU mode remains a separate
   legitimate compatibility path. A failed strict hardware operation is
   not permission to silently replay the VM with a different backend.
-- The actual hosted gate verifies one ordered raster draw list and no
-  redundant copies/dispatches/submits/syncs/readbacks in an ordinary
-  accepted submission. Explicit observer readback is separate and tied
+- The existing hosted gate verifies one ordered raster draw list for
+  ordinary affine plans. Exact destination-dependent bitmap operations use
+  ordered compute dispatches on the SAME resident RGBA8 color/storage
+  attachment, with raster segments closed around dispatches. Neither route
+  may add redundant copies, submissions, syncs or ordinary readbacks. Explicit observer readback is separate and tied
   to the exact displayed generation. This is not an Android FPS result.
 
 ## 2. Recovered operations and evidence
 
 The fork's `core/mod.rs::classify_native_blend` and
-`render/shared.rs::native_plan_blend` are the selector boundary. The
+`render/shared.rs::native_plan_blend` remain the generic affine selector
+boundary. `runtime/mod.rs` now separately qualifies original plain RGBX
+bitmap operations and direct two-source transitions using the native object
+class, concrete source formats and authoritative integer transparency. The
 compatibility CPU/WGPU compositors may approximate unrecovered selectors
 as source-over; **the strict Urgal affinity plan rejects an unrecovered
 selector**. No source-over approximation is original evidence.
@@ -52,7 +57,9 @@ selector**. No source-over approximation is original evidence.
 | Native selector 128 | Opaque full-opacity can replace; otherwise source-over, source alpha retained unless explicitly ignored | `replace-nearest-crop`, `source-over-linear-rotation`; real VM red/blue → green | Native animation and more actual VM layered placements |
 | Native selectors 2 / 3 | Recovered additive and subtractive paths | `additive-affine`, `subtractive-rotation` | Actual VM-authored effect sequences and original behavior |
 | Native selector 0xF0 | Shared constant interpolation; source note describes 1/256 transparency | `constant-interpolation` on independent WGPU and Godot | Full-range per-channel native original formula not established from static fixture |
-| Other native selectors | Unrecovered; strict IR fails explicitly, no automatic answer/replay | Unknown selector 777 rejection in source/typed plan; native modal capability refusal separate | Recover actual selector semantics; distinguish CPU compatibility approximation from parity |
+| Plain main-display 0/1/0x20 | Direct mode-0 Sprite and directly attached Window own buffer: format1 or format2 → RGBX, native integer transparency, exact clip/crop, signed Q7 RGB and parameter-zero ARGB pair/tail behavior; preserve presentation alpha | Actual native generated six selector/format combinations, immutable IR and unknown-mode refusal; integer-plan mutation controls | Hosted exact GPU six-case matrix and ordinary Vulkan launcher gate required on this revision; other contexts still not admitted |
+| Direct mode-1 Sprite 0/1/0x20 | Original unmasked/unfiltered direct two-format2-source → RGBX branch; both native source revisions, mix and native integer parameter; premultiply → signed integer mix → RGBX destination; **not** cache-then-alpha | Real authored clock-driven native direct mode1 and production plan admission; independent full RGBA cases in hosted gate | Confirm hosted actual GPU and user handset; filtered/cached branch, mismatched formats and projected sprites remain separate |
+| Other native selectors | Unrecovered unless explicitly admitted by the above producer or existing generic affine boundary; strict IR fails with actual selector/draw ordinal, no automatic answer/replay | Unknown mode4 authored native sprite refuses with last immutable lease retained; plan selector/geometry/second-source negatives | Recover actual selector contexts listed below, distinguish CPU and WGPU approximation from native semantics |
 | Geometry and sampling | Normalized UV crop, nearest/linear, rect, explicit quad, rotation, scissor; f32 endpoint arithmetic before floor/ceil | `replace-nearest-crop`, `source-over-linear-rotation`, `additive-affine`, `fractional-f32-scissor-edge` (both axes) | Dynamic clipping, scaling and overlapping animated layers through real VM |
 | Text | Native styled text and glow lowered to owned glyph bitmap, then same texture operation | `native-styled-text-glow`, `ordered-composite` | Dialogue reveal, font differences, IME, script-native text timings with actual titles |
 | Texture and frame lifetime | Exact stream/sequence/native generation, immutable retained views, same-source binding, bounded commands, released owners | Real native stale/wrong/foreign lease negatives, ordinary CPU vs IR exact bitmap; resident acceptance and retirement; accepted #853 negotiated allocation proof avoids re-copy/comparison where immutable identity genuinely matches | Broaden direct resident typed transfer and measure device cost; no unconditional hash-only cache identity assumptions |
@@ -125,7 +132,88 @@ Linux CI device environment. The independent oracle is the distinct
 upstream WGPU reference and downstream exact comparison. A headless
 renderer refusal cannot substitute for graphical acceptance.
 
-## 4. Completion conditions
+## 4. Native bitmap mutation versus main-display presentation
+
+These are distinct contracts. `runtime/bitmap_blend.rs::blit_mode` and
+`bitmap_kernels.rs` execute script-visible bitmap operations inside the VM,
+materializing native bitmap revisions. Their integer algorithms are not
+interchangeable with arbitrary GPU blend factors. Format 1 is RGBX (the
+fourth byte is not alpha); format 2 is straight ARGB. Format 3 is a coverage
+plane; format 0 is legacy colour-keyed RGB555 and is not generally
+materialized by this portable host. Target format, parameters, unsupported
+format pairs and no-op endpoints are part of the semantics.
+
+| Raw bitmap mode / alias | Native source bitmap kernel in the VM (sf → df) | Final Godot presentation status |
+|---|---|---|
+| 0, 1, 0x20 | 1/2 → 1/2, different RGBX Q7, opaque copy, straight-alpha normalization, SSE pairs and odd tail; mode0/parameter0 and parameter256 have distinct behavior | Exact qualified 1/2 → RGBX plain display operation and 2+2 → RGBX direct mode1 branch; other destination formats/objects not covered |
+| 0x80 | Same-format copy; 1→2 forces opacity; 2→1 copies premultiplied RGB by seven-bit alpha | Existing generic replace/source-over logical path tested against WGPU, not yet exhaustive native copy format rules |
+| 2 / 0x21 | Add 1/2 → 1/2; alias inverts p; source2 uses native coverage table; FD 0x01220000 special ARGB→ARGB pair mode | Existing generic additive WGPU comparison; native integer and FD/format coverage not established |
+| 3 / 0x22 | Subtract only 2→1, native coverage table; alias parameter inversion | Existing generic subtractive WGPU comparison; native integer and unsupported-pair no-op not fully established |
+| 4 / 0x23 | Multiply 1→1/2, 2→1, 3→3 exceptional byte arithmetic | Not admitted as a final raw presentation mode yet |
+| 5 / 0xC0 | Fade source; format1→1, 2→1/2; p=0 copy, p=256 may clear, distinct straight-alpha branch | BackB / BackF black sentinel, format2 path still requires recovery and exact final tests |
+| 0xC1 | Native white fade 1→1, separate format restrictions | BackB/BackF white sentinel; format1 generated bake can use 0x80, format2 raw C1 not admitted |
+| 6 / 0x24 | Screen 1→1, 2→1, integer saturation | Not admitted |
+| 7 / 0x25 | Cut-out source2→1/2, parameter and destination alpha semantics | Not admitted |
+| 8 / 0x26, 9 / 0x27 | Overlay and hard light 1→1 or 2→1, distinct mask selection and signed multiply | Not admitted |
+| 0x40, 0x41 | Source-format-dependent mask-clear or covered-region clear | Script bitmap mutation only; final target context not admitted |
+| 0xF0 | Bitmap interpolation has native Q7 parameter arithmetic and copy endpoint | Existing separate WGPU/Godot constant-interpolation logical path; do not claim all native per-channel/fmt endpoints |
+| 0xFF | Channel extraction/opaque output, p≥4 delegates mode0; formats1/2 | Not admitted |
+
+For the owner-authorized title used to reproduce the Android selector
+failure, technical inspection established that the original **plain**
+Sprite and Window draw methods call the same bitmap format/selector
+router: RTTI Sprite vtable Draw slot 0x42ab40, mode0 → 0x40b6b0;
+Window Draw 0x42ff80 also uses 0x40b6b0 after quantized global×own alpha.
+The raw 0x01 / 0x20 entries in that router reach the same kernel and raw
+0x00 has its own entry. Native Sprite mode1 with no filter/mask and raw
+0/1/0x20 instead directly calls the two-ARGB-source → RGBX routine 0x40ce20;
+its premultiplication and signed mix truncate independently before the
+background blend. **Do not replace it with a rounded crossfade cache.**
+No proprietary binaries, textures, script text, recordings or original
+screenshots are included in this evidence.
+
+Remaining final-presentation matrix work is not “one missing selector”.
+Keep source-qualified modes distinct across:
+
+- Mode-0 plain, mode-1 direct/cached source transition, scaled/rotated mode2,
+  masked mode3, vector mode4, mode5/6 projected quad and native clip/sampling;
+  direct and cache conditions, integer effective parameters and source formats.
+- BackB secondary-first transitions, C0/C1 sentinels, BackF matched format1
+  pair versus mixed/ARGB pair, baked mask/coverage and generated effect data.
+- Parent/child/window valid-region clipping, controls, text planes, priority
+  sort and source revision changes; destination identity and generation for
+  offscreen bitmap/snapshot/capture/read-modify-write paths; exact format2
+  destination straight-alpha and non-display formats are not RGBX.
+- Native scale/rotation interpolation (including quantized bilinear),
+  tone/filter/deformation, rain/particles, masks, effect and movie source
+  planes, dynamic source regeneration and frame/time ownership. Source decode,
+  glyph generation and script-visible bitmap mutation are legitimate CPU work;
+  heavy dynamic effect raster/cache generation and scene history remain
+  migration/performance debt even when final `CPU_SUBMISSIONS=0`.
+
+**Actual local title startup:** earlier strict run stopped at VM step214,
+selector1 draw1. The exact plain Sprite and own-window-buffer operations
+accepted that 15-command frame; mode1 direct two-source semantics then
+closed the next step224 boundary. Corrected native strict run accepted
+500/500 steps (21 real draw commands stable from step252 through500).
+The actual Godot4.7 production affine plan compiled 300/300 frames with
+300 plain RGBX operations and 10 direct two-source operations from real
+immutable native texture packets. These are owner-authorized local
+native/plan results only, not actual GPU pixels, proof of a full menu or
+handset playability. No approximate retry option was added. A runtime
+render failure now retains the precise engine error on an authorized
+bookshelf instead of reporting a verified SAF grant as revoked.
+
+The independent generated official Vulkan gate now requires all six
+integer RGBX cases (format1/2, alias, clipping, parameter extremes,
+pair/tail, ordered mixed raster/compute, direct two-source crop/mix),
+plus existing eight WGPU cases. The ordinary authored BGI Vulkan launcher
+requires 16 actual VM steps, 13 dirty resident RGBA frames and zero CPU
+frame submissions with both exact kernels. At local preparation these
+actual hosted GPU results are **pending**; headless plan compilation
+cannot replace them.
+
+## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal
 Godot Vulkan gate for the same real authored timed archive, using the exact

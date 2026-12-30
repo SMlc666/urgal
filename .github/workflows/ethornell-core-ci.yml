@@ -67,6 +67,7 @@ on:
       - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
       - "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh"
       - ".github/workflows/ethornell-core-ci.yml"
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -218,6 +219,7 @@ jobs:
             "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tests/ethornell/affine_vulkan_oracle.gd -- "$RUNNER_TEMP/ethornell-affine-oracle" | tee "$RUNNER_TEMP/ethornell-affine-matrix.log"
           grep -Fx 'ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=8 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST' "$RUNNER_TEMP/ethornell-affine-matrix.log"
+          grep -Fx 'ETHORNELL_LEGACY_RGBX_GPU=PASS CASES=6 INTEGER_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ORDERED_MIXED' "$RUNNER_TEMP/ethornell-affine-matrix.log"
       - run: bash tools/asset_free_ci_guard.sh --after-build
 
   android-core:

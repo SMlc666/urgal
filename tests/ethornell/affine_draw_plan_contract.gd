@@ -89,11 +89,63 @@ func _initialize() -> void:
 	assert(constants[12] == 0.0 and constants[13] == 0.25 and constants[14] == 1.0 and constants[15] == 0.75)
 	assert(constants[16] == 0.5 and constants[17] == 0.0)
 	for mode: String in Plan.BLENDS:
+		if mode in ["legacy_rgb_alpha7","legacy_rgbx_transition"]: continue # Proven integer path is tested separately below.
 		draw.blend = mode
 		var candidate := Plan.compile(plan,packet,11)
 		assert(candidate.ok)
 		var p: PackedFloat32Array = candidate.draws[0].constants.to_float32_array()
 		assert(p[16] == (1.0 if mode == "constant_interpolation" else 0.5))
+	# Integer source/destination crop, opacity, native selector and owner
+	# must be explicit. A float-affine or arbitrary mode cannot impersonate it.
+	var legacy := draw.duplicate(true)
+	legacy.blend = "legacy_rgb_alpha7"
+	legacy.native_blend = 1
+	legacy.native_bitmap_format = 2
+	legacy.native_bitmap_parameter = 229
+	legacy.rasterized_text = false
+	legacy.rect = [-1,2,2,2]
+	legacy.src = [0,0,1,1]
+	legacy.clip = [0,2,1,2]
+	legacy.opacity = 27.0/256.0
+	var legacy_plan := plan.duplicate(true)
+	legacy_plan.commands[1] = legacy
+	var exact := Plan.compile(legacy_plan,packet,11)
+	assert(exact.ok and exact.draws.size()==1 and exact.draws[0].scissor==Rect2i(0,2,1,2))
+	assert(exact.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,0,0,27,2,0,0]))
+	for invalid: Array in [["native_blend",2],["rasterized_text",true],["opacity",0.1],["native_bitmap_parameter",0],
+			["ignore_source_alpha",true],["rotation_degrees",1.0],["rect",[-1,2,3,2]],
+			["clip",[0.5,2,1,2]],["src",[0.1,0,1,1]]]:
+		var mutated := legacy.duplicate(true)
+		mutated[invalid[0]] = invalid[1]
+		legacy_plan.commands[1] = mutated
+		assert(not Plan.compile(legacy_plan,packet,11).ok,"Unsupported legacy bitmap field: "+str(invalid[0]))
+	var xrgb := legacy.duplicate(true)
+	xrgb.native_bitmap_format = 1
+	xrgb.ignore_source_alpha = true
+	xrgb.native_blend = 0x20
+	legacy_plan.commands[1] = xrgb
+	var rgb_result := Plan.compile(legacy_plan,packet,11)
+	assert(rgb_result.ok and rgb_result.draws[0].constants.to_int32_array()[9]==1)
+	xrgb.native_blend = 0
+	legacy_plan.commands[1] = xrgb
+	var zero_mode := Plan.compile(legacy_plan,packet,11)
+	assert(zero_mode.ok and zero_mode.draws[0].constants.to_int32_array()[8]==256)
+	var transition := legacy.duplicate(true)
+	transition.blend = "legacy_rgbx_transition"
+	transition.native_rgbx_secondary = {"texture":legacy.texture,"texture_id":1,"revision":"9","src":[0,0,1,1],"mix":128}
+	legacy_plan.commands[1] = transition
+	var direct := Plan.compile(legacy_plan,packet,11)
+	assert(direct.ok and direct.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,27,2,128,1]))
+	for invalid: Array in [["texture","img_9999999999999999"],["revision","0"],["mix",257],["src",[0,0,0.5,1]]]:
+		var changed := transition.duplicate(true)
+		changed.native_rgbx_secondary[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok,"Direct native second source must be exact")
+	legacy.opacity = 0.0
+	legacy.native_bitmap_parameter=256
+	legacy_plan.commands[1] = legacy
+	assert(Plan.compile(legacy_plan,packet,11).ok and Plan.compile(legacy_plan,packet,11).draws.is_empty())
+	print("LEGACY_RGB_ALPHA7_PLAN=PASS INTEGER_CLIP SOURCE_OWNER QUANTIZED_COVERAGE UNSUPPORTED_REFUSED")
 	draw.blend = "bad_native_selector"
 	assert(not Plan.compile(plan,packet,11).ok)
 	draw.blend = "replace"

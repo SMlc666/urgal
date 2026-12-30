@@ -162,7 +162,7 @@ try {
         : [executable, null, false, false, false, false];
     // Frida 17.25.2 GumJS message-dispatcher calls exports with ...args,
     // data; the no-binary Python request supplies null as the trailing arg.
-    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, sample.controlDrag===true, sample.audioStarts===true, sample.audioRoles===true, null)
+    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, sample.controlDrag===true, sample.audioStarts===true, sample.audioRoles===true, sample.audioBgmCurrent===true, null)
         : scope.rpc.exports.install(...args, null);
 } catch (err) {
     if (!sample.installDiagnostic) throw err;
@@ -180,7 +180,7 @@ function invoke(request) {
         result.then(value=>{out.returns[index]=value;});
     } else out.returns.push(result);
 }
-let pendingAudioRequest=null;
+let pendingAudioRequest=null, pendingCurrentStatus=null;
 function audioCall(event) {
     load(event.before || []);
     const invoke=(site,eax,edx,ecx,ret)=>{
@@ -189,6 +189,28 @@ function audioCall(event) {
         h.onEnter.call(inv);return [h,inv];
     };
     const leave=([h,inv],val)=>h.onLeave.call(inv,ptr(val));
+    if (event.beginCurrentStatus===true) {
+        if (pendingCurrentStatus) throw Error('duplicate generated pending status');
+        pendingCurrentStatus=invoke(0x4b1438,0x784000,0,0,0x4179a7);return;
+    }
+    if (event.currentStatus) {
+        const status=event.finishCurrentStatus===true ? pendingCurrentStatus
+            : invoke(0x4b1438,0x784000,0,0,0x4179a7);
+        if (!status) throw Error('no generated pending status');
+        if (event.finishCurrentStatus===true) pendingCurrentStatus=null;
+        load(event.between || []);
+        load([[0x6ffffc,[event.currentStatus.bits??1,0,0,0]]]);
+        const h=audioHooks.get(0x4b144e);
+        h.onEnter.call({context:{eax:ptr(event.currentStatus.hr??0),esp:ptr(event.currentStatus.badFrame?0x700000:0x6ffffc)},
+            threadId:event.thread??17});
+        load(event.afterResult || []);
+        leave(status,event.currentStatus.retval??1);
+        return;
+    }
+    if (event.currentStop===true) {
+        // Existing optional Stop entry revokes the retained current slot.
+        invoke(0x4b2e80,0x784000,0,0,0x4179a7);return;
+    }
     if (event.finishRequest===true) {
         if (!pendingAudioRequest) throw Error('no generated outstanding request');
         leave(pendingAudioRequest,1);pendingAudioRequest=null;return;
@@ -4356,7 +4378,7 @@ class HyControlCatalogTests(unittest.TestCase):
             script.exports_sync.install.assert_not_called()
             device.kill.assert_called_once_with(device.spawn.return_value)
             source = session.create_script.call_args.args[0]
-            self.assertIn('function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles = false)',source)
+            self.assertIn('function hySrControlCatalog(dragEnabled = false, audioStarts = false, audioRoles = false, audioBgmCurrent = false)',source)
             self.assertNotIn('function hySrAudioTransport',source)
             self.assertIn('function hySrSemanticState(view)',source)
             self.assertIn('function hySrStoryWaitProfile(m)',source)
@@ -4450,6 +4472,91 @@ class HyStoryCatalogTests(unittest.TestCase):
             _ctl_rpc('controlHit',1),_ctl_pump(clicks=(_ctl_click(START),),
                 between=_story_memory()+list(rows)),_ctl_rpc('controlClickResult'),
             _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
+
+    def test_preexisting_current_bgm_requires_real_status_in_the_same_typed_room(self):
+        for case in ("playing","stopped","unsampled","failed_status","foreign_thread","torn_room","wrong_slot","unallocated"):
+            with self.subTest(case=case):
+                rows=[(HYP+0x3bc,u32(0)),(HYP+0x3b4,u32(14))]
+                if case=="unallocated": rows += [(HYP+0x3a4,u32(0)),(HYP+0x3b4,u32(0))]
+                if case=="wrong_slot": rows += [(HYP+0x3a8,u32(0x784000))]
+                steps=list(self.title_to_story())
+                if case not in ("unsampled","unallocated"):
+                    status={"currentStatus":{"bits":0,"retval":0} if case=="stopped" else
+                        {"hr":0xffffffff,"retval":0} if case=="failed_status" else {"bits":1,"retval":1}}
+                    if case=="foreign_thread":status["thread"]=18
+                    if case=="torn_room":
+                        status["between"]=[(ROOT_MEMBERS,u32(FORM_PANEL_B))]
+                        status["afterResult"]=[(ROOT_MEMBERS,u32(PANEL))]
+                    steps[4]=dict(steps[4],audioBefore=[status])
+                out=self.run_catalog(*steps,_ctl_rpc('controlAudioResult',1,2),audio_starts=True,
+                        audioBgmCurrent=True,rows=rows)
+                packet=out['returns'][-1]
+                self.assertTrue(out['ready'],out)
+                self.assertEqual(packet['status'],'observed',out)
+                self.assertEqual(packet['starts'],[],out) # no actual START in any of these action windows
+                expected={'status':'observed','playing':case=='playing'} if case in ('playing','stopped','unallocated') \
+                    else {'status':'unverified'}
+                self.assertEqual(packet.get('bgm_current'),expected,out)
+
+    def test_parked_closed_menu_bgm_status_uses_only_its_current_pre_action_lease(self):
+        # An ordinary native query may return after the closed initial
+        # menu observation, before the host requests its action. It must
+        # be the same exact room generation, not a sample from boot or a
+        # stale previous view. The existing Story settlement is unchanged.
+        for case in ("playing","stopped","before_view","refresh","foreign_only",
+                     "foreign_after","torn_room","failed_after","play_after",
+                     "stop_after","com_changed","pending_cross_refresh","pending_cross_watch"):
+            with self.subTest(case=case):
+                rows=[(HYP+0x3bc,u32(0)),(HYP+0x3b4,u32(14))]
+                steps=list(self.title_to_story())
+                status={"currentStatus":{"bits":0,"retval":0} if case=="stopped" else {"bits":1,"retval":1}}
+                if case=="foreign_only": status["thread"]=18
+                if case=="torn_room":
+                    status["between"]=[(ROOT_MEMBERS,u32(FORM_PANEL_B))]
+                    status["afterResult"]=[(ROOT_MEMBERS,u32(PANEL))]
+                if case=="before_view":
+                    steps[1]=dict(steps[1],audioBefore=[status])
+                elif case in ("pending_cross_refresh","pending_cross_watch"):
+                    steps.insert(3,dict(_ctl_pump(),audioBefore=[{"beginCurrentStatus":True}]))
+                    finish={**status,"finishCurrentStatus":True}
+                    if case=="pending_cross_refresh":
+                        steps[4:4]=[_ctl_rpc('requestControlView',1),_ctl_pump(),_ctl_rpc('controlView'),
+                                    dict(_ctl_pump(),audioBefore=[finish])]
+                    else:
+                        steps[5]=dict(steps[5],audioBefore=[finish])
+                else:
+                    events=[status]
+                    if case=="foreign_after":
+                        events.append({"currentStatus":{"bits":0,"retval":0},"thread":18})
+                    if case=="failed_after":
+                        events.append({"currentStatus":{"hr":0xffffffff,"retval":0}})
+                    if case=="play_after": events.append({"channel":"bgm"})
+                    if case=="stop_after": events.append({"currentStop":True})
+                    parked=dict(_ctl_pump(),audioBefore=events)
+                    if case=="com_changed":
+                        parked["audioBefore"].append({"requestOnly":True,
+                            "before":[(0x784000+0x3c,u32(0x786000))]})
+                    steps.insert(3,parked)
+                    if case=="refresh":
+                        steps[4:4]=[_ctl_rpc('requestControlView',1),_ctl_pump(),_ctl_rpc('controlView')]
+                out=self.run_catalog(*steps,_ctl_rpc('controlAudioResult',1,2),audio_starts=True,
+                        audioBgmCurrent=True,rows=rows)
+                packet=out['returns'][-1]
+                self.assertTrue(out['ready'],out)
+                self.assertEqual(packet['status'],'observed',out)
+                self.assertEqual(packet['starts'],[],out) # parked maintenance is not an action START
+                expected={'status':'observed','playing':case!='stopped'} if case in (
+                    'playing','stopped','pending_cross_watch') else {'status':'unverified'}
+                self.assertEqual(packet.get('bgm_current'),expected,out)
+
+    def test_current_menu_bgm_does_not_report_story_as_stopped(self):
+        out=self.run_catalog(*self.title_to_story(),_ctl_rpc('controlAudioResult',1,2),
+                *self.watch_story(),self.release_dispatch(),_ctl_pump(),_ctl_rpc('controlClickResult'),
+                _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                _ctl_rpc('controlAudioResult',2,3),audio_starts=True,audioBgmCurrent=True)
+        packet=out['returns'][-1]
+        self.assertEqual(packet['bgm_current'],{'status':'not_applicable'},out)
+        self.assertEqual(packet['status'],'observed',out)
 
     def watch_story(self, identity=_STORY_ID):
         return (_ctl_rpc('watchControlClick',2,identity),_ctl_pump(),_ctl_rpc('controlPoint',2),

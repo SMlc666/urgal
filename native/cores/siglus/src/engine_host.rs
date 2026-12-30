@@ -51,13 +51,13 @@ use urgal_core_host::render::{PixelLease, RenderTextureSource, VecRgba};
 
 use crate::abi::{
     URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
-    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN,
-    URGAL_KEY_REPEAT, URGAL_KEY_UP, URGAL_LOG_ERROR, URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT,
-    URGAL_MOUSE_BUTTON_MIDDLE, URGAL_MOUSE_BUTTON_RIGHT, URGAL_NLS_BIG5, URGAL_NLS_EUC_KR,
-    URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS, URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252,
-    URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE, URGAL_POINTER_UP,
-    URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_HYBRID,
-    URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
+    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_ERR_OUT_OF_MEM,
+    URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN, URGAL_KEY_REPEAT, URGAL_KEY_UP, URGAL_LOG_ERROR,
+    URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT, URGAL_MOUSE_BUTTON_MIDDLE, URGAL_MOUSE_BUTTON_RIGHT,
+    URGAL_NLS_BIG5, URGAL_NLS_EUC_KR, URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS, URGAL_NLS_UTF8,
+    URGAL_NLS_WINDOWS_1252, URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE,
+    URGAL_POINTER_UP, URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+    URGAL_RENDER_MODE_HYBRID, URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
     URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE, URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY,
     URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1, UrgalFramebufferViewV1,
     UrgalHostCallbacksV1, UrgalStepResultV1,
@@ -67,7 +67,14 @@ use crate::render_backend::{
 };
 use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
-const MAX_INPUT_QUEUE: usize = 256;
+// Input is ordered until the normal VM step. A stalled frame can receive
+// many pointer moves around a genuine release; no event may silently evict
+// another (motion itself can change hover, drag and choice ownership).
+// Bound the queued event payload to one MiB, not an ordinary frame's event
+// count. Exhaustion is a terminal, explicit admission failure for this
+// instance, not permission to apply a truncated input batch.
+const MAX_INPUT_QUEUE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_INPUT_QUEUE_EVENTS: usize = MAX_INPUT_QUEUE_BYTES / size_of::<InputEvent>();
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VirtualClock {
@@ -773,6 +780,7 @@ pub struct EngineHost {
     runtime_save_dir: Option<PathBuf>,
     host: HostCallbackSink,
     input_queue: VecDeque<InputEvent>,
+    input_queue_failed: bool,
     input_frame: Option<(u64, Option<DecidedWait>)>,
     selbtn_frame: Option<(Option<SelectedChoice>, Option<SelectedChoice>)>,
     group_frame: Option<(Option<SelectedGroup>, Option<SelectedGroup>)>,
@@ -985,6 +993,7 @@ impl EngineHost {
             runtime_save_dir,
             host,
             input_queue: VecDeque::with_capacity(32),
+            input_queue_failed: false,
             input_frame: None,
             selbtn_frame: None,
             group_frame: None,
@@ -1358,7 +1367,7 @@ impl EngineHost {
         let ActiveRuntime::Siglus(rt) = &self.runtime else {
             return Err(URGAL_CORE_ERR_UNSUPPORTED);
         };
-        if !self.input_queue.is_empty() {
+        if self.input_queue_failed || !self.input_queue.is_empty() {
             return Err(URGAL_CORE_ERR_NOT_FOUND);
         }
         let Some((frame_index, decided)) = self.input_frame else {
@@ -1410,7 +1419,7 @@ impl EngineHost {
         let ActiveRuntime::Siglus(rt) = &self.runtime else {
             return Err(URGAL_CORE_ERR_UNSUPPORTED);
         };
-        if !self.input_queue.is_empty() {
+        if self.input_queue_failed || !self.input_queue.is_empty() {
             return Err(URGAL_CORE_ERR_NOT_FOUND);
         }
         let Some((frame_index, _)) = self.input_frame else {
@@ -1470,7 +1479,7 @@ impl EngineHost {
         let ActiveRuntime::Siglus(rt) = &mut self.runtime else {
             return Err(URGAL_CORE_ERR_UNSUPPORTED);
         };
-        if !self.input_queue.is_empty() {
+        if self.input_queue_failed || !self.input_queue.is_empty() {
             return Err(URGAL_CORE_ERR_NOT_FOUND);
         }
         let Some((frame_index, _)) = self.input_frame else {
@@ -1549,7 +1558,7 @@ impl EngineHost {
         let ActiveRuntime::Siglus(rt) = &self.runtime else {
             return Err(URGAL_CORE_ERR_UNSUPPORTED);
         };
-        if !self.input_queue.is_empty() {
+        if self.input_queue_failed || !self.input_queue.is_empty() {
             return Err(URGAL_CORE_ERR_NOT_FOUND);
         }
         let Some((frame_index, _)) = self.input_frame else {
@@ -1613,6 +1622,11 @@ impl EngineHost {
     }
 
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
+        // Never step, advance the clock or apply a prefix after a lost
+        // admission. A new instance is required; later input cannot hide it.
+        if self.input_queue_failed {
+            return Err(URGAL_CORE_ERR_OUT_OF_MEM);
+        }
         let adapter = self.vfs_adapter.clone();
         let save = self.runtime_save_dir.clone();
         let vm_clock = self.vm_clock.clone();
@@ -1770,14 +1784,15 @@ impl EngineHost {
         }
         if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
             let ctx = &mut rt.vm.ctx;
-            let movie_audio_work = ctx.movie.has_audio_work();
-            if ctx.audio.is_enabled()
-                && (ctx.bgm.is_playing()
-                    || ctx.se.is_playing_any()
-                    || ctx.pcm.is_playing_any()
-                    || ctx.koe.is_playing_any()
-                    || movie_audio_work)
-            {
+            // Retain actual mixer work (including pending commands and fades),
+            // independently of script-visible CHECK/WAIT playback state. Every
+            // category reaps its previous owner even if a sibling is active.
+            let audio_work = ctx.bgm.has_audio_work()
+                | ctx.se.has_audio_work()
+                | ctx.pcm.has_audio_work()
+                | ctx.koe.has_audio_work()
+                | ctx.movie.has_audio_work();
+            if ctx.audio.is_enabled() && audio_work {
                 flags |= URGAL_STEP_FLAG_AUDIO_ACTIVE;
             }
         }
@@ -1889,14 +1904,36 @@ impl EngineHost {
     }
 
     pub fn push_input(&mut self, event: InputEvent) -> Result<(), i32> {
+        if self.input_queue_failed {
+            return Err(URGAL_CORE_ERR_OUT_OF_MEM);
+        }
         if let InputEvent::Resize { width, height } = event
             && (width == 0 || height == 0 || width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM)
         {
             self.set_error("invalid viewport dimensions");
             return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
-        if self.input_queue.len() >= MAX_INPUT_QUEUE {
-            self.input_queue.pop_front();
+        let pending = self.input_queue.len();
+        let capacity = self.input_queue.capacity();
+        let full = pending >= MAX_INPUT_QUEUE_EVENTS;
+        // Geometric, fallible growth up to the explicit payload budget.
+        // No callback runs the VM, and no path-dependent motion is coalesced.
+        let allocation_failed = !full
+            && pending == capacity
+            && self
+                .input_queue
+                .try_reserve_exact(
+                    capacity
+                        .max(16)
+                        .saturating_mul(2)
+                        .min(MAX_INPUT_QUEUE_EVENTS)
+                        - pending,
+                )
+                .is_err();
+        if full || allocation_failed {
+            self.input_queue_failed = true;
+            self.set_error("native pending input queue resource budget exhausted");
+            return Err(URGAL_CORE_ERR_OUT_OF_MEM);
         }
         self.input_queue.push_back(event);
         Ok(())

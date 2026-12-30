@@ -228,6 +228,8 @@ def main() -> None:
     timed_game, slow_game = scratch / "timed-game", scratch / "timed-slow"
     run([proof, "--timed-fixture", timed_game, "128"], env=env, timeout=60)
     run([proof, "--timed-fixture", slow_game, "160"], env=env, timeout=60)
+    rgbx_game = scratch / "rgbx-game"
+    run([proof, "--blend-selector-fixture", rgbx_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
     run([proof, "--fixture", touch_game, TONE, "touch"], env=env, timeout=60)
     patch = game / "patches/blue"
@@ -342,6 +344,16 @@ def main() -> None:
         if ("ETHORNELL_TIMED_NORMAL=PASS BACKEND=vulkan VM_STEPS=13 DIRTY_FRAMES=10" not in timed_gpu or
                 "CPU_SUBMISSIONS=0" not in timed_gpu or "WGPU_REFERENCE=PASS" not in timed_gpu or "SCRIPT ERROR" in timed_gpu or "ObjectDB instance" in timed_gpu):
             raise RuntimeError("Actual ordinary timed native hardware fixture failed")
+        rgbx_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                      godot,"--rendering-method","mobile","--rendering-driver","vulkan",
+                      "--audio-driver","Dummy","--path",ROOT,"--script",
+                      "res://tests/ethornell/timed_native_transition.gd","--",
+                      rgbx_game,scratch/"rgbx-gpu-save",launcher_core.parent,"rgbx-vulkan"],
+                     env=env,capture=True,timeout=120)
+        print(rgbx_gpu,end="")
+        if ("ETHORNELL_RGBX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 PLAIN_AND_DIRECT" not in rgbx_gpu or
+                "SCRIPT ERROR" in rgbx_gpu or "ObjectDB instance" in rgbx_gpu):
+            raise RuntimeError("Actual ordinary RGBX native hardware fixture failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 

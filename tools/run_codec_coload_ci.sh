@@ -65,6 +65,18 @@ for first in "$entis" "$urgal"; do
     echo "PASS codec co-load: first=$first"
 done
 
+# Generated file-backed sprites use this same codec-enabled entry point.
+# A plain passing exit without completing the restored animation is not enough.
+bitmap_log="$run/entis-loaded-bitmap-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_loaded_bitmap_owner.gd >"$bitmap_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$bitmap_log" ||
+    ! grep -Fxq 'PASS entis_loaded_bitmap_owner: actual loaded reread, FillRect, DrawImage, projection, restored animation and uncached form batch' "$bitmap_log"; then
+    cat "$bitmap_log" >&2
+    exit 1
+fi
+cat "$bitmap_log"
+
 # The file-backed Entis channel needs the real codec for generated form
 # textures. Keep it in this codec-enabled gate, not the extension-free suite.
 URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
@@ -135,6 +147,17 @@ run_codec_batch() {
     return "$status"
 }
 run_codec_batch story 240 "$story_methods"
+
+# Source descriptors must survive failed decoding and real save/restore.
+source_log="$run/entis-bitmap-source-replace.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_bitmap_source_replace.gd >"$source_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$source_log" ||
+    ! grep -Fxq 'PASS entis_bitmap_source_replace: actual source transition, rejected decode, save and reload' "$source_log"; then
+    cat "$source_log" >&2
+    exit 1
+fi
+cat "$source_log"
 
 # Verify real generated Entis choice ownership with both codecs loaded, then
 # use the same normal owned child in the independent reference explorer.

@@ -114,6 +114,29 @@ func reload() -> void:
 			show_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
+# A running engine's failure is not evidence that Android revoked its read
+# grant. The exact committed owner is already validated; no reload worker may
+# overwrite this error or transiently describe a valid directory as revoked.
+func present_runtime_error(path: String, reason: String) -> void:
+	current = "" if grants == null else grants.selected_root()
+	candidate = ""
+	freshly_picked = false
+	_last_title = ""
+	_last_engine_id = ""
+	if not path.is_empty() and path == current and grants != null and grants.has_read_grant(path):
+		candidate = path
+		var entry := store.get_game(path)
+		_last_title = String(entry.get("title", ""))
+		_last_engine_id = String(entry.get("engine_id", ""))
+	_present()
+	if candidate.is_empty() and not current.is_empty():
+		# A failed query is not proof of revocation either. Actual admission
+		# still requires a verified grant before the next normal launch.
+		_set_status_badge("SAF 授权待核实", "warn")
+	_rebuild_shelf()
+	show_error(reason)
+
+
 func refresh_grants() -> void:
 	if _busy or _picker:
 		return

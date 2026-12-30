@@ -6,6 +6,7 @@ extends RefCounted
 ## the device, texture bindings, resident target, or submission boundary.
 const _Cache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
 const _Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
+const _Targets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
 
 const _PARAMS := """
 layout(push_constant, std430) uniform DrawParams {
@@ -50,11 +51,74 @@ void main() {
 }
 """
 
+# Format-1 or format-2 pixels into the native RGBX display. The original 7-bit signed
+# lerp truncates, so fixed-function floating blend cannot reproduce it.
+# For parameter 0 the two-pixel native branch copies exactly if both alphas
+# are >=254; an odd clipped row's last pixel has its own scalar copy branch.
+const _LEGACY_RGB_ALPHA7 := """#version 450
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+layout(set=0,binding=0) uniform sampler2D source_image;
+layout(rgba8,set=0,binding=1) uniform image2D target_image;
+layout(set=0,binding=2) uniform sampler2D secondary_image;
+layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; } p;
+void main() {
+	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
+	if(any(greaterThanEqual(local,p.dest.zw))) return;
+	ivec2 source=p.src.xy+local;
+	ivec2 target=p.dest.xy+local;
+	uvec4 s=uvec4(floor(texelFetch(source_image,source,0)*255.0+0.5));
+	uint coverage=uint(p.level.x);
+	uvec4 d=uvec4(floor(imageLoad(target_image,target)*255.0+0.5));
+	if(p.level.w==1) {
+		// Native direct mode-1 two-ARGB source composition (40CE20). Both
+		// source premultiplications truncate BEFORE mixing. Reconstructing
+		// a straight-alpha cache here would change actual native RGB bytes.
+		uvec4 t=uvec4(floor(texelFetch(secondary_image,p.src.zw+local,0)*255.0+0.5));
+		int aw=int((s.a*coverage)>>8u);
+		int bw=int((t.a*coverage)>>8u);
+		ivec4 a=ivec4((ivec3(s.rgb)*aw)>>8,aw);
+		ivec4 b=ivec4((ivec3(t.rgb)*bw)>>8,bw);
+		ivec4 mixed=a+(((b-a)*p.level.z)>>8);
+		if(mixed.a!=0) {
+			d.rgb=uvec3(clamp(((ivec3(d.rgb)*(256-mixed.a))>>8)+mixed.rgb,ivec3(0),ivec3(255)));
+			imageStore(target_image,target,vec4(d)/255.0);
+		}
+		return;
+	}
+	if(p.level.y==1) {
+		// Native RGB -> RGB parameter branch interpolates from SOURCE
+		// toward the destination with floor((256-coverage)/2), not the
+		// straight-alpha source weights used by ARGB.
+		int w=int((256u-coverage)>>1u);
+		d.rgb=uvec3(clamp(ivec3(s.rgb)+(((ivec3(d.rgb)-ivec3(s.rgb))*w)>>7),ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
+		return;
+	}
+	if(s.a<2u) return;
+	bool copy_rgb=false;
+	if(coverage==256u && s.a>=254u) {
+		int peer=local.x^1;
+		copy_rgb=peer>=p.dest.z || uint(floor(texelFetch(source_image,p.src.xy+ivec2(peer,local.y),0).a*255.0+0.5))>=254u;
+	}
+	if(copy_rgb) d.rgb=s.rgb;
+	else {
+		int w=int(((s.a>>1u)*coverage)>>8u);
+		ivec3 delta=(ivec3(s.rgb)-ivec3(d.rgb))*w;
+		d.rgb=uvec3(clamp(ivec3(d.rgb)+(delta>>7),ivec3(0),ivec3(255)));
+	}
+	// The fourth byte of an RGBX destination has no source-alpha semantics.
+	// Keep the resident presentation alpha unchanged, never normalize RGB by it.
+	imageStore(target_image,target,vec4(d)/255.0);
+}
+"""
+
 var _rd: RenderingDevice
 var _cache: _Cache
 var _batch: _Batch
 var _cache_epoch: RefCounted
 var _shader := RID()
+var _legacy_shader := RID()
+var _legacy_pipeline := RID()
 var _pipelines: Dictionary = {}
 
 
@@ -134,10 +198,17 @@ func _retire_unused_uniforms(uniforms: Array[RID]) -> void:
 
 ## Caller supplies its own checked attachment and closes the batch. No
 ## attachment generation advances until the owner marks a recorded list.
-func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary) -> Dictionary:
+func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary,
+		target := RID(), targets: _Targets = null) -> Dictionary:
 	if not _owns_context() or not framebuffer.is_valid() or not _shader.is_valid() \
 			or not _batch.owns_global_graph(_rd) or not _batch.reserve_draw_count(draws.size()):
 		return _fail("Invalid affine attachment, batch owner or command budget")
+	for draw: Dictionary in draws:
+		if _is_legacy(draw):
+			if targets == null: return _fail("Legacy RGBX alpha requires the caller's exact storage attachment")
+			var storage := targets.storage_attachment(target,framebuffer)
+			if not storage.is_valid(): return _fail("Legacy RGBX alpha requires color/storage RGBA8 support")
+			return _record_mixed(framebuffer,storage,clear,draws,textures)
 	var format := _rd.framebuffer_get_format(framebuffer)
 	var uniforms: Array[RID] = []
 	var by_sample: Dictionary = {}
@@ -184,6 +255,106 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 	return {"ok":true}
 
 
+static func _is_legacy(draw: Dictionary) -> bool:
+	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_transition"]
+
+
+func _initialize_legacy_pipeline() -> bool:
+	if _legacy_pipeline.is_valid(): return true
+	var source := RDShaderSource.new()
+	source.source_compute = _LEGACY_RGB_ALPHA7
+	var spirv := _rd.shader_compile_spirv_from_source(source)
+	if spirv == null or not spirv.compile_error_compute.is_empty(): return false
+	_legacy_shader = _rd.shader_create_from_spirv(spirv)
+	if _legacy_shader.is_valid(): _legacy_pipeline = _rd.compute_pipeline_create(_legacy_shader)
+	return _legacy_pipeline.is_valid()
+
+
+## Ordinary draws still use the one normal list. A mixed plan closes its
+## raster segments around exact destination-dependent bitmap dispatches; RD's
+## main graph owns the color/storage resource transitions and all leases.
+func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary) -> Dictionary:
+	var leading_clear := 1 if _is_legacy(draws[0]) else 0
+	if not _batch.reserve_draw_count(draws.size()+leading_clear) or not _initialize_legacy_pipeline():
+		return _fail("Legacy RGBX alpha pipeline or command budget unavailable")
+	var format := _rd.framebuffer_get_format(framebuffer)
+	var prepared: Array[RID] = []
+	var pipelines: Array[RID] = []
+	# Preflight every uniform and pipeline, including the exact owned storage
+	# image, before recording the first clear. No partial frame is published.
+	for draw: Dictionary in draws:
+		var legacy := _is_legacy(draw)
+		var pipeline := _legacy_pipeline if legacy else _pipeline_for(format,draw.blend)
+		var source: RDUniform = _cache.sampled_base_uniform(0,draw.key,textures,false if legacy else draw.linear)
+		var uniform := RID()
+		if pipeline.is_valid() and source != null:
+			var descriptors: Array[RDUniform] = [source]
+			if legacy:
+				var destination := RDUniform.new()
+				destination.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+				destination.binding = 1
+				destination.add_id(target)
+				descriptors.append(destination)
+				var second: RDUniform = _cache.sampled_base_uniform(2,draw.secondary,textures,false)
+				if second == null:
+					_retire_unused_uniforms(prepared)
+					return _fail("Exact RGBX second source unavailable")
+				descriptors.append(second)
+			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
+		if not uniform.is_valid():
+			_retire_unused_uniforms(prepared)
+			return _fail("Mixed affine draw source or pipeline unavailable")
+		prepared.append(uniform)
+		pipelines.append(pipeline)
+	var index := 0
+	var needs_clear := true
+	while index < draws.size() or needs_clear:
+		if needs_clear or (index < draws.size() and not _is_legacy(draws[index])):
+			var start := index
+			var list := _rd.draw_list_begin(framebuffer,RenderingDevice.DRAW_CLEAR_COLOR_0 if needs_clear else RenderingDevice.DRAW_DEFAULT_ALL,
+				PackedColorArray([clear]) if needs_clear else PackedColorArray())
+			if list <= 0:
+				_retire_unused_uniforms(prepared.slice(index))
+				return _fail("Could not open mixed owned raster segment")
+			needs_clear = false
+			var segment_uniforms: Array[RID] = []
+			while index < draws.size() and not _is_legacy(draws[index]):
+				var draw: Dictionary = draws[index]
+				_rd.draw_list_bind_render_pipeline(list,pipelines[index])
+				_rd.draw_list_bind_uniform_set(list,prepared[index],0)
+				_rd.draw_list_enable_scissor(list,Rect2(draw.scissor))
+				_rd.draw_list_set_push_constant(list,draw.constants,draw.constants.size())
+				if draw.blend == "constant_interpolation":
+					var o: float = draw.opacity
+					_rd.draw_list_set_blend_constants(list,Color(o,o,o,o))
+				_rd.draw_list_draw(list,false,1,6)
+				segment_uniforms.append(prepared[index])
+				index += 1
+			_rd.draw_list_end()
+			if not _batch.recorded_draw_list(framebuffer,segment_uniforms,index-start):
+				_retire_unused_uniforms(prepared.slice(start))
+				return _fail("Mixed raster segment was not retained by its owner")
+		else:
+			var draw: Dictionary = draws[index]
+			if not _batch.reserve_upload(0):
+				_retire_unused_uniforms(prepared.slice(index))
+				return _fail("Legacy RGBX alpha dispatch budget unavailable")
+			var commands := _rd.compute_list_begin()
+			if commands <= 0:
+				_retire_unused_uniforms(prepared.slice(index))
+				return _fail("Could not open exact legacy RGBX dispatch")
+			_rd.compute_list_bind_compute_pipeline(commands,_legacy_pipeline)
+			_rd.compute_list_bind_uniform_set(commands,prepared[index],0)
+			_rd.compute_list_set_push_constant(commands,draw.constants,draw.constants.size())
+			var extent: Vector2i = draw.scissor.size
+			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/8.0),ceili(float(extent.y)/8.0),1)
+			_rd.compute_list_end()
+			var uploads: Array[RID] = []
+			_batch.recorded_dispatch(prepared[index],uploads,0)
+			index += 1
+	return {"ok":true}
+
+
 func dispose() -> void:
 	if not is_instance_valid(_rd) or not RenderingServer.is_on_render_thread() \
 			or _rd != RenderingServer.get_rendering_device():
@@ -191,6 +362,10 @@ func dispose() -> void:
 	for pipeline: RID in _pipelines.values():
 		if pipeline.is_valid(): _rd.free_rid(pipeline)
 	_pipelines.clear()
+	if _legacy_pipeline.is_valid(): _rd.free_rid(_legacy_pipeline)
+	if _legacy_shader.is_valid(): _rd.free_rid(_legacy_shader)
+	_legacy_pipeline = RID()
+	_legacy_shader = RID()
 	if _shader.is_valid(): _rd.free_rid(_shader)
 	_shader = RID()
 	_batch = null

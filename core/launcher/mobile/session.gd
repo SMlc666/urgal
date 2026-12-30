@@ -229,8 +229,9 @@ func should_close_session(engine: UrgalEngine) -> bool:
 	return true
 
 
-func returned() -> void:
+func returned(problem := "") -> void:
 	_persist_playtime(true)
+	var returning_path := _active_path
 	_active_path = ""
 	_session_accum_ms = 0
 	_foreground = false
@@ -245,7 +246,10 @@ func returned() -> void:
 	_orientation(false)
 	library.show()
 	if not _rollback:
-		library.reload()
+		if problem.is_empty():
+			library.reload()
+		else:
+			library.present_runtime_error(returning_path, problem)
 
 
 func _compute_game_bounds() -> Rect2:

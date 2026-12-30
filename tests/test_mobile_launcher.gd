@@ -99,6 +99,7 @@ class GrantWitnessHy extends UrgalKogadoHyEngine:
 	var grant_at_boot := false
 	var metadata_at_boot := ""
 	var runtime_observations: Array
+	var runtime_fault := ""
 
 	func mobile_runtime_capability() -> Dictionary:
 		runtime_observations.append({
@@ -112,6 +113,11 @@ class GrantWitnessHy extends UrgalKogadoHyEngine:
 		grant_at_boot = grant_transport.has_read_grant(expected_uri)
 		metadata_at_boot = grant_transport.selected_root()
 		return super.boot(p_game_dir)
+
+	func host_tick(delta: float) -> Dictionary:
+		if not runtime_fault.is_empty():
+			return {"error":runtime_fault}
+		return super.host_tick(delta)
 
 
 func _check(ok: bool, reason: String) -> void:
@@ -708,10 +714,22 @@ func _run() -> void:
 		_check(paused, "Background must pause Hy")
 		host.mobile._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 		_check(not paused, "Resume the session we paused")
-		host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+		# A real, active normal hosted owner returns an engine-step error.
+		# Only the error injection is synthetic; actual teardown, shelf and
+		# persisted grant metadata must follow the normal launcher path.
+		var before := [grants.writes, grants.attempts, grants.stage_releases.size()]
+		witnessed.runtime_fault = "generated native renderer rejected selector 123"
+		host._process(0.0)
 		await process_frame
-		await _wait_ready(view)
-	_check(host.active_player == null and view.visible and view.candidate == tree, "Back from Hy title must restore last game")
+		await process_frame
+		_check(host.active_player == null and host.active_engine == null and view.visible
+			and view.candidate == tree and view.current == tree and not view.freshly_picked
+			and not view._busy and view._status_badge_label.text == "SAF 权限正常"
+			and view._message.visible and view._message.text == witnessed.runtime_fault
+			and grants.has_read_grant(tree) and grants.has_read_grant(unrelated)
+			and [grants.writes, grants.attempts, grants.stage_releases.size()] == before,
+			"Engine-step fault preserves exact authorization, shelf identity and its real error without regrant")
+	_check(host.active_player == null and view.visible and view.candidate == tree, "Return from hosted fault must restore last game")
 	await _capture(view, "return")
 	grants.valid = false
 	view.reload()

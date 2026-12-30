@@ -389,7 +389,7 @@ unsafe extern "C" fn step(
                     .as_mut()
                     .ok_or(URGAL_CORE_ERR_INTERNAL)?
                     .capture(plan, frame_index)
-                    .map_err(|(message, code)| s.fail(message, code))?;
+                    .map_err(|(message, code)| s.fail(&message, code))?;
                 s.latest_ir = Some(frame);
                 flags |= URGAL_STEP_FLAG_IR_DIRTY;
             }

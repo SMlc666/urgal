@@ -660,6 +660,122 @@ pub fn write_siglus_mpeg_movie_fixture(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir.join("mov"))
 }
 
+/// Authored non-musical, isolated calibration tones and ordinary audio
+/// transition commands. No stock media or inferred game event sequence.
+pub fn write_siglus_audio_transition_fixture(dir: &Path, mode: &str) -> io::Result<()> {
+    use codes::*;
+    write_siglus_fixture(dir, 160, 120)?;
+    let tone = "urgal-transition-tone";
+    let prepared = "urgal-ready-tone";
+    let wait = [ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE];
+    let pcm = |op| [ELM_GLOBAL_PCMCH, ELM_ARRAY, 0, op];
+    let mut code = Code::default();
+    code.line(1);
+    match mode {
+        "se-fade" => {
+            code.typed_command(&[ELM_GLOBAL_SE, ELM_SE_PLAY_BY_FILE_NAME], &[(FM_STR, 0)])
+                .command(&wait, &[])
+                .line(2)
+                .command(&[ELM_GLOBAL_SE, ELM_SE_STOP], &[500])
+                .command(&wait, &[]);
+        }
+        "silent" => {
+            code.command(&wait, &[])
+                .line(2)
+                .command(&[ELM_GLOBAL_SE, ELM_SE_STOP], &[500])
+                .command(&wait, &[]);
+        }
+        "bgm-ready" => {
+            code.typed_command(&[ELM_GLOBAL_BGM, ELM_BGM_READY], &[(FM_STR, 1)])
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_SET_VOLUME], &[255, 0])
+                .command(&wait, &[])
+                .line(2)
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_RESUME], &[0])
+                .command(&wait, &[])
+                .line(3)
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_PAUSE], &[500])
+                .command(&wait, &[])
+                .line(4)
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_RESUME], &[0])
+                .command(&wait, &[])
+                .line(5)
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_STOP], &[500])
+                .command(&wait, &[]);
+        }
+        "bgm-ready-overlap" => {
+            code.typed_command(&[ELM_GLOBAL_SE, ELM_SE_PLAY_BY_FILE_NAME], &[(FM_STR, 0)])
+                .typed_command(&[ELM_GLOBAL_BGM, ELM_BGM_READY], &[(FM_STR, 1)])
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_SET_VOLUME], &[255, 0])
+                .command(&wait, &[])
+                .line(2)
+                .command(&[ELM_GLOBAL_SE, ELM_SE_STOP], &[0])
+                .command(&[ELM_GLOBAL_BGM, ELM_BGM_RESUME], &[0])
+                .command(&wait, &[]);
+        }
+        "pcm-ready" => {
+            code.typed_command(&pcm(ELM_PCMCH_READY), &[(FM_STR, 1)])
+                .command(&pcm(ELM_PCMCH_SET_VOLUME), &[255, 0])
+                .command(&wait, &[])
+                .line(2)
+                .command(&pcm(ELM_PCMCH_RESUME), &[0])
+                .command(&wait, &[])
+                .line(3)
+                .command(&pcm(ELM_PCMCH_PAUSE), &[500])
+                .command(&wait, &[])
+                .line(4)
+                .command(&pcm(ELM_PCMCH_RESUME), &[0])
+                .command(&wait, &[])
+                .line(5)
+                .command(&pcm(ELM_PCMCH_STOP), &[500])
+                .command(&wait, &[]);
+        }
+        "ready-overlap" => {
+            code.typed_command(&[ELM_GLOBAL_SE, ELM_SE_PLAY_BY_FILE_NAME], &[(FM_STR, 0)])
+                .typed_command(&pcm(ELM_PCMCH_READY), &[(FM_STR, 1)])
+                .command(&pcm(ELM_PCMCH_SET_VOLUME), &[255, 0])
+                .command(&wait, &[])
+                .line(2)
+                .command(&[ELM_GLOBAL_SE, ELM_SE_STOP], &[0])
+                .command(&pcm(ELM_PCMCH_RESUME), &[0])
+                .command(&wait, &[]);
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "audio transition fixture mode",
+            ));
+        }
+    }
+    code.command(&[ELM_GLOBAL_TIMEWAIT], &[60_000]);
+    let menu = Code::default().line(7).eof();
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[
+            ("start", scene_chunk(&code.eof(), &[tone, prepared])),
+            ("menu", scene_chunk(&menu, &[])),
+        ]),
+    )?;
+    if mode != "silent" {
+        fs::create_dir_all(dir.join("wav"))?;
+        fs::write(
+            dir.join("wav").join(format!("{tone}.wav")),
+            encode_sine_wav_pcm16(48_000, 2, 400.0, 0.2, 240_000),
+        )?;
+        fs::write(
+            dir.join("wav").join(format!("{prepared}.wav")),
+            encode_sine_wav_pcm16(48_000, 2, 1200.0, 0.2, 240_000),
+        )?;
+    }
+    if mode.starts_with("bgm-") {
+        fs::create_dir_all(dir.join("bgm"))?;
+        fs::write(
+            dir.join("bgm").join(format!("{prepared}.wav")),
+            encode_sine_wav_pcm16(48_000, 2, 1200.0, 0.2, 240_000),
+        )?;
+    }
+    Ok(())
+}
+
 /// Generate a small file-backed Siglus frontier, using ordinary front-stage
 /// rectangle, SE and forced key-wait commands. No observation code runs in
 /// the fixture; the host receives exactly the normal authored formats.

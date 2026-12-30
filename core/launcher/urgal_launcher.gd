@@ -263,11 +263,11 @@ func _retire_session() -> bool:
 	return true
 
 
-func stop_game() -> void:
+func stop_game(problem := "") -> void:
 	if not _retire_session() or _session != null:
 		return # Never reset a replacement activated during old tree cleanup.
 	if mobile != null:
-		mobile.returned()
+		mobile.returned(problem)
 	else:
 		if has_node("VBox"):
 			$VBox.show()
@@ -286,12 +286,10 @@ func _process(delta: float) -> void:
 		return # A result belongs only to the session that produced it.
 	var problem := String(step.get("error", ""))
 	if not problem.is_empty():
-		stop_game()
+		stop_game(problem)
 		if _session != null:
 			return # The old shutdown may itself have started a new game.
-		if mobile != null:
-			mobile.library.show_error(problem)
-		elif status_label != null:
+		if mobile == null and status_label != null:
 			status_label.text = problem
 	elif bool(step.get("quit", false)):
 		stop_game()

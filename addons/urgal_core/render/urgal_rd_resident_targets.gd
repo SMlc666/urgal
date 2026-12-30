@@ -106,6 +106,12 @@ func allocate(size: Vector2i, color_attachment := false) -> RID:
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 	format.usage_bits |= RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT if color_attachment \
 		else RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	# The same resident color attachment can receive ordered exact bitmap
+	# kernels as storage access on capable devices. Keep ordinary hardware
+	# raster targets available on a device without this optional usage pair.
+	var storage_usage := format.usage_bits | RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	var mixed_storage := color_attachment and _rd.texture_is_format_supported_for_usage(format.format,storage_usage)
+	if mixed_storage: format.usage_bits = storage_usage
 	var rid := _rd.texture_create(format, RDTextureView.new())
 	if not rid.is_valid(): return RID()
 	var framebuffer := RID()
@@ -114,7 +120,7 @@ func allocate(size: Vector2i, color_attachment := false) -> RID:
 		if not framebuffer.is_valid():
 			_rd.free_rid(rid)
 			return RID()
-	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer}
+	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer, "mixed_storage": mixed_storage}
 	return rid
 
 
@@ -159,6 +165,13 @@ func resolve(source: RID, source_bytes: int, target: RID, size: Vector2i,
 ## not by a buffer-to-texture compute copy. Its RID stays owned by this target.
 func framebuffer(target: RID, size: Vector2i, generation: int) -> RID:
 	return _targets[target].framebuffer if accepts(target, size, generation) else RID()
+
+
+## Borrow only the exact tracked framebuffer/texture pair on this owner.
+func storage_attachment(target: RID, framebuffer: RID) -> RID:
+	if not _owns_main_graph() or not _targets.has(target): return RID()
+	var entry: Dictionary = _targets[target]
+	return target if entry.framebuffer == framebuffer and entry.mixed_storage else RID()
 
 
 func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:

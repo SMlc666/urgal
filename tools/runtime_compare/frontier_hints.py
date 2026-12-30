@@ -38,6 +38,9 @@ PROFILE_SCOPES = {
     "hy_live_control_drag_motion": ("semantic_state_and_nine_config_tracks_and_logical_motion",
         ("clock_roi_change_only", "clock_roi_and_natural_judgment_only")),
 }
+# New optional menu-slot evidence never upgrades historical hints. The
+# prior report must attest that exact opt-in producer as well.
+PROFILE_SCOPES["hy_live_control_drag_audio_motion_roles_bgm_slot"] = PROFILE_SCOPES["hy_live_control_drag_audio_motion_roles"]
 RESULT_STATUSES = frozenset({"pass", "diff", "not_run"})
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
 SOURCE_ID = re.compile(r"[1-9][0-9]{0,15}\Z")
@@ -103,6 +106,12 @@ def encode_hints(paths):
 
 def _profile_scope_matches(profile, native):
     scope, media = PROFILE_SCOPES[profile]
+    if profile.endswith("_bgm_slot"):
+        if native.get("bgm_current_comparison") != "pre_action_current_menu_slot_playing_only":
+            return False
+        profile = profile.removesuffix("_bgm_slot")
+    elif "bgm_current_comparison" in native:
+        return False
     if profile == "hy_live_control_drag_audio_motion_roles":
         # Only the existing owner-expanded role producer has this scope.
         # Its logical audio starts supply priorities, not fresh role evidence.

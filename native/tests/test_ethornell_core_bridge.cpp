@@ -178,6 +178,71 @@ void timed_fixture(const fs::path& root, int32_t duration) {
     write_bp_archive(root,bp,nullptr);
 }
 
+
+// Same actual native authored Graph90 calls as the timed fixture. At the
+// third frame a plain Sprite and a real Window's retained private bitmap
+// use the recovered RGBX selector at the exact native 27/256 coverage.
+void blend_selector_fixture(const fs::path& root, int32_t selector=1, int32_t format=2) {
+    Bytes bp;
+    const auto push = [&](int32_t value) {
+        if (value >= -128 && value <= 127) {
+            bp.insert(bp.end(), {0, static_cast<uint8_t>(value)});
+        } else if (value >= -32768 && value <= 32767) {
+            bp.insert(bp.end(), {1, static_cast<uint8_t>(value), static_cast<uint8_t>(static_cast<uint32_t>(value) >> 8)});
+        } else {
+            bp.push_back(2);
+            for (unsigned i=0;i<4;++i) bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value) >> (i*8)));
+        }
+    };
+    const auto call = [&](uint8_t group, uint8_t op, std::initializer_list<int32_t> args = {}) {
+        for (auto value : args) push(value);
+        bp.insert(bp.end(), {group, op});
+    };
+    const auto yield = [&] { call(0x80,0x5f); };
+    call(0x90,0x11,{10,800,600,1});
+    call(0x90,0x13,{10,0x00c80000});
+    call(0x90,0x40,{10});
+    call(0x90,0x4c,{1,1});
+    yield();
+    call(0x90,0x11,{11,80,70,1});
+    call(0x90,0x13,{11,0x0000c800});
+    call(0x90,0x11,{12,80,60,format});
+    call(0x90,0x13,{12,format==1 ? 0x000000c8 : static_cast<int32_t>(0xc80000c8u)});
+    constexpr int32_t first=std::numeric_limits<int32_t>::min(), second=first+1;
+    call(0x90,0x50);
+    call(0x90,0x56,{-20,10,11,128,0,100});
+    call(0x90,0x54,{first,1});
+    call(0x90,0x50);
+    call(0x90,0x56,{30,40,12,128,128,200});
+    call(0x90,0x54,{second,1});
+    yield();yield();
+    call(0x90,0x56,{second,760,550,12,selector,229,200});
+    call(0x90,0x54,{second,1});
+    constexpr int32_t window=static_cast<int32_t>(0xb0000000u);
+    call(0x90,0x80,{40,22});
+    call(0x90,0x86,{0,0,12}); // actual window result + three source operands
+    call(0x90,0x85,{window,745,540,selector,229,0,300});
+    call(0x90,0x0c,{1,0});
+    // Keep the real native graph alive across a bounded clock procedure;
+    // bare yields can coalesce before presentation when a Window is created.
+    call(0x90,0x22,{second,213,64,128,0,0,0});
+    yield();yield();
+    if(format==2 && selector==1) {
+        // Actual native mode-1 two-ARGB transition, with a live clock
+        // procedure updating only its transition value (not base alpha).
+        call(0x90,0x11,{13,80,60,2});
+        call(0x90,0x13,{13,static_cast<int32_t>(0x80c8c800u)});
+        call(0x90,0x58,{second,760,550,12,13,128,0,200,1});
+        call(0x90,0x54,{second,1});
+        call(0x90,0x22,{second,200,64,128,0,0,0});
+        yield();yield();
+    }
+    call(0x90,0x81,{window});
+    call(0x90,0x51,{first});call(0x90,0x51,{second});
+    yield();yield();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
 struct Session {
     const UrgalCoreApiV1& api;
     UrgalCoreHostInstance host;
@@ -244,6 +309,12 @@ int main(int argc, char** argv) {
         const auto duration = std::string_view(argv[3]);
         assert(duration == "128" || duration == "160");
         timed_fixture(root, duration == "128" ? 128 : 160);
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--blend-selector-fixture") {
+        const fs::path root(argv[2]);
+        assert(fs::create_directory(root));
+        blend_selector_fixture(root);
         return 0;
     }
     if (argc == 6 && std::string_view(argv[1]) == "--writer-scope") {
@@ -719,6 +790,65 @@ int main(int argc, char** argv) {
         assert(legacy.create() != 0 && !legacy.host.core_instance);
         assert(!fs::exists(root / "touch-refused" / "BGI.gdb"));
         std::puts("ETHORNELL_DELEGATED_OWNER=PASS REAL_TOUCH_DESCRIPTOR INPUT_NEGATIVE EXACT_CPU_IR_PCM PRIVATE_SAVE PATCH_PROJECTION LEGACY_REFUSED");
+    }
+    {
+        // All three native alpha selectors use the same exact main RGBX
+        // pixel path for plain format-1 and format-2 sources. The actual
+        // Window backing owns source format 2, independently of its source
+        // bitmap's original format. No CPU approximation is exercised here.
+        for (const auto selector : {0,1,0x20}) for (const auto format : {1,2}) {
+            const auto suffix=std::to_string(selector)+"-"+std::to_string(format);
+            const auto game=root/("recovered-blend-"+suffix);
+            blend_selector_fixture(game,selector,format);
+            Session strict(api,game,root/("blend-strict-"+suffix),URGAL_RENDER_MODE_RENDER_IR);
+            assert(strict.create()==0);
+            bool witnessed=false,witnessed_direct=false,quit=false;
+            for (int tick=0;tick<32 && !quit;++tick) {
+                const auto step=strict.step(16000);
+                if(step.flags&URGAL_STEP_FLAG_IR_DIRTY) {
+                    UrgalRenderIrViewV1 actual{};actual.struct_size=sizeof(actual);
+                    assert(api.acquire_render_ir(strict.host.core_instance,&actual)==0);
+                    const std::string_view json(reinterpret_cast<const char*>(actual.command_bytes),actual.command_byte_len);
+                    const std::string_view marker="\"blend\":\"legacy_rgb_alpha7\"";
+                    const auto first=json.find(marker);
+                    if(first!=std::string_view::npos) {
+                        const bool direct_mode=json.find("\"blend\":\"legacy_rgbx_transition\"")!=std::string_view::npos;
+                        if(direct_mode) {
+                            assert(selector==1 && format==2 && json.find("\"native_rgbx_secondary\":{")!=std::string_view::npos);
+                            witnessed_direct=true;
+                        } else {
+                            assert(json.find(marker,first+marker.size())!=std::string_view::npos);
+                            witnessed=true;
+                        }
+                        assert(actual.command_count==5 && json.find("\"native_bitmap_format\":2")!=std::string_view::npos);
+                        if(format==1) assert(json.find("\"native_bitmap_format\":1")!=std::string_view::npos);
+                    }
+                    api.release_render_ir(strict.host.core_instance,&actual);
+                }
+                quit=bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED);
+            }
+            assert(witnessed&&quit);
+            if(selector==1 && format==2) assert(witnessed_direct);
+        }
+        const auto game=root/"unrecovered-blend";
+        blend_selector_fixture(game,4,2);
+        Session strict(api,game,root/"blend-unrecovered",URGAL_RENDER_MODE_RENDER_IR);
+        assert(strict.create()==0);
+        assert(strict.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+        assert(strict.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+        UrgalRenderIrViewV1 prior{};prior.struct_size=sizeof(prior);
+        assert(api.acquire_render_ir(strict.host.core_instance,&prior)==0);
+        const Bytes exact(prior.command_bytes,prior.command_bytes+prior.command_byte_len);
+        UrgalStepResultV1 refused{sizeof(refused),0,0,0,0};
+        int32_t code=0;
+        for(int tick=0;tick<16 && code==0;++tick) code=api.step(strict.host.core_instance,16000,&refused);
+        assert(code==URGAL_CORE_ERR_UNSUPPORTED);
+        const std::string_view reason(api.last_error(strict.host.core_instance));
+        assert(reason.find("unrecovered native blend selector 4 (draw ")!=std::string_view::npos);
+        assert(std::equal(exact.begin(),exact.end(),prior.command_bytes));
+        api.release_render_ir(strict.host.core_instance,&prior);
+        assert(api.step(strict.host.core_instance,16000,&refused)==URGAL_CORE_ERR_UNSUPPORTED);
+        std::puts("ETHORNELL_NATIVE_RGBX_ALPHA=PASS SIX_NATIVE_SPRITE_WINDOW_FORMATS DIRECT_TWO_SOURCE_TRANSITION EXACT_IR_LEASE UNKNOWN_SELECTOR_REFUSED");
     }
     std::puts("[PASS] Ethornell native ordinary archive, VM, immutable framebuffer, isolated PCM, real key transition, resize, save restore, VFS and owner leases");
 }

@@ -269,6 +269,22 @@ class FrontierHintsTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 from_log(report_log(report))
 
+    def test_current_bgm_hints_require_exact_optional_profile_scope(self):
+        report=self.report(); expected=select_hints(report)
+        report["comparison"]["profile"]="hy_live_control_drag_audio_motion_roles_bgm_slot"
+        report["native"].update(scope="semantic_state_nine_config_tracks_audio_starts_and_logical_motion",
+            media_comparison="audio_starts_clock_roi_and_natural_judgment_only",
+            role_media_comparison="role_starts_only_source_identity_unverified",
+            bgm_current_comparison="pre_action_current_menu_slot_playing_only")
+        self.assertEqual(from_log(report_log(report)),expected)
+        for value in (None,"source_identity",True):
+            bad=deepcopy(report)
+            if value is None: del bad["native"]["bgm_current_comparison"]
+            else: bad["native"]["bgm_current_comparison"]=value
+            with self.assertRaises(Refused): from_log(report_log(bad))
+        report["comparison"]["profile"]="hy_live_control_drag_audio_motion_roles"
+        with self.assertRaises(Refused): from_log(report_log(report))
+
     def test_role_hints_require_exact_owner_expanded_profile_scope_and_marker(self):
         report = self.report()
         expected = select_hints(report)

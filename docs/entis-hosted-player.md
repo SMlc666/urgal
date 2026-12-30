@@ -48,6 +48,22 @@ The standalone Android app keeps its picker and export. The separate
 without replacing the player’s authored input or lifecycle. Synthetic
 execution is not evidence of original-game playability or media parity.
 
+## Committed image source descriptors
+
+An ordinary Sprite.LoadImage or Resource.LoadImage only replaces its saved
+source name after decoding succeeds. A successful direct sprite load replaces
+any previous resource attachment; a lazy AttachImage replaces the descriptor
+and attachment only when that resource supplies an image. Rejected requests
+preserve the previous live bitmap, animation metadata and source identity, and
+do not change the existing native status conventions.
+
+The codec-enabled test uses ordinary generated CSX to load single- and
+two-frame ERI entries, attempt absent and malformed resources (including a
+lazy resource manager attachment), and execute real File.SaveObject and
+File.LoadObject. Direct and attached success controls remain restorable;
+rejected loads cannot corrupt the previously committed source. This tests
+generated resource descriptor consistency, not original-game parity.
+
 ## Projected button physical lifetime
 
 A projected native button accepts commands only from the current authored
@@ -89,3 +105,21 @@ mutation of an unrelated filter leaves the current modal's request intact.
 `tests/test_entis_scoped_filter_lifecycle.gd` enters the normal generated
 Story and Config, queues actual Escape, runs the authored reload/close and
 verifies that a fresh matching Escape still returns to the actual Story.
+
+## Decoded bitmap ownership
+
+Shared ERI decode cache entries and batched form decodes are read-only sources.
+Ordinary sprite loads share their CPU images and published textures until a
+sprite paints into its own bitmap. FillRect and DrawImage detach at the
+first paint, updating only that sprite's frame references and texture; later
+writes reuse its owned image. A fully transparent DrawImage remains a no-op.
+The ownership marker remains attached to live images even after cache eviction. Explicit Resource.LoadImage
+still creates private images, preserving its existing AttachImage semantics.
+
+The codec co-load gate runs generated file-backed CSX Title sessions with
+independent sprite loads, actual FillRect and opaque/blended/rotated DrawImage,
+transparent no-op, cache eviction, regular-cache-disabled page-local form
+decodes, and a real File.SaveObject/LoadObject cycle of an authored
+two-frame animation. The test checks both logical pixel
+readback and projected texture identity; it does not assert display capture,
+mutable pixel persistence across saves or original-game parity.
