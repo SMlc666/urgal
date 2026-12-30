@@ -19,9 +19,6 @@ enum AppState {
 
 var framebuffer: UrgalFramebuffer = null
 var inspector: UrgalInspector = null
-# One recovery view per ordinary player, mounted in the mobile controls
-# when present; otherwise shown only on an actual desktop failure.
-var _rhythm_recovery_view: Control
 
 var vfs: UrgalVFS = UrgalVFS.new()
 var clock: UrgalSampleAudioClock = UrgalSampleAudioClock.new()
@@ -1348,71 +1345,8 @@ func _advance_avg_button_animation(delta: float) -> void:
 		avg_dirty = true
 
 
-func _make_rhythm_recovery_view() -> Control:
-	if not is_instance_valid(_rhythm_recovery_view):
-		var script := load("res://engines/kogado_hy/mobile/rhythm_recovery.gd") as Script
-		_rhythm_recovery_view = script.new()
-	return _rhythm_recovery_view
-
-
-func claim_mobile_rhythm_recovery(container: Control) -> Control:
-	var view := _make_rhythm_recovery_view()
-	if view.get_parent() != null and view.get_parent() != self and view.get_parent() != container:
-		return null # A second mobile owner cannot steal the active view.
-	if view.is_connected("chosen", _recover_desktop_rhythm):
-		view.disconnect("chosen", _recover_desktop_rhythm)
-	if view.get_parent() == null:
-		container.add_child(view)
-	elif view.get_parent() != container:
-		view.call("sync", null)
-		view.reparent(container, false)
-	return view
-
-
-func release_mobile_rhythm_recovery(container: Control) -> void:
-	if not is_instance_valid(_rhythm_recovery_view) or _rhythm_recovery_view.get_parent() != container:
-		return
-	_rhythm_recovery_view.call("sync", null)
-	_rhythm_recovery_view.reparent(self, false)
-	_rhythm_recovery_view.connect("chosen", _recover_desktop_rhythm)
-
-
-func _recover_desktop_rhythm(retry: bool, owner: int, request: int) -> void:
-	if not is_instance_valid(_rhythm_recovery_view) or _rhythm_recovery_view.get_parent() != self \
-			or not is_inside_tree() or get_tree().paused or not is_visible_in_tree() \
-			or owner != get_instance_id() or request != _performance._request \
-			or app_state != AppState.MUSICU or _performance.pending or _performance.error.is_empty():
-		return
-	_performance.recover(retry)
-
-
-func _sync_desktop_rhythm_recovery() -> void:
-	if not is_inside_tree():
-		return
-	var failed := app_state == AppState.MUSICU and not _performance.pending and not _performance.error.is_empty()
-	if not is_instance_valid(_rhythm_recovery_view):
-		if not failed:
-			return
-		var view := _make_rhythm_recovery_view()
-		add_child(view)
-		view.connect("chosen", _recover_desktop_rhythm)
-	# The mobile host owns layout and input while the very same view is
-	# mounted there. A normal desktop frame never creates a second one.
-	if _rhythm_recovery_view.get_parent() != self:
-		return
-	if not failed:
-		_rhythm_recovery_view.call("sync", null)
-		return
-	_rhythm_recovery_view.call("sync", self)
-	var area := Vector2(minf(640, maxf(0, size.x - 16)), minf(184, maxf(112, size.y * 0.4)))
-	_rhythm_recovery_view.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_rhythm_recovery_view.size = area
-	_rhythm_recovery_view.position = Vector2(maxf(0, (size.x - _rhythm_recovery_view.size.x) * 0.5),
-		maxf(0, size.y - _rhythm_recovery_view.size.y - 8))
-
-
 func _process(delta: float) -> void:
-	_sync_desktop_rhythm_recovery()
+	_forms.sync_desktop_rhythm_recovery()
 	if perf_probe != null:
 		perf_probe.delivery(self)
 	if app_state != AppState.AVG or avg_menu_open or _page_wipe.active():

@@ -32,7 +32,7 @@ func _ready() -> void:
 	add_child(keys)
 	if not is_instance_valid(_player):
 		return
-	recovery = _player.claim_mobile_rhythm_recovery(self) as Recovery
+	recovery = _player._forms.claim_mobile_rhythm_recovery(self) as Recovery
 	if recovery != null:
 		recovery.chosen.connect(_recover)
 		recovery.minimum_size_changed.connect(_recovery_minimum_changed)
@@ -138,7 +138,7 @@ func retire() -> void:
 		if recovery.minimum_size_changed.is_connected(_recovery_minimum_changed):
 			recovery.minimum_size_changed.disconnect(_recovery_minimum_changed)
 		if is_instance_valid(_player):
-			_player.release_mobile_rhythm_recovery(self)
+			_player._forms.release_mobile_rhythm_recovery(self)
 		recovery = null
 	_player = null
 	_engine = null

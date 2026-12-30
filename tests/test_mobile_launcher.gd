@@ -448,7 +448,7 @@ func _run() -> void:
 		_check(retry != null and leave != null and reason != null and not host.mobile.overlay.keys.visible,
 			"Offer touch recovery instead of inert typing keys")
 		if retry and leave and reason:
-			_check(host.mobile.overlay.recovery == player.get("_rhythm_recovery_view")
+			_check(host.mobile.overlay.recovery == player._forms.get("_rhythm_recovery_view")
 				and reason.is_visible_in_tree() and reason.text == player._performance.error
 				and reason.accessibility_name == player._performance.error,
 				"Actual Story preparation failure reports its exact safe reason in one shared recovery view")
@@ -496,7 +496,7 @@ func _run() -> void:
 				and player._performance.error == "Song choreography unavailable: anime_nonzero_timestamp_unimplemented"
 				and reason.text == player._performance.error
 				and reason.accessibility_name == player._performance.error
-				and host.mobile.overlay.recovery == player.get("_rhythm_recovery_view"),
+				and host.mobile.overlay.recovery == player._forms.get("_rhythm_recovery_view"),
 				"New Free Play owner reports its longer actual choreography refusal")
 			_check(host.mobile.overlay.get_global_rect().encloses(host.mobile.overlay.recovery.get_global_rect())
 				and host.mobile.overlay.recovery.get_global_rect().encloses(reason.get_global_rect())

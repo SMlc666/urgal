@@ -312,7 +312,7 @@ func _play_case(game: String, save: String, variant: String, story: bool, enable
 		var view := p.get_node_or_null("Recovery") as Control
 		var reason := view.get_node_or_null("Reason") as Label if view != null else null
 		var leave := view.get_node_or_null("Buttons/Return") as Button if view != null else null
-		if check(view != null and reason != null and leave != null and view == p.get("_rhythm_recovery_view")
+		if check(view != null and reason != null and leave != null and view == p._forms.get("_rhythm_recovery_view")
 				and reason.is_visible_in_tree() and reason.text == p._performance.error
 				and reason.accessibility_name == p._performance.error,
 				label + " desktop shows exact current failure reason"):
@@ -323,7 +323,7 @@ func _play_case(game: String, save: String, variant: String, story: bool, enable
 				and view.get_global_rect().encloses(leave.get_global_rect()) and leave.size.y >= 48,
 				label + " usable desktop recovery bounds")
 			var request: int = p._performance._request
-			p.call("_recover_desktop_rhythm", false, p.get_instance_id(), request - 1)
+			p._forms.call("_recover_desktop_rhythm", false, p.get_instance_id(), request - 1)
 			check(p.app_state == p.AppState.MUSICU and p._performance._request == request,
 				label + " stale desktop failure return refused")
 			for down: bool in [true, false]:
