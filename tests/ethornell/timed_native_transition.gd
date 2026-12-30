@@ -266,8 +266,9 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	engine.framebuffer.canvas_submitted.connect(_submitted)
 	var background_mode:=not background.is_empty()
 	var dirty_ticks := [1,3,5,7,9,11,13,15] if background_mode else [1,2,3,4,5,6,7,9,10,11,12,13,15]
-	var background_dispatches: Array[int]=[1,0,0,1,1,1,1,1] if background=="backf-sentinel" else (
-		[2,2,2,2,1,1,2,2] if background=="backf" else [2,2,1,1,0,1,1,2])
+	var background_dispatches: Array[int]=[]
+	background_dispatches.assign([1,0,0,1,1,1,1,1] if background=="backf-sentinel" else (
+		[2,2,2,2,1,1,2,2] if background=="backf" else [2,2,1,1,0,1,1,2]))
 	var last_tick := 17 if background_mode else 16
 	var accepted := 0
 	for tick in range(1,last_tick+1):
