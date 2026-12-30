@@ -933,6 +933,83 @@ def verify_under_overlay(ref: Path, candidate: Path, baseline: Path, resident_re
         print("[OK] 15 exact nonblank UNDER ordinary→typed buffer baseline frames; 17 necessary snapshots")
 
 
+def _verify_native_transparent_pixels(rm, ri, rf, cm, ci, cp, blend: int) -> None:
+    """Independent native source/physical pixel gate, separate from Godot owner receipts."""
+    if blend not in range(5) or (rm["width"], rm["height"], rm["frame_count"]) != (64, 48, 7):
+        raise ValueError("missing actual native transparent WIPE source extent")
+    if rm["frame_indices"] != list(range(1, 8)) or any(rm[k] != cm[k] for k in
+            ("width", "height", "frame_count", "frame_indices")):
+        raise ValueError("actual transparent frame order differs")
+    # The native producer builds opaque blue UNDER and, in both moving
+    # scenes, alpha96 Normal then an overlapping independently alpha96
+    # sprite carrying the selected real OBJECT.BLEND. Two alpha96 layers
+    # must saturating-add to 192 (not source-over alpha156). These
+    # independently computed overlap outputs include opaque blue UNDER.
+    overlap = ((42, 68, 49, 255), (68, 68, 49, 255), (68, 0, 49, 255),
+               (42, 0, 49, 255), (68, 68, 49, 255))[blend]
+    at = 4 * (16 * 64 + 16)
+    if len(set(rf)) < 3 or tuple(rf[0][at:at+4]) != overlap:
+        raise ValueError("missing independently calculated nonblank transparent overlap/progress")
+    for n, plan in enumerate(ri):
+        passes = plan["passes"]
+        if len(passes) != 4 or [p["render_target"] for p in passes] != [
+                "rt_under", "rt_current", "rt_next", "swapchain"]:
+            raise ValueError("not the actual native order-limited four-pass source")
+        if [len(p["commands"]) for p in passes] != [1, 2, 2, 1]:
+            raise ValueError("missing actual independent overlapping moving layers")
+        if any(p["clear_color"] != [0., 0., 0., 0.] for p in passes[1:3]):
+            raise ValueError("moving source targets are not independently transparent")
+        for p in passes[1:3]:
+            if [c["blend_state"]["blend_code"] for c in p["commands"]] != [0, blend]:
+                raise ValueError("actual native OBJECT.BLEND producer differs")
+        command = passes[-1]["commands"][0]
+        if command["kind"] != "wipe_composite" or command["uniforms"]["wipe_type"] != 200:
+            raise ValueError("missing real authored native WIPE200")
+        if rf[n][-4:] != bytes([0, 0, 200, 255]) or not diff_draw_plans(plan, ci[n]).ok or rf[n] != cp[n]:
+            raise ValueError(f"actual transparent blend {blend} frame {n}: native WGPU pixels/IR not exact")
+
+
+def verify_native_transparent_alpha(ref: Path, candidate: Path, blend: int,
+                                    resident_report: Path | None = None) -> None:
+    """Independent actual native semitransparent ordinary OBJECT.BLEND 0–4."""
+    rm, ri, rf = _load_sequence(ref)
+    cm, ci, cp = _load_sequence(candidate)
+    _verify_native_transparent_pixels(rm, ri, rf, cm, ci, cp, blend)
+    if (cm.get("execution_backend") != "rd_vulkan" or cm.get("sampled_wipe_required") is not True
+            or cm.get("rd_dispatch_mode") != "batch" or not cm.get("rd_device_name")):
+        raise ValueError("missing required typed local actual GPU path")
+    records = cm.get("rd_batch_frames", [])
+    if len(records) != 7:
+        raise ValueError("missing exact transparent typed local receipts")
+    for plan, stats in zip(ri, records):
+        if not _sampled_batch_matches(plan, stats):
+            raise ValueError("transparent typed local dispatch/batch/owner lifetime differs")
+    if resident_report is not None:
+        report = json.loads((resident_report / "manifest.json").read_text())
+        wanted = {"ok": True, "actual_main_graph": True, "direct_resident_storage": True,
+                  "direct_raw_capture_not_displayed": True, "exact_frames": 7,
+                  "frame_indices": list(range(7)), "dispatches": 42,
+                  "explicit_async_captures": 11, "reference_fallback_frames": 0,
+                  "direct_image_presentations": 7, "buffer_resolves": 0, "copies": 0, "image_copies": 0,
+                  "ordinary_cpu_readbacks": 0, "explicit_local_submits": 0, "explicit_local_syncs": 0,
+                  "capture_bound_verified": True, "cpu_fallback_rebound": False,
+                  "failed_spare_generation_invalidated": 1, "unqualified_history_indices": [],
+                  "clear_only_direct_exact": True, "clear_only_explicit_capture": 1,
+                  "direct_legacy_pipeline_absent": True, "direct_wipe_pipeline_compiled": True,
+                  "direct_under_role_validated": True}
+        scene = report.get("session", {})
+        scene_wanted = {"ok": True, "cpu_submissions": 0, "direct_write_receipts": 5,
+                        "same_size_target_and_wrapper_reused": True, "rejected_frame_retained": True,
+                        "source_binding": "generated_static_descriptor_set"}
+        if (any(type(report.get(k)) is not type(v) or report[k] != v for k, v in wanted.items())
+                or report.get("device") != cm["rd_device_name"] or type(scene) is not dict
+                or any(type(scene.get(k)) is not type(v) or scene[k] != v for k, v in scene_wanted.items())):
+            raise ValueError("missing exact actual transparent direct image/scene receipt")
+        print(f"[OK] native transparent blend {blend}: 7 WGPU=typed local=direct frames byte-exact, no conversion copy/CPU fallback")
+    else:
+        print(f"[OK] native transparent blend {blend}: 7 actual WGPU→typed local frames byte-exact")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
@@ -947,6 +1024,8 @@ if __name__ == "__main__":
     mode.add_argument("--verify-sampled-rich", action="store_true")
     mode.add_argument("--stage-under-overlay-reference",action="store_true")
     mode.add_argument("--verify-under-overlay",action="store_true")
+    mode.add_argument("--verify-transparent-alpha",action="store_true")
+    parser.add_argument("--blend",type=int,choices=range(5))
     parser.add_argument("--baseline",type=Path)
     parser.add_argument("--resident-report",type=Path)
     args = parser.parse_args()
@@ -958,6 +1037,10 @@ if __name__ == "__main__":
     elif args.stage_under_overlay_reference:
         if args.baseline is None: parser.error("UNDER stage requires the existing actual sampled move reference")
         stage_under_overlay_reference(args.ref,args.cand,args.baseline)
+    elif args.verify_transparent_alpha:
+        if args.blend is None:
+            parser.error("--verify-transparent-alpha requires --blend 0..4")
+        verify_native_transparent_alpha(args.ref, args.cand, args.blend, args.resident_report)
     elif args.verify_under_overlay:
         if args.baseline is None: parser.error("UNDER requires independently verified ordinary GPU baseline")
         verify_under_overlay(args.ref,args.cand,args.baseline,args.resident_report)
