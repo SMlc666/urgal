@@ -236,7 +236,8 @@ impl Code {
         self.typed_command_overload(element, 0, args)
     }
 
-    fn typed_command_overload(
+    /// Explicit overload for authored source-only oracle fixtures.
+    pub fn typed_command_overload(
         &mut self,
         element: &[i32],
         overload: i32,

@@ -824,6 +824,57 @@ without any Urgal resources. Its shutdown warning is reported as
 observed or not reproduced, not suppressed; no engine-owned local
 device or resident image lifetime assertion is weakened.
 
+### Native ordinary transparent-target alpha component
+
+The actual native order-limited WIPE200 generator now emits seven
+chronological 64x48 frames for each of the five script-addressable
+OBJECT.BLEND values 0..4. An opaque blue stationary UNDER and two
+independent alpha96 moving source rectangles per side are produced
+by real native script commands. The first moving layer is Normal;
+the second has the actual selected blend property. Their transparent
+affected targets and native blend values are verified by the producer,
+not patched into a reference plan.
+
+The upstream WGPU hardware pipeline uses the independent saturated
+ONE+ONE alpha component for Normal, Add, Sub, Mul and Screen; the
+native CPU compositor already uses saturating alpha addition.
+The prior Siglus sprite compute shader incorrectly used source-over
+alpha for these alpha-blended ordinary modes. Two alpha96 overlapping
+sprites thus wrote 156 instead of native 192. Their RGB blending math
+was not the problem; the subsequent native WIPE composited that
+incorrect affected coverage over stationary UNDER. Independent overlap
+expected Native/WGPU frame-zero RGBA8 are (42,68,49,255),
+(68,68,49,255), (68,0,49,255), (42,0,49,255), (68,68,49,255)
+for OBJECT.BLEND 0..4 respectively. The prior Normal example emitted
+(34,55,78,255). Opaque blue (0,0,200,255) remains outside the affected
+source. Only the ordinary alpha component is corrected in the common
+Siglus compute shader source (all its target/source variants). Internal
+Overlay, no-alpha-blend, E-mote, page shaders and other engine blend
+contracts are not changed or requalified by this proof. The existing
+native CPU fallback is not changed.
+
+Actual accepted upstream WGPU versus prior physical Vulkan direct:
+max29 per family, exactly 8,960 pixels/family above 1 LSB. The isolated
+single-line correction on the same device yields WGPU = typed local =
+resident direct **35/35 byte-exact** and the analytical overlap and
+unaffected UNDER pixels are exact. In the old packed-buffer comparison,
+three corrected Add frames retain their separate 1-LSB sampler-
+interpolation difference (40 pixels each); the actual typed local and
+resident direct paths are exact. The previously independently authored
+637+637 complete effect frames and all 59 rich ordinary/mixed frames
+are byte-identical old→corrected direct and corrected typed-local→direct;
+no native WGPU maximum worsens (1 / 0 / 3). No tolerance is relaxed.
+
+The existing actual hosted Vulkan lane now independently generates all
+five native source fixtures, requires complete exact WGPU/typed-local
+pixels and IR with unchanged batch/owner receipts, then exact direct
+scene frames and no conversion copy, local fence or ordinary CPU
+fallback. The source-pixel gate fails the actual prior physical
+render at frame0 in all five cases and passes the corrected physical
+local/direct outputs. These local Vulkan proofs are not native Godot
+hosted or mobile device acceptance. The independent software replay
+helper is not used as this WGPU oracle.
+
 ### Ordinary native player on the direct resident graph (product promotion)
 
 The ordinary Siglus-family player now selects the real main

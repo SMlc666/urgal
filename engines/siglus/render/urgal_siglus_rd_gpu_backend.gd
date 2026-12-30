@@ -324,7 +324,10 @@ void main() {
 	} else { // Normal
 		out_rgb = dc.rgb * (1.0 - sa) + c_xf * sa;
 	}
-	float out_a = clamp(sa + dc.a * (1.0 - sa), 0.0, 1.0);
+	// Native ordinary OBJECT.BLEND 0..4 uses an independent saturated
+	// ONE+ONE alpha component, including on transparent WIPE scenes.
+	// The distinct Overlay and no-alpha-blend paths returned above.
+	float out_a = clamp(sa + dc.a, 0.0, 1.0);
 	target_write(didx, fb_w, pack_rgba8(vec4(out_rgb, out_a)));
 }
 """
