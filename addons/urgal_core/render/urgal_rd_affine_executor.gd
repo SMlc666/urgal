@@ -65,7 +65,7 @@ layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level
 ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
 ivec4 native_rgbx_source_texel(ivec2 at){
 	ivec4 first=ivec4(floor(texelFetch(source_image,p.src.xy+at,0)*255.0+0.5));
-	if(p.axis_bounds.w>=3){
+	if(p.axis_bounds.w==3 || p.axis_bounds.w==4){
 		ivec4 second=ivec4(floor(texelFetch(secondary_image,at,0)*255.0+0.5));
 		// Original 40D2C0 mixes straight RGB1 bytes at the
 		// source, not the mode1 premultiplied destination operation.
@@ -93,7 +93,54 @@ ivec4 native_axis_texel(ivec2 at) {
 	if(p.axis.z==1) sample_color.a=255;
 	return sample_color;
 }
+ivec4 native_vector_texel(ivec2 at){
+	ivec2 extent=p.axis_bounds.xy;
+	if(p.axis.x==1&&(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,extent))))return ivec4(0);
+	int index=at.y*extent.x+at.x;
+	if(index<0||index>=extent.x*extent.y)return ivec4(0);
+	// Flag zero clips a flat allocation address; it does not wrap.
+	ivec2 point=ivec2(index%extent.x,index/extent.x);
+	return ivec4(floor(texelFetch(source_image,p.src.xy+point,0)*255.0+0.5));
+}
+int native_signed_word(uint lo,uint hi){return int((lo|(hi<<8))<<16)>>16;}
+uvec4 native_vector_sample(ivec2 local){
+	ivec2 point=p.src.zw+local;
+	int at=(point.y*p.axis_bounds.x+point.x)*2;
+	int map_width=textureSize(secondary_image,0).x;
+	uvec4 xy=uvec4(floor(texelFetch(secondary_image,ivec2(at%map_width,at/map_width),0)*255.0+0.5));
+	at++;
+	uvec2 phase_bytes=uvec2(floor(texelFetch(secondary_image,ivec2(at%map_width,at/map_width),0).rg*255.0+0.5));
+	int phase=int(phase_bytes.r+(phase_bytes.g<<8));
+	if(phase>=p.axis.y)return uvec4(0); // native producer proves every phase.
+	int wave_width=textureSize(coefficient_image,0).x;
+	uvec2 wave_bytes=uvec2(floor(texelFetch(coefficient_image,ivec2(phase%wave_width,phase/wave_width),0).rg*255.0+0.5));
+	int wave=native_signed_word(wave_bytes.r,wave_bytes.g);
+	ivec2 q=ivec2(native_signed_word(xy.r,xy.g),native_signed_word(xy.b,xy.a))*wave;
+	ivec2 pos=point+(q>>16);
+	ivec2 f=(q>>12)&ivec2(15);
+	ivec4 top=native_q4_lerp(native_vector_texel(pos),native_vector_texel(pos+ivec2(1,0)),f.x);
+	ivec4 bottom=native_q4_lerp(native_vector_texel(pos+ivec2(0,1)),native_vector_texel(pos+ivec2(1,1)),f.x);
+	return uvec4(native_q4_lerp(top,bottom,f.y));
+}
 uvec4 native_rgbx_sample(ivec2 local) {
+	if(p.axis_bounds.w==5)return native_vector_sample(local);
+	if(p.axis_bounds.w==6){
+		// 40D2C0 same-format RGB1 cache, before the original final
+		// bitmap mode. Both clip-aligned source receipts remain live.
+		ivec4 a=ivec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+		ivec4 b=ivec4(floor(texelFetch(secondary_image,p.src.zw+local,0)*255.0+0.5));
+		return uvec4(a+(((b-a)*p.level.z)>>8));
+	}
+	if(p.axis_bounds.w==-1){
+		// 419500: format-2 intermediate sampled in-place by the final
+		// destination blitter. Threshold zero clears hidden RGB too.
+		if(p.level.z==0) return uvec4(0);
+		uvec4 sample_color=uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+		int mask_byte=int(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
+		int cover=clamp((p.level.z<<p.axis.x)+p.level.z-(mask_byte<<p.axis.x),0,255);
+		sample_color.a=p.axis.z==1 ? uint(cover) : (sample_color.a*uint(cover))>>8u;
+		return sample_color;
+	}
 	if(p.axis_bounds.w==0) return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
 	if(p.axis_bounds.z==1) {
@@ -135,6 +182,18 @@ void main() {
 			d.rgb=uvec3(clamp(((ivec3(d.rgb)*(256-mixed.a))>>8)+mixed.rgb,ivec3(0),ivec3(255)));
 			imageStore(target_image,target,vec4(d)/255.0);
 		}
+		return;
+	}
+	if(operation==259) {
+		// 419090/419110/419300: explicitly wrapped native shift and
+		// Q12 composite. Different from the format-2 intermediate.
+		uint mask_byte=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
+		uint threshold=uint(p.level.z);
+		int cover=clamp(int((threshold<<p.axis.x)+threshold-(mask_byte<<p.axis.x)),0,256);
+		int k=p.axis.z==1 ? cover>>1 : int((s.a*uint(cover))>>9u);
+		int coeff=(k*(256-p.level.x))>>3;
+		d.rgb=uvec3(clamp(ivec3(d.rgb)+(((ivec3(s.rgb)-ivec3(d.rgb))*coeff)>>12),ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
 	if(operation==258) {
@@ -419,7 +478,7 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 
 
 static func _is_legacy(draw: Dictionary) -> bool:
-	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked"]
+	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]
 
 
 func _initialize_legacy_pipeline() -> bool:

@@ -35,6 +35,20 @@ class GeneratedMaskHost extends GeneratedHost:
 		return coeff
 
 
+class GeneratedVectorHost extends GeneratedHost:
+	func get_render_ir_texture_count() -> int: return 3
+	func get_render_ir_texture_key(index:int)->String:
+		return ["img_0123456789abcdef","img_aaaaaaaaaaaaaaaa","img_bbbbbbbbbbbbbbbb"][index]
+	func get_render_ir_texture_hash(index:int)->String: return get_render_ir_texture_key(index).substr(4)
+	func get_render_ir_texture_width(index:int)->int: return [2,8,4][index]
+	func get_render_ir_texture_height(index:int)->int: return 2 if index==0 else 1
+	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==0:return super.get_render_ir_texture_rgba8(index)
+		var data:=PackedByteArray()
+		data.resize(32 if index==1 else 16)
+		return data
+
+
 class GeneratedDeformHost extends GeneratedHost:
 	var invalid_offset:=false
 	func get_render_ir_texture_count() -> int: return 2
@@ -131,7 +145,7 @@ func _initialize() -> void:
 	assert(constants[12] == 0.0 and constants[13] == 0.25 and constants[14] == 1.0 and constants[15] == 0.75)
 	assert(constants[16] == 0.5 and constants[17] == 0.0)
 	for mode: String in Plan.BLENDS:
-		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked"]: continue # Proven integer path is tested separately below.
+		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]: continue # Proven integer path is tested separately below.
 		draw.blend = mode
 		var candidate := Plan.compile(plan,packet,11)
 		assert(candidate.ok)
@@ -362,6 +376,23 @@ func _initialize() -> void:
 		changed.native_rgbx_secondary[invalid[0]]=invalid[1]
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,packet,11).ok,"Direct native second source must be exact")
+	var rgb_cache:=legacy.duplicate(true)
+	rgb_cache.blend="legacy_rgbx_copy_interpolation"
+	rgb_cache.native_blend=0x80
+	rgb_cache.native_bitmap_format=1
+	rgb_cache.ignore_source_alpha=true
+	rgb_cache.sampling="nearest"
+	rgb_cache.native_rgbx_secondary={"kind":"rgb_cache","texture":legacy.texture,"texture_id":1,"revision":"9","src":[0,0,1,1],"mix":27}
+	legacy_plan.commands[1]=rgb_cache
+	var compiled_rgb:=Plan.compile(legacy_plan,packet,11)
+	assert(compiled_rgb.ok and compiled_rgb.draws.size()==1)
+	assert(compiled_rgb.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,229,1,27,130,0,0,0,0,0,0,0,0,0,0,0,6]))
+	for invalid: Array in [["kind","direct_argb"],["mix",257],["src",[0,0,0.5,1]]]:
+		var changed:=rgb_cache.duplicate(true)
+		changed.native_rgbx_secondary[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	print("NATIVE_RGB1_MODE1_CACHE_PLAN=PASS SAME_SOURCE_ALIAS_EXACT_VIRTUAL_CACHE_NEGATIVES")
 	var mask_capture := Capture.new().capture(GeneratedMaskHost.new(),{},11)
 	assert(mask_capture.ok)
 	var masked := legacy.duplicate(true)
@@ -388,6 +419,50 @@ func _initialize() -> void:
 		changed[invalid[0]]=invalid[1]
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	var sprite_mask := legacy.duplicate(true)
+	sprite_mask.blend="legacy_rgbx_sprite_mask"
+	sprite_mask.sampling="nearest"
+	sprite_mask.native_rgbx_mask={"kind":"sprite","texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2",
+		"src":[0,0,1,1],"format":3,"threshold":27,"shift":31,"source_format":2,"direct":true}
+	legacy_plan.commands[1]=sprite_mask
+	var sprite_direct := Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(sprite_direct.ok and sprite_direct.draws.size()==1)
+	assert(sprite_direct.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,229,2,27,259,31,0,2,0,0,0,0,0,0,0,0,0]))
+	var sprite_intermediate:=sprite_mask.duplicate(true)
+	sprite_intermediate.blend="legacy_rgbx_copy_interpolation"
+	sprite_intermediate.native_blend=0x80
+	sprite_intermediate.native_rgbx_mask.direct=false
+	sprite_intermediate.native_rgbx_mask.source_format=1
+	sprite_intermediate.native_rgbx_mask.shift=6
+	legacy_plan.commands[1]=sprite_intermediate
+	var compiled_sprite:=Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(compiled_sprite.ok and compiled_sprite.draws.size()==1)
+	assert(compiled_sprite.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,1,0,1,0,229,2,27,130,6,0,1,0,0,0,0,0,0,0,0,-1]))
+	for invalid: Array in [["threshold",256],["shift",7],["source_format",3],["direct",true],["src",[0,0,0.5,1]],
+		["texture",legacy.texture],["coefficients",masked.native_rgbx_mask.coefficients]]:
+		var changed:=sprite_intermediate.duplicate(true)
+		changed.native_rgbx_mask[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	print("NATIVE_SPRITE_MASK_PLAN=PASS DIRECT_Q12_INTERMEDIATE_VIRTUAL_FORMAT2_OWNED_CLIP_NEGATIVES")
+	var vector_packet:=Capture.new().capture(GeneratedVectorHost.new(),{},11)
+	assert(vector_packet.ok)
+	var vector_command:=legacy.duplicate(true)
+	vector_command.sampling="nearest"
+	vector_command.native_rgbx_vector_sample={"kind":"vector_q16_q4","clip_xy":true,"wave_count":4,
+		"map":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2"},
+		"waves":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3"}}
+	legacy_plan.commands[1]=vector_command
+	var vector_plan:=Plan.compile(legacy_plan,vector_packet.packet,11)
+	assert(vector_plan.ok and vector_plan.draws.size()==1)
+	assert(vector_plan.draws[0].constants.to_int32_array()==PackedInt32Array([0,2,1,2,0,0,1,0,27,2,0,0,1,4,0,0,0,0,0,0,2,2,0,5]))
+	for invalid: Array in [["clip_xy",1],["wave_count",5],["wave_count",0],["map",vector_command.native_rgbx_vector_sample.waves],
+		["waves",{"texture":"img_9999999999999999","texture_id":9,"revision":"1"}]]:
+		var changed:=vector_command.duplicate(true)
+		changed.native_rgbx_vector_sample[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,vector_packet.packet,11).ok)
+	print("NATIVE_VECTOR_SAMPLE_PLAN=PASS SAME_FORMAT EXACT_MAP_AND_WAVE_EXTENT OWNER_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

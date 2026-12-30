@@ -413,6 +413,12 @@ def main() -> None:
     run([proof,"--mode5-mip-fixture",mip_game],env=env,timeout=60)
     deform_game = scratch / "mode5-deform-game"
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
+    sprite_mode1_game = scratch / "sprite-mode1-game"
+    run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    sprite_vector_game = scratch / "sprite-vector-game"
+    run([proof,"--sprite-vector-fixture",sprite_vector_game],env=env,timeout=60)
+    sprite_mask_game = scratch / "sprite-mask-game"
+    run([proof,"--sprite-mask-fixture",sprite_mask_game],env=env,timeout=60)
     dual_game = scratch / "mode5-dual-game"
     run([proof,"--mode5-dual-fixture",dual_game],env=env,timeout=60)
     window_game = scratch / "window-game"
@@ -713,6 +719,30 @@ def main() -> None:
         if ("ETHORNELL_MODE5_DUAL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_RETAINED_RGB_SOURCES_PRE_ROW" not in dual_gpu
                 or "SCRIPT ERROR" in dual_gpu or "ObjectDB instance" in dual_gpu):
             raise RuntimeError("Actual ordinary native projected RGB dual cache failed")
+        sprite_mask_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                             godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                             "--script","res://tests/ethornell/timed_native_transition.gd","--",sprite_mask_game,scratch/"sprite-mask-gpu-save",
+                             launcher_core.parent,"sprite-mask-vulkan"],env=env,capture=True,timeout=120)
+        print(sprite_mask_gpu,end="")
+        if ("ETHORNELL_SPRITE_MASK_NORMAL=PASS BACKEND=VULKAN VM_STEPS=44 DIRTY_FRAMES=22 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q12_AND_FORMAT2_INTERMEDIATE" not in sprite_mask_gpu
+                or "SCRIPT ERROR" in sprite_mask_gpu or "ObjectDB instance" in sprite_mask_gpu):
+            raise RuntimeError("Actual ordinary native Sprite mode3 mask failed")
+        sprite_vector_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",sprite_vector_game,scratch/"sprite-vector-gpu-save",
+                               launcher_core.parent,"sprite-vector-vulkan"],env=env,capture=True,timeout=120)
+        print(sprite_vector_gpu,end="")
+        if ("ETHORNELL_SPRITE_VECTOR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=24 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 SAME_FORMAT_VECTOR_Q16_Q4_FLAT_AND_XY" not in sprite_vector_gpu
+                or "SCRIPT ERROR" in sprite_vector_gpu or "ObjectDB instance" in sprite_vector_gpu):
+            raise RuntimeError("Actual ordinary native Sprite mode4 vector failed")
+        sprite_mode1_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                              godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                              "--script","res://tests/ethornell/timed_native_transition.gd","--",sprite_mode1_game,scratch/"sprite-mode1-gpu-save",
+                              launcher_core.parent,"sprite-mode1-vulkan"],env=env,capture=True,timeout=120)
+        print(sprite_mode1_gpu,end="")
+        if ("ETHORNELL_SPRITE_MODE1_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=16 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_ARGB_RGB1_CACHE_NOOP_INDEPENDENT_OWNERS" not in sprite_mode1_gpu
+                or "SCRIPT ERROR" in sprite_mode1_gpu or "ObjectDB instance" in sprite_mode1_gpu):
+            raise RuntimeError("Actual ordinary native Sprite mode1 direct/cache failed")
         window_reference = verify_window_native_reference(scratch,target,env,args.debug)
         window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,

@@ -667,11 +667,136 @@ reciprocal reference and actual Windows original-profile verification
 remain required. The identity mode1 route, arbitrary auxiliary/filter,
 mode6 and other effect/target families remain distinct.
 
+### Held native Sprite mode3 retained masking
+
+The original mode3 dispatch 42B54E keeps two distinct branches. Raw
+0/1/0x20 without a further effect uses 419090 (RGB1 419110, ARGB2 419300):
+signed wrapped DWORD coverage with shift masked to five bits, clamp
+0..256, source1 coverage/2 or source2 alpha-times-coverage/512, followed
+by the authoritative native transparency and signed Q12 RGBX composite.
+For other source-qualified selectors it samples the 419500 format2
+intermediate: shift clamped to six, clamp coverage to 255, multiply
+source2 alpha by coverage / 256. Threshold zero clears all four bytes;
+positive thresholds retain hidden RGB even when the resulting alpha is
+zero. At threshold 256 the actual dispatcher enters the plain bitmap
+route, not the masked intermediate.
+
+600 independently evaluated original intermediate cases and 3,000
+direct cases agreed exactly on generated RGB1/ARGB2, threshold/shift
+boundaries, odd widths, per-pixel alpha and native transparency. No
+commercial source textures or captures are included. Graph90:5A
+retains a detached format3 mask descriptor at configuration, with its
+own normal texture generation. The raw primary stays bound to its
+actual resource generation and exact source rectangle. Mask mutation
+after configuration does not affect the retained descriptor; primary
+allocation replacement invalidates the binding. Progress changes
+publish typed mask parameters, not a newly CPU-rasterized faded image.
+The one shared RGBX GPU executor directly samples either the precise
+Q12 composite or virtual format2 intermediate before the final
+source-qualified bitmap operation; ordinary CPU display fallback is
+not used. Explicit script-visible Graph91 capture uses the corresponding
+integer operation on demand.
+
+Twenty-two genuine authored BP frames (including direct wrapped shifts,
+clipping, threshold zero hidden-RGB clear vs positive retain via channel
+extraction, alpha extraction, threshold-256 plain routing and native
+parameter-256 additive endpoint) pass native C ABI source-packet and
+Graph91 full byte checks. All 22 actual
+VM plans compile through the shared Godot renderer, with strict
+descriptor and invalid-source controls. Local full embedded library
+1256 tests plus 3 host integration tests passed. **Actual ordinary
+Vulkan comparison of all twenty-two full frames remains an official hosted
+gate**, not local GPU or phone evidence. Combined auxiliary/filter
+mode3, child-surface destination semantics and other unqualified
+sources remain explicitly unsupported.
+
+### Held native Sprite mode4 vector sampling
+
+Source dispatch 42B65B -> 414900 flag1 -> 414970 uses a same-format
+RGB1/ARGB2 intermediate, then the original raw1 RGBX blitter with an
+independent native mask/multiplier parameter. It is **not** a nearest
+modulo-wrap raster. The native vector input is signed XY/unsigned phase;
+multiply each axis by its signed wave sample, signed shift for the
+integer source position, low-word Q4 for each bilinear stage. When
+native flag zero is active, valid flat-allocation neighboring addresses
+may cross a row but addresses outside the complete original allocation
+are zero. Flag one instead clips each X/Y tap. The full and clipped
+source descriptors have distinct roles. Generated original arithmetic
+controls verified 400 complete allocations and 480 varied clipped
+descriptors, odd/extreme sizes, both source formats and both flags.
+
+The mode4 strict host route retains the actual raw primary source plus
+an owned packed XY/phase texture and the separately owned wave descriptor.
+A genuine vector mutation changes only the map receipt. The original
+Sprite owns its wave allocation (42C960); actual configure and SetAlpha/
+wave-window refill (42D4A2) update it. A global wave-table redefinition
+alone does not change the private descriptor. Wave-only changes retain
+the exact same map revision; source allocation generation must remain
+current. Input data is not a CPU-deformed image. Source mutation/flag
+changes before explicit Graph91 capture are resolved in the same VM
+step. The existing shared RGBX GPU executor samples the original Q4
+virtual intermediate in-place before the final raw1 destination blend.
+An explicit script-visible Graph91 capture may materialize requested
+integer pixels; no ordinary display-frame CPU fallback is introduced.
+
+Twelve genuine authored VM phases pass exact Graph91 RGBA and C ABI
+source/map/wave bytes, Godot typed packet/plan compilation and malformed
+owner/extent/parameter negatives. The local full embedded library 1255
+plus 3 host integration tests, wrapper Clippy and native bridge passed.
+**Actual ordinary Vulkan full comparison of all 12 generated frames
+remains an official required gate, not local hardware or phone proof.**
+BackRPL, arbitrary auxiliary effects, private destination surface
+compositing and unsupported source/phase contexts remain separate.
+
+### Held native Sprite mode1 direct and retained RGB1 cache
+
+Original dispatch 42AEF9 selects 40CE20 for an unfiltered direct main
+RGBX draw with raw 0/1/0x20. That wrapper accepts two format2 sources;
+format1 or mixed-format inputs return without changing the destination.
+Raw zero supplies parameter zero even if the object parameter is 256.
+The accepted two-ARGB route premultiplies both native sources, mixes
+their premultiplied bytes and alpha using signed integer arithmetic,
+then composes directly against RGBX. It is not a generic crossfade.
+120 independently evaluated original cases matched exact synthetic
+display RGB bytes, including the format-refusal no-op.
+
+Other qualified raw operations select the 40D1D0 RGB1 cache route:
+A+((B-A)*mix)>>8 per channel for equal format1 inputs. 140 original
+synthetic controls agreed on every byte, including odd widths and both
+mix endpoints. The source1 cache is virtual in the existing shared GPU
+executor before exact integer final composition, not CPU prebaked.
+The actual configure operation retains both resource generations;
+source mutations refresh the respective receipt, while reallocation
+invalidates a stale binding. Ordinary and explicit Graph91 capture keep
+owner and hit identity distinct even when two Sprites share the same
+primary source and use different secondaries/mix values.
+
+Sixteen genuine authored VM phases pass Graph91 full bytes, native ABI
+packet validation (including the real direct-format no-op), and typed
+Godot plan compilation. Controls include native parameter endpoints,
+RGB1 cache with raw F0, additive, C1 and FF, transparent intermediate
+and same-primary independent owners. The final local embedded test
+suite passed 1256 library plus 3 host integration tests, strict wrapper
+Clippy and actual native bridge. **Actual full ordinary Vulkan
+comparison of all 16 remains required.** The separate ARGB2 cache
+reciprocal kernel is hardware-profile dependent; mixed non-direct
+formats, auxiliary/filter variants and unknown source geometry remain
+explicitly unqualified. No ordinary CPU fallback is introduced.
+
+Mode6's original projective kernel 42BBB4 -> 4103A0 uses packed RCPPS,
+a Newton step, four-lane accumulated floating-point coordinates and Q15
+weights. The existing portable implementation explicitly substitutes an
+exact reciprocal and sequential scalar accumulation. It cannot be
+advertised as the exact original cross-CPU renderer. A named original
+reciprocal/rounding profile and source-qualified span/edge proof are
+required before admitting that route, rather than silently treating
+generic affine or exact division as equivalent.
+
 Remaining final-presentation matrix work is not “one missing selector”.
 Keep source-qualified modes distinct across:
 
 - Mode-0 plain, mode-1 direct/cached source transition, scaled/rotated mode2,
-  masked mode3, vector mode4, mode5/6 projected quad and native clip/sampling;
+  mode3 mask and mode4 vector variants beyond the exact main-display subsets above, mode5/6 projected quad and native clip/sampling;
   direct and cache conditions, integer effective parameters and source formats.
 - BackB direct current display source producer now qualified; clip/target
   history and stock fidelity still open. BackN literal/raw copy plus native

@@ -261,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample, ..
+                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -277,20 +277,32 @@ impl PlanHost {
                         Some(HostPlanBlend::LegacyRgbxMaskChannel) => "legacy_rgbx_mask_channel",
                         Some(HostPlanBlend::LegacyRgbxTransition) => "legacy_rgbx_transition",
                         Some(HostPlanBlend::LegacyRgbxMasked) => "legacy_rgbx_masked",
+                        Some(HostPlanBlend::LegacyRgbxSpriteMask) => "legacy_rgbx_sprite_mask",
                         Some(HostPlanBlend::Unrecovered(raw)) => return Err(unrecovered_blend_error(raw, draw_index)),
                         None => return Err(BAD),
                     };
                     let secondary = native_rgbx_transition.map(|transition| {
                         let texture = by_id.get(&transition.secondary_texture).ok_or(BAD)?;
                         Ok::<_,(Cow<'static,str>,i32)>(json!({"texture":texture.frame().key(),"texture_id":texture.info().id,
-                            "revision":texture.info().revision.to_string(),"src":transition.secondary_src,"mix":transition.mix}))
+                            "revision":texture.info().revision.to_string(),"src":transition.secondary_src,"mix":transition.mix,
+                            "kind":if transition.rgb_cache{"rgb_cache"}else{"direct_argb"}}))
                     }).transpose()?;
                     let mask=native_rgbx_mask.map(|mask| {
                         let source=by_id.get(&mask.mask_texture).ok_or(BAD)?;
-                        let table=by_id.get(&mask.coefficient_texture).ok_or(BAD)?;
-                        Ok::<_,(Cow<'static,str>,i32)>(json!({"texture":source.frame().key(),"texture_id":source.info().id,
-                            "revision":source.info().revision.to_string(),"src":mask.mask_src,"format":3,
-                            "coefficients":{"texture":table.frame().key(),"texture_id":table.info().id,"revision":table.info().revision.to_string()}}))
+                        use ethornell_vm::render::NativeRgbxMaskKind;
+                        let mut value=json!({"texture":source.frame().key(),"texture_id":source.info().id,
+                            "revision":source.info().revision.to_string(),"src":mask.mask_src,"format":3});
+                        match mask.kind{
+                            NativeRgbxMaskKind::Backf{coefficient_texture}=>{
+                                let table=by_id.get(&coefficient_texture).ok_or(BAD)?;
+                                value["coefficients"]=json!({"texture":table.frame().key(),"texture_id":table.info().id,"revision":table.info().revision.to_string()});
+                            }
+                            NativeRgbxMaskKind::Sprite{source_format,threshold,shift,direct}=>{
+                                value["kind"]=json!("sprite");value["source_format"]=json!(source_format);
+                                value["threshold"]=json!(threshold);value["shift"]=json!(shift);value["direct"]=json!(direct);
+                            }
+                        }
+                        Ok::<_,(Cow<'static,str>,i32)>(value)
                     }).transpose()?;
                     let fixed16=native_rgbx_fixed16_sample.map(|axis|{
                         let row=axis.row_deform.map(|row|{
@@ -309,6 +321,14 @@ impl PlanHost {
                         }
                         Ok::<_,(Cow<'static,str>,i32)>(value)
                     }).transpose()?;
+                    let vector=native_rgbx_vector_sample.map(|vector|{
+                        let map=by_id.get(&vector.map_texture).ok_or(BAD)?;
+                        let waves=by_id.get(&vector.wave_texture).ok_or(BAD)?;
+                        Ok::<_,(Cow<'static,str>,i32)>(json!({"kind":"vector_q16_q4","clip_xy":vector.clip_xy,
+                            "wave_count":vector.wave_count,
+                            "map":{"texture":map.frame().key(),"texture_id":map.info().id,"revision":map.info().revision.to_string()},
+                            "waves":{"texture":waves.frame().key(),"texture_id":waves.info().id,"revision":waves.info().revision.to_string()}}))
+                    }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,
                         "revision":tex.info().revision.to_string(),
@@ -317,10 +337,11 @@ impl PlanHost {
                         "opacity":opacity,"ignore_source_alpha":ignore_source_alpha,
                         "sampling":if *linear_sampling {"linear"} else {"nearest"},
                         "blend":blend,"native_blend":blend_mode,"rasterized_text":entry.rasterized_text,
-                        "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
+                        "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked"|"legacy_rgbx_sprite_mask") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
                         "native_rgbx_secondary":secondary,
                         "native_rgbx_mask":mask,
                         "native_rgbx_fixed16_sample":fixed16,
+                        "native_rgbx_vector_sample":vector,
                         "native_bitmap_parameter":native_rgbx_transition.map(|transition|transition.parameter).or(*native_rgbx_parameter),
                     })
                 }
