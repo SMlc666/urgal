@@ -154,6 +154,9 @@ var _last_committed_stage_state: Dictionary = {"bg_id": -2, "chars": [-1, -1, -1
 var _performance := preload("res://engines/kogado_hy/hy_rhythm_playback.gd").new(self)
 var musicu_song_code: String = ""
 var musicu_return_to_avg: bool = false
+# The existing lamp pulse uses its own 20 Hz phase, independent of
+# the chart visual and audio clocks.
+const MUSICU_LAMP_TICKS_PER_SEC := 20.0
 var musicu_anim_accum: float = 0.0
 var musicu_anim_tick: int = 0
 var musicu_keysounds_loaded: int = 0
@@ -1411,9 +1414,13 @@ func _process(delta: float) -> void:
 		if not _performance.tick(delta):
 			return
 		musicu_anim_accum += delta
-		if musicu_anim_accum >= 0.05:
-			musicu_anim_accum -= 0.05
-			musicu_anim_tick += 1
+		# Retain only fractional elapsed time. A stalled delivery presents
+		# the current lamp phase once, not expired lamp phases on later
+		# zero-time/short-time deliveries. Chart/PCM clocks stay separate.
+		var lamp_ticks := floori(musicu_anim_accum * MUSICU_LAMP_TICKS_PER_SEC + 0.000001)
+		if lamp_ticks > 0:
+			musicu_anim_accum = maxf(0.0, musicu_anim_accum - lamp_ticks / MUSICU_LAMP_TICKS_PER_SEC)
+			musicu_anim_tick += lamp_ticks
 		musicu_renderer.render_musicu_frame(engine.musicu, musicu_anim_tick)
 		if engine.musicu.is_finished:
 			_performance.request_finish(false)

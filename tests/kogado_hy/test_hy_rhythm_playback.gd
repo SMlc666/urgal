@@ -395,6 +395,7 @@ func _run() -> void:
 	_test_wave_tree_resume(p, mixer, engine)
 	_test_mobile_rhythm_suspend(p, mixer, engine)
 	_test_generated_first_l(p, mixer, engine)
+	_test_lamp_delivery(p, mixer, engine)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
 	key(KEY_ENTER)
 	p._process(0.5)
@@ -624,6 +625,52 @@ func _test_generated_first_l(p: Player, mixer: Mixer, engine: TestEngine) -> voi
 					"wrong or late key cannot mint a first-L commit: " + scenario)
 		key(KEY_ESCAPE)
 	engine.generated_first_l = false
+
+
+func _test_lamp_delivery(p: Player, mixer: Mixer, engine: TestEngine) -> void:
+	# Two fresh ordinary PLAY owners with the existing generated long-intro
+	# chart: no note crosses the lamp partition's elapsed window.
+	var prior_mode := p.config_state.timing_mode
+	p.config_state.timing_mode = 1
+	engine.generated_first_l = true
+	var mc := engine.musicu
+	var phases := []
+	for split in [false, true]:
+		key(KEY_ENTER)
+		mixer.complete(mixer.jobs.size() - 1, true, 160000)
+		if not p._performance.can_judge():
+			check(false, "fresh generated lamp session")
+			key(KEY_ESCAPE)
+			break
+		check(p.musicu_anim_tick == 0 and is_zero_approx(p.musicu_anim_accum),
+			"each PLAY owner starts a fresh lamp clock")
+		if split:
+			for i in 24:
+				p._process(1.0 / 30.0)
+		else:
+			p._process(0.8)
+		var phase := [p.musicu_anim_tick, p.musicu_anim_accum, mc._visual_tick, mc.current_pcm_pos,
+			mc.gauge, mc.score, mc.notes[0].judged]
+		phases.append(phase)
+		check(phase[0] == 16 and is_zero_approx(phase[1]) and phase.slice(2) == [24, 70560, 20, 0, false],
+			"equal elapsed lamp/visual/PCM phases independently: " + str(split))
+		# Painting at zero elapsed remains valid; do not replay old lamp
+		# steps or alter any chart state simply for another presentation.
+		for i in 3:
+			p._process(0.0)
+		check(phase == [p.musicu_anim_tick, p.musicu_anim_accum, mc._visual_tick, mc.current_pcm_pos,
+			mc.gauge, mc.score, mc.notes[0].judged], "zero-time delivery has no expired lamp debt")
+		var pause_phase := [p.musicu_anim_tick, p.musicu_anim_accum, mc._visual_tick, mc.current_pcm_pos,
+			mc.gauge, mc.score, mc.notes[0].judged]
+		mixer.bgm_player.stream_paused = true
+		p._process(0.5)
+		check(pause_phase == [p.musicu_anim_tick, p.musicu_anim_accum, mc._visual_tick, mc.current_pcm_pos,
+			mc.gauge, mc.score, mc.notes[0].judged], "retained phase while real transport paused")
+		mixer.bgm_player.stream_paused = false
+		key(KEY_ESCAPE)
+	check(phases.size() == 2 and phases[0] == phases[1], "one large or 24 regular deliveries end at identical phase")
+	engine.generated_first_l = false
+	p.config_state.timing_mode = prior_mode
 
 
 func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
