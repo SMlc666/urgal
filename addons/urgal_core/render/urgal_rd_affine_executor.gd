@@ -415,6 +415,12 @@ void main() {
 		// toward the destination with floor((256-coverage)/2), not the
 		// straight-alpha source weights used by ARGB.
 		int w=int((256u-coverage)>>1u);
+		// 419bf0 has a distinct odd destination tail on a nearest out-of-
+		// range sample. Format1 in-bounds samples carry alpha255 as receipt.
+		if(p.axis_bounds.w==8 && p.axis_bounds.z==0 && ((p.dest.z&1)!=0)
+			&& local.x==p.dest.z-1 && s.a==0u && coverage<256u){
+			d.rgb=uvec3(0u);imageStore(target_image,target,vec4(d)/255.0);return;
+		}
 		d.rgb=uvec3(clamp(ivec3(s.rgb)+(((ivec3(d.rgb)-ivec3(s.rgb))*w)>>7),ivec3(0),ivec3(255)));
 		imageStore(target_image,target,vec4(d)/255.0);
 		return;

@@ -568,6 +568,27 @@ func _sprite_mode1_expected(phase:int)->PackedByteArray:
 	return image.get_data()
 
 
+func _backs_expected(phase:int)->PackedByteArray:
+	var image:=Image.create_empty(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
+	image.fill(Color8(80,180,50))
+	if phase==9:return image.get_data()
+	if phase in [6,8]:
+		image.fill(Color.BLACK)
+		return image.get_data()
+	var seam:=Vector2i(321,211) if phase in [1,3,4] else (SIZE if phase in [2,7] else Vector2i.ZERO)
+	var target:=Rect2i(Vector2i.ZERO,SIZE)
+	for role in 4:
+		var source:=0 if role==1 and phase in [3,4] else role
+		var origin:=Vector2i((role%2)*SIZE.x,(role>>1)*SIZE.y)-seam
+		for tile in 4:
+			var rgb:=Color8((17+source*41+tile*11)&255,(211-source*29+tile*23)&255,(31+source*19+tile*37)&255)
+			if source==0 and phase>=4:rgb=Color8(153,119,85)
+			if source==3 and phase==7:rgb=Color8(94,23,190)
+			var rect:=Rect2i(origin+Vector2i((tile%2)*400,(tile>>1)*300),Vector2i(400,300)).intersection(target)
+			if rect.has_area():image.fill_rect(rect,rgb)
+	return image.get_data()
+
+
 func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,background: String="",reference_dir: String="") -> bool:
 	engine.framebuffer.canvas_submitted.connect(_submitted)
 	var background_mode:=not background.is_empty()
@@ -587,6 +608,19 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		background_dispatches.resize(12)
 		background_dispatches.fill(1)
 		last_tick=24
+	if background=="backs":
+		dirty_ticks=[1,2,4,6,8,10,12,14,16,18]
+		background_dispatches.resize(10)
+		background_dispatches.fill(1)
+		last_tick=20
+	if background=="backml":
+		dirty_ticks=[1,3,5,7,9,11,13,15,17,19,21,23,25,27,29]
+		background_dispatches.assign([2,2,2,1,2,2,2,2,2,1,2,2,2,0,1])
+		last_tick=31
+	if background=="backaffine":
+		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30]
+		background_dispatches.assign([2,2,2,2,2,2,2,2,2,2,1,2,1,2,1,1])
+		last_tick=32
 	if background=="backdst":
 		dirty_ticks=[1,3,5,7,9,11,13,15,17,21,23,25,27,29,31,33,35]
 		background_dispatches.assign([0,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,0])
@@ -616,11 +650,11 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	var reference_cases: Array=[]
 	var reference_phase_ticks: Array[int]=[]
 	var prior_exact_pixels:=PackedByteArray()
-	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual","backmsc","backdst"]
-	if background in ["backmsc","backdst"]:
+	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual","backmsc","backdst","backaffine","backml"]
+	if background in ["backmsc","backdst","backaffine","backml"]:
 		if reference_dir.is_empty():return _fail(0,"Independent native background reference absent")
 		var manifest:Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
-		if not manifest is Dictionary or manifest.get("schema")!=("ethornell.native-backmsc-tile-oracle.v1" if background=="backmsc" else "ethornell.native-backdst-oracle.v1") \
+		if not manifest is Dictionary or manifest.get("schema")!=("ethornell.native-backmsc-tile-oracle.v1" if background=="backmsc" else "ethornell.native-"+background+"-oracle.v1") \
 				or int(manifest.get("width",0))!=SIZE.x or int(manifest.get("height",0))!=SIZE.y \
 				or not manifest.get("cases") is Array or manifest.cases.size()!=dirty_ticks.size():
 			return _fail(0,"Independent native background reference manifest differs")
@@ -682,6 +716,10 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		var dispatches := background_dispatches[reference_phase_ticks.find(tick) if native_reference else dirty_ticks.find(tick)] if background_mode else (3 if (tick>=3 and tick<=7) or (tick>=9 and tick<=13) else (2 if tick==2 else 0))
 		var expected_lists:=2 if ((background=="backn" and dirty_ticks.find(tick) in [0,3,5,7]) or
 			(background=="backd" and dirty_ticks.find(tick)!=6)) else 1
+		if background=="backs":
+			expected_lists=1 if dirty_ticks.find(tick)==9 else 2
+		if background=="backaffine":
+			expected_lists=2 if dirty_ticks.find(tick) in [12,14] else 1
 		if background=="backmsc":
 			expected_lists=2 if dirty_ticks.find(tick) in [0,9,10,11,16,18,19] else 1
 		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
@@ -692,6 +730,7 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		if not native_reference:
 			var phase:=dirty_ticks.find(tick)
 			match background:
+				"backs":expected=_backs_expected(phase)
 				"backgrd":expected=_backgrd_expected(phase)
 				"backd":expected=_backd_expected(phase)
 				"backrpl":expected=_backrpl_expected(phase)
@@ -723,8 +762,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
@@ -743,8 +782,11 @@ func _run() -> void:
 	if args[3]=="backgrd-vulkan": background="backgrd"
 	if args[3]=="backmsc-vulkan": background="backmsc"
 	if args[3]=="backdst-vulkan": background="backdst"
+	if args[3]=="backaffine-vulkan": background="backaffine"
+	if args[3]=="backs-vulkan": background="backs"
+	if args[3]=="backml-vulkan": background="backml"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -788,6 +830,12 @@ func _run() -> void:
 		return
 	if background=="backgrd":
 		print("ETHORNELL_BACKGRD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=29 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 UNSIGNED_Q16_EFFECTIVE_PARAMETER")
+	elif background=="backs":
+		print("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP")
+	elif background=="backml":
+		print("ETHORNELL_BACKML_NORMAL=PASS BACKEND=VULKAN VM_STEPS=31 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q7_VIRTUAL_TEMP_Q4_STALE_ALIAS")
+	elif background=="backaffine":
+		print("ETHORNELL_BACKAFFINE_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=16 EXACT_RGBA CPU_SUBMISSIONS=0 STR_Q4_RTT_NEAREST")
 	elif background=="backdst":
 		print("ETHORNELL_BACKDST_NORMAL=PASS BACKEND=VULKAN VM_STEPS=37 DIRTY_FRAMES=17 EXACT_RGBA CPU_SUBMISSIONS=0 SIGNED_Q4_Q3_SINGLE_DUAL")
 	elif background=="backmsc":

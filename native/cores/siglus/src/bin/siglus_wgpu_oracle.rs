@@ -1192,6 +1192,7 @@ enum OracleSuite {
     GlobalWipeControls(u32, u32),
     GlobalWipeLifecycle(u32, u32),
     BasicWipeCpuControls(u32, u32),
+    TransparentAlphaControls(i32),
 }
 
 impl OracleSuite {
@@ -1201,7 +1202,9 @@ impl OracleSuite {
             | Self::GlobalWipeControls(width, height)
             | Self::GlobalWipeLifecycle(width, height)
             | Self::BasicWipeCpuControls(width, height) => (width, height),
-            Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
+            Self::Standard | Self::StencilAlphaControls | Self::TransparentAlphaControls(..) => {
+                (WIDTH, HEIGHT)
+            }
         }
     }
 }
@@ -1278,6 +1281,15 @@ impl OracleApp {
                     &self.out_dir.join("generated_game"),
                     width,
                     height,
+                )?;
+                (images, Vec::new(), frames, None)
+            }
+            OracleSuite::TransparentAlphaControls(blend) => {
+                let (images, frames) = global_wipe_cases::build_transparent_alpha(
+                    &self.out_dir.join("generated_game"),
+                    width,
+                    height,
+                    blend,
                 )?;
                 (images, Vec::new(), frames, None)
             }
@@ -1464,6 +1476,21 @@ fn parse_args() -> Result<(PathBuf, OracleSuite)> {
                     Some("65x49") => OracleSuite::BasicWipeCpuControls(65, 49),
                     _ => bail!("--basic-wipe-cpu-controls requires 64x48 or 65x49"),
                 });
+            }
+            "--transparent-alpha-controls" => {
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
+                }
+                i += 1;
+                let blend: i32 = args
+                    .get(i)
+                    .context("--transparent-alpha-controls requires OBJECT.BLEND 0..4")?
+                    .parse()
+                    .context("invalid transparent alpha blend selector")?;
+                if !(0..=4).contains(&blend) {
+                    bail!("--transparent-alpha-controls requires OBJECT.BLEND 0..4");
+                }
+                suite = Some(OracleSuite::TransparentAlphaControls(blend));
             }
             "--stencil-alpha-controls" => {
                 if suite.is_some() {

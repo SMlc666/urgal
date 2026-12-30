@@ -619,9 +619,10 @@ func window_event(what: int) -> void:
 			_focused = false
 			clear_ctrl_skip()
 		Node.NOTIFICATION_PAUSED, Node.NOTIFICATION_APPLICATION_PAUSED:
-			# A suspended player can miss the viewport's matching key-up.
+			# Suspension can lose either key-up or pointer-up even when focus
+			# is unchanged. Retire the same captured owner as focus loss; a
+			# post-resume release or drag is not a fresh press.
 			clear_ctrl_skip()
-			return
 		Node.NOTIFICATION_WM_MOUSE_EXIT:
 			pass
 		Node.NOTIFICATION_EXIT_TREE:

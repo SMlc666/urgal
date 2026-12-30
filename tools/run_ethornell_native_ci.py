@@ -177,6 +177,93 @@ def write_backdst_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":manifest}),encoding="utf-8")
 
 
+def write_backml_reference(directory: Path) -> None:
+    """Independent original RGB1 direct/temporary BackML pixel formula."""
+    directory.mkdir()
+    phases=[(0,0,False),(1,128,False),(0x20,27,False),(1,256,False),
+            (2,128,False),(5,27,False),(0x80,0,False),(0xc1,128,False),
+            (0xf0,128,False),(0xf0,256,False),(1,128,True),(2,128,True),
+            (1,27,False),(0,0,False),(2,128,False)]
+    base=(100,80,60);front=(200,100,10)
+    manifest=[]
+    for i,(mode,p,bilinear) in enumerate(phases):
+        def color(x: int,y: int) -> bytes:
+            dest=tuple(v*192//256 for v in base) if i<13 else (0,0,0)
+            if i==13:return bytes((*dest,255))
+            if i==12:source=base
+            elif i==14:source=front if x<3 and y<2 else (0,0,0)
+            else:
+                cover=0 if y>=2 else ((8 if x in (0,3) else 16 if x in (1,2) else 0) if bilinear else (16 if 1<=x<=3 else 0))
+                source=tuple(v*cover//16 for v in front)
+            out=[]
+            for d,v in zip(dest,source):
+                if mode in (0,1,0x20,0xf0):value=d if p==256 else v+(d-v)*(p//2)//128
+                elif mode==2:value=min(255,d+v*p//256)
+                elif mode==5:value=v*(256-p)//256
+                elif mode==0x80:value=v
+                elif mode==0xc1:value=(v*(256-p)+255*p)//256
+                else:raise AssertionError(mode)
+                out.append(value)
+            return bytes((*out,255))
+        rows=[b"".join(color(x,y) for x in range(800)) for y in range(3)]
+        pixels=rows[0]+rows[1]+rows[2]*598
+        assert len(pixels)==800*600*4
+        name=f"frame-{i+1}.rgba";(directory/name).write_bytes(pixels)
+        manifest.append({"file":name,"tick":1+2*i})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backml-oracle.v1",
+        "width":800,"height":600,"cases":manifest}),encoding="utf-8")
+
+
+def write_backaffine_reference(directory: Path) -> None:
+    """Independent authored native inverse coefficient and full-pixel oracle.
+
+    Each six-word receipt was independently evaluated from the recovered
+    original target/source descriptor math, not captured from Urgal's plan.
+    """
+    coefficients=[(-65518,65549,737,0,0,764),(-51694,51726,702,0,0,787),(13,15,573,0,0,873),
+                  (65545,-65518,409,0,0,982),(131087,-131062,655,0,0,546),(-32768,-16384,819,0,0,819),
+                  (177894,-44569,515,297,-297,515),(55962,50164,597,0,0,597),(-2190,193581,518,-299,299,518),
+                  (-12288,638976,0,-1024,1024,0)]
+    palette=[((17*i+1)%256,(200-7*i)%256,(3+11*i)%256) for i in range(63)]
+    zero=(0,0,0)
+    def mix(a,b,f): return tuple(x+(y-x)*f//16 for x,y in zip(a,b))
+    directory.mkdir(); manifest=[]
+    for phase in range(16):
+        tick=1 if phase==0 else phase*2
+        if phase in (10,15): pixels=bytes((80,180,50,255))*(800*600)
+        elif phase in (12,14): pixels=bytes((0,0,0,255))*(800*600)
+        else:
+            startx,starty,dx,dy,ex,ey=coefficients[phase if phase<10 else 5]
+            source=[(188,63,128)]*63 if phase==13 else palette
+            def tap(x,y):return source[y*9+x] if 0<=x<9 and 0<=y<7 else zero
+            if phase<5:
+                # STR's diagonal inverse map is separable. Only the
+                # independently defined integer taps/weights are cached.
+                rows={}
+                for y in range(600):
+                    yy,frac=divmod(starty+ey*y,65536);fy=frac//4096
+                    key=(yy,fy)
+                    if key in rows:continue
+                    row=bytearray()
+                    for x in range(800):
+                        xx,frac=divmod(startx+dx*x,65536);fx=frac//4096
+                        rgb=mix(mix(tap(xx,yy),tap(xx+1,yy),fx),mix(tap(xx,yy+1),tap(xx+1,yy+1),fx),fy)
+                        row.extend((*rgb,255))
+                    rows[key]=bytes(row)
+                pixels=b"".join(rows[((starty+ey*y)//65536,((starty+ey*y)%65536)//4096)] for y in range(600))
+            else:
+                out=bytearray()
+                for y in range(600):
+                    qx=startx+ex*y+32768;qy=starty+ey*y+32768
+                    for x in range(800):
+                        out.extend((*tap((qx+dx*x)//65536,(qy+dy*x)//65536),255))
+                pixels=out
+        name=f"frame-{phase+1}.rgba";(directory/name).write_bytes(pixels)
+        manifest.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backaffine-oracle.v1",
+        "width":800,"height":600,"cases":manifest}),encoding="utf-8")
+
+
 def run(args: list[object], *, env=None, capture=False, timeout=1800) -> str:
     try:
         result = subprocess.run(
@@ -565,6 +652,12 @@ def main() -> None:
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
     sprite_mode1_game = scratch / "sprite-mode1-game"
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    backml_game = scratch / "backml-game"
+    run([proof,"--backml-fixture",backml_game],env=env,timeout=60)
+    backs_game = scratch / "backs-game"
+    run([proof,"--backs-fixture",backs_game],env=env,timeout=60)
+    backaffine_game = scratch / "backaffine-game"
+    run([proof,"--backaffine-fixture",backaffine_game],env=env,timeout=60)
     backdst_game = scratch / "backdst-game"
     run([proof,"--backdst-fixture",backdst_game],env=env,timeout=60)
     backmsc_game = scratch / "backmsc-game"
@@ -887,6 +980,34 @@ def main() -> None:
         if ("ETHORNELL_SPRITE_MASK_NORMAL=PASS BACKEND=VULKAN VM_STEPS=44 DIRTY_FRAMES=22 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q12_AND_FORMAT2_INTERMEDIATE" not in sprite_mask_gpu
                 or "SCRIPT ERROR" in sprite_mask_gpu or "ObjectDB instance" in sprite_mask_gpu):
             raise RuntimeError("Actual ordinary native Sprite mode3 mask failed")
+        backs_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backs_game,scratch/"backs-gpu-save",
+                               launcher_core.parent,"backs-vulkan"],env=env,capture=True,timeout=120)
+        print(backs_gpu,end="")
+        if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
+                or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
+            raise RuntimeError("ordinary native BackS Vulkan comparison failed")
+        backml_reference=scratch/"backml-reference"
+        write_backml_reference(backml_reference)
+        backml_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backml_game,scratch/"backml-gpu-save",
+                               launcher_core.parent,"backml-vulkan",backml_reference],env=env,capture=True,timeout=120)
+        print(backml_gpu,end="")
+        if ("ETHORNELL_BACKML_NORMAL=PASS BACKEND=VULKAN VM_STEPS=31 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 DIRECT_Q7_VIRTUAL_TEMP_Q4_STALE_ALIAS" not in backml_gpu
+                or "SCRIPT ERROR" in backml_gpu or "ObjectDB instance" in backml_gpu):
+            raise RuntimeError("ordinary native BackML Vulkan comparison failed")
+        backaffine_reference=scratch/"backaffine-reference"
+        write_backaffine_reference(backaffine_reference)
+        backaffine_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backaffine_game,scratch/"backaffine-gpu-save",
+                               launcher_core.parent,"backaffine-vulkan",backaffine_reference],env=env,capture=True,timeout=120)
+        print(backaffine_gpu,end="")
+        if ("ETHORNELL_BACKAFFINE_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=16 EXACT_RGBA CPU_SUBMISSIONS=0 STR_Q4_RTT_NEAREST" not in backaffine_gpu
+                or "SCRIPT ERROR" in backaffine_gpu or "ObjectDB instance" in backaffine_gpu):
+            raise RuntimeError("ordinary native BackSTR/RTT Vulkan comparison failed")
         backdst_reference=scratch/"backdst-reference"
         write_backdst_reference(backdst_reference)
         backdst_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",

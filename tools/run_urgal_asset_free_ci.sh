@@ -208,11 +208,13 @@ direct_tests=(\
     tests/kogado_hy/test_hy_reveal_dirty.gd \
     tests/kogado_hy/test_hy_mes_text_cache.gd \
     tests/kogado_hy/test_hy_ctrl_hold_skip.gd \
+    tests/kogado_hy/test_hy_pointer_suspend.gd \
     tests/kogado_hy/test_hy_authored_read.gd \
     tests/kogado_hy/test_hy_native_text_speed.gd \
     tests/kogado_hy/test_hy_config_auto_delay.gd \
     tests/kogado_hy/test_hy_opening_fallback.gd \
     tests/kogado_hy/test_hy_config_drag.gd \
+    tests/kogado_hy/test_hy_config_recovery.gd \
     tests/kogado_hy/test_hy_song_select_pointer.gd \
     tests/kogado_hy/test_hy_local_ranking.gd \
     tests/kogado_hy/test_hy_ranking_capacity.gd \

@@ -350,6 +350,178 @@ pub(super) fn build(
     Ok((vm.ctx.images, frames))
 }
 
+/// Actual native order-limited scroll WIPE with an opaque stationary UNDER
+/// and two overlapping independently alpha96 moving source rectangles on
+/// each side. Do not synthesize target alpha or render plans at test time.
+pub(super) fn build_transparent_alpha(
+    dir: &Path,
+    width: u32,
+    height: u32,
+    blend: i32,
+) -> Result<(ImageManager, Vec<RenderFrame>)> {
+    if !(0..=4).contains(&blend) {
+        bail!("invalid native OBJECT.BLEND property");
+    }
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    code.line(10).command(
+        &[
+            codes::ELM_GLOBAL_STAGE,
+            codes::ELM_ARRAY,
+            0,
+            codes::ELM_STAGE_CREATE_OBJECT,
+        ],
+        &[4],
+    );
+    let rect = |code: &mut Code, stage, id, order, x, y, w, h, rgba: [i32; 4]| {
+        code.command(
+            &[
+                stage,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                id,
+                codes::ELM_OBJECT_CREATE_RECT,
+            ],
+            &[0, 0, w, h, rgba[0], rgba[1], rgba[2], rgba[3], 1, x, y],
+        );
+        code.typed_command_overload(
+            &[
+                stage,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                id,
+                codes::ELM_OBJECT_ORDER,
+            ],
+            1,
+            &[(codes::FM_INT, order)],
+        );
+        if id == 2 {
+            // Real native property; first moving layer keeps Normal so the
+            // second overlapping alpha96 sprite has a nonzero destination.
+            code.typed_command_overload(
+                &[
+                    stage,
+                    codes::ELM_STAGE_OBJECT,
+                    codes::ELM_ARRAY,
+                    id,
+                    codes::ELM_OBJECT_BLEND,
+                ],
+                1,
+                &[(codes::FM_INT, blend)],
+            );
+        }
+    };
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_FRONT,
+        0,
+        0,
+        0,
+        0,
+        width as i32,
+        height as i32,
+        [0, 0, 200, 255],
+    );
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_FRONT,
+        1,
+        10,
+        0,
+        0,
+        48,
+        40,
+        [240, 0, 0, 96],
+    );
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_FRONT,
+        2,
+        11,
+        8,
+        8,
+        40,
+        40,
+        [0, 240, 0, 96],
+    );
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_BACK,
+        1,
+        10,
+        8,
+        0,
+        48,
+        40,
+        [240, 240, 0, 96],
+    );
+    rect(
+        &mut code,
+        codes::ELM_GLOBAL_BACK,
+        2,
+        11,
+        16,
+        8,
+        40,
+        40,
+        [0, 240, 240, 96],
+    );
+    code.typed_command_with_int_list_named(
+        &[codes::ELM_GLOBAL_WIPE],
+        &[
+            (codes::FM_INT, 200),
+            (codes::FM_INT, 96),
+            (codes::FM_INT, 0),
+        ],
+        &[0, 1, 1],
+        &[(4, 10), (5, 11), (6, 0), (7, 0)],
+    );
+    code.command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
+    let mut vm = fixture_vm(dir, width, height, code, &[])?;
+    let mut frames = Vec::new();
+    for _ in 0..12 {
+        advance_virtual_clock(Duration::from_millis(16));
+        vm.run_script_proc()?;
+        vm.tick_frame()?;
+        let frame = vm.ctx.render_frame_with_effects();
+        let Some(wipe) = frame.wipe.as_ref() else {
+            continue;
+        };
+        if wipe.wipe_type != 200
+            || wipe.under.len() != 1
+            || wipe.current.len() != 2
+            || wipe.next.len() != 2
+        {
+            bail!("Unexpected actual native transparent WIPE partition");
+        }
+        let expected = siglus_scene_vm::layer::SpriteBlend::from_i64(i64::from(blend));
+        for side in [&wipe.current, &wipe.next] {
+            if side[0].sprite.blend != siglus_scene_vm::layer::SpriteBlend::Normal
+                || side[1].sprite.blend != expected
+            {
+                bail!("Native moving layer OBJECT.BLEND was not applied");
+            }
+        }
+        for sprite in wipe.current.iter().chain(&wipe.next) {
+            let image = sprite
+                .sprite
+                .image_id
+                .as_ref()
+                .and_then(|h| vm.ctx.images.get(h))
+                .context("native alpha96 source texture missing")?;
+            let (pixels, remainder) = image.rgba.as_chunks::<4>();
+            if !remainder.is_empty() || pixels.iter().any(|p| p[3] != 96) {
+                bail!("Native moving source alpha changed from authored 96");
+            }
+        }
+        frames.push(frame);
+    }
+    if frames.len() < 5 {
+        bail!("Missing actual native transparent WIPE frames");
+    }
+    Ok((vm.ctx.images, frames))
+}
+
 fn fixture_vm(
     dir: &Path,
     width: u32,

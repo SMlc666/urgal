@@ -588,6 +588,77 @@ func _initialize() -> void:
 	displacement.native_rgbx_displacement.level=256
 	assert(Plan.compile(displacement_plan,displacement_packet.packet,11).ok)
 	print("NATIVE_DISPLACEMENT_PLAN=PASS CLIPPED_RAW_MAP_WORDS_SINGLE_DUAL_ENDPOINTS_ALIAS_NEGATIVES")
+	var bg_affine:=gradation.duplicate(true)
+	bg_affine.erase("native_rgbx_horizontal_filter")
+	bg_affine.rect=[0,0,4,3]
+	bg_affine.src=[0,0,1,1]
+	bg_affine.clip=null
+	bg_affine["native_rgbx_fixed16_sample"]={"kind":"background_fixed16","destination":[0,0,4,3],
+		"start":[-8192,16384],"step_x":[32768,0],"step_y":[0,32768],"filter":"bilinear_q4","source_format":1,"direct_alpha":false}
+	var bg_plan:=legacy_plan.duplicate(true)
+	bg_plan.logical_width=4
+	bg_plan.logical_height=3
+	bg_plan.commands[1]=bg_affine
+	var compiled_bg:=Plan.compile(bg_plan,packet,11)
+	assert(compiled_bg.ok and compiled_bg.draws.size()==1)
+	var bg_words:PackedInt32Array=compiled_bg.draws[0].constants.to_int32_array()
+	assert(bg_words.slice(0,4)==PackedInt32Array([0,0,4,3]) and bg_words.slice(12,16)==PackedInt32Array([-8192,16384,1,0]))
+	assert(bg_words.slice(20,24)==PackedInt32Array([2,2,1,1]))
+	for bad:Array in [["kind","affine_fixed16"],["source_format",2],["direct_alpha",true],["destination",[0,0,3,3]],
+		["row_deform",{}],["source_mix",{}]]:
+		var changed:=bg_affine.duplicate(true)
+		changed.native_rgbx_fixed16_sample[bad[0]]=bad[1]
+		bg_plan.commands[1]=changed
+		assert(not Plan.compile(bg_plan,packet,11).ok)
+	for bad:Array in [["native_bitmap_format",2],["native_blend",0xf0],["native_bitmap_parameter",1],["rect",[0,0,3,3]],["clip",[1,0,3,3]]]:
+		var changed:=bg_affine.duplicate(true)
+		changed[bad[0]]=bad[1]
+		bg_plan.commands[1]=changed
+		assert(not Plan.compile(bg_plan,packet,11).ok)
+	bg_plan.commands[1]=bg_affine
+	bg_affine.native_rgbx_fixed16_sample.filter="nearest"
+	assert(Plan.compile(bg_plan,packet,11).ok)
+	print("NATIVE_BACKGROUND_AFFINE_PLAN=PASS DIRECT_RGB1_FULL_TARGET_DISTINCT_Q4_NEAREST_NEGATIVES")
+	var ml_direct:=bg_affine.duplicate(true)
+	ml_direct.rect=[0,0,5,3]
+	ml_direct.native_rgbx_fixed16_sample.destination=[0,0,5,3]
+	ml_direct.native_rgbx_fixed16_sample.kind="backml_direct_fixed16"
+	ml_direct.blend="legacy_rgb_alpha7"
+	ml_direct.native_blend=1
+	ml_direct.native_bitmap_parameter=128
+	ml_direct.opacity=0.5
+	var ml_plan:=bg_plan.duplicate(true)
+	ml_plan.logical_width=5
+	ml_plan.logical_size=[5,3]
+	ml_plan.commands[1]=ml_direct
+	var ml:=Plan.compile(ml_plan,packet,11)
+	assert(ml.ok and ml.draws.size()==1)
+	var ml_words:PackedInt32Array=ml.draws[0].constants.to_int32_array()
+	assert(ml_words.slice(0,4)==PackedInt32Array([0,0,5,3]) and ml_words[8]==128 and ml_words[23]==8)
+	var ml_temp:=ml_direct.duplicate(true)
+	ml_temp.native_rgbx_fixed16_sample.kind="backml_fixed16"
+	ml_temp.native_rgbx_fixed16_sample.filter="bilinear_q4"
+	ml_temp.native_blend=2
+	ml_temp.blend="legacy_rgbx_arithmetic"
+	ml_plan.commands[1]=ml_temp
+	ml=Plan.compile(ml_plan,packet,11)
+	assert(ml.ok and ml.draws.size()==1)
+	ml_words=ml.draws[0].constants.to_int32_array()
+	assert(ml_words[8]==128 and ml_words[11]==4 and ml_words.slice(20,24)==PackedInt32Array([2,2,1,1]))
+	for bad:Array in [["source_format",2],["direct_alpha",true],["destination",[0,0,4,3]],["row_deform",{}],["source_mix",{}]]:
+		var changed:=ml_direct.duplicate(true)
+		changed.native_rgbx_fixed16_sample[bad[0]]=bad[1]
+		ml_plan.commands[1]=changed
+		assert(not Plan.compile(ml_plan,packet,11).ok)
+	for bad:Array in [["native_bitmap_format",2],["native_blend",0],["rect",[0,0,4,3]],["clip",[1,0,4,3]],["opacity",0.75]]:
+		var changed:=ml_direct.duplicate(true)
+		changed[bad[0]]=bad[1]
+		ml_plan.commands[1]=changed
+		assert(not Plan.compile(ml_plan,packet,11).ok)
+	ml_temp.native_blend=8
+	ml_plan.commands[1]=ml_temp
+	assert(not Plan.compile(ml_plan,packet,11).ok,"Unqualified version-dependent BackML overlay")
+	print("NATIVE_BACKML_PLAN=PASS ODD_TARGET_DIRECT_MODE8_TEMP_Q4_FORMAT_GEOMETRY_UNQUALIFIED_REFUSED")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

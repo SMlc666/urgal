@@ -708,6 +708,26 @@ jobs:
                 --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
                 -- --backend rd_vulkan --resident-direct-check "$UNDER_REF" "$UNDER_LOCAL" "$UNDER_DIRECT"
               python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --verify-under-overlay --baseline "$TMP_DIR/godot_out" --resident-report "$UNDER_DIRECT" "$UNDER_REF" "$UNDER_LOCAL"
+              # Real native overlapping alpha96 layers on transparent
+              # affected scenes, each of the five script-addressable blend
+              # modes. Native WGPU independently fixes the exact RGB/alpha.
+              for BLEND in 0 1 2 3 4; do
+                ALPHA_REF="$TMP_DIR/transparent_alpha_reference_$BLEND"
+                ALPHA_LOCAL="$TMP_DIR/transparent_alpha_typed_$BLEND"
+                ALPHA_DIRECT="$TMP_DIR/transparent_alpha_direct_$BLEND"
+                timeout 60 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
+                  "$ORACLE_BIN" --out "$ALPHA_REF" --transparent-alpha-controls "$BLEND"
+                timeout 90 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+                  "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+                  --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+                  -- --backend rd_vulkan --sampled-wipe-required "$ALPHA_REF" "$ALPHA_LOCAL"
+                python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --verify-transparent-alpha --blend "$BLEND" "$ALPHA_REF" "$ALPHA_LOCAL"
+                timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+                  "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+                  --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+                  -- --backend rd_vulkan --resident-direct-check "$ALPHA_REF" "$ALPHA_LOCAL" "$ALPHA_DIRECT"
+                python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --verify-transparent-alpha --blend "$BLEND" --resident-report "$ALPHA_DIRECT" "$ALPHA_REF" "$ALPHA_LOCAL"
+              done
             fi
             # The actual restricted ordinary VM WIPE0/1/2 fixture compares
             # native CPU with independent WGPU inside its source oracle,

@@ -228,6 +228,36 @@ func _mosaic_draw(key:String,id:int,rect:Array,clip:Variant,level:int,average:bo
 	return draw
 
 
+func _background_affine_draw(key:String,id:int,linear:bool,start:Array,step_x:Array,step_y:Array)->Dictionary:
+	var draw:=_legacy_draw(key,id,[0,0,64,64],null,256,false,1,128)
+	draw.blend="legacy_rgbx_copy_interpolation"
+	draw["native_rgbx_fixed16_sample"]={"kind":"background_fixed16","destination":[0,0,64,64],
+		"start":start,"step_x":step_x,"step_y":step_y,"filter":"bilinear_q4" if linear else "nearest","source_format":1,"direct_alpha":false}
+	return draw
+
+
+func _background_affine_tap(source:PackedByteArray,x:int,y:int,c:int)->int:
+	if x<0 or y<0 or x>=7 or y>=3:return 0
+	return source[(y*7+x)*4+c]
+
+
+func _background_affine_value(source:PackedByteArray,axis:Dictionary,x:int,y:int,c:int)->int:
+	var q:=Vector2i(int(axis.start[0])+x*int(axis.step_x[0])+y*int(axis.step_y[0]),
+		int(axis.start[1])+x*int(axis.step_x[1])+y*int(axis.step_y[1]))
+	if axis.filter=="nearest":return _background_affine_tap(source,floori(float(q.x+32768)/65536.0),floori(float(q.y+32768)/65536.0),c)
+	var xx:=floori(float(q.x)/65536.0)
+	var yy:=floori(float(q.y)/65536.0)
+	var fx: int=(q.x>>12)&15
+	var fy: int=(q.y>>12)&15
+	var a:=_background_affine_tap(source,xx,yy,c)
+	var b:=_background_affine_tap(source,xx+1,yy,c)
+	var d:=_background_affine_tap(source,xx,yy+1,c)
+	var e:=_background_affine_tap(source,xx+1,yy+1,c)
+	var top:=a+floori(float((b-a)*fx)/16.0)
+	var bottom:=d+floori(float((e-d)*fx)/16.0)
+	return top+floori(float((bottom-top)*fy)/16.0)
+
+
 func _displacement_draw(key:String,id:int,rect:Array,clip:Variant,level:int,linear:bool,first:String,second:Variant=null)->Dictionary:
 	var draw:=_legacy_draw(key,id,rect,clip,256,false,1,128)
 	draw.blend="legacy_rgbx_copy_interpolation"
@@ -314,6 +344,9 @@ func _legacy_expected(base: PackedByteArray, commands: Array, rows: Dictionary) 
 				var sy := y-origin.y+roundi(float(draw.src[1])*3.0)
 				var src := (sy*7+sx)*4
 				var dst := (y*64+x)*4
+				if draw.get("native_rgbx_fixed16_sample") is Dictionary and draw.native_rgbx_fixed16_sample.kind=="background_fixed16":
+					for c in 3:result[dst+c]=_background_affine_value(source,draw.native_rgbx_fixed16_sample,x,y,c)
+					continue
 				if draw.get("native_rgbx_displacement") is Dictionary:
 					for c in 3:result[dst+c]=_displacement_value(source,rows,draw,actual,origin,x,y,c)
 					continue
@@ -455,6 +488,10 @@ func _exercise_legacy_rgbx() -> bool:
 		{"name":"displacement_dual_wrap_nearest","commands":[base,_displacement_draw(key_b,2,[0,1,7,3],null,128,false,key_map_a,key_map_b)],"dispatches":1,"lists":1,"draws":0},
 		{"name":"displacement_dual_q4_clip_order","commands":[base,_displacement_draw(key_a,1,[0,1,7,3],null,1,true,key_map_a,key_map_b),_displacement_draw(key_b,2,[2,2,7,3],[3,2,5,3],255,true,key_map_a,key_map_b)],"dispatches":2,"lists":1,"draws":0},
 	])
+	cases.append_array([
+		{"name":"background_affine_q4_unscaled_source_extent","commands":[base,_background_affine_draw(key_a,1,true,[-32768,16384],[8192,0],[0,4096])],"dispatches":1,"lists":1,"draws":0},
+		{"name":"background_affine_nearest_rotating","commands":[base,_background_affine_draw(key_b,2,false,[32768,-65536],[6144,4096],[-4096,6144])],"dispatches":1,"lists":1,"draws":0},
+	])
 	var good := true
 	for i in cases.size():
 		var case: Dictionary = cases[i]
@@ -493,6 +530,83 @@ func _exercise_legacy_rgbx() -> bool:
 		print("ETHORNELL_NATIVE_HORIZONTAL_GPU=PASS CASES=4 UNSIGNED_Q16_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME CLIPPED_EDGES")
 		print("ETHORNELL_NATIVE_MOSAIC_GPU=PASS CASES=5 Q16_Q7_Q8_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME ALIAS_ORDERED")
 		print("ETHORNELL_NATIVE_DISPLACEMENT_GPU=PASS CASES=5 SIGNED_Q4_Q3_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME CLIPPED_DUAL")
+		print("ETHORNELL_NATIVE_BACKGROUND_AFFINE_GPU=PASS CASES=2 DIRECT_RGB1_REFERENCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME Q4_NEAREST")
+	return good and receipt.ok
+
+
+## The genuine odd destination tail is observable only in a target
+## with an odd width, not merely an odd source rectangle on the old 64² matrix.
+## Same main-device session/executor, no additional renderer.
+func _exercise_native_backml_odd() -> bool:
+	var size:=Vector2i(9,3)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var key:="img_000000000000b001"
+	var source:=PackedByteArray()
+	for i in 21:source.append_array(PackedByteArray([i*9+20,240-i*7,11+i*5,13+i]))
+	fixture.rows.assign([{"key":key,"width":7,"height":3,"rgba":source}])
+	var base:=[235,73,49]
+	var good:=true
+	for phase in 4:
+		var generation:=phase+1
+		var specifications: Array=[[true,false,128,-65536]] if phase==0 else ([[true,true,128,-32768]] if phase==1 else (
+			[[false,true,27,-32768],[true,false,128,-65536]] if phase==2 else [[true,false,256,-65536]]))
+		var commands: Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
+		var expected:=PackedByteArray()
+		for y in size.y:
+			for x in size.x:expected.append_array(PackedByteArray([base[0],base[1],base[2],255]))
+		for spec: Array in specifications:
+			var p:=int(spec[2])
+			var direct:=bool(spec[0])
+			var linear:=bool(spec[1])
+			var draw:=_legacy_draw(key,1,[0,0,size.x,size.y],null,256-p,false,1,1 if direct else 2)
+			if not direct:draw.blend="legacy_rgbx_arithmetic"
+			var axis: Dictionary={"kind":"backml_direct_fixed16" if direct else "backml_fixed16",
+				"destination":[0,0,size.x,size.y],"start":[int(spec[3]),0],"step_x":[65536,0],"step_y":[0,65536],
+				"filter":"bilinear_q4" if linear else "nearest","source_format":1,"direct_alpha":false}
+			draw["native_rgbx_fixed16_sample"]=axis
+			commands.append(draw)
+			if direct and p==256:continue
+			for y in size.y:
+				for x in size.x:
+					var q:=int(spec[3])+x*65536
+					var nearest:=floori(float(q+32768)/65536.0)
+					var at:=(y*size.x+x)*4
+					for c in 3:
+						var v:=_background_affine_value(source,axis,x,y,c)
+						var d:=int(expected[at+c])
+						if direct:
+							expected[at+c]=0 if (not linear and x==size.x-1 and (nearest<0 or nearest>=7) and p>0) else v+floori(float((d-v)*(p>>1))/128.0)
+						else:expected[at+c]=mini(255,d+floori(float(v*p)/256.0))
+		fixture.generation=generation
+		var packet:=capture.capture(fixture,{},generation)
+		var plan: Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,
+			"logical_height":size.y,"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"42","commands":commands}
+		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		var count:=0 if phase==3 else (2 if phase==2 else 1)
+		if not rendered.ok or stats.get("dispatches",-1)!=count or stats.get("draw_lists",-1)!=1:good=false;break
+		for metric: String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(metric,-1)!=0:good=false
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for j in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("BACKML_ODD_GPU_CASE ",phase," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free()
+	reference.viewport.queue_free()
+	if good and receipt.ok:
+		print("ETHORNELL_NATIVE_BACKML_GPU=PASS CASES=4 DIRECT_ODD_NEAREST_Q4_ORDERED_VIRTUAL_TEMP EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 	return good and receipt.ok
 
 
@@ -567,6 +681,7 @@ func _run() -> void:
 		push_error("Independent actual affine GPU matrix failed"); quit(1); return
 	print("ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=8 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST")
 	if not await _exercise_legacy_rgbx(): quit(1); return
+	if not await _exercise_native_backml_odd(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

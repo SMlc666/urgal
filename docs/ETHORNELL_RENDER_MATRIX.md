@@ -1052,6 +1052,115 @@ main-device Stage2/Stage3 matrix additionally requires five new signed/clip/
 dual cases. Headless plan checks are not pixels or device acceptance.
 
 
+### Held native BackSTR / BackRTT direct affine targets
+
+The real `Graph90:48` stretch and `Graph90:49` rotate subclasses retain
+an allocation-generation-checked source. The ordinary display uses the true
+screen-target descriptor, but the original Graph91 capture callback has its
+own actual target dimensions and ignores capture X/Y translation for these
+subclasses. The shared inverse fixed16 compiler now receives that descriptor
+rather than rasterizing a screen bitmap first or reusing Sprite ARGB coverage.
+
+BackSTR uses the destination extent in its `0x10004` scale numerator,
+mode-specific effective parameter and source rectangle interpolation. The
+integer half-rectangle and shrink offset are formed before the inverse
+transform; native bilinear is signed two-stage Q4, not portable Q7. BackRTT
+uses distinct nearest rounding, true target/source centers, original
+rotation increments and signed animated scale arithmetic. Both use the
+existing retained source/cache/batch and the existing direct RGB1 copy
+router, including zero RGB outside the source; no new shader/device or
+full-frame CPU intermediary. Valid nonmatching source format is a true
+no-draw, while stale required allocation or inactive background is black.
+Undefined target animation without a qualified destination property and
+out-of-range signed shader arithmetic remain explicit refusals, not generic
+UV sampling.
+
+Independent original synthetic source evidence: 500 complete BackSTR Q4
+images, 12,000 exact inverse-start receipts, 600 complete BackRTT nearest
+images and 1200 animated-scale receipts. The authored ordinary native VM
+uses a 9×7 source on an 800×600 display: 32 steps/16 dirty packets, ten unique
+original-derived exact fixed16 coefficient receipts, different formats,
+valid mismatch/no-draw versus stale/inactive black, and actual source bytes.
+Graph91 tests 48 complete images (eight transform states × three destination
+sizes × two different capture origins). The typed shared shader route accepts
+only exact full-target direct RGB1, not Sprite/row/mix aliases. New hosted
+ordinary Vulkan gate requires all 16 complete independent RGBA frames with
+zero CPU submissions and the separate independent two-case main-device
+Stage2/Stage3 nearest/Q4 comparison, with all prior matrices intact. Local
+headless plan/native tests do not establish hosted pixels or handset behavior.
+
+
+### Held native BackS full four-quadrant source roles
+
+The native `Graph90:42` callback checks every configured allocation generation
+before any draw, even a quadrant wholly outside the current display. Inactive
+or stale required sources clear actual target black; draw-disabled does not.
+Each role is a full screen-sized source rectangle at its own quadrant's
+translated seam position. Only the actual target rectangle performs clipping.
+The former screen-pre-cropped layers lost valid pixels in larger/translated
+Graph91 captures. Strict resident presentation now keeps generation-bound
+full roles, resolves live source mutation at the same frame boundary, and
+removes only fully invisible ordinary target draws. Multiple roles may share
+one immutable texture without losing role geometry or duplicating its bytes.
+The existing exact 1:1 RGB1 copy route handles the clipped ordinary GPU
+frames; no additional shader or composed CPU bitmap is introduced.
+
+Original scalar callback verification with a synthetic resource registry:
+1000 independently generated small padded full pixel images at random
+positive/negative capture clips and seam endpoints. Actual Graph91: 20 full
+capture images including offscreen portions plus same-texture alias/mutation,
+and each of all four stale required generation controls. Actual ordinary VM:
+20 steps/10 dirty packets, raw full source bytes, endpoint invisible source
+exclusion, alias role packet reuse, mutation, stale/inactive versus disabled.
+The separate hosted actual Vulkan gate requires 10 full independent 800×600
+RGBA frames with zero CPU submissions, retaining prior matrix cases. Local
+native/plan evidence is not hosted readback or handset acceptance.
+
+
+### Held native BackML ordered raw layer plans
+
+BackML owns eight configure-time bitmap generations at one background
+priority. Its replacing base, direct RGB1 interpolation (raw 0/1/20), and
+non-direct bitmap selector on a same-format temporary are distinct native
+operations. The strict resident path now evaluates the raw roles in order,
+uses the existing fixed16 source sampler and exact integer blend executor,
+and does not construct/upload a full-screen CPU composite. A missing or
+stale base clears the target before the later independently valid roles.
+Aliased role keys remain separate ordered receipts. Format1 nearest sampling
+preserves the original direct-only out-of-range odd-row tail: the odd last
+pixel is literal zero, while the paired outside pixels blend from zero.
+Q4 interpolation has no nearest-only tail shortcut.
+
+The ordinary frame scheduler compares the evaluated raw layer receipts,
+source generations and immutable texture revisions, rather than the stable
+owner marker or newly rendered pixels. Actual generated normal VM initially
+submitted only its first image despite changed roles; the corrected route
+submits all fifteen actual changed states at ticks 1,3,…29 and leaves the
+intervening steps quiet. Source-content mutation and replacement are not
+conflated; a reconfigured same source may be shared by two roles.
+
+Explicit Graph91 capture recomputes the original translated Q16 origin for
+the actual target, and materializes the requested script-visible pixels
+only. Source-qualified native original synthetic callback evaluation covers
+the replacing base, ordered direct/intermediate arithmetic and the odd
+nearest tail. Actual generated Graph91 comparisons cover 47 complete
+RGB1 captures (three target geometries, direct/temporary operation families
+and distinct Q4 controls). Native C ABI ordinary fixture: 31 steps / 15
+IR submissions, raw source extents/bytes and independent generations.
+Hosted gates require 15 actual ordinary 800×600 exact full RGBA GPU frames,
+and four separate true odd-width resident GPU direct/Q4/ordered temporary
+cases with stage2 and stage3 strict byte equality. Local typed source/plan
+evidence does not establish hosted GPU or handset parity.
+
+This is not complete BackML. Format2 layers, signed/negative scale edge
+semantics and remaining unqualified selectors are refused in the strict
+path. In particular the independently recovered newer original RGB1
+overlay8/9 computes a Q8 interpolation of an unclamped high branch
+different from the separate published Q7 bitmap-domain implementation.
+No generic substitution or title-specific compatibility fallback is allowed.
+Complete each native ABI/format variant with an explicit source-qualified
+model and corresponding actual ordinary GPU evidence.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

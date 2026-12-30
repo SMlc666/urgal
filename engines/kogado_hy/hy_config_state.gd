@@ -6,6 +6,8 @@ extends RefCounted
 ## effect, place), and Music Action (main/key vol, auto-play, rank, lyrics, anime, timing).
 
 const CONFIG_FILENAME := "SRConfig.json"
+const COMPAT_CONFIG_FILENAME := "SR.ini"
+const MAX_CONFIG_BYTES := 64 * 1024
 const AUTO_DELAY_MAX_MS := 5000
 # 406A41 and 447A36: startup and Adventure standard settings use the authored delay.
 const DEFAULT_TEXT_DELAY_PERCENT := 100
@@ -214,22 +216,65 @@ func save_to_sandbox(saves: UrgalSaveSandbox) -> Error:
 	if saves == null:
 		return ERR_INVALID_PARAMETER
 	var json_text := JSON.stringify(to_dict())
-	saves.write_bytes_atomic("SR.ini", to_sr_ini().to_ascii_buffer())
-	return saves.write_bytes_atomic(CONFIG_FILENAME, json_text.to_utf8_buffer())
+	# Keep both existing independent writes. JSON remains authoritative;
+	# do not advertise that both files were saved if either write failed.
+	var compat_error := saves.write_bytes_atomic(COMPAT_CONFIG_FILENAME, to_sr_ini().to_ascii_buffer())
+	var primary_error := saves.write_bytes_atomic(CONFIG_FILENAME, json_text.to_utf8_buffer())
+	return primary_error if primary_error != OK else compat_error
+
+
+func _usable_saved_json(data: Dictionary) -> bool:
+	var fields := to_dict()
+	var found := false
+	for key: String in data:
+		# Partial legacy JSON and its literal millisecond key remain valid.
+		if key == "auto_delay" and data.has("auto_delay_ms"):
+			continue
+		if not fields.has(key) and key != "auto_delay":
+			continue
+		var value: Variant = data[key]
+		# Preserve full-token decimal strings accepted by the old int()
+		# reader, but reject partial/non-numeric tokens and containers.
+		if not (value is int or value is float or (value is String and value.is_valid_int())):
+			return false
+		var number := float(value)
+		if not is_finite(number) or floorf(number) != number or absf(number) > 0x7fffffff:
+			return false
+		match key:
+			"disp_mode", "effect_mode", "place_show", "auto_adv", "auto_free", "anime_on", "timing_mode":
+				if int(value) not in [0, 1]:
+					return false
+			"fps_mode", "rank", "word_mode":
+				if int(value) not in [0, 1, 2]:
+					return false
+		found = true
+	return found
 
 
 func load_from_sandbox(saves: UrgalSaveSandbox) -> bool:
-	if saves == null or not saves.has_file(CONFIG_FILENAME):
+	if saves == null:
 		return false
-	var raw := saves.read_bytes(CONFIG_FILENAME)
-	var parsed: Variant = JSON.parse_string(raw.get_string_from_utf8())
-	if parsed is Dictionary:
-		from_dict(parsed)
-		return true
+	if saves.has_file(CONFIG_FILENAME):
+		var raw := saves.read_bytes(CONFIG_FILENAME, MAX_CONFIG_BYTES)
+		var json := JSON.new()
+		if not raw.is_empty() and raw.find(0) < 0 and json.parse(raw.get_string_from_utf8()) == OK \
+				and json.data is Dictionary and _usable_saved_json(json.data):
+			from_dict(json.data)
+			return true
+	# This is the compatibility file already written into this installation's
+	# private profile, not the original game directory. Use it only if the
+	# authoritative primary is absent or unusable. Recovery is read-only.
+	if saves.has_file(COMPAT_CONFIG_FILENAME):
+		var raw := saves.read_bytes(COMPAT_CONFIG_FILENAME, MAX_CONFIG_BYTES)
+		var recovered := HyConfigState.new()
+		recovered.from_dict(to_dict())
+		if not raw.is_empty() and raw.find(0) < 0 and recovered.from_sr_ini(raw.get_string_from_ascii(), true):
+			from_dict(recovered.to_dict())
+			return true
 	return false
 
 
-static func _parse_sr_text_delay(raw: String) -> int:
+static func _parse_sr_text_delay(raw: String, fallback := DEFAULT_TEXT_DELAY_PERCENT) -> int:
 	# 5234C4 -> 52A3CC requires a full token. Native unsigned hex has
 	# a $/x/0x prefix; a leading sign selects decimal. 406F01 bounds
 	# the result to 0..100, so no larger intermediate is needed here.
@@ -246,62 +291,98 @@ static func _parse_sr_text_delay(raw: String) -> int:
 		radix = 16
 		digits = token.substr(1)
 	if digits.is_empty():
-		return DEFAULT_TEXT_DELAY_PERCENT
+		return fallback
 	var value := 0
 	for index in digits.length():
 		var digit := "0123456789abcdef".find(digits.substr(index, 1))
 		if digit < 0 or digit >= radix:
-			return DEFAULT_TEXT_DELAY_PERCENT
+			return fallback
 		value = value * radix + digit
 		if value > 100 or (negative and value > 0):
-			return DEFAULT_TEXT_DELAY_PERCENT
+			return fallback
 	return value
 
 
-func from_sr_ini(ini_text: String) -> void:
-	## Parses verbatim original SR.ini ([SR] section, 19 keys).
+func from_sr_ini(ini_text: String, strict := false) -> bool:
+	## Parses verbatim original SR.ini ([SR] section, 19 keys). The local
+	## compatibility fallback uses the same parser but refuses malformed
+	## recognized values rather than applying defaults from a damaged mirror.
+	var recognized := false
 	for raw_line in ini_text.replace("\r", "").split("\n"):
 		var line := raw_line.strip_edges()
-		if line.is_empty() or line.begins_with("[") or line.begins_with(";"):
+		if line.is_empty() or line.begins_with(";"):
+			continue
+		if line.begins_with("["):
+			if strict and not line.ends_with("]"):
+				return false
 			continue
 		var eq := line.find("=")
 		if eq <= 0:
+			if strict:
+				return false
 			continue
 		var k := line.substr(0, eq).strip_edges()
 		var v := line.substr(eq + 1).strip_edges()
+		var valid := true
 		match k:
-			"WindowMode": disp_mode = 1 if v == "ON" else 0
+			"WindowMode":
+				valid = v in ["ON", "OFF"]
+				disp_mode = 1 if v == "ON" else 0
 			"FPSMode":
+				valid = v in ["NoSync", "30", "Full"]
 				fps_mode = 0 if v == "NoSync" else (2 if v == "30" else 1)
-			"VolumeBGM": bgm_vol = clampi(int(v), 0, 100)
-			"VolumeVoice": voice_vol = clampi(int(v), 0, 100)
-			"VolumeSE": se_vol = clampi(int(v), 0, 100)
-			"VolumeRear": rear_vol = clampi(int(v), 0, 100)
+			"VolumeBGM", "VolumeVoice", "VolumeSE", "VolumeRear", "VolumeMainPlay", "VolumeKeyboard":
+				valid = v.is_valid_int()
+				match k:
+					"VolumeBGM": bgm_vol = clampi(int(v), 0, 100)
+					"VolumeVoice": voice_vol = clampi(int(v), 0, 100)
+					"VolumeSE": se_vol = clampi(int(v), 0, 100)
+					"VolumeRear": rear_vol = clampi(int(v), 0, 100)
+					"VolumeMainPlay": main_vol = clampi(int(v), 0, 100)
+					"VolumeKeyboard": key_vol = clampi(int(v), 0, 100)
 			"MesBoxTrans":
 				# 406C63..406C7D defaults invalid / out-of-range values to 25.
-				mes_alpha = int(v) if v.is_valid_int() and int(v) >= 0 and int(v) <= 100 else 25
-			"AvgAutoMode": auto_adv = 1 if v == "Auto" else 0
+				valid = v.is_valid_int()
+				mes_alpha = int(v) if valid and int(v) >= 0 and int(v) <= 100 else 25
+			"AvgAutoMode":
+				valid = v in ["Auto", "NoAuto"]
+				auto_adv = 1 if v == "Auto" else 0
 			"UserTextSpeed":
 				# 406EE5/406F01: invalid or out-of-range original settings use 100.
-				text_speed = _parse_sr_text_delay(v)
+				var parsed := _parse_sr_text_delay(v, -1)
+				valid = parsed >= 0
+				text_speed = parsed if valid else DEFAULT_TEXT_DELAY_PERCENT
 			"AutoSkipWait":
-				if v.is_valid_int():
+				valid = v.is_valid_int()
+				if valid:
 					set_slider_value("auto_delay", int(v))
-			"SimpleDisplay": effect_mode = 1 if v == "ON" else 0
-			"ShowPlaceName": place_show = 1 if v == "ON" else 0
-			"VolumeMainPlay": main_vol = clampi(int(v), 0, 100)
-			"VolumeKeyboard": key_vol = clampi(int(v), 0, 100)
+			"SimpleDisplay", "ShowPlaceName", "MusicAnime":
+				valid = v in ["ON", "OFF"]
+				match k:
+					"SimpleDisplay": effect_mode = 1 if v == "ON" else 0
+					"ShowPlaceName": place_show = 1 if v == "ON" else 0
+					"MusicAnime": anime_on = 1 if v == "ON" else 0
 			"MusicRankMode":
+				valid = v in ["Easy", "Normal", "Hard"]
 				rank = 0 if v == "Easy" else (2 if v == "Hard" else 1)
-			"MusicAutoMode": auto_free = 1 if v == "Auto" else 0
+			"MusicAutoMode":
+				valid = v in ["Auto", "NoAuto"]
+				auto_free = 1 if v == "Auto" else 0
 			"MusicWordMode":
 				# High and OFF are legacy Urgal exports.
+				valid = v.to_upper() in ["NORMAL", "HIGHQUALITY", "HIGH", "NOTHING", "OFF"]
 				match v.to_upper():
 					"HIGHQUALITY", "HIGH": word_mode = 1
 					"NOTHING", "OFF": word_mode = 2
 					_: word_mode = 0
-			"MusicAnime": anime_on = 1 if v == "ON" else 0
-			"MusicTimingMode": timing_mode = 1 if v == "Timer" else 0
+			"MusicTimingMode":
+				valid = v in ["Timer", "Wave"]
+				timing_mode = 1 if v == "Timer" else 0
+			_: continue
+		if strict and not valid:
+			return false
+		recognized = true
+	return recognized
 
 
 func to_sr_ini() -> String:

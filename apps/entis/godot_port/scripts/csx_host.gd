@@ -8,6 +8,7 @@ const NativeBitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 const NativeDecodedBitmap = preload("res://scripts/native_decoded_bitmap.gd")
 const NativeSkinBitmap = preload("res://scripts/native_skin_bitmap.gd")
+const NativeMediaSource = preload("res://scripts/native_media_source.gd")
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
@@ -207,6 +208,7 @@ const MAX_SERIALIZATION_DEPTH := 256
 
 class HostResource extends RefCounted:
 	var name: String = ""
+	var media_kind := ""
 	var archive_name: String = ""
 	var entry_index: int = -1
 	var unpacked_size: int = 0
@@ -255,6 +257,7 @@ class HostResource extends RefCounted:
 		if res.get("ok", false):
 			# A rejected decode cannot revoke the previous sound's playback owner.
 			name = filename
+			media_kind = "mio"
 			audio_stream = res["stream"]
 			var source_archive := str(res.get("archive", archive_name))
 			audio_channel = host.resolve_audio_channel(filename, source_archive)
@@ -271,6 +274,7 @@ class HostResource extends RefCounted:
 		var sound := source as HostResource
 		cancel_volume_envelope()
 		name = sound.name
+		media_kind = "mio"
 		audio_stream = sound.audio_stream
 		audio_channel = sound.audio_channel
 		release_image_data()
@@ -288,6 +292,7 @@ class HostResource extends RefCounted:
 			var res := host.load_image(filename, archive_name)
 			if res.get("ok", false):
 				name = filename
+				media_kind = "" if res.get("is_save_thumbnail", false) else "eri"
 				var decoded_base: Image = res["image"]
 				image = NativeDecodedBitmap.owned_copy(decoded_base)
 				texture = ImageTexture.create_from_image(image)
@@ -456,6 +461,7 @@ class HostResource extends RefCounted:
 		configured_end_frame = -1
 		configured_repeat = false
 		audio_stream = null
+		media_kind = ""
 		release_image_data()
 		return 0
 
@@ -1625,6 +1631,7 @@ class HostSprite extends RefCounted:
 	var window_readback_omissions := 0
 	var z_order: int = 0
 	var filename: String = ""
+	var media_kind := ""
 	var archive_hint: String = ""
 	var movie_rewind_frame: int = -1
 	var movie_end_frame: int = -1
@@ -1958,6 +1965,7 @@ class HostSprite extends RefCounted:
 				# The save descriptor must identify the newly committed bitmap,
 				# not a superseded attachment or a rejected load request.
 				filename = p_filename
+				media_kind = "" if res.get("is_save_thumbnail", false) else "eri"
 				attached_resource = null
 				skin_image_source = {}
 				image = res["image"]
@@ -1989,6 +1997,7 @@ class HostSprite extends RefCounted:
 				res.load_image(res.name)
 			if res.image != null:
 				attached_resource = res
+				media_kind = ""
 				filename = res.name
 				archive_hint = res.archive_name
 				skin_image_source = {}
@@ -2730,6 +2739,7 @@ class HostSprite extends RefCounted:
 		animation_rewind_sequence = 0
 		animation_view_frame = -1
 		filename = ""
+		media_kind = ""
 		archive_hint = ""
 		attached_resource = null
 		skin_image_source = {}
@@ -3066,6 +3076,7 @@ class HostSprite extends RefCounted:
 
 	func open_movie(p_filename: String) -> int:
 		filename = p_filename
+		media_kind = ""
 		return host.open_owned_movie(self, filename) if host != null else 0
 
 
@@ -3174,6 +3185,7 @@ class HostSprite extends RefCounted:
 		if host != null and not host.close_owned_movie(get_instance_id()):
 			return 0
 		filename = ""
+		media_kind = ""
 		return 0
 
 
@@ -3710,6 +3722,7 @@ func begin_owned_movie_open(owner: HostSprite, filename: String, resume_ip: int)
 	if not bool(movie_background_open_provider.call(ticket)):
 		return null
 	owner.filename = filename
+	owner.media_kind = ""
 	movie_open_pending_owner = id
 	movie_resource_request_instance_id = id
 	movie_opened = false
@@ -5843,6 +5856,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		var source := staged as HostSprite
 		var runtime_host := destination.host if destination.host != null else source.host
 		destination.filename = source.filename
+		destination.media_kind = source.media_kind
 		destination.archive_hint = source.archive_hint
 		destination.position = source.position
 		destination.rev_center = source.rev_center
@@ -5948,6 +5962,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		if runtime_host != null:
 			runtime_host.active_volume_envelopes.erase(destination.get_instance_id())
 		destination.name = source.name
+		destination.media_kind = source.media_kind
 		destination.archive_name = source.archive_name
 		destination.entry_index = source.entry_index
 		destination.unpacked_size = source.unpacked_size
@@ -6313,7 +6328,7 @@ func _validate_save_graph_node(value: Variant, depth: int, state: Dictionary) ->
 		return value.size() == 1
 	if value.has("__type__"):
 		var type_name := str(value["__type__"])
-		if type_name not in ["Integer", "CsxInstance", "HostSprite", "HostToneFilter", "HostResource", "Array", "Dictionary"]:
+		if type_name not in ["Integer", "CsxInstance", "HostSprite", "HostToneFilter", "HostResource", "Array", "Dictionary"] or not NativeMediaSource.valid_optional(value, type_name):
 			return false
 		if value.has("__id__"):
 			# Integer wrappers are inline scalars, not identity-bearing objects.
@@ -6673,6 +6688,7 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"children": _serialize_value_checked(sprite.children, active_stack, depth + 1, state),
 				"fields": _serialize_value_checked(sprite.fields, active_stack, depth + 1, state)
 			}
+			NativeMediaSource.record(result, sprite.media_kind)
 			if not sprite.skin_image_source.is_empty():
 				result["skin_image_source"] = _serialize_value_checked(sprite.skin_image_source, active_stack, depth + 1, state)
 		elif val is HostToneFilter:
@@ -6716,6 +6732,7 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"volume_envelope_elapsed_ms": resource.volume_envelope_elapsed_ms,
 				"fields": _serialize_value_checked(resource.fields, active_stack, depth + 1, state)
 			}
+			NativeMediaSource.record(result, resource.media_kind)
 			if resource.rewinding_portion_configured:
 				result["rewinding_portion"] = {"rewind": resource.configured_rewind_frame, "end": resource.configured_end_frame, "repeat": resource.configured_repeat}
 		elif val.get_script() != null and val.get("type_name") != null and val.get("fields") is Dictionary:
@@ -6999,9 +7016,10 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 				else:
 					sprite.image = art["image"]
 					sprite.texture = art["texture"]
-			elif not sprite.filename.is_empty() and sprite.host != null and sprite.filename.get_extension().to_lower() == "eri":
+			elif not sprite.filename.is_empty() and sprite.host != null and NativeMediaSource.kind(data, sprite.filename) == "eri":
 				var image_res := sprite.host.load_image(sprite.filename, sprite.archive_hint)
 				if image_res.get("ok", false):
+					sprite.media_kind = "eri" if sprite.attached_resource == null and not image_res.get("is_save_thumbnail", false) else ""
 					sprite.image = image_res["image"]
 					sprite.texture = image_res["texture"]
 					sprite.animation_frames.clear()
@@ -7016,7 +7034,7 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 						sprite.animation_total_time_ms = int(image_res.get("total_time_ms", sprite.animation_total_time_ms))
 				elif context.get("strict_resources", false):
 					_set_restore_error(context, "无法恢复 HostSprite 图像 %s: %s" % [sprite.filename, image_res.get("error", "资源缺失或解码失败")])
-			elif not sprite.filename.is_empty() and sprite.filename.get_extension().to_lower() == "eri" and context.get("strict_resources", false):
+			elif not sprite.filename.is_empty() and NativeMediaSource.kind(data, sprite.filename) == "eri" and context.get("strict_resources", false):
 				_set_restore_error(context, "无法恢复 HostSprite 图像 %s: VM 未绑定 Host" % sprite.filename)
 			if sprite.attached_resource != null:
 				if sprite.attached_resource.image == null and not sprite.attached_resource.name.is_empty():
@@ -7138,8 +7156,8 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			resource.volume_envelope_duration_ms = float(data.get("volume_envelope_duration_ms", 0.0))
 			resource.volume_envelope_elapsed_ms = float(data.get("volume_envelope_elapsed_ms", 0.0))
 			resource.fields = deserialize_value(data.get("fields", {}), vm, context) if data.get("fields", {}) is Dictionary else {}
+			var extension := NativeMediaSource.kind(data, resource.name)
 			if resource_host != null:
-				var extension := resource.name.get_extension().to_lower()
 				if extension == "mio":
 					var sound_loaded := resource.load_sound(resource.name) != 0
 					if not sound_loaded and context.get("strict_resources", false):
@@ -7153,7 +7171,7 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 				elif extension == "eri":
 					if resource.load_image(resource.name) == 0 and context.get("strict_resources", false):
 						_set_restore_error(context, "无法恢复 HostResource 图像 %s" % resource.name)
-			elif not resource.name.is_empty() and resource.name.get_extension().to_lower() in ["mio", "eri"] and context.get("strict_resources", false):
+			elif not resource.name.is_empty() and extension in ["mio", "eri"] and context.get("strict_resources", false):
 				_set_restore_error(context, "无法恢复 HostResource %s: VM 未绑定 Host" % resource.name)
 			return resource
 		elif t_type == "Array":
