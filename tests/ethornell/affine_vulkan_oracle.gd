@@ -904,9 +904,9 @@ func _exercise_native_rain_current() -> bool:
 		elif mode in [0x80,0xf0]:draw.blend="legacy_rgbx_copy_interpolation"
 		elif mode in [5,0xc0,0xc1]:draw.blend="legacy_rgbx_fade"
 		elif mode in [0x40,0x41,0xff]:draw.blend="legacy_rgbx_mask_channel"
-		if not direct:draw.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+		if not direct:draw["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
 		if masked:
-			draw.native_rgbx_mask={"kind":"binary_argb_gate","texture":key_mask,"texture_id":2,"revision":"1",
+			draw["native_rgbx_mask"]={"kind":"binary_argb_gate","texture":key_mask,"texture_id":2,"revision":"1",
 				"src":[2.0/13.0,1.0/8.0,9.0/13.0,5.0/8.0],"format":3,"direct":direct}
 		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,"logical_height":size.y,
 			"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"81",
