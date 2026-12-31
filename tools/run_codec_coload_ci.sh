@@ -100,6 +100,17 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$scroll_range_log"
 
+# Scroll tracking batches retain each distinct authored sender until consumed.
+scroll_owner_log="$run/entis-scroll-command-owner.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_scroll_command_owner.gd >"$scroll_owner_log" 2>&1 ||
+    grep -Eiq '^ERROR:|SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$scroll_owner_log" ||
+    ! grep -Fxq 'PASS entis_scroll_command_owner: distinct same-ID tracking, actual ordered typed consumption, detach and reattach' "$scroll_owner_log"; then
+    cat "$scroll_owner_log" >&2
+    exit 1
+fi
+cat "$scroll_owner_log"
+
 # Generated file-backed sprites use this same codec-enabled entry point.
 # A plain passing exit without completing the restored animation is not enough.
 bitmap_log="$run/entis-loaded-bitmap-owner.log"
