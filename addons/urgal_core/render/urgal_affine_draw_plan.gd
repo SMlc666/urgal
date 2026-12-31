@@ -203,18 +203,14 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var source_extent := Vector2i(roundi(source_width),roundi(source_height))
 	var project: Variant=command.get("native_rgbx_perspective")
 	var perspective: Dictionary={}
-	if project!=null:
-		var qualified:=_compile_perspective(command,packet,project,extent,source_origin,source_extent)
-		if not qualified.ok:return qualified
-		perspective=qualified.receipt
 	var axis: Variant=command.get("native_rgbx_fixed16_sample")
 	if axis!=null:
-		if not axis is Dictionary or axis.get("kind") not in ["affine_fixed16","background_fixed16","backml_fixed16","backml_direct_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16","backml_bgi16562_fixed16"] or not _vec(axis.get("destination"),4) \
+		if not axis is Dictionary or axis.get("kind") not in ["affine_fixed16","affine_color_filter_plain","background_fixed16","backml_fixed16","backml_direct_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16","backml_bgi16562_fixed16"] or not _vec(axis.get("destination"),4) \
 				or not _vec(axis.get("start"),2) or not _vec(axis.get("step_x"),2) or not _vec(axis.get("step_y"),2) \
 				or axis.get("filter") not in ["nearest","bilinear_q4"] \
 				or not _int(axis.get("source_format"),1,2) or not axis.get("direct_alpha") is bool \
-				or bool(axis.direct_alpha)!=(int(axis.source_format)==2 and int(command.native_blend) in [0,1,0x20] and axis.kind!="backml_argb_full_fixed16") \
-				or command.sampling!="nearest" or int(command.native_bitmap_format)!=(int(axis.source_format) if axis.kind=="backml_bgi16562_fixed16" else (2 if axis.kind in ["affine_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16"] else 1)) \
+				or bool(axis.direct_alpha)!=(int(axis.source_format)==2 and int(command.native_blend) in [0,1,0x20] and axis.kind!="backml_argb_full_fixed16" and axis.get("color_filters")==null) \
+				or command.sampling!="nearest" or int(command.native_bitmap_format)!=(int(axis.source_format) if axis.kind=="backml_bgi16562_fixed16" else (2 if axis.kind in ["affine_fixed16","affine_color_filter_plain","backml_argb_scaled_fixed16","backml_argb_full_fixed16"] else 1)) \
 				or not (arithmetic or copy_interpolation or fade or mask_channel or command.blend=="legacy_rgb_alpha7") or masked or sprite or rgb_transition:
 			return _fail("Unqualified native fixed16 RGBX source")
 		if axis.kind=="background_fixed16" and (not copy_interpolation or int(command.native_blend)!=0x80
@@ -251,7 +247,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		for pair: Array in [axis.start,axis.step_x,axis.step_y]:
 			for v: Variant in pair:
 				if not _int(v,-2147483648,2147483647): return _fail("Native fixed16 coordinate is not a signed integer")
-	elif source_extent!=extent and perspective.is_empty():
+	elif source_extent!=extent and project==null:
 		var raw_vector: Variant=command.get("native_rgbx_vector_sample")
 		if not raw_vector is Dictionary or raw_vector.get("kind")!="background_vector":
 			return _fail("Legacy RGBX alpha source and destination differ")
@@ -270,7 +266,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		else:
 			dst = dst.intersection(Rect2i(int(clip[0]),int(clip[1]),int(clip[2]),int(clip[3])))
 	if axis!=null:
-		if axis.kind!="affine_fixed16" and (origin!=Vector2i.ZERO or extent!=size or dst.position!=Vector2i.ZERO or dst.size!=size):
+		if axis.kind not in ["affine_fixed16","affine_color_filter_plain"] and (origin!=Vector2i.ZERO or extent!=size or dst.position!=Vector2i.ZERO or dst.size!=size):
 			return _fail("Native direct background affine target extent differs")
 		if axis.kind=="backml_argb_full_fixed16":
 			for k in 2:
@@ -281,6 +277,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 			# Native JSON integral numbers arrive as float Variants. The
 			# strict _int domain above already rejected fractional values.
 			if int(axis.destination[i])!=exact_destination[i]: return _fail("Native fixed16 destination differs from owned clipping")
+		if axis.kind=="affine_color_filter_plain" and (int(axis.source_format)!=2 or source_extent!=extent or axis.filter!="nearest"
+				or axis.direct_alpha or axis.get("row_deform")!=null or axis.get("source_mix")!=null or axis.get("color_filters")==null
+				or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20]
+				or int(axis.step_x[0])!=65536 or int(axis.step_x[1])!=0 or int(axis.step_y[0])!=0 or int(axis.step_y[1])!=65536
+				or (dst.has_area() and (int(axis.start[0])!=(dst.position.x-origin.x)*65536 or int(axis.start[1])!=(dst.position.y-origin.y)*65536))):
+			return _fail("Native plain ARGB filter must preserve exact identity crop")
 		for c in range(2):
 			for dx: int in [0, maxi(dst.size.x-1,0)]:
 				for dy: int in [0, maxi(dst.size.y-1,0)]:
@@ -290,6 +292,14 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 					var q: int=sum+b
 					for v: int in [a,b,sum,q,q+32768]:
 						if v<-2147483648 or v>2147483647: return _fail("Native fixed16 signed coordinate overflow")
+	if project!=null:
+		var crop:=Rect2i(dst.position-origin,dst.size) if dst.has_area() else Rect2i(Vector2i.ZERO,extent)
+		var qualified:=_compile_perspective(command,packet,project,extent,source_origin,source_extent,crop)
+		if not qualified.ok:return qualified
+		perspective=qualified.receipt
+		# Null original span allocation: 42BBB4 returns before either
+		# direct sampling or temporary filter allocation.
+		if int(project.span_rows[1])==0:return {"ok":true,"invisible":true}
 	if not masked and (dst.size.x <= 0 or dst.size.y <= 0): return {"ok":true,"invisible":true}
 	if masked:
 		if int(command.native_blend)!=1 or int(command.native_bitmap_format)!=1 or float(command.opacity)!=1.0 \
@@ -307,11 +317,16 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		return {"ok":true,"invisible":true}
 	if mask_channel and int(command.native_blend)==0xff and int(command.native_bitmap_format)==1 and coverage==3:
 		return _fail("Native RGBX fourth-channel extraction requires source-byte provenance")
+	if not perspective.is_empty() and project.direct:coverage=256-int(command.native_bitmap_parameter)
 	if not masked and not sprite_direct and not arithmetic and not copy_interpolation and not fade and not mask_channel and coverage == 0: return {"ok":true,"invisible":true}
-	var clipped_source := dst.position-origin if not perspective.is_empty() else source_origin+dst.position-origin
+	var clipped_source := Vector2i.ZERO if not perspective.is_empty() else source_origin+dst.position-origin
 	var axis_constants:=Vector4i.ZERO
 	var axis_steps:=Vector4i.ZERO
 	var axis_bounds:=Vector4i.ZERO
+	if not perspective.is_empty():
+		# 15/16: actual direct source1/source2; 17/18: actual
+		# same-format temporary then native bitmap callback.
+		axis_bounds.w=(14 if project.direct else 16)+int(project.source_format)
 	if axis!=null:
 		axis_constants=Vector4i(int(axis.start[0]),int(axis.start[1]),int(axis.source_format),int(axis.direct_alpha))
 		axis_steps=Vector4i(int(axis.step_x[0]),int(axis.step_x[1]),int(axis.step_y[0]),int(axis.step_y[1]))
@@ -462,10 +477,10 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var color_filter_key:=String(command.texture)
 	var color_filters:Variant=axis.get("color_filters") if axis!=null else null
 	if color_filters!=null:
-		if axis.kind!="affine_fixed16" or int(axis.source_format)!=1 or axis.direct_alpha \
+		if axis.kind not in ["affine_fixed16","affine_color_filter_plain"] or axis.direct_alpha \
 				or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20]:
 			return _fail("Unqualified native fixed16 color filter source")
-		var qualified:=_compile_native_color_filters(color_filters,packet,[command.texture,secondary_key,coefficient_key])
+		var qualified:=_compile_native_color_filters(color_filters,packet,[command.texture,secondary_key,coefficient_key],axis.kind=="affine_color_filter_plain")
 		if not qualified.ok:return qualified
 		color_filter_key=qualified.key
 		# Bit0 remains the native nearest/Q4 selector. The bounded
@@ -599,7 +614,7 @@ static func _compile_native_row_deform(row:Variant,packet:_Packet,source_extent:
 
 ## One strict immutable ordered filter plane for every qualified
 ## transformed Sprite sampler. Never infer ownership from a color value.
-static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidden:Array)->Dictionary:
+static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidden:Array,plain_initializer:bool=false)->Dictionary:
 	if not filters is Dictionary or not _content_key(filters.get("texture")) or filters.texture in forbidden \
 			or not _int(filters.get("texture_id"),1,4294967295) or not _decimal(filters.get("revision")) \
 			or not _int(filters.get("count"),1,16):
@@ -617,6 +632,8 @@ static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidd
 		var slot:=packed&255
 		var kind:=(packed>>8)&255
 		if slot<=prior_slot or slot>=16 or kind<1 or kind>5:return _fail("Native color filter slot order or kind differs")
+		if i==0 and plain_initializer and kind==3 and (packed>>16)!=0 and records.decode_u32(4)==0:
+			return _fail("Native plain first black filter requires a defined destination")
 		prior_slot=slot
 	return {"ok":true,"key":key,"count":count}
 
@@ -625,13 +642,17 @@ static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidd
 ## raw source pixels, a bounded 8-word row descriptor per raster row,
 ## and an immutable measured reciprocal table. Validate before recording.
 static func _compile_perspective(command:Dictionary,packet:_Packet,project:Variant,
-		extent:Vector2i,source_origin:Vector2i,source_extent:Vector2i)->Dictionary:
+		extent:Vector2i,source_origin:Vector2i,source_extent:Vector2i,crop:Rect2i)->Dictionary:
 	if not project is Dictionary or project.get("kind")!="perspective_bgi16562_amd_q12" \
 			or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20] \
 			or command.ignore_source_alpha or int(command.native_bitmap_format)!=2 or command.sampling!="nearest" \
 			or extent.y>8191 or extent.x*extent.y>16*1024*1024 \
 			or not _vec(project.get("extent"),2) or not _int(project.extent[0],extent.x,extent.x) \
 			or not _int(project.extent[1],extent.y,extent.y) or not _int(project.get("source_format"),1,2) \
+			or not project.get("direct") is bool or bool(project.direct)!=(project.get("color_filters")==null) \
+			or not _vec(project.get("span_rows"),2) or not _int(project.span_rows[0],0,extent.y) \
+			or not _int(project.span_rows[1],0,extent.y-int(project.span_rows[0])) \
+			or not Rect2i(Vector2i.ZERO,extent).encloses(crop) or not crop.has_area() \
 			or source_extent.x<1 or source_extent.y<1 or source_extent.x>8192 or source_extent.y>8192:
 		return _fail("Unqualified native perspective source or reference")
 	for field:String in ["native_rgbx_fixed16_sample","native_rgbx_vector_sample","native_rgbx_horizontal_filter",
@@ -657,24 +678,37 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 		return _fail("Native perspective reference profile differs")
 	var bytes:=packet.copy_rgba8(row_desc.texture)
 	if bytes.size()!=32*(extent.y+1):return _fail("Native perspective row table storage differs")
-	var increments:Array[float]=[]
-	for i in 3:
-		var step:=bytes.decode_float(i*4)
-		if not is_finite(step):return _fail("Native perspective global step is not finite")
-		increments.append(step)
+	var first_raw:=int(project.span_rows[0])
+	var end_raw:=first_raw+int(project.span_rows[1])
+	if first_raw==end_raw and first_raw!=0:return _fail("Malformed empty native perspective span range")
 	for i in range(3,8):
 		if bytes.decode_u32(i*4)!=0:return _fail("Native perspective row header reserved fields differ")
+	for i in 3:
+		var first_word:=bytes.decode_u32((first_raw+1)*32+20+i*4) if first_raw<end_raw else 0
+		if bytes.decode_u32(i*4)!=first_word:return _fail("Native perspective first raw row receipt differs")
+	var first_visible:=maxi(first_raw,crop.position.y)
+	var increments:Array[float]=[]
+	for i in 3:
+		var step:=bytes.decode_float((first_visible+1)*32+20+i*4) if first_visible<end_raw else 0.0
+		if not is_finite(step):return _fail("Native perspective clipped first step is not finite")
+		increments.append(step)
 	for y in extent.y:
 		var at:=(y+1)*32
 		var left:=bytes.decode_s32(at)
 		var right:=bytes.decode_s32(at+4)
+		var in_raw:=y>=first_raw and y<end_raw
 		if left==2147483647 and right==-2147483648:
 			for i in range(2,8):
-				if bytes.decode_u32(at+i*4)!=0:return _fail("Malformed native empty perspective row")
+				if (not in_raw or i<5) and bytes.decode_u32(at+i*4)!=0:return _fail("Malformed native empty perspective row")
+				if in_raw and i>=5 and not is_finite(bytes.decode_float(at+i*4)):return _fail("Nonfinite empty native perspective row step")
 			continue
-		if left>right or left< -8192 or right>16384 or left>=extent.x or right<0:
+		if not in_raw or left>right or left< -8192 or right>16384 or left>=extent.x or right<0:
 			return _fail("Native perspective span lies outside bounds")
-		var count:=float(mini(right,extent.x-1)-maxi(left,0)+1)
+		for lane in range(2,8):
+			if not is_finite(bytes.decode_float(at+lane*4)):return _fail("Nonfinite native perspective row")
+		if y<crop.position.y or y>=crop.end.y or right<crop.position.x or left>=crop.end.x:continue
+		left-=crop.position.x;right-=crop.position.x
+		var count:=float(mini(right,crop.size.x-1)-maxi(left,0)+1)
 		var minimum_w:=0.0
 		for lane in 3:
 			var value:=bytes.decode_float(at+8+lane*4)
@@ -683,8 +717,9 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 			if left<1:
 				var product:=PackedFloat32Array([step*float(left)])[0]
 				value=PackedFloat32Array([value-product])[0]
-			var end:=value+count*increments[lane]
-			var error:=(absf(value)+count*absf(increments[lane])+1.0)*(count+1.0)*0.00000011920928955078125
+			var delta:=step if project.direct else increments[lane]
+			var end:=value+count*delta
+			var error:=(absf(value)+count*absf(delta)+1.0)*(count+1.0)*0.00000011920928955078125
 			var lo:=minf(value,end)-error
 			var hi:=maxf(value,end)+error
 			if lane==0:
@@ -721,9 +756,10 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 		filter_key=filters.key
 		filter_count=filters.count
 	return {"ok":true,"receipt":{"rows":String(row_desc.texture),"reciprocal":String(reciprocal_desc.texture),
-		"deform":deform_key,"secondary":secondary_key,"filters":filter_key,"extent":extent,
+		"deform":deform_key,"secondary":secondary_key,"filters":filter_key,"extent":crop.size,
 		"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
-			extent.x,extent.y,int(project.source_format),virtual_width,int(mix_enabled),mix,filter_count,0]).to_byte_array()}}
+			crop.size.x,crop.size.y,int(project.source_format),virtual_width,int(mix_enabled),mix,filter_count,int(project.direct),
+			crop.position.x,crop.position.y,first_raw,end_raw]).to_byte_array()}}
 
 
 ## Original descriptor-local inclusive clip converted to half-open geometry.

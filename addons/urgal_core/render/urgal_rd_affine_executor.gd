@@ -193,7 +193,8 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		sample_color.a=p.axis.z==1 ? uint(cover) : (sample_color.a*uint(cover))>>8u;
 		return sample_color;
 	}
-	if(p.axis_bounds.w==0) return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+	if(p.axis_bounds.w==0 || (p.axis_bounds.w>=15&&p.axis_bounds.w<=18))
+        return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
 	if((p.axis_bounds.z&1)==1) {
 		// Native 41BDF0/41A790: signed floor at each Q4 stage.
@@ -511,6 +512,31 @@ void main() {
 		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
+    if(p.axis_bounds.w>=15&&p.axis_bounds.w<=18){
+        ivec3 src=ivec3(s.rgb),dst=ivec3(d.rgb),value=dst;
+        int parameter=256-int(coverage);
+        if(p.axis_bounds.w==15){
+            // 4108E0: alpha lane is the any-valid-tap witness,
+            // not original RGBX alpha. Direct interpolation is Q8.
+            if(s.a==0u)return;
+            value=src+(((dst-src)*parameter)>>8);
+        }else if(p.axis_bounds.w==16){
+            // 410C20 direct ARGB projector uses full sample alpha,
+            // Q15 signed PMULHW, not the Q7 bitmap/paired alpha LUT.
+            int weight=(int(s.a)*int(coverage))>>1;
+            value=dst+(((src-dst)*weight)>>15);
+        }else if(p.axis_bounds.w==17){
+            // 40B6B0 temporary format1 final (including cleared texels).
+            value=src+(((dst-src)*(parameter>>1))>>7);
+        }else{
+            // Current 1.656.2 format2 temporary uses global 408550
+            // saturation at p0, but scaled parameters use floor Q7.
+            int weight=coverage==256u?(s.a>=254u?128:int(s.a>>1u)):int(((s.a>>1u)*coverage)>>8u);
+            value=dst+(((src-dst)*weight)>>7);
+        }
+        d.rgb=uvec3(clamp(value,ivec3(0),ivec3(255)));
+        imageStore(target_image,target,vec4(d)/255.0);return;
+    }
 	if(p.axis_bounds.w!=0 && p.axis.w==1) {
 		// Native direct scaled nearest 41AE80 / bilinear 41A790: alpha7=127 selects
 		// the separate full-strength LUT entry, irrespective of peer.
@@ -544,7 +570,7 @@ void main() {
 ## Native perspective uses sequential f32 horizontal recurrence, not an
 ## affine inverse matrix. One invocation owns one disjoint raster row.
 ## Use the measured instruction profile, non-contracting Newton step,
-## signed Q15 interpolation and exact virtual ARGB2 lanes.
+## signed Q15 interpolation and source-specific cropped direct/temporary output.
 const _PERSPECTIVE := """#version 450
 layout(local_size_x=8,local_size_y=1,local_size_z=1) in;
 layout(set=0,binding=0) uniform sampler2D source_image;
@@ -554,7 +580,7 @@ layout(set=0,binding=3) uniform sampler2D reciprocal;
 layout(set=0,binding=4) uniform sampler2D deformation;
 layout(set=0,binding=5) uniform sampler2D secondary;
 layout(set=0,binding=6) uniform sampler2D filters;
-layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; ivec4 mix_params; } p;
+layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; ivec4 mix_params; ivec4 crop; } p;
 uint word(sampler2D image,ivec2 at){
     uvec4 b=uvec4(round(texelFetch(image,at,0)*255.0));
     return b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
@@ -581,7 +607,6 @@ ivec4 fetch_source(ivec2 at){
         ivec4 a=fetch_raw(ivec2(left,at.y)),b=fetch_raw(ivec2(left+1,at.y));
         color=a+(((b-a)*((offset>>12)&15))>>4);
     }else color=fetch_raw(at);
-    if(p.target.z==1)color.a=255;
     return color;
 }
 ivec4 lerp15(ivec4 a,ivec4 b,int f){return a+(((b-a)*f)>>15);}
@@ -602,18 +627,27 @@ ivec4 perspective_sample(vec3 coord){
         ivec4 top=lerp15(fetch_source(base),fetch_source(base+ivec2(1,0)),f.x);
         ivec4 bottom=lerp15(fetch_source(base+ivec2(0,1)),fetch_source(base+ivec2(1,1)),f.x);
         ivec4 sampled=clamp(lerp15(top,bottom,f.y),ivec4(0),ivec4(255));
+        if(p.mix_params.w==1&&p.target.z==1){
+            int width=p.target.w>0?p.target.w:p.source.z;
+            sampled.a=(base.x>=-1&&base.x<width&&base.y>=-1&&base.y<p.source.w)?255:0;
+        }
         return sampled;
 }
 void main(){
     int row=int(gl_GlobalInvocationID.x);
     if(row>=p.target.y)return;
-    int y=row+1;
-    int left=int(word(rows,ivec2(0,y))),right=int(word(rows,ivec2(1,y)));
-    bool covered=left<=right&&left<p.target.x&&right>=0;
+    int original_y=row+p.crop.y;
+    int y=original_y+1;
+    int raw_left=int(word(rows,ivec2(0,y))),raw_right=int(word(rows,ivec2(1,y)));
+    bool covered=original_y>=p.crop.z&&original_y<p.crop.w&&raw_left<=raw_right;
+    int left=covered?raw_left-p.crop.x:0,right=covered?raw_right-p.crop.x:-1;
+    covered=covered&&left<p.target.x&&right>=0;
     precise vec3 coord=vec3(value(2,y),value(3,y),value(4,y));
-    precise vec3 delta=vec3(value(0,0),value(1,0),value(2,0));
+    precise vec3 row_delta=vec3(value(5,y),value(6,y),value(7,y));
+    int first_visible=max(p.crop.z,p.crop.y)+1;
+    precise vec3 delta=p.mix_params.w==1?row_delta:
+        (first_visible<=p.crop.w?vec3(value(5,first_visible),value(6,first_visible),value(7,first_visible)):vec3(0));
     if(covered&&left<1){
-        precise vec3 row_delta=vec3(value(5,y),value(6,y),value(7,y));
         precise vec3 rebase=row_delta*float(left);
         coord=coord-rebase;
     }
@@ -626,7 +660,22 @@ void main(){
             ivec4 first=ivec4(0),second=ivec4(0);
             if(covered&&x>=left&&x<=right){first=perspective_sample(coord);coord=coord+delta;}
             if(paired&&covered&&x+1>=left&&x+1<=right){second=perspective_sample(coord);coord=coord+delta;}
-            filter_pair(first,second,paired,filters,p.mix_params.z);
+            if(p.target.z==1){
+                // Native same-format RGB1 filters do not inspect alpha
+                // pairs. Color-zero kind3 is a distinct saturating fade.
+                for(int i=0;i<p.mix_params.z;i++){
+                    uint packed=filter_word(filters,ivec2(0,i)),color=filter_word(filters,ivec2(1,i));
+                    uint kind=(packed>>8)&255u;int strength=int(packed>>16);
+                    if(kind==3u&&color==0u){
+                        int coverage=max(256-strength,0);
+                        first.rgb=(first.rgb*coverage)>>8;second.rgb=(second.rgb*coverage)>>8;
+                        if(strength!=0){first.a=0;second.a=0;}
+                    }else{
+                        first=filter_pixel(first,kind,color,strength);
+                        if(paired)second=filter_pixel(second,kind,color,strength);
+                    }
+                }
+            }else filter_pair(first,second,paired,filters,p.mix_params.z);
             imageStore(intermediate,ivec2(x,row),vec4(first)/255.0);
             if(paired)imageStore(intermediate,ivec2(x+1,row),vec4(second)/255.0);
         }

@@ -1261,6 +1261,8 @@ relaxation. Local evidence is not an actual hosted GPU or handset pass.
 
 ### Held Sprite mode6 native projective intermediate (explicit AMD profile)
 
+The initial implementation and references in this subsection are historical. The later direct/temporary source correction below retains the actual scanline and profile evidence, but replaces the single-intermediate recurrence/final-render model.
+
 The 1.656.2 / Compatibility 1.72 source path now carries raw retained
 RGB1 / ARGB2 source bytes (including the already qualified native selected
 mip), not a CPU-rasterized perspective sprite. The source callback uses
@@ -1430,6 +1432,8 @@ remain separate gaps.
 
 ### Held Mode6 ordered Sprite property11 color filters
 
+The original ARGB2 filter evidence in this subsection is retained. The later direct/temporary correction distinguishes same-format RGB1 filters, actual top/left clip and the original final router; it supersedes the earlier common-intermediate pixel references.
+
 Exact 1.656.2 property11 setter 42F9C0 stores sixteen ordered 12-byte
 slots with the entire color DWORD; 42FA60 dispatches 41E760 after
 projective sampling. Kinds1–5 are XOR, luma
@@ -1475,7 +1479,7 @@ clipped sources. The actual same-device Godot ordinary and
 independent Stage2/Stage3 hosted gates still must run. Other Sprite
 filter modes and offscreen target domains are not thereby qualified.
 
-### Held qualified RGB1 Mode2/Mode5 transformed color filters
+### Held qualified RGB1/ARGB2 Mode2/Mode5 transformed color filters
 
 The native RGB1 nonidentity Mode2 and Mode5 transforms already produce a
 format2 intermediate (41C660/41BDF0/41C410 family). Under the recovered
@@ -1495,7 +1499,7 @@ rotated/clipped Mode2 Q4, raw Mode5 projection, retained odd 9×7→5×4
 RGB1 dual mip and 7×4 virtual row sample, all five filter kinds,
 strength boundaries, duplicate slot quiet, disable and stale source
 release. Former strict path failed the first property11 tick2.
-ARGB direct-alpha, identity/plain dispatch and adjacent version
+Identity/plain dispatch and adjacent version
 remain explicit unsupported: a changed unqualified slot must advance
 the scene stamp to its real refusal, never disappear as an idle frame.
 Full native C ABI negative controls, actual strict Godot packet and
@@ -1504,15 +1508,118 @@ the actual same-device ordinary Vulkan and three independent
 Stage2/Stage3 clipped controls remain required. The dedicated black
 fade control promotes alpha239 to254; the old GPU differs in19 lanes,
 with five lanes caused by stale peer alpha alone. Corrected exact
-shared physical Vulkan differs in zero lanes. Source2's distinct
-native direct LUT and other Sprite mode/selector families are not
-qualified by this source1-specific correction. Plain dispatch uses
+shared physical Vulkan differs in zero lanes. Actual source2 transforms
+are now separately admitted only on the source-backed branch. Native
+42B3C7 (Mode2) and 42B944 (Mode5) skip their 419BF0 direct alpha
+optimization whenever any property11 slot is active, invoke 41B280
+to a format2 temporary, and then 42FA60 in place. The same typed
+source2 descriptor therefore keeps direct_alpha false until all slots
+are removed. Actual authored 26 ticks/12 dirty phases verify raw
+ARGB2 nearest, clipped transformed Q4, raw projection and retained
+odd 9×7→5×4 single ARGB mip with 7×4 row deformation; raw alpha
+includes transparent pairs and 1/127/254/255. The ordinary fixture
+was old-red at tick2, now all native and strict plans pass; the
+shared physical Vulkan shader matches all twelve full 800×600
+RGBA images, and 3,435 reference row pixel operations were confirmed
+against bounded actual original-function arithmetic. One independent
+tiny actual offscreen Vulkan ARGB2 sample/filter/full-target case
+also matches. Hosted ordinary and Stage2/Stage3 remain required.
+Unqualified ARGB2 dual and plain identity dispatch remain explicit
+gaps. Plain dispatch uses
 a separate temporary with an out-of-place first slot; RGB1→ARGB2
 format mismatch and the black fade with an uninitialized destination
 are not admitted. The actual source row proof also cross-checked
 6,763 generated ordinary reference pixel operations; revised expected
 full-frame hashes reflect the independently recovered math, not a
 tolerance relaxation.
+
+
+### Held deterministic plain ARGB2 Sprite property11
+
+Exact 1.656.2 plain dispatch 42AE6F (including mode2 identity at
+42AC07) allocates a separate format2 temporary, then calls 42FA60
+with the clipped source as its first input. The first active slot
+must initialize all destination pixels. Kinds1/2/4/5, nonzero-color
+kind3, and zero-color/zero-strength native copy are deterministic
+for same-format ARGB2; subsequent slots are in-place. A first
+zero-color/nonzero-strength kind3 reads the newly allocated
+destination, and raw RGB1→ARGB2 mismatches the native same-format
+kernel. Neither undefined source behavior is replaced with guessed
+opaque promotion or black clear.
+
+The typed plain identity receipt preserves the source crop and exact
+integer starting coordinate, rejects any transform, auxiliary source,
+or invalid first slot, and reuses the existing paired GPU code
+without an additional render pass or CPU image. Mode0 source generation
+is now retained at actual configuration/rebind (42AC60); same-ID
+replacement retires the stale draw until explicit Graph90:57.
+
+Actual authored ordinary 26 ticks/12 dirty phases verify clipped
+left/right rows, transparent pairs and odd tails, safe first-slot
+copy, source2 mode2 identity, duplicate quiet property, stale
+same-ID replacement and explicit rebind. Old actual tick2 returned
+-2; new all twelve actual C ABI/typed plans pass, four undefined
+format/slot/version controls still refuse. Independent original
+arithmetic checked 132 complete first-separate/subsequent in-place
+pixel operations, and all twelve full 800×600 frames plus independent
+tiny actual Vulkan clipped case match exact RGBA. Hosted ordinary and
+Stage2/Stage3 required before release. Raw RGB1 plain first-slot,
+first black nonzero-strength, other Sprite mode/selector and private
+window target domains remain separate unqualified behavior.
+
+### Native Mode6 direct and temporary callbacks are different
+
+Re-examination of the exact 1.656.2 / Compatibility 1.72 presentation
+dispatch supersedes the earlier single-intermediate Mode6 reference.
+The earlier hosted passes established that model's implementation,
+not equivalence to the two original callbacks. For the qualified
+unmasked RGB1/ARGB2 selectors 0/1/20, no active filters selects the
+direct 4108E0 / 410C20 path, with each row's own horizontal
+binary32 recurrence and clip rebase. RGB1 records whether any source
+tap is valid; valid RGB is composed using the native Q8 destination
+parameter. ARGB2 uses full sampled alpha: Q15 coefficient
+`(alpha * (256-p)) >> 1`. This is neither the generic Q7 final
+selector nor the pair fast-copy rule.
+
+The active-filter branch creates the same-format clipped temporary
+(4104F0), preserves raw RGBA including hidden RGB/alpha, uses the
+first visible raw row's recurrence and each row's own negative-left
+clip rebase, then applies the ordered format-specific filters before
+the actual current 40B6B0 final router. RGB1 RGB filter math is
+distinct from ARGB2 pair/odd-tail gating; nonzero RGB1 black fade
+clears its hidden alpha. RGB1 final p0 is literal RGB; ARGB2 final
+p0 uses the current global alpha table saturating both 254 and 255
+to full copy, independent of its neighbour. Partial parameters use
+the proven current Q7 rules. Empty spans are a true no-op. No
+unqualified selector, version, profile or source-role fallback has
+been added.
+
+All data remains resident on the one shared GPU: bounded clipped
+prepass, immutable raw source/row/filter generations, typed direct
+or temporary receipt, then ordered final RGBX composition in the
+same frame. The only CPU materialization is an explicit script
+bitmap capture. Independent bounded actual callbacks verified
+42,811 direct RGB pixels (980 calls) and 33,961 temporary full raw
+pixels (800 calls), including row pitches, clipped recurrence and
+both formats. Independent RGB1 filter controls verified 22,365
+pixels; separate current final-router source controls establish the
+Q7 endpoint behaviour. The required reciprocal profile remains the
+explicit calibrated AMD reference, not a universal CPU claim.
+
+All 69 existing authored ordinary Mode6 phases are re-evaluated
+through actual native VM receipts and the strict Godot compiler,
+with complete independently source-derived physical Vulkan
+RGBA references: 52 direct, 12 temporary and five stale/no-op
+frames. **35 of 69 prior model-reference frames change**. This is
+a source correction, not a tolerance adjustment. The independent
+small physical controls additionally verify both clipped direct
+and clipped filtered temporary paths (including exact Stage2);
+the previous fixed16 references are retained. Hosted main-device
+ordinary/full-pixel and independent Stage2/Stage3 gates remain
+required for this exact source. ARGB2 paired cache in Mode6,
+other source versions, masks/auxiliary modes and private targets
+remain separately qualified or explicitly unsupported rather than
+silently inheriting this rule.
 
 ## 5. Completion conditions
 

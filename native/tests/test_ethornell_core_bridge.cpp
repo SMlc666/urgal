@@ -1039,6 +1039,58 @@ void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t com
     write(root/"config.toml",Bytes(config.begin(),config.end()));
 }
 
+// Actual plain ARGB2 property11 writes an independent first-slot bitmap,
+// then filters it in place. Unknown first-slot scratch behavior refuses.
+void plain_filter_fixture(const fs::path& root,int variant=0){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(8*i)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    for(int fmt:{1,2}){
+        const int bitmap=10+fmt,tile=13;
+        call(0x90,0x11,{bitmap,3,2,fmt});call(0x90,0x11,{tile,1,1,fmt});
+        const std::array<uint32_t,6> alpha{0,0,1,127,254,255};
+        for(int i=0;i<6;++i){
+            const uint32_t color=(fmt==2?alpha.at(static_cast<size_t>(i))<<24:0u)
+                |uint32_t((17*i+5)&255)<<16|uint32_t((201-5*i)&255)<<8|uint32_t((11*i+3)&255);
+            call(0x90,0x13,{tile,static_cast<int32_t>(color)});call(0x90,0x18,{bitmap,i%3,i/3,tile,128,0});
+        }
+    }
+    call(0x90,0x50);constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    const auto filter=[&](int slot,int kind,uint32_t strength,uint32_t color){
+        call(0x90,0x38,{sprite,0x11,static_cast<int32_t>((strength<<16)|(uint32_t(kind)<<8)|uint32_t(slot)),static_cast<int32_t>(color)});
+    };
+    if(variant==3)call(0x90,0x59,{sprite,2,3,12,0,0,0,65536,65536,0,1,0,100});
+    else call(0x90,0x56,{sprite,2,3,variant==1?11:12,1,0,100});
+    call(0x90,0x54,{sprite,1});wait();
+    if(variant==2||variant==3)filter(0,3,127,0);
+    else filter(0,1,256,0xef3801);
+    wait();
+    if(variant!=0){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,variant==4?3:2,72);return;}
+    filter(1,3,127,0);wait();
+    filter(2,5,129,0x80f00419);wait();
+    call(0x90,0x33,{sprite,-1,598});call(0x90,0x34,{sprite,27});wait();
+    filter(2,5,129,0x80f00419);wait(); // unchanged slot: quiet
+    filter(0,3,0,0);call(0x90,0x33,{sprite,798,598});wait(); // deterministic first black zero-strength copy
+    call(0x90,0x59,{sprite,5,6,12,0,0,0,65536,65536,0,1,0,100});call(0x90,0x54,{sprite,1});wait();
+    filter(0,4,256,0xff19384f);wait();
+    call(0x90,0x56,{sprite,6,8,12,1,0,100});call(0x90,0x54,{sprite,1});wait();
+    call(0x90,0x11,{12,3,2,2});call(0x90,0x13,{12,static_cast<int32_t>(0xfe3f7fa9)});wait();
+    call(0x90,0x57,{sprite,12});wait(); // explicit mode0 generation rebind
+    for(int slot=0;slot<16;++slot)filter(slot,0,0,0);
+    wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 // Native RGB1 modes2/5 use a format2 transformed intermediate before
 // property11; source2 direct-alpha is intentionally a separate branch.
 void fixed16_filter_fixture(const fs::path& root,int variant=0){
@@ -1059,7 +1111,8 @@ void fixed16_filter_fixture(const fs::path& root,int variant=0){
     const int32_t format=variant==1?2:1;
     call(0x90,0x11,{bitmap,9,7,format});call(0x90,0x11,{second,9,7,1});call(0x90,0x11,{tile,1,1,format});
     for(int32_t i=0;i<63;++i){
-        const uint32_t color=uint32_t(variant==1?((31*i+13)&255):0)<<24|uint32_t((17*i+5)&255)<<16|uint32_t((201-5*i)&255)<<8|uint32_t((11*i+3)&255);
+        constexpr std::array<uint32_t,7> alpha{0,0,1,127,254,255,64};
+        const uint32_t color=uint32_t(variant==1?alpha.at(static_cast<size_t>(i)%alpha.size()):0)<<24|uint32_t((17*i+5)&255)<<16|uint32_t((201-5*i)&255)<<8|uint32_t((11*i+3)&255);
         call(0x90,0x13,{tile,static_cast<int32_t>(color)});call(0x90,0x18,{bitmap,i%9,i/9,tile,128,0});
     }
     call(0x90,0x11,{tile,1,1,1});
@@ -1074,7 +1127,7 @@ void fixed16_filter_fixture(const fs::path& root,int variant=0){
     const int32_t scale=variant==3?65536:131072;
     call(0x90,0x59,{object,10,11,bitmap,1,1,0,scale,scale,0,1,0,300});call(0x90,0x54,{object,1});wait();
     filter(0,1,256,0xef3801);wait();
-    if(variant!=0){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,variant==2?3:2,72);return;}
+    if(variant>1){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,variant==2?3:2,72);return;}
     filter(1,2,128,0x13f1ce);wait();
     filter(2,3,127,0x3070d2);wait();
     call(0x90,0x59,{object,798,597,bitmap,2,1,45*65536,131072,98304,1,1,27,300});call(0x90,0x54,{object,1});filter(2,3,127,0);wait();
@@ -1082,13 +1135,13 @@ void fixed16_filter_fixture(const fs::path& root,int variant=0){
     call(0x90,0x5c,{object,-390*65536,-289*65536,0,bitmap,-1,0,0,1,1,30*65536,640,0,1,1,0,300});
     call(0x90,0x54,{object,1});wait();
     filter(1,2,65535,0xc9138f);wait();
-    call(0x90,0x5c,{object,-390*65536,-289*65536,640*65536,bitmap,second,128,3,1,1,0,640,0,1,1,0,300});
+    call(0x90,0x5c,{object,-390*65536,-289*65536,640*65536,bitmap,variant==1?-1:second,variant==1?0:128,3,1,1,0,640,0,1,1,0,300});
     call(0x90,0x38,{object,0x60,4<<17,32768});call(0x90,0x38,{object,0x41,0,0});call(0x90,0x54,{object,1});wait();
     filter(5,1,32768,0xa153e7);wait();
     filter(5,1,32768,0xa153e7);wait();
     for(int slot=0;slot<16;++slot)filter(slot,0,0,0);
     wait();
-    call(0x90,0x11,{second,9,7,1});wait();
+    call(0x90,0x11,{variant==1?bitmap:second,9,7,format});wait();
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
@@ -1672,8 +1725,11 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string_view(argv[1]) == "--backs-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backs_fixture(root);return 0;
     }
-    if (argc == 3 && std::string_view(argv[1])=="--fixed16-filter-fixture"){
-        const fs::path root(argv[2]);assert(fs::create_directory(root));fixed16_filter_fixture(root);return 0;
+    if (argc == 3 && std::string_view(argv[1])=="--plain-argb-filter-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));plain_filter_fixture(root);return 0;
+    }
+    if (argc == 3 && (std::string_view(argv[1])=="--fixed16-filter-fixture"||std::string_view(argv[1])=="--fixed16-argb-filter-fixture")){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));fixed16_filter_fixture(root,std::string_view(argv[1])=="--fixed16-argb-filter-fixture"?1:0);return 0;
     }
     if (argc == 3 && std::string_view(argv[1])=="--mode6-filter-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root,2,72,false,true);return 0;
@@ -3114,8 +3170,54 @@ int main(int argc, char** argv) {
             std::puts("ETHORNELL_NATIVE_MODE6_DUAL_MIP=PASS FIFTEEN_ACTUAL_PHASES FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL_LIVE_RAW_ALIAS_RELEASE");
         }
         {
-            const auto game=root/"fixed16-filter";fixed16_filter_fixture(game);
-            Session strict(api,game,root/"fixed16-filter-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            const auto game=root/"plain-argb-filter";plain_filter_fixture(game);
+            Session strict(api,game,root/"plain-argb-filter-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phases=0;
+            for(int tick=1;tick<=26;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<26&&tick!=10);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==26));
+                if(!dirty)continue;
+                ++phases;const bool active=tick!=1&&tick!=20&&tick!=24;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert((json.find("affine_color_filter_plain")!=std::string_view::npos)==active);
+                assert((json.find("color_filters")!=std::string_view::npos)==active);
+                assert(view.texture_count==(tick==20?1u:(active?3u:2u)));
+                size_t raw=0,table=0;
+                for(size_t n=0;n<view.texture_count;++n){const auto& t=view.textures[n];
+                    if(t.width==3&&t.height==2){
+                        ++raw;assert(t.byte_len==24);
+                        constexpr std::array<uint8_t,6> alpha{0,0,1,127,254,255};
+                        for(size_t i=0;i<6;++i){
+                            assert(t.pixels[i*4]==(tick<22?uint8_t(17*i+5):63));
+                            assert(t.pixels[i*4+1]==(tick<22?uint8_t(201-5*i):127));
+                            assert(t.pixels[i*4+2]==(tick<22?uint8_t(11*i+3):169));
+                            assert(t.pixels[i*4+3]==(tick<22?alpha.at(i):254));
+                        }
+                    }else if(t.width==2){++table;assert(t.height==(tick==2?1u:tick==4?2u:3u));}
+                }
+                assert(raw==size_t(tick!=20)&&table==size_t(active));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==12);
+            for(int variant:{1,2,3,4}){
+                const auto other=root/("plain-filter-refuse-"+std::to_string(variant));plain_filter_fixture(other,variant);
+                Session refused(api,other,root/("plain-filter-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);assert(refused.create()==0);
+                const auto first=refused.step(16000);assert(first.flags&URGAL_STEP_FLAG_IR_DIRTY);
+                UrgalStepResultV1 result{sizeof(result),0,0,0,0};
+                assert(api.step(refused.host.core_instance,16000,&result)==URGAL_CORE_ERR_UNSUPPORTED);
+                assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native fixed16 Sprite color filter source")!=std::string_view::npos);
+            }
+            std::puts("ETHORNELL_NATIVE_PLAIN_ARGB_FILTER=PASS TWELVE_ACTUAL_PHASES CLIPPED_IDENTITY_INITIALIZER_STALE_REBIND FOUR_REFUSALS");
+        }
+        {
+            for(bool argb:{false,true}){
+            const auto game=root/(argb?"fixed16-argb-filter":"fixed16-filter");fixed16_filter_fixture(game,argb?1:0);
+            Session strict(api,game,root/(argb?"fixed16-argb-filter-save":"fixed16-filter-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
             constexpr std::array<size_t,12> counts{0,1,2,3,3,5,5,5,5,6,0,0};
             size_t phases=0;
             for(int tick=1;tick<=26;++tick){
@@ -3131,20 +3233,23 @@ int main(int argc, char** argv) {
                 assert((json.find("affine_fixed16")!=std::string_view::npos)==(tick<24));
                 assert((json.find("color_filters")!=std::string_view::npos)==(count!=0));
                 assert((json.find("row_deform")!=std::string_view::npos)==(tick>=16&&tick<24));
-                assert((json.find("source_mix")!=std::string_view::npos)==(tick>=16&&tick<24));
-                assert(view.texture_count==(tick==24?1u:(tick<16?2u:4u)+size_t(count!=0)));
+                assert((json.find("source_mix")!=std::string_view::npos)==(!argb&&tick>=16&&tick<24));
+                assert((json.find("\"direct_alpha\":true")!=std::string_view::npos)==(argb&&tick<24&&count==0));
+                assert(view.texture_count==(tick==24?1u:(tick<16?2u:(argb?3u:4u))+size_t(count!=0)));
                 size_t raw=0,table=0,mip=0;
                 for(size_t n=0;n<view.texture_count;++n){const auto& tex=view.textures[n];
                     if(tex.width==9&&tex.height==7){++raw;assert(tex.byte_len==252);
-                        for(size_t i=0;i<63;++i)assert(tex.pixels[i*4]==uint8_t(17*i+5)&&tex.pixels[i*4+1]==uint8_t(201-5*i)&&tex.pixels[i*4+2]==uint8_t(11*i+3));
+                        constexpr std::array<uint8_t,7> alpha{0,0,1,127,254,255,64};
+                        for(size_t i=0;i<63;++i)assert(tex.pixels[i*4]==uint8_t(17*i+5)&&tex.pixels[i*4+1]==uint8_t(201-5*i)&&tex.pixels[i*4+2]==uint8_t(11*i+3)&&tex.pixels[i*4+3]==(argb?alpha.at(i%alpha.size()):255));
                     }else if(tex.width==2){++table;assert(tex.height==count&&tex.byte_len==count*8);}
                     else if(tex.width==5&&tex.height==4){++mip;}
                 }
-                assert(raw==size_t(tick<16)&&table==size_t(count!=0)&&mip==2u*size_t(tick>=16&&tick<24));
+                assert(raw==size_t(tick<16)&&table==size_t(count!=0)&&mip==(argb?1u:2u)*size_t(tick>=16&&tick<24));
                 api.release_render_ir(strict.host.core_instance,&view);
             }
             assert(phases==12);
-            for(int variant:{1,2,3}){
+            }
+            for(int variant:{2,3}){
                 const auto other=root/("fixed16-filter-refuse-"+std::to_string(variant));fixed16_filter_fixture(other,variant);
                 Session refused(api,other,root/("fixed16-filter-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);assert(refused.create()==0);
                 const auto first=refused.step(16000);assert(first.flags&URGAL_STEP_FLAG_IR_DIRTY);
@@ -3153,7 +3258,8 @@ int main(int argc, char** argv) {
                 assert(!(second.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
                 assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native fixed16 Sprite color filter source")!=std::string_view::npos);
             }
-            std::puts("ETHORNELL_NATIVE_FIXED16_FILTER=PASS TWELVE_ACTUAL_PHASES MODE2_NEAREST_Q4_MODE5_DUAL_MIP_ROW_RAW_SOURCE_QUIET_REFUSED_ARGB_IDENTITY_VERSION");
+            std::puts("ETHORNELL_NATIVE_FIXED16_ARGB_FILTER=PASS TWELVE_ACTUAL_PHASES DIRECT_LUT_TOGGLE_NEAREST_Q4_ARGB_MIP_ROW_STALE");
+            std::puts("ETHORNELL_NATIVE_FIXED16_FILTER=PASS TWELVE_ACTUAL_PHASES MODE2_NEAREST_Q4_MODE5_DUAL_MIP_ROW_RAW_SOURCE_QUIET_REFUSED_IDENTITY_VERSION");
         }
         {
             const auto game=root/"mode6-filter";mode6_native_fixture(game,2,72,false,true);

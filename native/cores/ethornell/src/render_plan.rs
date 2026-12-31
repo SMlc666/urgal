@@ -312,6 +312,7 @@ impl PlanHost {
                         }).transpose()?;
                         let mut value=json!({"kind":match axis.kind{
                             ethornell_vm::render::NativeFixed16Kind::Sprite=>"affine_fixed16",
+                            ethornell_vm::render::NativeFixed16Kind::SpritePlainColorFilter=>"affine_color_filter_plain",
                             ethornell_vm::render::NativeFixed16Kind::BackgroundCopy=>"background_fixed16",
                             ethornell_vm::render::NativeFixed16Kind::BackgroundLayer=>"backml_fixed16",
                             ethornell_vm::render::NativeFixed16Kind::BackgroundDirectLayer=>"backml_direct_fixed16",
@@ -377,6 +378,7 @@ impl PlanHost {
                         }).transpose()?;
                         let mut receipt=json!({"kind":"perspective_bgi16562_amd_q12",
                             "extent":perspective.extent,"source_format":perspective.source_format,
+                            "direct":perspective.direct,"span_rows":perspective.span_rows,
                             "rows":entry(perspective.rows_texture)?,"reciprocal":entry(perspective.reciprocal_texture)?,
                             "row_deform":deformation,"source_mix":source_mix});
                         if let Some(filters)=perspective.color_filters{

@@ -55,6 +55,9 @@ class GeneratedPerspectiveHost extends GeneratedMaskHost:
 			if malformed=="filter_order":table.encode_u32(8,256)
 			if malformed=="filter_kind":table.encode_u32(0,6<<8)
 			if malformed=="filter_slot":table.encode_u32(0,(1<<8)|16)
+			if malformed in ["plain_black_initial","plain_black_zero"]:
+				table.encode_u32(0,(3<<8)|((127 if malformed=="plain_black_initial" else 0)<<16))
+				table.encode_u32(4,0)
 			return table
 		if index==4:return PackedByteArray([7,80,11,255,9,200,50,255,40,10,220,255,8,60,2,255])
 		if index==3:
@@ -69,6 +72,11 @@ class GeneratedPerspectiveHost extends GeneratedMaskHost:
 			if malformed=="profile":table[0]=1
 			return table
 		var bytes:=PackedByteArray();bytes.resize(96)
+		if malformed=="degenerate":
+			for row in 2:
+				bytes.encode_s32((row+1)*32,2147483647)
+				bytes.encode_s32((row+1)*32+4,-2147483648)
+			return bytes
 		bytes.encode_float(4,1.0)
 		for row in 2:
 			var at:=(row+1)*32
@@ -790,7 +798,7 @@ func _initialize() -> void:
 	project.sampling="nearest"
 	project.native_bitmap_parameter=27
 	project.opacity=229.0/256.0
-	project["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[3,2],"source_format":2,
+	project["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[3,2],"source_format":2,"direct":true,"span_rows":[0,2],
 		"rows":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2"},
 		"reciprocal":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3"}}
 	var project_plan:=legacy_plan.duplicate(true)
@@ -800,9 +808,9 @@ func _initialize() -> void:
 	assert(project_packet.ok)
 	var projected:=Plan.compile(project_plan,project_packet.packet,11)
 	assert(projected.ok and projected.draws.size()==1)
-	assert(projected.draws[0].constants.to_int32_array().slice(0,8)==PackedInt32Array([0,0,2,2,1,0,0,0]))
-	assert(projected.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,0,0,0,0,0]))
-	for invalid:Array in [["kind","generic"],["extent",[2,2]],["source_format",3],["rows",project.native_rgbx_perspective.reciprocal]]:
+	assert(projected.draws[0].constants.to_int32_array().slice(0,8)==PackedInt32Array([0,0,2,2,0,0,0,0]))
+	assert(projected.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,2,2,2,0,0,0,0,1,1,0,0,2]))
+	for invalid:Array in [["kind","generic"],["extent",[2,2]],["source_format",3],["rows",project.native_rgbx_perspective.reciprocal],["direct",false],["direct",null],["span_rows",[1,1]],["span_rows",[0,3]]]:
 		var changed:=project.duplicate(true)
 		changed.native_rgbx_perspective[invalid[0]]=invalid[1]
 		project_plan.commands[1]=changed
@@ -817,6 +825,12 @@ func _initialize() -> void:
 		var perspective_host:=GeneratedPerspectiveHost.new();perspective_host.malformed=bad
 		var perspective_negative:=Capture.new().capture(perspective_host,{},11)
 		assert(perspective_negative.ok and not Plan.compile(project_plan,perspective_negative.packet,11).ok)
+	var empty_host:=GeneratedPerspectiveHost.new();empty_host.malformed="degenerate"
+	var empty_packet:=Capture.new().capture(empty_host,{},11)
+	var no_spans:=project.duplicate(true);no_spans.native_rgbx_perspective.span_rows=[0,0]
+	project_plan.commands[1]=no_spans
+	var no_draw:=Plan.compile(project_plan,empty_packet.packet,11)
+	assert(no_draw.ok and no_draw.draws.is_empty())
 	var deformation_host:=GeneratedPerspectiveHost.new();deformation_host.deformed=true
 	var deformation_packet:=Capture.new().capture(deformation_host,{},11)
 	assert(deformation_packet.ok)
@@ -825,7 +839,7 @@ func _initialize() -> void:
 		"texture":"img_dddddddddddddddd","texture_id":4,"revision":"4","virtual_extent":[4,2]}
 	project_plan.commands[1]=deformation_draw
 	var virtual_plan:=Plan.compile(project_plan,deformation_packet.packet,11)
-	assert(virtual_plan.ok and virtual_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,4,0,0,0,0]))
+	assert(virtual_plan.ok and virtual_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,2,2,2,4,0,0,0,1,1,0,0,2]))
 	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_0123456789abcdef"],["texture","img_bbbbbbbbbbbbbbbb"],["virtual_extent",[1,2]],["virtual_extent",[4,3]]]:
 		var changed:=deformation_draw.duplicate(true)
 		changed.native_rgbx_perspective.row_deform[invalid[0]]=invalid[1]
@@ -845,7 +859,7 @@ func _initialize() -> void:
 	project_plan.commands[1]=perspective_dual
 	var live_pair:=Plan.compile(project_plan,perspective_dual_packet.packet,11)
 	assert(live_pair.ok and live_pair.draws[0].perspective.secondary=="img_eeeeeeeeeeeeeeee")
-	assert(live_pair.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,1,4,1,27,0,0]))
+	assert(live_pair.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,2,2,1,4,1,27,0,1,1,0,0,2]))
 	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_bbbbbbbbbbbbbbbb"],["texture","img_dddddddddddddddd"],["texture","img_9999999999999999"],["mix",-1],["mix",257],["mix",1.5]]:
 		var rejected:=perspective_dual.duplicate(true)
 		rejected.native_rgbx_perspective.source_mix[invalid[0]]=invalid[1]
@@ -864,11 +878,12 @@ func _initialize() -> void:
 	var filter_packet:=Capture.new().capture(filter_host,{},11)
 	assert(filter_packet.ok)
 	var filter_draw:=perspective_dual.duplicate(true)
+	filter_draw.native_rgbx_perspective.direct=false
 	filter_draw.native_rgbx_perspective["color_filters"]={"texture":"img_ffffffffffffffff","texture_id":6,"revision":"6","count":16}
 	project_plan.commands[1]=filter_draw
 	var filtered_plan:=Plan.compile(project_plan,filter_packet.packet,11)
 	assert(filtered_plan.ok and filtered_plan.draws[0].perspective.filters=="img_ffffffffffffffff")
-	assert(filtered_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,1,4,1,27,16,0]))
+	assert(filtered_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,2,2,1,4,1,27,16,0,1,0,0,2]))
 	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_bbbbbbbbbbbbbbbb"],["texture","img_dddddddddddddddd"],["texture","img_eeeeeeeeeeeeeeee"],["texture","img_0123456789abcdef"],["texture","img_9999999999999999"],["count",0],["count",17],["count",15],["count",1.5]]:
 		var rejected:=filter_draw.duplicate(true)
 		rejected.native_rgbx_perspective.color_filters[invalid[0]]=invalid[1]
@@ -891,7 +906,12 @@ func _initialize() -> void:
 	var filtered_fixed:=Plan.compile(legacy_plan,filter_packet.packet,11)
 	assert(filtered_fixed.ok and filtered_fixed.draws[0].filters=="img_ffffffffffffffff")
 	assert(filtered_fixed.draws[0].constants.to_int32_array()[22]>>8==16)
-	for invalid:Array in [["source_format",2],["direct_alpha",true],["kind","background_fixed16"]]:
+	var filtered_argb:=fixed_filter.duplicate(true)
+	filtered_argb.native_rgbx_fixed16_sample.source_format=2
+	legacy_plan.commands[1]=filtered_argb
+	var argb_compiled:=Plan.compile(legacy_plan,filter_packet.packet,11)
+	assert(argb_compiled.ok and not bool(argb_compiled.draws[0].constants.to_int32_array()[15]))
+	for invalid:Array in [["source_format",3],["direct_alpha",true],["kind","background_fixed16"]]:
 		var rejected:=fixed_filter.duplicate(true)
 		rejected.native_rgbx_fixed16_sample[invalid[0]]=invalid[1]
 		legacy_plan.commands[1]=rejected
@@ -903,7 +923,31 @@ func _initialize() -> void:
 		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
 	legacy_plan.commands[1]=fixed_filter
 	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
-	print("NATIVE_FIXED16_COLOR_FILTER_PLAN=PASS SHARED_FILTER_PACKET_RGB1_INTERMEDIATE_ONLY_COUNT_ALIAS_FOREIGN_NEGATIVES")
+	var plain:=filtered_argb.duplicate(true)
+	plain.rect=[-1,2,2,2]
+	plain.clip=[0,2,1,2]
+	plain.native_rgbx_fixed16_sample.kind="affine_color_filter_plain"
+	plain.native_rgbx_fixed16_sample.destination=[0,2,1,2]
+	plain.native_rgbx_fixed16_sample.start=[65536,0]
+	plain.native_rgbx_fixed16_sample.step_x=[65536,0]
+	plain.native_rgbx_fixed16_sample.step_y=[0,65536]
+	legacy_plan.commands[1]=plain
+	assert(Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	for invalid:Array in [["start",[0,0]],["step_x",[32768,0]],["filter","bilinear_q4"],
+		["source_format",1],["direct_alpha",true],["color_filters",null]]:
+		var rejected:=plain.duplicate(true)
+		rejected.native_rgbx_fixed16_sample[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=rejected
+		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	legacy_plan.commands[1]=plain
+	for bad:String in ["plain_black_initial","plain_black_zero"]:
+		var first_host:=GeneratedPerspectiveHost.new()
+		first_host.filtered=true
+		first_host.malformed=bad
+		var first_packet:=Capture.new().capture(first_host,{},11)
+		assert(first_packet.ok and Plan.compile(legacy_plan,first_packet.packet,11).ok==(bad=="plain_black_zero"))
+	print("NATIVE_PLAIN_ARGB_FILTER_PLAN=PASS EXACT_CLIP_IDENTITY_DETERMINISTIC_FIRST_SLOT_NEGATIVES")
+	print("NATIVE_FIXED16_COLOR_FILTER_PLAN=PASS SHARED_FILTER_PACKET_RGB1_ARGB2_INTERMEDIATE_ONLY_COUNT_ALIAS_FOREIGN_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_COLOR_FILTER_PLAN=PASS SIXTEEN_ORDERED_INTEGER_RECORDS_FOREIGN_ALIAS_COUNT_KIND_ORDER_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_DUAL_PLAN=PASS LIVE_RGB1_SOURCE_ROLES_ALIAS_FORMAT_MIX_AND_FOREIGN_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_DEFORM_PLAN=PASS SHARED_SIGNED_Q16_VIRTUAL_EXTENT_FOREIGN_ALIAS_MISSING_NEGATIVES")
