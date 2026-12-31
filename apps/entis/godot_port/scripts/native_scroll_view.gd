@@ -166,6 +166,10 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	slider.position = _input_rail.position
 	slider.size = _input_rail.size
 	slider.min_value = 0.0
+	# Range.max_value otherwise clamps the old view with value_changed,
+	# which is reserved for genuine authored tracking input.
+	if slider.value > axis_max:
+		slider.set_value_no_signal(float(axis_max))
 	slider.max_value = float(axis_max)
 	slider.set_value_no_signal(float(flip_vertical_value(axis_pos, axis_max, vertical)))
 	var eligible := input_allowed and not retiring and sprite.is_enabled and sprite.is_visible and sprite.transparency < 256

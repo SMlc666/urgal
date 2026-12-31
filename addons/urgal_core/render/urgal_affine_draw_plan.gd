@@ -324,25 +324,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var coefficient_key: String = command.texture
 	var row: Variant=axis.get("row_deform") if axis!=null else null
 	if row!=null:
-		if direct or masked or not row is Dictionary or not _content_key(row.get("texture")) \
-				or row.texture==command.texture or not _int(row.get("texture_id"),1,4294967295) \
-				or not _decimal(row.get("revision")) or not _vec(row.get("virtual_extent"),2) \
-				or not _int(row.virtual_extent[0],source_extent.x,8192) \
-				or not _int(row.virtual_extent[1],source_extent.y,source_extent.y):
-			return _fail("Native row deformation requires bounded virtual source")
-		coefficient_key=row.texture
-		var row_desc:=packet.entry(coefficient_key)
-		if row_desc.is_empty() or row_desc.native_key!=coefficient_key or int(row_desc.width)!=1 or int(row_desc.height)!=source_extent.y:
-			return _fail("Native row coefficients absent or mismatched")
-		# Only four bytes per original row; validate signed Q16 indices
-		# once for the owned coefficient texture, never scan the source.
-		var row_bytes:=packet.copy_rgba8(coefficient_key)
-		if row_bytes.size()!=source_extent.y*4:return _fail("Native row coefficient storage differs")
-		for i in range(0,row_bytes.size(),4):
-			var offset:=row_bytes.decode_s32(i)
-			if (offset>>16)<-8192 or (offset>>16)>8192:return _fail("Native row coefficient outside signed bounds")
-		axis_bounds.x=int(row.virtual_extent[0])
-		axis_bounds.y=int(row.virtual_extent[1])
+		if direct or masked:return _fail("Native row deformation requires bounded virtual source")
+		var deform:=_compile_native_row_deform(row,packet,source_extent,[command.texture])
+		if not deform.ok:return deform
+		coefficient_key=deform.key
+		axis_bounds.x=deform.extent.x
+		axis_bounds.y=deform.extent.y
 		axis_bounds.w=2
 		# In virtual-source mode no secondary bitmap is accepted.
 		# The same two integer push lanes carry the raw source extent.
@@ -463,16 +450,11 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		axis_constants=Vector4i(int(displacement.level),int(displacement.bilinear),int(second_map!=null),0)
 	var virtual_mix: Variant=axis.get("source_mix") if axis!=null else null
 	if virtual_mix!=null:
-		if direct or masked or int(axis.source_format)!=1 or not virtual_mix is Dictionary \
-				or not _content_key(virtual_mix.get("texture")) or not _int(virtual_mix.get("texture_id"),1,4294967295) \
-				or not _decimal(virtual_mix.get("revision")) or not _int(virtual_mix.get("mix"),0,256) \
-				or source_origin!=Vector2i.ZERO or source_extent!=tex_size:
-			return _fail("Unqualified projected RGB dual source")
-		secondary_key=virtual_mix.texture
-		var second_desc:=packet.entry(secondary_key)
-		if second_desc.is_empty() or second_desc.native_key!=secondary_key or Vector2i(int(second_desc.width),int(second_desc.height))!=source_extent:
-			return _fail("Retained projected RGB dual source extent differs")
-		mix=int(virtual_mix.mix)
+		if direct or masked:return _fail("Unqualified projected RGB dual source")
+		var source_mix:=_compile_native_rgb_mix(virtual_mix,packet,int(axis.source_format),source_origin,source_extent,tex_size,[])
+		if not source_mix.ok:return source_mix
+		secondary_key=source_mix.key
+		mix=source_mix.mix
 		# Both retained source snapshots are whole native allocations.
 		# 3 mixes raw texels before affine; 4 additionally row-deforms
 		# that virtual mixed source before the affine sampler.
@@ -564,6 +546,44 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	return {"ok":true,"draw":draw}
 
 
+## Shared complete RGB1 source pair. The caller supplies its distinct
+## live or retained native lifetime, not a CPU mixed cache image.
+static func _compile_native_rgb_mix(input:Variant,packet:_Packet,format:int,source_origin:Vector2i,
+		source_extent:Vector2i,tex_size:Vector2i,forbidden:Array)->Dictionary:
+	if format!=1 or not input is Dictionary or not _content_key(input.get("texture")) \
+			or input.texture in forbidden or not _int(input.get("texture_id"),1,4294967295) \
+			or not _decimal(input.get("revision")) or not _int(input.get("mix"),0,256) \
+			or source_origin!=Vector2i.ZERO or source_extent!=tex_size:
+		return _fail("Unqualified projected RGB dual source")
+	var key:=String(input.texture)
+	var second_desc:=packet.entry(key)
+	if second_desc.is_empty() or second_desc.native_key!=key or Vector2i(int(second_desc.width),int(second_desc.height))!=source_extent:
+		return _fail("Retained projected RGB dual source extent differs")
+	return {"ok":true,"key":key,"mix":int(input.mix)}
+
+
+## Shared native projected virtual row input. Both geometry contracts
+## validate the same source-height signed Q16 receipt, never raster pixels.
+static func _compile_native_row_deform(row:Variant,packet:_Packet,source_extent:Vector2i,forbidden:Array)->Dictionary:
+	if not row is Dictionary or not _content_key(row.get("texture")) or row.texture in forbidden \
+			or not _int(row.get("texture_id"),1,4294967295) or not _decimal(row.get("revision")) \
+			or not _vec(row.get("virtual_extent"),2) or not _int(row.virtual_extent[0],source_extent.x,8192) \
+			or not _int(row.virtual_extent[1],source_extent.y,source_extent.y):
+		return _fail("Native row deformation requires bounded virtual source")
+	var extent:=Vector2i(int(row.virtual_extent[0]),int(row.virtual_extent[1]))
+	if extent.x*extent.y>16*1024*1024:return _fail("Native row deformation requires bounded virtual source")
+	var key:=String(row.texture)
+	var row_desc:=packet.entry(key)
+	if row_desc.is_empty() or row_desc.native_key!=key or int(row_desc.width)!=1 or int(row_desc.height)!=source_extent.y:
+		return _fail("Native row coefficients absent or mismatched")
+	var row_bytes:=packet.copy_rgba8(key)
+	if row_bytes.size()!=source_extent.y*4:return _fail("Native row coefficient storage differs")
+	for i in range(0,row_bytes.size(),4):
+		var offset:=row_bytes.decode_s32(i)
+		if (offset>>16)<-8192 or (offset>>16)>8192:return _fail("Native row coefficient outside signed bounds")
+	return {"ok":true,"key":key,"extent":extent}
+
+
 ## Source-qualified 1.656.2 projective intermediate. The packet carries
 ## raw source pixels, a bounded 8-word row descriptor per raster row,
 ## and an immutable measured reciprocal table. Validate before recording.
@@ -635,9 +655,30 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 				if not is_finite(lo) or lo<pow(2.0,-24.0) or hi>pow(2.0,24.0):return _fail("Native perspective reciprocal domain exceeds qualification")
 			elif not is_finite(lo) or not is_finite(hi) or maxf(absf(lo),absf(hi))/minimum_w>32000.0:
 				return _fail("Native perspective fixed coordinate exceeds qualification")
+	var deform_key:=String(command.texture)
+	var virtual_width:=0
+	if project.get("row_deform")!=null:
+		var deform:=_compile_native_row_deform(project.row_deform,packet,source_extent,[command.texture,row_desc.texture,reciprocal_desc.texture])
+		if not deform.ok:return deform
+		deform_key=deform.key
+		virtual_width=deform.extent.x
+	var secondary_key:=String(command.texture)
+	var mix:=0
+	var mix_enabled:=false
+	if project.get("source_mix")!=null:
+		var primary:=packet.entry(command.texture)
+		var full_size:=Vector2i(int(primary.width),int(primary.height))
+		var forbidden:Array=[row_desc.texture,reciprocal_desc.texture]
+		if virtual_width>0:forbidden.append(deform_key)
+		var source_mix:=_compile_native_rgb_mix(project.source_mix,packet,int(project.source_format),source_origin,source_extent,full_size,forbidden)
+		if not source_mix.ok:return source_mix
+		secondary_key=source_mix.key
+		mix=source_mix.mix
+		mix_enabled=true
 	return {"ok":true,"receipt":{"rows":String(row_desc.texture),"reciprocal":String(reciprocal_desc.texture),
-		"extent":extent,"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
-			extent.x,extent.y,int(project.source_format),0]).to_byte_array()}}
+		"deform":deform_key,"secondary":secondary_key,"extent":extent,
+		"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
+			extent.x,extent.y,int(project.source_format),virtual_width,int(mix_enabled),mix,0,0]).to_byte_array()}}
 
 
 ## Original descriptor-local inclusive clip converted to half-open geometry.

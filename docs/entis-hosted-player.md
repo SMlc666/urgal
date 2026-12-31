@@ -222,6 +222,19 @@ command receipts, including sequential close, same-frame sibling replacement
 and collapse of multiple modal scopes. This is product input evidence, not
 commercial-original parity.
 
+## Projected scrollbar range ownership
+
+An authored SetHorz/VertScrollRange or SetHorz/VertScrollPos changes the
+logical form model, not the physical tracking command stream. Before a
+range shrinks, the existing Godot Slider silently bounds its previous view
+value so the Range setter cannot emit a synthetic tracking command and
+overwrite the script's selected position. Ordinary Range changes and real
+keyboard, pointer or touch tracking remain admitted by the existing owner.
+The codec-enabled `tests/test_entis_scroll_range_projection.gd` covers both
+authored axes, explicit positions after shrink, zero range, expansion, unchanged
+range, real typed command consumption and retained projected thumb geometry
+using a generated ordinary Config form.
+
 ## Authored InputFilter ownership
 
 Physical and sampled platform input belongs to the current effective

@@ -562,22 +562,42 @@ func _exercise_native_mode6() -> bool:
 		[[1,-1,1,256]],
 		[[2,4,2,229]],
 		[[1,0,1,256],[2,2,1,128]],
+		[[2,-1,1,256]],
+		[[1,4,2,229]],
+		[[1,-1,1,229,27]],
+		[[1,4,2,229,128]],
 	]
 	# Full exact original hardware-profile goldens, not shader readback.
 	var goldens:Array[String]=[
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/2Flkf9ZY7D/TViw/0hGsv/rSTH/60kx/+tJMf+FYi//RJtr/yuXiv9AUJ7/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/i2dN/65VW//BUFT/60kx/+tJMf/rSTH/60kx/+tJMf+kWi//tmJD/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/1Z4Xv9hZZH/V2qS/1FbqP9KSrH/1EtC/9VIQv/rSTH/hWEv/0Sba/9Ngmf/QFyV/9RSO//NSkP/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/5lTKP+SYDD/kV4+/5NZTf/rSTH/60kx/+tJMf+qPCL/p14z/6lhQf+pUlD/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/ODkR/zZgHf83eC//60kx/+tJMf/rSTH/60kx/+tJMf90Mhf/WHc2/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/2tlh/9nYKD/Y1aa/2NGmP/rSTH/60kx/+tJMf+JXjb/WIhl/0mDef9dTYX/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/NjUa/z1QIv9FYzH/60kx/+tJMf/rSTH/60kx/+tJMf9YMjT/WlVF/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 	]
 	var good:=true
 	for phase in cases.size():
 		var generation:=phase+1
 		fixture.generation=generation
+		var deformed:=phase in [3,4,6]
+		var dual:=phase>=5
+		if phase==3:
+			fixture.rows.append({"key":"img_000000000000c004","width":1,"height":2,
+				"rgba":Marshalls.base64_to_raw("AID+/wDA//8=")})
+		if phase==5:
+			fixture.rows.append({"key":"img_000000000000c005","width":3,"height":2,
+				"rgba":Marshalls.base64_to_raw("RsgKDQPH/PX6BxkAKVGsRngWWsjSYw3/")})
 		var commands:Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
 		for spec:Array in cases[phase]:
 			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,1)
 			draw["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),
 				"rows":{"texture":row_key,"texture_id":2,"revision":"1"},"reciprocal":{"texture":ref_key,"texture_id":3,"revision":"1"}}
+			if deformed:
+				draw.native_rgbx_perspective["row_deform"]={"texture":"img_000000000000c004","texture_id":4,"revision":"1","virtual_extent":[5,2]}
+			if dual:
+				draw.native_rgbx_perspective["source_mix"]={"texture":"img_000000000000c005","texture_id":5,"revision":"1","mix":int(spec[4])}
 			commands.append(draw)
 		var expected:=Marshalls.base64_to_raw(goldens[phase])
 		var packet:=capture.capture(fixture,{},generation)
@@ -596,7 +616,7 @@ func _exercise_native_mode6() -> bool:
 		for j in 3:await process_frame
 		await RenderingServer.frame_post_draw
 		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
-		print("MODE6_NATIVE_GPU_CASE ",phase," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		print("MODE6_DUAL_GPU_CASE " if dual else ("MODE6_DEFORM_GPU_CASE " if deformed else "MODE6_NATIVE_GPU_CASE "),phase-5 if dual else (phase-3 if deformed else phase)," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
 		good=good and stage2.ok and stage3.ok
 	var closed:=session.begin_close()
 	var receipt:=await _wait(session,"close") if closed else {"ok":false}
@@ -604,6 +624,8 @@ func _exercise_native_mode6() -> bool:
 	reference.viewport.queue_free()
 	if good and receipt.ok:
 		print("ETHORNELL_NATIVE_MODE6_GPU=PASS CASES=3 AMD_Q12_ROWS_CLIPPED_ORDERED_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_MODE6_DEFORM_GPU=PASS CASES=2 SHARED_Q16_Q4_THEN_AMD_Q15 EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_MODE6_DUAL_GPU=PASS CASES=2 LIVE_RGB1_Q8_ROW_Q4_AMD_Q15 EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 	return good and receipt.ok
 
 

@@ -491,15 +491,35 @@ layout(set=0,binding=0) uniform sampler2D source_image;
 layout(rgba8,set=0,binding=1) uniform writeonly image2D intermediate;
 layout(set=0,binding=2) uniform sampler2D rows;
 layout(set=0,binding=3) uniform sampler2D reciprocal;
-layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; } p;
+layout(set=0,binding=4) uniform sampler2D deformation;
+layout(set=0,binding=5) uniform sampler2D secondary;
+layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; ivec4 mix_params; } p;
 uint word(sampler2D image,ivec2 at){
     uvec4 b=uvec4(round(texelFetch(image,at,0)*255.0));
     return b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
 }
 float value(int x,int y){return uintBitsToFloat(word(rows,ivec2(x,y)));}
-ivec4 fetch_source(ivec2 at){
+ivec4 fetch_raw(ivec2 at){
     if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.source.zw)))return ivec4(0);
-    ivec4 color=ivec4(round(texelFetch(source_image,at+p.source.xy,0)*255.0));
+    ivec4 first=ivec4(round(texelFetch(source_image,at+p.source.xy,0)*255.0));
+    if(p.mix_params.x!=0){
+        ivec4 second=ivec4(round(texelFetch(secondary,at,0)*255.0));
+        first+=((second-first)*p.mix_params.y)>>8;
+    }
+    return first;
+}
+ivec4 fetch_source(ivec2 at){
+    // Same native pre-projection Q4 virtual source as mode5. The
+    // projective Q15 sampler sees its bytes, not a CPU raster.
+    int width=p.target.w>0?p.target.w:p.source.z;
+    if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,ivec2(width,p.source.w))))return ivec4(0);
+    ivec4 color;
+    if(p.target.w>0){
+        int offset=int(word(deformation,ivec2(0,at.y)));
+        int left=at.x+(offset>>16);
+        ivec4 a=fetch_raw(ivec2(left,at.y)),b=fetch_raw(ivec2(left+1,at.y));
+        color=a+(((b-a)*((offset>>12)&15))>>4);
+    }else color=fetch_raw(at);
     if(p.target.z==1)color.a=255;
     return color;
 }
@@ -718,11 +738,13 @@ func _prepare_perspective(draw:Dictionary,textures:Dictionary)->Dictionary:
 	var raw:=_cache.sampled_base_uniform(0,draw.key,textures,false)
 	var rows:=_cache.sampled_base_uniform(2,receipt.rows,textures,false)
 	var reference:=_cache.sampled_base_uniform(3,receipt.reciprocal,textures,false)
-	if raw==null or rows==null or reference==null:return {}
+	var deform:=_cache.sampled_base_uniform(4,receipt.deform,textures,false)
+	var second:=_cache.sampled_base_uniform(5,receipt.secondary,textures,false)
+	if raw==null or rows==null or reference==null or deform==null or second==null:return {}
 	var target:=_transient.create_cleared(extent,Color(0,0,0,0))
 	if not target.is_valid():return {}
 	var output:=_transient.storage_uniform(1,target,extent)
-	var uniform:=_rd.uniform_set_create([raw,output,rows,reference],_perspective_shader,0) if output!=null else RID()
+	var uniform:=_rd.uniform_set_create([raw,output,rows,reference,deform,second],_perspective_shader,0) if output!=null else RID()
 	if not uniform.is_valid():
 		_transient.retire(target)
 		return {}

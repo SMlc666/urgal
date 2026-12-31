@@ -1055,7 +1055,7 @@ constexpr std::array<Mode6Phase,10> MODE6_PHASES{{
     {2,1,128,30,31,-128,1,2,10,25,-15,2,256},
     {1,1,0,40,41,0,1,1,0,0,90,3,0},
 }};
-void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compatibility=72){
+void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compatibility=72,bool deform=false){
     Bytes bp;
     const auto push=[&](int32_t v){
         if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
@@ -1082,16 +1082,117 @@ void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compa
     call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
     call(0x90,0x50);
     constexpr int32_t object=std::numeric_limits<int32_t>::min()+1;
+    size_t phase=0;
     for(const auto& q:MODE6_PHASES){
         call(0x90,0x5d,{object,(q.x-400)*65536,(q.y-300)*65536,q.z*65536,q.format==1?11:12,-1,0,-1,
             q.anchor_x,q.anchor_y,q.pitch*65536,q.heading*65536,q.bank*65536,q.order,q.distance,0,0,q.mode,q.parameter,100});
+        if(deform){
+            const int level=q.z==256?1:0;
+            const int packed=(4<<(16+level))|((static_cast<int>(phase)%4)<<level);
+            call(0x90,0x38,{object,0x60,packed,phase%2==0?32768:65536});
+            call(0x90,0x38,{object,0x41,q.bank*65536,0});
+        }
         call(0x90,0x54,{object,1});wait();
+        ++phase;
     }
     call(0x90,0x38,{object,0x43,20*65536,15*65536});call(0x90,0x35,{object,0});wait();
     call(0x90,0x34,{object,27});wait(); // pure alpha, same row receipt
-    call(0x90,0x13,{11,0x00c81428});wait(); // same-step in-place pixel mutation
+    if(!deform){call(0x90,0x13,{11,0x00c81428});wait();} // raw same-step in-place mutation
     call(0x90,0x11,{11,6,5,1});wait(); // replacement generation, stale display retired
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,version,compatibility);
+}
+
+// Exact full-source RGB1 dual Mode6, level0 only. The actual
+// fixed parameter setter changes mix; the secondary pixel mutation
+// reprojects the same geometry without a configure-time CPU cache.
+void mode6_dual_fixture(const fs::path& root,int variant=0){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(8*i)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});
+    call(0x90,0x11,{11,6,5,variant==4?2:1});call(0x90,0x11,{15,variant==3?7:6,5,(variant==1||variant==4)?2:1});call(0x90,0x11,{13,1,1,1});
+    for(int i=0;i<30;++i){
+        const uint32_t r=uint32_t(17*i+5)&255,g=uint32_t(201-5*i)&255,b=uint32_t(11*i+3)&255;
+        const uint32_t rr=uint32_t(193-7*i)&255,gg=uint32_t(17+11*i)&255,bb=uint32_t(220-5*i)&255;
+        call(0x90,0x13,{13,static_cast<int32_t>((r<<16)|(g<<8)|b)});call(0x90,0x18,{11,i%6,i/6,13,128,0});
+        call(0x90,0x13,{13,static_cast<int32_t>((rr<<16)|(gg<<8)|bb)});call(0x90,0x18,{15,i%6,i/6,13,128,0});
+    }
+    call(0x90,0x50);call(0x90,0x56,{0,0,10,128,0,0});
+    call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});call(0x90,0x50);
+    constexpr int32_t object=std::numeric_limits<int32_t>::min()+1;
+    const auto configure=[&](int32_t secondary,int32_t mix,int32_t heading){
+        call(0x90,0x5d,{object,-390*65536,-289*65536,variant==2?256*65536:0,11,secondary,mix,3,0,0,0,heading*65536,0,0,256,0,0,1,0,100});
+        call(0x90,0x54,{object,1});
+    };
+    configure(15,0,0);wait();
+    if(variant!=0){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);return;}
+    for(int32_t mix:{1,27,128,255,256}){call(0x90,0x35,{object,mix});wait();}
+    call(0x90,0x38,{object,0x60,4<<16,32768});
+    call(0x90,0x38,{object,0x41,0,0});call(0x90,0x35,{object,128});wait();
+    call(0x90,0x13,{15,0x00c81428});wait(); // live secondary mutation
+    call(0x90,0x34,{object,27});wait();
+    configure(11,128,25);wait(); // same source allocation in both roles
+    configure(15,27,25);wait(); // distinct owner rebind
+    call(0x90,0x11,{15,6,5,1});wait(); // exact secondary generation retires
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
+// Selected Mode6 dual mip keeps both per-role configure-time source
+// pyramids until actual Graph90:53 invalidation, unlike raw level zero.
+void mode6_dual_mip_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(8*i)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});
+    call(0x90,0x11,{11,33,33,1});call(0x90,0x11,{15,33,33,1});call(0x90,0x11,{13,1,1,1});
+    for(int i=0;i<33*33;++i){
+        const uint32_t r=uint32_t(17*i+5)&255,g=uint32_t(201-5*i)&255,b=uint32_t(11*i+3)&255;
+        const uint32_t rr=uint32_t(193-7*i)&255,gg=uint32_t(17+11*i)&255,bb=uint32_t(220-5*i)&255;
+        call(0x90,0x13,{13,static_cast<int32_t>((r<<16)|(g<<8)|b)});call(0x90,0x18,{11,i%33,i/33,13,128,0});
+        call(0x90,0x13,{13,static_cast<int32_t>((rr<<16)|(gg<<8)|bb)});call(0x90,0x18,{15,i%33,i/33,13,128,0});
+    }
+    call(0x90,0x50);call(0x90,0x56,{0,0,10,128,0,0});
+    call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});call(0x90,0x50);
+    constexpr int32_t object=std::numeric_limits<int32_t>::min()+1;
+    const auto configure=[&](int32_t secondary,int32_t mix,int32_t depth){
+        call(0x90,0x5d,{object,-390*65536,-289*65536,depth*65536,11,secondary,mix,3,0,0,0,0,0,0,256,0,0,1,0,100});
+        call(0x90,0x54,{object,1});
+    };
+    const auto depth=[&](int32_t z){call(0x91,0x33,{object,-390*65536,-289*65536,z*65536});};
+    configure(15,27,0);wait();
+    call(0x90,0x13,{15,0x00c81428});wait(); // actual live raw secondary changes
+    depth(256);wait(); // select old per-role level1 snapshots
+    call(0x90,0x35,{object,128});wait();
+    call(0x90,0x13,{11,0x003c11d2});wait(); // selected mip still retained
+    call(0x90,0x53,{object,0,0,33,33});wait(); // explicit full update
+    depth(768);wait(); // level2
+    call(0x90,0x38,{object,0x60,16<<16,32768});call(0x90,0x38,{object,0x41,0,0});wait();
+    call(0x90,0x13,{15,0x000564eb});wait(); // unselected raw change
+    call(0x90,0x53,{object,1,1,7,9});wait(); // exact partial update in both pyramids
+    depth(1792);wait(); // level3
+    depth(3840);wait(); // level4
+    call(0x90,0x38,{object,0x60,0,0});call(0x90,0x38,{object,0x41,0,0});depth(0);wait(); // current raw roles
+    configure(11,128,256);wait(); // selected same original source in both roles
+    call(0x90,0x11,{11,33,33,1});wait(); // stale generation release
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
 // Native non-direct BackML modes. Format1/2 use distinct 1.656.2 bitmap
@@ -1491,8 +1592,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string_view(argv[1]) == "--backs-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backs_fixture(root);return 0;
     }
-    if (argc == 3 && std::string_view(argv[1]) == "--mode6-native-fixture"){
-        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root);return 0;
+    if (argc == 3 && (std::string_view(argv[1]) == "--mode6-native-fixture" || std::string_view(argv[1])=="--mode6-deform-fixture")){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root,2,72,std::string_view(argv[1])=="--mode6-deform-fixture");return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--mode6-dual-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_dual_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--mode6-dual-mip-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_dual_mip_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backml-version-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backml_version_fixture(root);return 0;
@@ -2646,21 +2753,28 @@ int main(int argc, char** argv) {
             assert(phases==10);
             std::puts("ETHORNELL_NATIVE_BACKS=PASS TEN_ACTUAL_PHASES FULL_QUAD_ROLES_OFFSCREEN_SKIP_ALIAS_MUTATION_ALL_GENERATIONS");
         }
-        {
-            const auto game=root/"mode6-native";mode6_native_fixture(game);
-            Session strict(api,game,root/"mode6-native-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
-            constexpr std::array<std::array<uint32_t,3>,13> dimensions{{
+        for(bool deformed:{false,true}){
+            const std::string name=deformed?"mode6-deform":"mode6-native";
+            const auto game=root/name;mode6_native_fixture(game,2,72,deformed);
+            Session strict(api,game,root/(name+"-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<std::array<uint32_t,3>,13> raw_dimensions{{
                 {6,5,1},{6,5,2},{6,7,2},{8,7,1},{8,8,2},{7,8,1},
                 {3,3,2},{4,4,1},{11,9,2},{5,6,1},{5,6,1},{5,6,1},{5,6,1}
             }};
+            constexpr std::array<std::array<uint32_t,3>,12> deformed_dimensions{{
+                {10,5,1},{12,5,2},{10,7,2},{13,10,1},{10,10,2},{12,10,1},
+                {5,3,2},{8,6,1},{15,10,2},{5,12,1},{5,12,1},{5,12,1}
+            }};
+            const auto dimensions=deformed?std::vector<std::array<uint32_t,3>>(deformed_dimensions.begin(),deformed_dimensions.end()):std::vector<std::array<uint32_t,3>>(raw_dimensions.begin(),raw_dimensions.end());
             size_t phases=0;
-            Bytes previous_rows,previous_reference;
-            for(int tick=1;tick<=28;++tick){
+            Bytes previous_rows,previous_reference,previous_deformation;
+            const int last_tick=deformed?26:28;
+            for(int tick=1;tick<=last_tick;++tick){
                 const auto step=strict.step(16000);strict.pcm(1000);
-                const bool dirty=tick==1||(tick%2==0&&tick<28);
+                const bool dirty=tick==1||(tick%2==0&&tick<last_tick);
                 assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
                 assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
-                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==28));
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==last_tick));
                 if(!dirty)continue;
                 const auto phase=phases++;
                 UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
@@ -2668,8 +2782,8 @@ int main(int argc, char** argv) {
                 const bool projected=phase<dimensions.size();
                 assert((json.find("\"kind\":\"perspective_bgi16562_amd_q12\"")!=std::string_view::npos)==projected);
                 assert(json.find("runtime:sprite-mode6:")==std::string_view::npos);
-                assert(view.texture_count==(projected?4u:1u));
-                size_t backgrounds=0,raw_sources=0,coefficients=0,references=0;
+                assert(view.texture_count==(projected?(deformed?5u:4u):1u));
+                size_t backgrounds=0,raw_sources=0,coefficients=0,references=0,deformations=0;
                 for(size_t n=0;n<view.texture_count;++n){
                     const auto& tex=view.textures[n];
                     if(tex.width==800&&tex.height==600){
@@ -2684,6 +2798,22 @@ int main(int argc, char** argv) {
                         if(phase==11||phase==12)assert(previous_rows==current); // alpha or raw pixels retain geometry
                         if(phase==10)assert(previous_rows!=current); // heading explicitly rebuilt
                         previous_rows=std::move(current);
+                    }else if(tex.width==1){
+                        ++deformations;assert(deformed&&projected);
+                        const bool mip=phase==6||phase==7;
+                        const int32_t sw=mip?3:6,sh=mip?3:5;
+                        assert(tex.height==static_cast<uint32_t>(sh)&&tex.byte_len==static_cast<size_t>(sh)*4);
+                        const int32_t origin_phase=static_cast<int32_t>(std::min<size_t>(phase,9));
+                        const int32_t amplitude=origin_phase%2==0?32768:65536;
+                        const int32_t vw=sw+((((sw*(amplitude+65536))>>16)-sw+1)&~1);
+                        constexpr std::array<int32_t,4> sine{0,1,0,-1};
+                        for(int32_t y=0;y<sh;++y){
+                            const int32_t offset=(sw-vw)*32768+(sine[(y+origin_phase)%4]*amplitude*sw)/2;
+                            for(unsigned k=0;k<4;++k)assert(tex.pixels[4*y+k]==static_cast<uint8_t>(static_cast<uint32_t>(offset)>>(8*k)));
+                        }
+                        Bytes current(tex.pixels,tex.pixels+tex.byte_len);
+                        if(phase>=10)assert(previous_deformation==current);
+                        previous_deformation=std::move(current);
                     }else{
                         ++raw_sources;assert(projected);
                         const bool mip=phase==6||phase==7;
@@ -2697,10 +2827,15 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                assert(backgrounds==1&&raw_sources==size_t(projected)&&coefficients==size_t(projected)&&references==size_t(projected));
+                assert(backgrounds==1&&raw_sources==size_t(projected)&&coefficients==size_t(projected)&&references==size_t(projected)
+                    &&deformations==size_t(projected&&deformed));
                 api.release_render_ir(strict.host.core_instance,&view);
             }
-            assert(phases==14);
+            assert(phases==(deformed?13u:14u));
+            if(deformed){
+                std::puts("ETHORNELL_NATIVE_MODE6_DEFORM=PASS THIRTEEN_ACTUAL_PHASES SHARED_Q16_Q4_THEN_AMD_Q12_Q15 RAW_MIP_HEADING_ALPHA_RELEASE");
+                continue;
+            }
             for(int variant=0;variant<3;++variant){
                 const auto other=root/("mode6-refuse-"+std::to_string(variant));
                 mode6_native_fixture(other,variant==1?3:2,variant==2?71:72);
@@ -2713,6 +2848,184 @@ int main(int argc, char** argv) {
                 assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
             }
             std::puts("ETHORNELL_NATIVE_MODE6=PASS FOURTEEN_ACTUAL_PHASES AMD_Q12_ROWS_RAW_RGB_ARGB_MIP_HEADING_ALPHA_SAME_STEP_MUTATION_RELEASE_VERSION_REFUSED");
+        }
+        {
+            const auto game=root/"mode6-dual";mode6_dual_fixture(game);
+            Session strict(api,game,root/"mode6-dual-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,11> mixes{0,1,27,128,255,256,128,128,128,128,27};
+            size_t phases=0;
+            Bytes previous_rows,previous_reference,previous_deformation;
+            for(int tick=1;tick<=24;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<24);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==24));
+                if(!dirty)continue;
+                const size_t phase=phases++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool projected=phase<mixes.size(),deformed=phase>=6&&projected,alias=phase==9;
+                assert(view.texture_count==(projected?(deformed&&!alias?6u:5u):1u));
+                assert((json.find("\"kind\":\"perspective_bgi16562_amd_q12\"")!=std::string_view::npos)==projected);
+                assert(json.find("runtime:sprite-mode6:")==std::string_view::npos);
+                const auto find_texture=[&](uint32_t id)->const UrgalTextureViewV1&{
+                    for(size_t n=0;n<view.texture_count;++n)if(view.textures[n].texture_id==id)return view.textures[n];
+                    assert(false);return view.textures[0];
+                };
+                const auto& base=find_texture(1);assert(base.width==800&&base.height==600&&base.byte_len==800*600*4);
+                for(size_t i=0;i<base.byte_len;i+=4)assert(base.pixels[i]==100&&base.pixels[i+1]==80&&base.pixels[i+2]==60&&base.pixels[i+3]==255);
+                if(projected){
+                    const auto prefix="\"source_mix\":{\"mix\":"+std::to_string(mixes.at(phase))+",";
+                    assert(json.find(prefix)!=std::string_view::npos);
+                    const auto end=json.find('}',json.find(prefix));
+                    assert(end!=std::string_view::npos&&json.substr(json.find(prefix),end-json.find(prefix)).find(alias?"\"texture_id\":2":"\"texture_id\":3")!=std::string_view::npos);
+                    const auto& primary=find_texture(2);const auto& secondary=find_texture(alias?2:3);
+                    assert(primary.width==6&&primary.height==5&&primary.byte_len==120&&secondary.width==6&&secondary.height==5&&secondary.byte_len==120);
+                    for(size_t i=0;i<30;++i){
+                        const std::array<uint8_t,4> a{uint8_t(17*i+5),uint8_t(201-5*i),uint8_t(11*i+3),255};
+                        const std::array<uint8_t,4> b=alias?a:phase>=7?std::array<uint8_t,4>{200,20,40,255}:std::array<uint8_t,4>{uint8_t(193-7*i),uint8_t(17+11*i),uint8_t(220-5*i),255};
+                        for(size_t k=0;k<4;++k){assert(primary.pixels[4*i+k]==a[k]);assert(secondary.pixels[4*i+k]==b[k]);}
+                    }
+                    const auto& reference=find_texture(4);assert(reference.width==4096&&reference.height==1&&reference.byte_len==16384);
+                    Bytes current_ref(reference.pixels,reference.pixels+reference.byte_len);
+                    if(phase>0)assert(previous_reference==current_ref);
+                    previous_reference=std::move(current_ref);
+                    const auto& rows=find_texture(5);assert(rows.width==8&&rows.height==(phase>=9?7u:6u));
+                    Bytes current_rows(rows.pixels,rows.pixels+rows.byte_len);
+                    if((phase>=1&&phase<=5)||phase==7||phase==8||phase==10)assert(previous_rows==current_rows);
+                    if(phase==6||phase==9)assert(previous_rows!=current_rows);
+                    previous_rows=std::move(current_rows);
+                    if(deformed){
+                        const auto& coefficients=find_texture(6);assert(coefficients.width==1&&coefficients.height==5&&coefficients.byte_len==20);
+                        Bytes current(coefficients.pixels,coefficients.pixels+coefficients.byte_len);
+                        if(phase>6)assert(current==previous_deformation);
+                        previous_deformation=std::move(current);
+                    }
+                }
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==12);
+            for(int variant=1;variant<=4;++variant){
+                const auto other=root/("mode6-dual-refuse-"+std::to_string(variant));mode6_dual_fixture(other,variant);
+                Session refused(api,other,root/("mode6-dual-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);assert(refused.create()==0);
+                if(variant==4){
+                    // A same-format ARGB dual has an unqualified native
+                    // reciprocal kernel, never an RGB1 fallback.
+                    UrgalStepResultV1 result{sizeof(result),0,0,0,0};
+                    assert(api.step(refused.host.core_instance,16000,&result)==URGAL_CORE_ERR_UNSUPPORTED);
+                    assert(std::string_view(api.last_error(refused.host.core_instance)).find("Unqualified native Sprite mode6 dual source")!=std::string_view::npos);
+                    assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                }else if(variant==2){
+                    // Previously unqualified selected dual mip now uses
+                    // the exact retained pair, not a mixed CPU raster.
+                    const auto result=refused.step(16000);assert((result.flags&URGAL_STEP_FLAG_IR_DIRTY)&&!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                    UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(refused.host.core_instance,&view)==0);
+                    size_t roles=0;for(size_t n=0;n<view.texture_count;++n)if(view.textures[n].width==3&&view.textures[n].height==3)++roles;
+                    assert(roles==2&&view.texture_count==5);api.release_render_ir(refused.host.core_instance,&view);
+                }else{
+                    // Native 90:5D ignores the mismatch status9 after
+                    // common state; no new sprite is configured.
+                    bool quit=false;size_t dirty=0;
+                    for(int tick=1;tick<=4&&!quit;++tick){
+                        const auto result=refused.step(16000);refused.pcm(1000);
+                        assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                        if(result.flags&URGAL_STEP_FLAG_IR_DIRTY){
+                            ++dirty;UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(refused.host.core_instance,&view)==0);
+                            assert(view.texture_count==1&&view.textures[0].width==800&&view.textures[0].height==600);
+                            const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                            assert(json.find("perspective_bgi16562_amd_q12")==std::string_view::npos);
+                            api.release_render_ir(refused.host.core_instance,&view);
+                        }
+                        quit=bool(result.flags&URGAL_STEP_FLAG_QUIT_REQUESTED);
+                    }
+                    assert(quit&&dirty==1);
+                }
+            }
+            std::puts("ETHORNELL_NATIVE_MODE6_DUAL=PASS TWELVE_ACTUAL_PHASES RAW_RGB1_LIVE_ROLES_Q8_ALIAS_MUTATION_REBIND_STALE_MISMATCH_NOOP_UNQUALIFIED_REFUSED");
+        }
+        {
+            const auto game=root/"mode6-dual-mip";mode6_dual_mip_fixture(game);
+            Session strict(api,game,root/"mode6-dual-mip-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            // Independent exact source pixels and native rounded vertical
+            // then horizontal averages, including every odd edge byte.
+            Bytes a,b,a1,b1,b2;
+            for(size_t i=0;i<33*33;++i){
+                a.insert(a.end(),{uint8_t(17*i+5),uint8_t(201-5*i),uint8_t(11*i+3),255});
+                b.insert(b.end(),{uint8_t(193-7*i),uint8_t(17+11*i),uint8_t(220-5*i),255});
+                a1.insert(a1.end(),{60,17,210,255});b1.insert(b1.end(),{200,20,40,255});b2.insert(b2.end(),{5,100,235,255});
+            }
+            constexpr std::array<int,5> dimensions{33,17,9,5,3};
+            const auto half=[](const Bytes& source,int w){
+                const int n=(w+1)/2;Bytes out;out.reserve(static_cast<size_t>(n*n*4));
+                const auto read=[&](int x,int y,int lane){return int(source[(y*w+x)*4+lane]);};
+                for(int y=0;y<n;++y)for(int x=0;x<n;++x)for(int lane=0;lane<4;++lane){
+                    const int l=2*x,r=std::min(w-1,l+1),t=2*y,d=std::min(w-1,t+1);
+                    const int left=(read(l,t,lane)+read(l,d,lane)+1)/2,right=(read(r,t,lane)+read(r,d,lane)+1)/2;
+                    out.push_back(static_cast<uint8_t>((left+right+1)/2));
+                }
+                return out;
+            };
+            const auto pyramid=[&](const Bytes& source){
+                std::array<Bytes,4> out;const Bytes* input=&source;
+                for(size_t n=0;n<4;++n){out[n]=half(*input,dimensions[n]);input=&out[n];}return out;
+            };
+            const auto pa=pyramid(a),pb=pyramid(b),fa=pyramid(a1),fb=pyramid(b1);
+            auto partial=fb;const Bytes* input=&b2;
+            int left=1,top=1,right=7,bottom=9;
+            for(size_t level=0;level<4;++level){
+                if(right==left){if(left<1)++right;else --left;}
+                if(bottom==top){if(top<1)++bottom;else --top;}
+                left/=2;right/=2;top/=2;bottom/=2;
+                const auto fresh=half(*input,dimensions[level]);const int n=dimensions[level+1];
+                for(int y=top;y<=std::min(bottom,n-1);++y)for(int x=left;x<=std::min(right,n-1);++x){
+                    const size_t i=static_cast<size_t>((y*n+x)*4);
+                    std::copy_n(fresh.begin()+i,4,partial[level].begin()+i);
+                }
+                input=&partial[level];
+            }
+            const std::array<const Bytes*,14> expected_a{&a,&a,&pa[0],&pa[0],&pa[0],&fa[0],&fa[1],&fa[1],&fa[1],&fa[1],&fa[2],&fa[3],&a1,&fa[0]};
+            const std::array<const Bytes*,14> expected_b{&b,&b1,&pb[0],&pb[0],&pb[0],&fb[0],&fb[1],&fb[1],&fb[1],&partial[1],&partial[2],&partial[3],&b2,&fa[0]};
+            constexpr std::array<size_t,14> levels{0,0,1,1,1,1,2,2,2,2,3,4,0,1};
+            size_t phases=0;Bytes previous_rows;
+            for(int tick=1;tick<=30;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<30);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==30));
+                if(!dirty)continue;
+                const size_t phase=phases++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool projected=phase<14,deformed=phase>=7&&phase<=11;
+                assert(view.texture_count==(projected?(deformed?6u:5u):1u));
+                assert((json.find("perspective_bgi16562_amd_q12")!=std::string_view::npos)==projected);
+                const auto find=[&](uint32_t id)->const UrgalTextureViewV1&{
+                    for(size_t n=0;n<view.texture_count;++n)if(view.textures[n].texture_id==id)return view.textures[n];
+                    assert(false);return view.textures[0];
+                };
+                const auto& bg=find(1);assert(bg.width==800&&bg.height==600);
+                if(projected){
+                    const auto level=levels.at(phase);const auto n=static_cast<uint32_t>(dimensions[level]);
+                    const auto& first=find(level==0?2:6);const auto& second=find(level==0?3:7);
+                    assert(first.width==n&&first.height==n&&second.width==n&&second.height==n);
+                    assert(Bytes(first.pixels,first.pixels+first.byte_len)==*expected_a[phase]);
+                    assert(Bytes(second.pixels,second.pixels+second.byte_len)==*expected_b[phase]);
+                    assert(json.find(phase<3?"\"source_mix\":{\"mix\":27,":"\"source_mix\":{\"mix\":128,")!=std::string_view::npos);
+                    const auto& rows=find(5);assert(rows.width==8&&rows.height==n+1);
+                    Bytes row_bytes(rows.pixels,rows.pixels+rows.byte_len);
+                    if(phase==1||phase==3||phase==4||phase==5||phase==8||phase==9)assert(previous_rows==row_bytes);
+                    previous_rows=std::move(row_bytes);
+                    if(deformed){
+                        size_t found=0;for(size_t i=0;i<view.texture_count;++i){const auto& table=view.textures[i];if(table.width==1&&table.height==n)++found;}
+                        assert(found==1);
+                    }
+                }
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==15);
+            std::puts("ETHORNELL_NATIVE_MODE6_DUAL_MIP=PASS FIFTEEN_ACTUAL_PHASES FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL_LIVE_RAW_ALIAS_RELEASE");
         }
         {
             const auto game=root/"backml-version";backml_version_fixture(game);

@@ -38,9 +38,20 @@ class GeneratedMaskHost extends GeneratedHost:
 
 class GeneratedPerspectiveHost extends GeneratedMaskHost:
 	var malformed: String=""
-	func get_render_ir_texture_width(index:int)->int:return [2,8,4096][index]
-	func get_render_ir_texture_height(index:int)->int:return [2,3,1][index]
+	var deformed:=false
+	var dual:=false
+	func get_render_ir_texture_count()->int:return 5 if dual else (4 if deformed else 3)
+	func get_render_ir_texture_key(index:int)->String:
+		return "img_eeeeeeeeeeeeeeee" if index==4 else ("img_dddddddddddddddd" if index==3 else super.get_render_ir_texture_key(index))
+	func get_render_ir_texture_width(index:int)->int:return [2,8,4096,1,2][index]
+	func get_render_ir_texture_height(index:int)->int:return [2,3,1,2,2][index]
 	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==4:return PackedByteArray([7,80,11,255,9,200,50,255,40,10,220,255,8,60,2,255])
+		if index==3:
+			var table:=PackedByteArray();table.resize(8)
+			table.encode_s32(0,-32768)
+			table.encode_s32(4,9000*65536 if malformed=="deform_offset" else -65536)
+			return table
 		if index==0:return super.get_render_ir_texture_rgba8(index)
 		if index==2:
 			var table:=NativePerspectiveProfile.load_texture()
@@ -780,7 +791,7 @@ func _initialize() -> void:
 	var projected:=Plan.compile(project_plan,project_packet.packet,11)
 	assert(projected.ok and projected.draws.size()==1)
 	assert(projected.draws[0].constants.to_int32_array().slice(0,8)==PackedInt32Array([0,0,2,2,1,0,0,0]))
-	assert(projected.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,0]))
+	assert(projected.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,0,0,0,0,0]))
 	for invalid:Array in [["kind","generic"],["extent",[2,2]],["source_format",3],["rows",project.native_rgbx_perspective.reciprocal]]:
 		var changed:=project.duplicate(true)
 		changed.native_rgbx_perspective[invalid[0]]=invalid[1]
@@ -796,6 +807,51 @@ func _initialize() -> void:
 		var perspective_host:=GeneratedPerspectiveHost.new();perspective_host.malformed=bad
 		var perspective_negative:=Capture.new().capture(perspective_host,{},11)
 		assert(perspective_negative.ok and not Plan.compile(project_plan,perspective_negative.packet,11).ok)
+	var deformation_host:=GeneratedPerspectiveHost.new();deformation_host.deformed=true
+	var deformation_packet:=Capture.new().capture(deformation_host,{},11)
+	assert(deformation_packet.ok)
+	var deformation_draw:=project.duplicate(true)
+	deformation_draw.native_rgbx_perspective["row_deform"]={
+		"texture":"img_dddddddddddddddd","texture_id":4,"revision":"4","virtual_extent":[4,2]}
+	project_plan.commands[1]=deformation_draw
+	var virtual_plan:=Plan.compile(project_plan,deformation_packet.packet,11)
+	assert(virtual_plan.ok and virtual_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,4,0,0,0,0]))
+	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_0123456789abcdef"],["texture","img_bbbbbbbbbbbbbbbb"],["virtual_extent",[1,2]],["virtual_extent",[4,3]]]:
+		var changed:=deformation_draw.duplicate(true)
+		changed.native_rgbx_perspective.row_deform[invalid[0]]=invalid[1]
+		project_plan.commands[1]=changed
+		assert(not Plan.compile(project_plan,deformation_packet.packet,11).ok)
+	project_plan.commands[1]=deformation_draw
+	assert(not Plan.compile(project_plan,project_packet.packet,11).ok)
+	deformation_host.malformed="deform_offset"
+	var malformed_deformation:=Capture.new().capture(deformation_host,{},11)
+	assert(malformed_deformation.ok and not Plan.compile(project_plan,malformed_deformation.packet,11).ok)
+	var perspective_dual_host:=GeneratedPerspectiveHost.new();perspective_dual_host.deformed=true;perspective_dual_host.dual=true
+	var perspective_dual_packet:=Capture.new().capture(perspective_dual_host,{},11)
+	assert(perspective_dual_packet.ok)
+	var perspective_dual:=deformation_draw.duplicate(true)
+	perspective_dual.native_rgbx_perspective.source_format=1
+	perspective_dual.native_rgbx_perspective["source_mix"]={"texture":"img_eeeeeeeeeeeeeeee","texture_id":5,"revision":"5","mix":27}
+	project_plan.commands[1]=perspective_dual
+	var live_pair:=Plan.compile(project_plan,perspective_dual_packet.packet,11)
+	assert(live_pair.ok and live_pair.draws[0].perspective.secondary=="img_eeeeeeeeeeeeeeee")
+	assert(live_pair.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,1,4,1,27,0,0]))
+	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_bbbbbbbbbbbbbbbb"],["texture","img_dddddddddddddddd"],["texture","img_9999999999999999"],["mix",-1],["mix",257],["mix",1.5]]:
+		var rejected:=perspective_dual.duplicate(true)
+		rejected.native_rgbx_perspective.source_mix[invalid[0]]=invalid[1]
+		project_plan.commands[1]=rejected
+		assert(not Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	project_plan.commands[1]=perspective_dual
+	assert(not Plan.compile(project_plan,deformation_packet.packet,11).ok)
+	var arp:=perspective_dual.duplicate(true);arp.native_rgbx_perspective.source_format=2
+	project_plan.commands[1]=arp
+	assert(not Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	var same_role:=perspective_dual.duplicate(true)
+	same_role.native_rgbx_perspective.source_mix={"texture":same_role.texture,"texture_id":1,"revision":"9","mix":256}
+	project_plan.commands[1]=same_role
+	assert(Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	print("NATIVE_PERSPECTIVE_DUAL_PLAN=PASS LIVE_RGB1_SOURCE_ROLES_ALIAS_FORMAT_MIX_AND_FOREIGN_NEGATIVES")
+	print("NATIVE_PERSPECTIVE_DEFORM_PLAN=PASS SHARED_SIGNED_Q16_VIRTUAL_EXTENT_FOREIGN_ALIAS_MISSING_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_PLAN=PASS EXACT_REFERENCE_BOUNDED_ROW_FLOATS_RAW_SOURCE_AND_INTERMEDIATE_CLIP_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0

@@ -360,9 +360,20 @@ impl PlanHost {
                             Ok(json!({"texture":source.frame().key(),"texture_id":source.info().id,
                                 "revision":source.info().revision.to_string()}))
                         };
+                        let deformation=perspective.row_deform.map(|deform|{
+                            let mut receipt=entry(deform.coefficient_texture)?;
+                            receipt["virtual_extent"]=json!(deform.virtual_extent);
+                            Ok::<_,(Cow<'static,str>,i32)>(receipt)
+                        }).transpose()?;
+                        let source_mix=perspective.source_mix.map(|mix|{
+                            let mut receipt=entry(mix.secondary_texture)?;
+                            receipt["mix"]=json!(mix.mix);
+                            Ok::<_,(Cow<'static,str>,i32)>(receipt)
+                        }).transpose()?;
                         Ok::<_,(Cow<'static,str>,i32)>(json!({"kind":"perspective_bgi16562_amd_q12",
                             "extent":perspective.extent,"source_format":perspective.source_format,
-                            "rows":entry(perspective.rows_texture)?,"reciprocal":entry(perspective.reciprocal_texture)?}))
+                            "rows":entry(perspective.rows_texture)?,"reciprocal":entry(perspective.reciprocal_texture)?,
+                            "row_deform":deformation,"source_mix":source_mix}))
                     }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,

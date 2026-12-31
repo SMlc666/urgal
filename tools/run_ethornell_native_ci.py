@@ -177,7 +177,7 @@ def write_backdst_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":manifest}),encoding="utf-8")
 
 
-def write_mode6_native_reference(directory: Path) -> None:
+def write_mode6_native_reference(directory: Path, deformation: bool=False, live_dual: bool=False) -> None:
     """Independent AMD RCPPS/Newton/Q15 reference on the authored projection phases.
 
     Sparse finite RGB differences against the uniform 100/80/60 RGBX
@@ -205,6 +205,42 @@ def write_mode6_native_reference(directory: Path) -> None:
         (24,"x3MAALcbKchzAAC3GynJcwAAtxspynMAALcbKctzAAC3GynndgAAvBsq6HYAALwbKul2AAC8GyrqdgAAvBsq63YAALwbKgd6AAC8GyoIegAAvBsqCXoAALwbKgp6AAC8GyoLegAAvBsqJ30AALwbKih9AAC8GyopfQAAvBsqKn0AALwbKit9AAC8GypHgAAAvBsqSIAAALwbKkmAAAC8GypKgAAAvBsqS4AAALwbKmeDAAC7GilogwAAuxopaYMAALsaKWqDAAC7GilrgwAAuxop", "6f514ef0dd35a47f55da8f814d5d144bf69f8489ee0567c4ce013a9331256778"),
         (26,"", "9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
     ]
+    if deformation:
+        # The same independently measured projective contract with the
+        # exact authored Q16/Q4 virtual source, before Q15 projection.
+        phases=[
+            (1,"aCIAAAAAAGkiAAAAAABqIgAABckDayIAABbEDmwiAAAnvxltIgAAOLokbiIAAEm1L28iAABasDpwIgAAAAAAcSIAAAAAAIglAAA1VSKJJQAAc6hKiiUAAISjVYslAACVnmCMJQAApplrjSUAALeUdo4lAABgST6PJQAAAAAAkCUAAAAAAJElAAAAAACoKAAAAAAAqSgAAAAAAKooAADRjYerKAAA4oiSrCgAAPODna0oAAAEfqiuKAAAFXmzrygAACZ0vrAoAAAAAACxKAAAAAAAyCsAAAAAAMkrAAAAAADKKwAAAAAAyysAABs3ZMwrAAA/bM7NKwAAUGfZzisAAGFi5M8rAAByXe/QKwAAg1h60SsAAEYrAOguAAAAAADpLgAAAAAA6i4AAJ1RC+suAACuTBbsLgAAv0ch7S4AANBCLO4uAADhPTfvLgAA8jhC8C4AAAAAAPEuAAAAAAA=", "b339bd5746c90baa53cf603ee0d955fb980169591eca932122a2c1c81b541b7f"),
+            (2,"ZyIAAF9VOWgiAABWYzRpIgAAUnAxaiIAAFF7MmsiAABVhTVsIgAAXY86iiUAAGmWQoslAAB5nU2MJQAAZFE8jSUAAGxaQY4lAAB3YkmPJQAAh2lUrSgAAJpuYa4oAACyc3GvKAAAznWDsCgAABB3mbEoAAAWeLGyKAAAXVNKyisAAFlXW8srAABaWXHMKwAAXlmIzSsAAGdZo84rAAB0V7/PKwAAhVUJ5y4AAJpQDeguAABpTznpLgAAdU426i4AAIZLNusuAACaRznsLgAAs0I/", "90a07d24c9eecda5d0763b00962f961194a80112650c26e14d93747a6e8da558"),
+            (4,"iyUAAGBTOowlAABYYDWNJQAAVGwyjiUAAFR3M48lAABYgTeQJQAAVFkzrCgAAFNRMq0oAABvjEauKAAAb2pErygAAGhXP7AoAAByXkaxKAAAbFZCsigAAGBMOcsrAACFYVPMKwAAqW9rzSsAALNxfc4rAAAac5LPKwAAM2mL0CsAAF9PP+kuAABeTTzqLgAAWlNV6y4AAFxXcOwuAABiV4jtLgAAbFee7i4AAG5PUu8uAABWQywLMgAAgUkUDDIAAGhPOQ0yAAB1TjcOMgAAhUs3DzIAAJhGOhAyAABxQjU=", "db3fb135868ae3bfe712fb5da6680e2c04927ed9cbfd134e61e3aa9d3a36876a"),
+            (6,"0SsAAFhJNdIrAABAYifTKwAATZ8x1CsAAEo/LO8uAABKSC3wLgAAKn8Z8S4AADmgJPIuAAASNAvzLgAAAAAA9C4AACcfFw0yAAA8MCQOMgAACzoHDzIAAEK2KxAyAACdm2QRMgAAZUxBEjIAAAAAABMyAAAAAAAUMgAABgUDKjUAAF5LOCs1AAAuJBssNQAAAwUCLTUAAEBVKS41AACNoVsvNQAAUVI3MDUAAAYFBDE1AAA8JQwyNQAAFQwAMzUAAFYYFDQ1AADMMTY1NQAAWUEySTgAACoiGUo4AAAAAABLOAAAAAAATDgAAE1/RE04AAA2iolOOAAAJXO9TzgAAD9JoVA4AAB3W+JROAAAnk8/UjgAAMNDJVM4AABpNylUOAAAX0w5aTsAAC8mHGo7AAA9JydrOwAAs2ZzbDsAAGxsj207AAAvcMNuOwAAPlKsbzsAAEExSXA7AACCRBJxOwAAVzwoiT4AAFdENIo+AACAVFKLPgAAHRETjD4AAAQJEY0+AAAJEyOOPgAAHhgSjz4AAE09LqpBAAAKCAarQQAAAAAArEEAACwjGq1BAABcSTfKRAAASzwt", "888b6582cc5e02d8c6ab82c02f3fac5d1b4a5e7c4062c389a6732119e8886474"),
+            (8,"X0MHAFtYN35GBwBbXDZ/RgcAY1U8nUkHAFtcN55JBwBqWUCfSQcAUl9cvEwHAF9WOb1MBwBlUz2+TAcAjWFYv0wHAF1XXttPBwBdTDfcTwcAamRB3U8HAINfUd5PBwBgT0TfTwcAalA++lIHAGFOOvtSBwBbTjf8UgcAY087/lIHAGpPN/9SBwBjTzs=", "1d426b4808b8b654f238840aa1faa95e94a29e678e0372abfc45fd6bece62ce2"),
+            (10,"", "9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+            (12,"cjsAAFV7NHM7AABjYjx0OwAAcXJGkj4AAF5LOpM+AAByYW+UPgAAZWKGlT4AAFJPVLJBAACCTyizQQAAek03tEEAAJ9GPA==", "4e286399f5c9a7c891a2c7eecaff75181d610d4365fe5575af56b4407ef057e1"),
+            (14,"uEEAAGFOOrlBAABMQC66QQAAXks41UQAAE8/L9ZEAAA4OCLXRAAAPmsm2EQAAGSlQtlEAAA3SiTaRAAARjkq80cAAEI1J/RHAAAGBQP1RwAADw0T9kcAAEdSYfdHAABXco/4RwAAJjJL+UcAAAAAAPpHAAAuJBsTSwAARjgqFEsAAAAAABVLAABMLC4WSwAAoFZuF0sAAFcnOBhLAAAGBQMZSwAAIRoUGksAAEY4KjNOAABbSTY0TgAAWCgINU4AAIA8HzZOAABkNyo3TgAAVEAwVFEAAGNPOw==", "cad0eb8453d9aba7b5df50cf09f887f60169643bb281b43994ff9070c587c201"),
+            (16,"flQAAGNPO5pXAABfTTmbVwAAXUw4nFcAAF1MN51XAABgUzmeVwAAX1U5n1cAAF1WOKBXAABcVjehVwAAXFQ3olcAAFxRN6NXAABcTjekVwAAXU04uloAAFxMN7taAABdWzm8WgAAZmk+vVoAAGRgPL5aAABjVzy/WgAAY1c8wFoAAGNbO8FaAABhYDvCWgAAX2I5w1oAAF1oOMRaAABeaDnFWgAAXE032l0AAGFNOttdAABcTDfcXQAAY1Q83V0AAHNgRt5dAABuWkPfXQAAbVhC4F0AAG1ZQ+FdAABvWkTiXQAAZlQ9410AAGBQOeRdAABcTjflXQAAYE05/GAAAGJOO/1gAAB4Wkv+YAAAi2FW/2AAAI1hVwBhAAB0YVgBYQAAWGBYAmEAAFhWTwNhAABcTj8EYQAAY087HGQAAGJOOx1kAABgTTweZAAAY1FGH2QAAG1YVyBkAABfW2EhZAAASl1qImQAAEdfcyNkAABYVlMkZAAAYk88O2cAAF5KNzxnAABgRi09ZwAAYk06PmcAAGJPPz9nAABiUkpAZwAAYVNUQWcAAGBUYUJnAABgVWpDZwAAYVRlRGcAAF9NSkVnAABcSDhGZwAAXks3R2cAAGNPO1tqAABcSDRcagAAaUksXWoAAGhOOF5qAABpTzlfagAAbU87YGoAAHBPQGFqAAByTkdiagAAdk9SY2oAAHROWWRqAABlTEplagAAYEk5ZmoAAFxIMn5tAABjTjp/bQAAY005gG0AAGVLOIFtAABsSjiCbQAAd0k5g20AAG9HOIRtAABhTjqFbQAAYEw5hm0AAGBNOaNwAABhTTo=", "bf3e9102d2d163b281a3d392182bcb7983d87f98a013802f7dfbca25bf1bbef5"),
+            (18,"Z2oAAAAAAGhqAAAAAABpagAAJnS+amoAAAAAAGtqAAAAAACHbQAAAAAAiG0AAAAAAIltAAAVebOKbQAAAAAAi20AAAAAAKdwAAAAAACocAAAAAAAqXAAAAR+qKpwAAAAAACrcAAAAAAAx3MAAAAAAMhzAADAknzJcwAA84OdynMAAIxWAMtzAAAAAADndgAAAAAA6HYAAK+Xcel2AADiiJLqdgAAe1v163YAAAAAAAd6AAAAAAAIegAAnpxmCXoAANGNhwp6AABqYOoLegAAAAAAJ30AAFqwOih9AACNoVspfQAAAAAAKn0AAFll3yt9AADyOEJHgAAASbUvSIAAAHymUEmAAAAAAABKgAAASGrUS4AAAOE9N2eDAAA4uiRogwAAa6tFaYMAAAAAAGqDAAA3b8lrgwAA0EIsh4YAACe/GYiGAAAAAACJhgAAAAAAioYAAAAAAIuGAAC/RyGniQAAFsQOqIkAAAAAAKmJAAAAAACqiQAAAAAAq4kAAK5MFseMAAAFyQPIjAAAAAAAyYwAAAAAAMqMAAAAAADLjAAAnVEL", "f56e6b9418c1a8b51fa52b03e830bdf228822af12f6c4631500e4b98398cfaa0"),
+            (20,"Z2oAAAMCAWhqAAADAgFpagAAJm+0amoAAAMCAWtqAAADAgGHbQAAAAAAiG0AAAAAAIltAAAVeLOKbQAAAAAAi20AAAAAAKdwAAAAAACocAAAAAAAqXAAAAR9qKpwAAAAAACrcAAAAAAAx3MAAAAAAMhzAAC9j3rJcwAA74KdynMAAIlUAMtzAAAAAADndgAAAAAA6HYAAK+Wcel2AADih5LqdgAAe1ry63YAAAAAAAd6AAAAAAAIegAAnptmCXoAANGMhwp6AABqX+oLegAAAAAAJ30AAFmvOSh9AACNoFspfQAAAAAAKn0AAFlk3yt9AADxN0FHgAAASbUvSIAAAHymUEmAAAAAAABKgAAASGrUS4AAAOE9N2eDAAA3uiNogwAAaqpEaYMAAAAAAGqDAAA2bshrgwAAz0Irh4YAACa/GIiGAAAAAACJhgAAAAAAioYAAAAAAIuGAAC+RyCniQAAFcQNqIkAAAAAAKmJAAAAAACqiQAAAAAAq4kAAK1MFceMAAAGwgPIjAAAAgEByYwAAAIBAcqMAAACAQHLjAAAmE8L", "7cc7d09b293ac9f01cce0e5bc3d14a950869ef1ec6050988480c57b4df788d38"),
+            (22,"Z2oAAA4LCGhqAAAOCwhpagAALWumamoAAA4LCGtqAAAOCwiHbQAACwkHiG0AAAsJB4ltAAAec6WKbQAACwkHi20AAAsJB6dwAAALCQeocAAACwkHqXAAAA93m6pwAAALCQercAAACwkHx3MAAAsJB8hzAACyh3LJcwAA3nyRynMAAIRTB8tzAAALCQfndgAACwkH6HYAAKaNaul2AADTgIfqdgAAeFjc63YAAAsJBwd6AAALCQcIegAAl5JhCXoAAMSEfgp6AABpXdULegAACwkHJ30AAFqjOSh9AACIllcpfQAACwkHKn0AAFphyyt9AADgOUBHgAAATKkwSIAAAHmbTUmAAAALCQdKgAAAS2bCS4AAANI/N2eDAAA8rSVogwAAaZ9DaYMAAAsJB2qDAAA7ardrgwAAwkMsh4YAAC2xHIiGAAALCQeJhgAACwkHioYAAAsJB4uGAACzSCOniQAAHrYSqIkAAAsJB6mJAAALCQeqiQAACwkHq4kAAKRMGceMAAAQtQnIjAAADQoHyYwAAA0KB8qMAAANCgfLjAAAkk8Q", "250915b309a7a300c42cc5fe1e45de5ab56a6dbd68aa742bdc67f5832f2f9438"),
+            (24,"", "9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+        ]
+    if live_dual:
+        # Independent signed Q8 two-role mix, Q4 virtual row samples and
+        # actual AMD SSE RCPPS/Newton/Q15 reference; no shader-derived pixels.
+        assert not deformation
+        phases=[
+            (1,"aiIAAAXJA2siAAAWxA5sIgAAJ78ZbSIAADi6JG4iAABJtS9vIgAAWrA6iiUAAGurRYslAAB8plCMJQAAjaFbjSUAAJ6cZo4lAACvl3GPJQAAwJJ8qigAANGNh6soAADiiJKsKAAA84OdrSgAAAR+qK4oAAAVebOvKAAAJnS+yisAADdvycsrAABIatTMKwAAWWXfzSsAAGpg6s4rAAB7W/XPKwAAjFYA6i4AAJ1RC+suAACuTBbsLgAAv0ch7S4AANBCLO4uAADhPTfvLgAA8jhC","0db23b57c9850de1987ae250aa15c2a6513599a00d9807d8c11730eccc2b2120"),
+            (2,"aiIAAAXIA2siAAAWww5sIgAAJ74ZbSIAADi5JG4iAABJtC9vIgAAWq86iiUAAGuqRYslAAB8pVCMJQAAjKBbjSUAAJ2bZo4lAACulnGPJQAAv5F8qigAANCNh6soAADhiJKsKAAA8oOcrSgAAAR+p64oAAAVebKvKAAAJnS9yisAADdvyMsrAABHatPMKwAAWGXezSsAAGlg6c4rAAB6WvTPKwAAi1UA6i4AAJxQC+suAACtSxbsLgAAvkYh7S4AAM9BLO4uAADhPTfvLgAA8jhC","884130ba2739df0e086cfa7ee0248b9784d194e27424c32efbc8d377a9dba5e8"),
+            (4,"aiIAABi1GWsiAAAnsiNsIgAANa4sbSIAAESrNW4iAABSqD9vIgAAYaVIiiUAAG+hUYslAAB+nluMJQAAjJtkjSUAAJuXbY4lAACplHePJQAAt5GAqigAAMaNiasoAADUipKsKAAA44ecrSgAAAyDpa4oAAAbgK6vKAAAKX24yisAADh5wcsrAABGdsrMKwAAVXPUzSsAAGNw3c4rAAByUebPKwAAgE4L6i4AAI9LFOsuAACdRx3sLgAArEQn7S4AALpBMO4uAADjPTnvLgAA8jpC","f0326586e44b025ac17a2773020974b0eda1c301bbb85257180c1c4fe28188bb"),
+            (6,"aiIAAGNtb2siAABocHJsIgAAbXN1bSIAAHJ2eG4iAAB3eXtvIgAAfHx+iiUAAIF/gYslAACGgoSMJQAAi4WHjSUAAJCIio4lAACVi42PJQAAmo6QqigAAJ+Rk6soAACklJasKAAAqZeZrSgAAC6anK4oAAAznZ+vKAAAOKCiyisAAD2jpcsrAABCpqjMKwAAR6mrzSsAAEysrs4rAABRL7HPKwAAVjI06i4AAFs1N+suAABgODrsLgAAZTs97S4AAGo+QO4uAADvQUPvLgAA9ERG","2712603261856f9dad3621b00184fd68001f2acbf07c9377bc765c1ff0cbc518"),
+            (8,"aiIAAMAR22siAAC5HNZsIgAAsifRbSIAAKsyzG4iAACkPcdvIgAAnUjCiiUAAJZTvYslAACPXriMJQAAiWmzjSUAAIJ0ro4lAAB7f6mPJQAAdIqkqigAAG2Un6soAABmn5qsKAAAX6qWrSgAAFe1ka4oAABQwIyvKAAAScuHyisAAELWgssrAAA84X3MKwAANex4zSsAAC73c84rAAAnA27PKwAAIA5o6i4AABkZY+suAAASJF7sLgAACy9Z7S4AAAQ6VO4uAAD8RE/vLgAA9U9K","4aff76e7022e4c630f519e7b44cabfbdbf44b17a48b4fd5523af36933ee717c4"),
+            (10,"aiIAAMER3GsiAAC6HNdsIgAAsyfSbSIAAKwyzW4iAAClPchvIgAAnkjDiiUAAJdTvoslAACQXrmMJQAAiWm0jSUAAIJ0r44lAAB7f6qPJQAAdIqlqigAAG2VoKsoAABmoJusKAAAX6uWrSgAAFi2ka4oAABRwYyvKAAASsyHyisAAEPXgssrAAA84n3MKwAANe14zSsAAC74c84rAAAnA27PKwAAIA5p6i4AABkZZOsuAAASJF/sLgAACy9a7S4AAAQ6Ve4uAAD9RVDvLgAA9lBL","305cbe777ad81b9acea9dd95e1b2e7a989ef35652f465a37a22d751bdb50ee38"),
+            (12,"aCIAAAAAAGkiAAAAAABqIgAAY21vayIAAGhwcmwiAABtc3VtIgAAcnZ4biIAAHd5e28iAAB8fH5wIgAAAAAAcSIAAAAAAIglAABAP0CJJQAAg4CCiiUAAIiDhYslAACNhoiMJQAAkomLjSUAAJeMjo4lAABNR0iPJQAAAAAAkCUAAAAAAJElAAAAAACoKAAAAAAAqSgAAAAAAKooAACfkZOrKAAApJSWrCgAAKmXma0oAAAumpyuKAAAM52frygAADigorAoAAAAAACxKAAAAAAAyCsAAAAAAMkrAAAAAADKKwAAAAAAyysAAB5RUswrAAA/pKbNKwAARKepzisAAEmqrM8rAABOba/QKwAAUzBy0SsAACsZGuguAAAAAADpLgAAAAAA6i4AAFs1N+suAABgODrsLgAAZTs97S4AAGo+QO4uAADvQUPvLgAA9ERG8C4AAAAAAPEuAAAAAAA=","00b0703759bf92454eba1b9a03305a836dafb9f41bbc32f7fe32c6f5fb3a46c4"),
+            (14,"aCIAAAAAAGkiAAAAAABqIgAAZm4VayIAAG9sG2wiAAB3aSBtIgAAgGcmbiIAAIhkK28iAACRYjFwIgAAAAAAcSIAAAAAAIglAABMLxuJJQAAnV45iiUAAKZbPoslAACuWUSMJQAAt1ZJjSUAAL9UT44lAABiKSmPJQAAAAAAkCUAAAAAAJElAAAAAACoKAAAAAAAqSgAAAAAAKooAADMUFerKAAA1U5drCgAAN1LYq0oAABmSWiuKAAAbkZtrygAAHdEc7AoAAAAAACxKAAAAAAAyCsAAAAAAMkrAAAAAADKKwAAAAAAyysAAD8gPMwrAACDQHvNKwAAjD2AzisAAJQ7hs8rAACdOIvQKwAApTZR0SsAAFUaCuguAAAAAADpLgAAAAAA6i4AALIyGesuAAC7MB/sLgAAwy0k7S4AAMwrKu4uAADUKC/vLgAA3SY18C4AAAAAAPEuAAAAAAA=","71e644a7efea2248594884db2a9bd88fca22f29d9b5c79eadc05cdfc8e5e57fc"),
+            (16,"aCIAAAsJB2kiAAALCQdqIgAAZWoZayIAAG1oHmwiAAB0ZiNtIgAAfGQobiIAAINhLG8iAACLXzJwIgAACwkHcSIAAAsJB4glAABOMh6JJQAAllw5iiUAAJ5ZPYslAAClV0OMJQAArVVHjSUAALRTTI4lAABiLSuPJQAACwkHkCUAAAsJB5ElAAALCQeoKAAACwkHqSgAAAsJB6ooAAC/UFOrKAAAx05ZrCgAAM5LXa0oAABlSWKuKAAAbEdnrygAAHRFbLAoAAALCQexKAAACwkHyCsAAAsJB8krAAALCQfKKwAACwkHyysAAEMlPMwrAAB/QXPNKwAAhz94zisAAI49fc8rAACWOoHQKwAAnTlO0SsAAFYgD+guAAALCQfpLgAACwkH6i4AAKg1HesuAACwMyLsLgAAtzEm7S4AAL8vLO4uAADGLDDvLgAAzio18C4AAAsJB/EuAAALCQc=","6e3e85dc24a68f91790b2f8133672283993fba2c87390df819afe9ae28b8ca39"),
+            (18,"aCIAAB4YEmkiAAALCQdqIgAAELoJayIAACC1FGwiAAAwsR5tIgAAQKspbiIAAFGnNG8iAAA1WyFwIgAACwkHcSIAAEM1KIglAAA6RSOJJQAAapRDiiUAAICYUoslAACPk1uMJQAAoI9mjSUAAJV4X44lAAA/MSiPJQAACwkHkCUAAAsJB5ElAABDNSioKAAAHhgSqSgAAAsJB6ooAADDhH2rKAAA04CHrCgAALZ8kq0oAAATdp2uKAAAI3ClrygAABw9XrAoAAALCQexKAAAQzUoyCsAAB4YEskrAAALCQfKKwAACwkHyysAACc+aMwrAABGZ73NKwAAVGLIzisAAGRe0s8rAABzV6bQKwAAXT400SsAAEs6KOguAAAgGRPpLgAADAoH6i4AAJVQD+suAACkShvsLgAAtUcn7S4AAMRBM+4uAADUPj7vLgAAeyQq8C4AAA8LCPEuAABDNSgMMgAAY087DTIAAGJOOw4yAABhTjoPMgAAYU06EDIAAGBMOREyAABjTzs=","e87b55a6fa314705a8ad43a49293792110c227421ccd78c3c860bc0f6d991623"),
+            (20,"aCIAAB4YEmkiAAALCQdqIgAAIakMayIAAC+kFmwiAAA+oB5tIgAATZsobiIAAFyYMm8iAAA6UyBwIgAACwkHcSIAAEM1KIglAAA9QSKJJQAAcoc/iiUAAIaLTYslAACThlaMJQAAoYNfjSUAAJZuWY4lAAA/LCWPJQAACwkHkCUAAAsJB5ElAABDNSioKAAAHhgSqSgAAAsJB6ooAADCeXOrKAAA0HV9rCgAALZxhq0oAAAlbI+uKAAAM2eYrygAACQ5VrAoAAALCQexKAAAQzUoyCsAAB4YEskrAAALCQfKKwAACwkHyysAAC45YMwrAABSX63NKwAAXlq2zisAAG1WwM8rAAB7UZjQKwAAYjkz0SsAAEs6KOguAAAgGRPpLgAADAoH6i4AAJhJEusuAACnRRzsLgAAtUEm7S4AAMM9Me4uAADQOTzvLgAAeiIn8C4AAA8LCPEuAABDNSgMMgAAY087DTIAAGJOOw4yAABhTjoPMgAAYU06EDIAAGBMOREyAABjTzs=","188fc3fa195a8bdaac81e7127d5505901d66bf0ee3a89df842848a5ac44a1db7"),
+            (22,"","9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+        ]
     directory.mkdir()
     cases=[]
     for i,(tick,encoded,digest) in enumerate(phases):
@@ -220,7 +256,74 @@ def write_mode6_native_reference(directory: Path) -> None:
         name=f"frame-{i+1}.rgba"
         (directory/name).write_bytes(pixels)
         cases.append({"file":name,"tick":tick})
-    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-native-oracle.v1",
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-"+("dual" if live_dual else "deform" if deformation else "native")+"-oracle.v1",
+        "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
+
+def write_mode6_dual_mip_reference(directory: Path) -> None:
+    """Independent authored odd dual-pyramid/explicit update identity projection."""
+    import math
+    a=bytes(v for i in range(33*33) for v in ((17*i+5)&255,(201-5*i)&255,(11*i+3)&255,255))
+    b=bytes(v for i in range(33*33) for v in ((193-7*i)&255,(17+11*i)&255,(220-5*i)&255,255))
+    a1=bytes((60,17,210,255))*33*33;b1=bytes((200,20,40,255))*33*33;b2=bytes((5,100,235,255))*33*33
+    dims=(33,17,9,5,3)
+    def half(raw: bytes,w: int)->bytes:
+        n=(w+1)//2;out=bytearray()
+        def pixel(x: int,y: int)->bytes:return raw[(y*w+x)*4:(y*w+x+1)*4]
+        for y in range(n):
+            for x in range(n):
+                l,r=2*x,min(2*x+1,w-1);t,d=2*y,min(2*y+1,w-1)
+                for aa,ab,ba,bb in zip(pixel(l,t),pixel(l,d),pixel(r,t),pixel(r,d)):
+                    out.append(((aa+ab+1)//2+(ba+bb+1)//2+1)//2)
+        return bytes(out)
+    def pyramid(raw: bytes)->list[bytes]:
+        levels=[]
+        for w in dims[:-1]:raw=half(raw,w);levels.append(raw)
+        return levels
+    pa,pb,fa,fb=map(pyramid,(a,b,a1,b1))
+    # Graph90:53 authored partial [1,1,7,9]. Rectangles are inclusive,
+    # expanding singleton source axes before reducing; subsequent levels
+    # sample the actually updated prior level, not the new whole raw image.
+    partial=[];left,top,right,bottom=1,1,7,9;raw=b2
+    for level,w in enumerate(dims[:-1]):
+        if left==right:
+            if left<1:right+=1
+            else:left-=1
+        if top==bottom:
+            if top<1:bottom+=1
+            else:top-=1
+        left,top,right,bottom=left//2,top//2,right//2,bottom//2;n=dims[level+1]
+        fresh=half(raw,w);out=bytearray(fb[level])
+        for y in range(top,min(bottom,n-1)+1):
+            for x in range(left,min(right,n-1)+1):
+                at=(y*n+x)*4;out[at:at+4]=fresh[at:at+4]
+        raw=bytes(out);partial.append(raw)
+    phases=[(1,a,b,0,27,False),(2,a,b1,0,27,False),(4,pa[0],pb[0],1,27,False),
+        (6,pa[0],pb[0],1,128,False),(8,pa[0],pb[0],1,128,False),(10,fa[0],fb[0],1,128,False),
+        (12,fa[1],fb[1],2,128,False),(14,fa[1],fb[1],2,128,True),(16,fa[1],fb[1],2,128,True),
+        (18,fa[1],partial[1],2,128,True),(20,fa[2],partial[2],3,128,True),(22,fa[3],partial[3],4,128,True),
+        (24,a1,b2,0,128,False),(26,fa[0],fa[0],1,128,False),(28,b"",b"",0,0,False)]
+    directory.mkdir();cases=[]
+    for i,(tick,first,second,level,mix,deform) in enumerate(phases):
+        out=bytearray(bytes((100,80,60,255))*800*600)
+        if tick!=28:
+            n=dims[level];mixed=bytes((x*(256-mix)+y*mix)//256 for x,y in zip(first,second))
+            width=n+((n*98304//65536-n+1)&~1) if deform else n
+            x0=10-(width-n)//2;y0=11
+            def tap(x: int,y: int,lane: int)->int:return mixed[(y*n+x)*4+lane] if 0<=x<n else 0
+            for y in range(n):
+                # Integer authored wavelength at each level; exact for
+                # periods 4,2,1. Independent hardware SSE confirms these
+                # unrotated projected source pixels are identity samples.
+                offset=(n-width)*32768+(int(math.sin(math.tau*y/(16>>level))*32768*n)>>1) if deform else 0
+                f=(offset>>12)&15
+                for x in range(width):
+                    left=x+(offset>>16)
+                    at=((y+y0)*800+x+x0)*4
+                    for lane in range(3):out[at+lane]=(tap(left,y,lane)*(16-f)+tap(left+1,y,lane)*f)//16
+        name=f"frame-{i+1}.rgba";(directory/name).write_bytes(out);cases.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-dual-mip-oracle.v1",
         "width":800,"height":600,"cases":cases}),encoding="utf-8")
 
 
@@ -806,6 +909,12 @@ def main() -> None:
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
     mode6_native_game = scratch / "mode6-native-game"
     run([proof,"--mode6-native-fixture",mode6_native_game],env=env,timeout=60)
+    mode6_deform_game = scratch / "mode6-deform-game"
+    run([proof,"--mode6-deform-fixture",mode6_deform_game],env=env,timeout=60)
+    mode6_dual_game = scratch / "mode6-dual-game"
+    run([proof,"--mode6-dual-fixture",mode6_dual_game],env=env,timeout=60)
+    mode6_dual_mip_game = scratch / "mode6-dual-mip-game"
+    run([proof,"--mode6-dual-mip-fixture",mode6_dual_mip_game],env=env,timeout=60)
     backml_version_game = scratch / "backml-version-game"
     run([proof,"--backml-version-fixture",backml_version_game],env=env,timeout=60)
     backml_argb_game = scratch / "backml-argb-game"
@@ -1146,16 +1255,22 @@ def main() -> None:
         if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
                 or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
             raise RuntimeError("ordinary native BackS Vulkan comparison failed")
-        mode6_native_reference=scratch/"mode6-native-reference"
-        write_mode6_native_reference(mode6_native_reference)
-        mode6_native_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
-                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
-                               "--script","res://tests/ethornell/timed_native_transition.gd","--",mode6_native_game,scratch/"mode6-native-gpu-save",
-                               launcher_core.parent,"mode6-native-vulkan",mode6_native_reference],env=env,capture=True,timeout=120)
-        print(mode6_native_gpu,end="")
-        if ("ETHORNELL_MODE6_NATIVE_NORMAL=PASS BACKEND=VULKAN VM_STEPS=28 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 AMD_Q12_NATIVE_ROWS_SAME_STEP_MUTATION" not in mode6_native_gpu
-                or "SCRIPT ERROR" in mode6_native_gpu or "ObjectDB instance" in mode6_native_gpu):
-            raise RuntimeError("Ethornell calibrated native Mode6 ordinary GPU matrix failed")
+        for kind,game_path in (("native",mode6_native_game),("deform",mode6_deform_game),("dual",mode6_dual_game),("dual-mip",mode6_dual_mip_game)):
+            reference=scratch/("mode6-"+kind+"-reference")
+            if kind=="dual-mip":write_mode6_dual_mip_reference(reference)
+            else:write_mode6_native_reference(reference,kind=="deform",kind=="dual")
+            result=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",game_path,scratch/("mode6-"+kind+"-gpu-save"),
+                        launcher_core.parent,"mode6-"+kind+"-vulkan",reference],env=env,capture=True,timeout=120)
+            print(result,end="")
+            steps,frames,suffix={"native":(28,14,"AMD_Q12_NATIVE_ROWS_SAME_STEP_MUTATION"),
+                                 "deform":(26,13,"SHARED_Q16_Q4_THEN_AMD_Q15"),
+                                 "dual":(24,12,"LIVE_RGB1_Q8_ROW_Q4_AMD_Q15"),
+                                 "dual-mip":(30,15,"FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL")}[kind]
+            marker=f"ETHORNELL_MODE6_{kind.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={steps} DIRTY_FRAMES={frames} EXACT_RGBA CPU_SUBMISSIONS=0 {suffix}"
+            if marker not in result or "SCRIPT ERROR" in result or "ObjectDB instance" in result:
+                raise RuntimeError("Ethornell calibrated native Mode6 ordinary GPU matrix failed: "+kind)
         backml_version_reference=scratch/"backml-version-reference"
         write_backml_version_reference(backml_version_reference)
         backml_version_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",

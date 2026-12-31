@@ -1323,6 +1323,111 @@ independent same-device Stage2/Stage3 control additionally exercises
 negative-left row-local rebase, both clipping edges and ordered overlap,
 without replacing or weakening earlier goldens.
 
+### Held Mode6 shared pre-projection row deformation
+
+The already qualified native 4293A0/418720 pre-projection source cache
+produces the same signed Q16 row coefficient table for mode5 and mode6.
+The mode6 source geometry uses the actual expanded virtual extent and
+integer anchor shift; it samples the retained raw RGB1/ARGB2 source or
+native selected mip through this shared Q4 virtual-row descriptor,
+then the exact calibrated SSE/Q15 perspective prepass. The RGB1 format
+promotion occurs only at the virtual source tap, never outside its
+logical extent, while ARGB2 retains the two-stage source alpha. There is
+no CPU-prebaked image, second renderer or device. The typed row-table
+validator, immutable role and ownership are shared with mode5.
+
+The actual Graph90:60 authored fixture was previously terminal
+unsupported at the first tick (frame0). The candidate executes 26 ticks
+/ 13 dirty frames with 12 real virtual/projective receipts. All 56
+native signed Q16 offsets match independent authored width/phase/
+amplitude math, and all 12 complete local intermediate and full
+800×600 RGBA frames match independent Q4 then actual SSE/Q15 and
+RGBX composition on offscreen Vulkan. The final replacement retires
+the raw and both auxiliary roles. The true heading rebuild retains the
+row-deformation revision; an alpha-only setter retains both row
+receipts. Actual Graph91 captures for both formats match independent
+full expected pixels; malformed source alias, row extent, missing role
+and signed coefficient bound controls fail closed. Ordinary 13-frame
+and two direct Stage2/Stage3 exact hardware controls remain required
+in the existing hosted matrix. This separate candidate does not claim
+other CPU profiles, arbitrary negative deformation amplitudes,
+unqualified dual sources, or handset parity.
+
+### Held Mode6 live RGB1 paired source
+
+The actual 428120/428E70 projected Sprite keeps both generation-qualified
+source roles. Unlike Mode5's separately retained configure/mix cache,
+Mode6 refreshes both live image-key/revision witnesses before the current
+presentation or explicit Graph91 capture. Exact full-size, equal-format
+RGB1 level-zero sources are mixed at the sample, using the source-native
+signed Q8 delta and the fixed parameter high word when selector3 is active.
+The shared signed Q16/Q4 virtual-row receipt can then precede the same AMD
+Q12/Q15 projective sampler. Both roles may be the very same immutable
+allocation. Actual source identity and extent are validated before recording;
+there is no pre-baked CPU mixed frame or independent rendering device.
+
+The original Graph90:5D wrapper discards status9 for unequal source size or
+format after common state handling; these are genuine no-new-configure
+no-ops, not render-format errors. Same-format ARGB pairs remain explicit unsupported kernels, not
+approximated RGB1. The selected RGB1 dual mip case has its own
+source-lifetime qualification below. The exact
+dual source must be level-zero full extent, both actual live generations,
+with effective mix in [0,256]. Other native reciprocal profiles remain
+unqualified as before.
+
+A source-authored generated BP runs 24 VM ticks / 12 dirty frames. Eleven
+actual paired projective receipts exercise mix0/1/27/128/255/256, retained
+geometry during parameter/pixel updates, Q4 row deformation, same-step
+secondary fill, alpha-only update, same-role alias, distinct rebind and
+secondary replacement retirement. The preceding row-only implementation
+refused the valid initial pair at tick1; actual full native and typed Godot
+plan tests now pass with both source roles retained. Independent signed Q8
+then Q4 reference and actual AMD SSE instructions agree byte-for-byte with
+actual offscreen Vulkan on all eleven intermediate images and full 800×600
+RGBA composites. The final stale release is the exact base frame. Further
+actual Graph91 whole-image tests exercise endpoints, deformation, immediate
+mutation and alias, plus separate size/format mismatch and explicit
+unsupported ARGB/mip controls. Two independent clipped physical Vulkan
+cases have zero differing bytes. The existing hosted ordinary 12-frame
+and direct Stage2/Stage3 two-case gate remains mandatory; this is not a
+universal original CPU or real handset parity claim.
+
+### Held Mode6 selected RGB1 dual mip
+
+The native 42AA60/42AB80/42AED0 projected-source pyramid stores independent
+levels for both bitmap generations at configuration. Mode6's actual
+42A650/Graph90:53 update invalidates a rectangular source region in each
+pyramid before reprojection, unlike an ordinary live raw pixel revision or
+Mode5's separate configure/mix cache. The shared `ProjectionMipCache` now
+has explicit Mode5-cache and Mode6-live selection policies. Level zero
+still uses both current raw roles directly; a nonzero selected level
+exposes the two existing immutable PAVGB source snapshots, selected by
+focal-depth ratio and mip epoch, never a CPU mixed frame. Each reduction
+performs rounded vertical then horizontal byte averages with odd edge
+repetition; the selected input is mixed at sample time on the same shared
+GPU, optionally through the existing Q4 virtual row table, followed by
+qualified AMD Q12/Q15 projection.
+
+The actual generated 33×33 paired-source archive executes 30 VM ticks /
+15 dirty frames and selects all four retained levels (17/9/5/3 square).
+Previously the first selected level terminally refused at tick4. The new
+route exposes both configure-time selected sources, preserves their old
+bytes after live raw mutations, updates both only at the authored full or
+partial Graph90:53 invalidation, covers virtual row deformation, returns
+to the current raw sources, aliases one source in both selected roles, and
+retires stale owned snapshots on replacement without discarding the
+original source generation fence. The two raw-only writes while mip is
+selected produce byte-identical visible frames; this is an explicit
+retained-pixel proof, not a claim of eliminating their current dirty
+submissions. Actual native Graph91 capture, independent per-role full
+source bytes and odd-edge/partial-update reference tests pass. All 14
+actual projective intermediate and full 800×600 RGBA images match the
+independent PAVGB/Q8/Q4 and actual AMD SSE reference on offscreen Vulkan;
+the last frame is the exact base after stale retirement. The ordinary
+15-frame hosted same-device Vulkan gate remains mandatory. ARGB dual,
+unqualified reciprocal profiles and other projected effect/target domains
+remain separate gaps.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

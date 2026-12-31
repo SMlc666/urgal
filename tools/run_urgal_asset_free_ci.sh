@@ -191,6 +191,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_timer_partition.gd \
+    tests/kogado_hy/test_hy_musicu_visible_range.gd \
     tests/kogado_hy/test_hy_musicu_anime_zero.gd \
     tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
     tests/kogado_hy/test_hy_owned_natural_window.gd \
@@ -364,6 +365,11 @@ run_direct_case() {
     if [[ "$test" == tests/kogado_hy/test_hy_save_refusal_view.gd ]] && \
             { ! grep -Fxq 'HY_SAVE_REFUSAL failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
         echo 'Hy ordinary Save refusal test did not complete.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_musicu_visible_range.gd ]] && \
+            { ! grep -Fxq 'HY_VISIBLE_RANGE failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
+        echo 'Generated Musicu visible-range case did not complete.' >&2
         return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
