@@ -257,14 +257,45 @@ def write_mode6_native_reference(directory: Path, deformation: bool=False, live_
     write_mode6_projected_reference(directory,"dual" if live_dual else "deform" if deformation else "native",phases)
 
 
-def write_mode6_dual_mip_reference(directory: Path) -> None:
+def native_argb_dual_reference(first: bytes,second: bytes,mix: int)->bytes:
+    """Independent binary32 RCPPS profile model of native 40D4A0.
+    The runtime shader instead uses an exact bounded integer RTE result.
+    """
+    import hashlib
+    import struct
+    text=(ROOT/"third_party/ethornell-rs/crates/ethornell-vm/src/runtime/perspective_rcp_amd_q12.rs").read_text(encoding="utf-8")
+    header,body=text.split("\n[\n",1);body,tail=body.rsplit("\n]",1)
+    if tail.strip() or any(line.strip() and not line.startswith("//") for line in header.splitlines()):
+        raise RuntimeError("Native numeric profile framing differs")
+    tokens=body.split(",")
+    if len(tokens)!=4097 or tokens[-1].strip() or any(not re.fullmatch(r"0x[0-9a-f]{3}",t.strip()) for t in tokens[:-1]):
+        raise RuntimeError("Native numeric profile words malformed")
+    values=[int(t.strip(),16) for t in tokens[:-1]]
+    if hashlib.sha256(struct.pack("<4096H",*values)).hexdigest()!="952d8fccecab68b989288fe863e00e6e4c481238bb851e6259148fd87b34dd3d":
+        raise RuntimeError("Native numeric profile checksum differs")
+    table=[struct.unpack("<f",struct.pack("<I",0x3f000000|(v<<11)))[0] for v in values]
+    assert len(first)==len(second) and len(first)%4==0 and 0<=mix<=256
+    out=bytearray()
+    for i in range(0,len(first),4):
+        a,b=first[i:i+4],second[i:i+4]
+        wp=(256-mix)*a[3];total=wp+mix*b[3]
+        if total:
+            bits=struct.unpack("<I",struct.pack("<f",total))[0]
+            estimate=table[(bits&0x7fffff)>>11]/(2**((bits>>23)-127))
+            coefficient=int(struct.unpack("<f",struct.pack("<f",(wp*128)*estimate))[0])
+        else:coefficient=0
+        out.extend([min(255,max(0,(a[c]*coefficient+b[c]*(128-coefficient))//128)) for c in range(3)]+[total//256])
+    return bytes(out)
+
+
+def write_mode6_dual_mip_reference(directory: Path,argb: bool=False) -> None:
     """Independent authored odd dual-pyramid/explicit update identity
-    direct RGB1 projection; the 15 previous exact frames are unchanged.
+    direct projection, including the separately qualified ARGB2 raw cache.
     """
     import math
-    a=bytes(v for i in range(33*33) for v in ((17*i+5)&255,(201-5*i)&255,(11*i+3)&255,255))
-    b=bytes(v for i in range(33*33) for v in ((193-7*i)&255,(17+11*i)&255,(220-5*i)&255,255))
-    a1=bytes((60,17,210,255))*33*33;b1=bytes((200,20,40,255))*33*33;b2=bytes((5,100,235,255))*33*33
+    a=bytes(v for i in range(33*33) for v in ((17*i+5)&255,(201-5*i)&255,(11*i+3)&255,(0,1,127,254,255)[i%5] if argb else 255))
+    b=bytes(v for i in range(33*33) for v in ((193-7*i)&255,(17+11*i)&255,(220-5*i)&255,(0,255,1,254,127,0,27)[i%7] if argb else 255))
+    a1=bytes((60,17,210,127 if argb else 255))*33*33;b1=bytes((200,20,40,128 if argb else 255))*33*33;b2=bytes((5,100,235,254 if argb else 255))*33*33
     dims=(33,17,9,5,3)
     def half(raw: bytes,w: int)->bytes:
         n=(w+1)//2;out=bytearray()
@@ -306,7 +337,7 @@ def write_mode6_dual_mip_reference(directory: Path) -> None:
     for i,(tick,first,second,level,mix,deform) in enumerate(phases):
         out=bytearray(bytes((100,80,60,255))*800*600)
         if tick!=28:
-            n=dims[level];mixed=bytes((x*(256-mix)+y*mix)//256 for x,y in zip(first,second))
+            n=dims[level];mixed=native_argb_dual_reference(first,second,mix) if argb else bytes((x*(256-mix)+y*mix)//256 for x,y in zip(first,second))
             width=n+((n*98304//65536-n+1)&~1) if deform else n
             x0=10-(width-n)//2;y0=11
             def tap(x: int,y: int,lane: int)->int:return mixed[(y*n+x)*4+lane] if 0<=x<n else 0
@@ -316,13 +347,39 @@ def write_mode6_dual_mip_reference(directory: Path) -> None:
                 # unrotated projected source pixels are identity samples.
                 offset=(n-width)*32768+(int(math.sin(math.tau*y/(16>>level))*32768*n)>>1) if deform else 0
                 f=(offset>>12)&15
+                samples=[]
                 for x in range(width):
                     left=x+(offset>>16)
+                    samples.append(tuple((tap(left,y,lane)*(16-f)+tap(left+1,y,lane)*f)//16 for lane in range(4)))
+                for x,sample in enumerate(samples):
                     at=((y+y0)*800+x+x0)*4
-                    for lane in range(3):out[at+lane]=(tap(left,y,lane)*(16-f)+tap(left+1,y,lane)*f)//16
+                    for lane in range(3):
+                        if not argb:out[at+lane]=sample[lane]
+                        else:out[at+lane]+=(sample[lane]-out[at+lane])*sample[3]//256
         name=f"frame-{i+1}.rgba";(directory/name).write_bytes(out);cases.append({"file":name,"tick":tick})
-    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-dual-mip-oracle.v1",
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-argb-dual-mip-oracle.v1" if argb else "ethornell.native-mode6-dual-mip-oracle.v1",
         "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
+def write_mode6_argb_dual_reference(directory: Path) -> None:
+    """Independent named raw AMD cache, original row-local direct Q15,
+    and full RGBX frame reference for actual authored phases.
+    """
+    phases=[
+        (1,"ayIAAGNQO2wiAABGhittIgAAOLclbiIAAEmzMIslAABvekWMJQAAi59ajSUAAJyaZaooAACZbmGrKAAA4IeRrCgAAPCCm64oAABjUDyvKAAARWF7yisAADduxssrAABHadLOKwAAblSWzysAAIpUAOouAACaUAvsLgAAZE877S4AAJhINO4uAADgPTfvLgAA8ThB","26383c262335e8b5921f93ef7cb4cf0f1acd2498f3d2240b1468966de7cc31e7"),
+        (2,"bCIAAEaFK20iAAA4tyVuIgAASbMwiyUAAG95RYwlAACLn1qNJQAAnJplqigAAJluYKsoAADfh5CsKAAA74KbrigAAGNQPK8oAABFYnvKKwAAN27GyysAAEdp0c4rAABuVJbPKwAAilQA6i4AAJpQC+0uAACYSDTuLgAA3z037y4AAPE4QQ==","801ab0b0456ff980e3410088d679a7654cce80e0d0b3a3282c1a7711acec6e44"),
+        (4,"ayIAAGxLS2wiAABJgCxtIgAARKo2biIAAE+nOIolAABkUD2LJQAAbnVEjCUAAIuZY40lAACWkmGOJQAAZlRHjyUAAGVTQaooAACUal2rKAAA04KJrCgAAOF9ka0oAABiWkSuKAAAY1A8rygAAEVsfcorAAA5crvLKwAASmfCzCsAAGNRPM4rAABnTJLPKwAAhlQG6i4AAI1KFOsuAABfTT3tLgAAkUk17i4AANI/N+8uAADxOkE=","809ee2a8cbf6ea00438add00ec6fd5ab18c45cec2393962b2d43b736df5048ad"),
+        (6,"ayIAAI82iWwiAABVazNtIgAAcXN4biIAAGZ8WIolAABmUEKLJQAAaWRAjCUAAImDh40lAACAdVGOJQAAb2dyjyUAAGheVqooAAB+X06rKAAAoW9rrCgAAKlpa60oAABegmauKAAAY1A8rygAAEeWgcorAABFgJLLKwAAVVyGzCsAAGFXP84rAABKK4LPKwAAd1Ie6i4AAFs1N+suAABPRUTtLgAAeUs57i4AAKJGOe8uAADzREU=","efc6bdf5b0e127e947b0c628cf4bb184599372ae6e9d7cda9adc0a702c7ba1e4"),
+        (8,"ayIAALkc1W0iAACrMstuIgAAhEaBiiUAAGlQSYwlAACIaLOOJQAAen6ojyUAAGtsb6soAABkWEWtKAAAWLWQrigAAGNQPK8oAABKyobKKwAAU5JezCsAAF9fQs4rAAAnA23PKwAAY0876i4AABkZY+suAAA7Ok3tLgAAWk0+7y4AAPVQSg==","400edd5c5bafd6cfc39a2602e3be7ff945da57f728c972330f60856e31ec7094"),
+        (10,"ayIAALkc1mwiAABkTzxtIgAAqzLLbiIAAIRGgYolAABpUEmMJQAAiGizjiUAAHp+qY8lAABrbHCrKAAAZFhGrSgAAFi1kK4oAABjUDyvKAAASsuGyisAAFOSXswrAABfYELOKwAAJwNtzysAAGNPPOouAAAZGWPrLgAAOzpN7S4AAFlNPu8uAAD1UEo=","2afb10dbab9360f13a335af78dee5d01ca9950ac73823f58fada7f6b7fd3f678"),
+        (12,"ayIAAI82iWwiAABVazNtIgAAcXN4biIAAGZ8WIglAABjTjyJJQAAaVZGiiUAAHd5WYslAACHf2iMJQAAd25hjSUAAGtjY44lAABeTj6qKAAAfl9OqygAAKFva6woAACpaWutKAAAXoJmrigAAGNQPK8oAABHloHLKwAASU1GzCsAAE5rjs0rAABZaFjOKwAAY1I+zysAAF5KbdArAABlQkbRKwAAXEYt6i4AAFs1N+suAABPRUTtLgAAeUs57i4AAKJGOe8uAADzREU=","2871352c964d4073db49d9345f5423ceff31a0a5a72bfbefeb89ff5ba9a2ff7d"),
+        (14,"aiIAAH1BN2siAAB9QTdsIgAAbVsubSIAAGZ1Km4iAABvcjBvIgAAfUE3iCUAAGRHN4klAACCRjeKJQAAiV0/iyUAAJVnSIwlAACOSDyNJQAAfUE3jiUAAGRHN6ooAACXT0irKAAAu1xhrCgAAMNZZq0oAAB9QTeuKAAAfUE3rygAAG1JVssrAABRQUDMKwAAak5/zSsAAIBATs4rAAB9QTfPKwAAgkBH0CsAAIlCRdErAABcPSfqLgAAmEEe6y4AAH1BN+wuAAB9QTftLgAAlz0y7i4AALo3M+8uAADCNDk=","12e8c26a7020512c67c2420a148402e61befb4436f2586fbe39683d68a272017"),
+        (16,"aiIAAHpCN2siAAB6QjdsIgAAbFovbSIAAGZxLG4iAABubjFvIgAAekI3iCUAAGRIN4klAAB+RziKJQAAhVw/iyUAAJBkR4wlAACKSTyNJQAAekI3jiUAAGRIN6ooAACST0erKAAAsltdrCgAALlYYq0oAAB6QjeuKAAAekI3rygAAGxKU8srAABTQkDMKwAAak54zSsAAH1BTM4rAAB6QjfPKwAAfkFF0CsAAIVDRNErAABdPyrqLgAAk0Ih6y4AAHpCN+wuAAB6QjftLgAAkT8z7i4AALE5NO8uAAC4Nzk=","d7bd11a2695755f441558035cb59bb4da56a44a4a68067270b649c75c99b56bf"),
+        (18,"ayIAAGBVOWwiAABFiiptIgAAQKwpbiIAAFiGN4klAABlXz2KJQAAeYZMiyUAAI2QWowlAAB7aUyOJQAAY087qigAAJNqXKsoAADTgIisKAAApnOBrigAAFdWUK8oAABRS0TLKwAAQkZUzCsAAEllsM0rAABeVmzOKwAAZFFKzysAAGtTbtArAABgRTfRKwAAWEUy6i4AAJVQD+wuAABtTzntLgAAoUY27i4AANE+Pu8uAABwOTLwLgAAYU468S4AAGNPOw0yAABiTjsOMgAAYU06DzIAAGJOOg==","429efbbdf1c9d60c6f7d4fff99510f699d9587bd0bd3f88f16d4c4a1739a7464"),
+        (20,"aiIAAGhNO2siAABqTDlsIgAATX8qbSIAAEqdKW4iAABxYTJvIgAAZE47iCUAAGNPO4klAABvUDqKJQAAfHxJiyUAAI6AUowlAACBTDyNJQAAZk06jiUAAGNOO6ooAACTZFerKAAAy3d9rCgAALxeaK0oAABoTTuuKAAAa0pCrygAAFNKQssrAABGRVDMKwAAWVmVzSsAAHVFR84rAABtSj7PKwAAd0lW0CsAAGJENtErAABYRjPqLgAAlEwS6y4AAGhNO+wuAABxSTntLgAAoEM07i4AAMs7Oe8uAABvOTHwLgAAYU468S4AAGNPOw0yAABiTjsOMgAAYU06DzIAAGJOOg==","942e9aac7fe7ddd31c47dbb75b2c1a8622038b80fc43a5e36108ec440e114519"),
+        (22,"","9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+    ]
+    write_mode6_projected_reference(directory,"argb-dual",phases)
 
 
 def native_filter_row(row,kind,strength,color):
@@ -1079,6 +1136,10 @@ def main() -> None:
     run([proof,"--mode6-dual-fixture",mode6_dual_game],env=env,timeout=60)
     mode6_dual_mip_game = scratch / "mode6-dual-mip-game"
     run([proof,"--mode6-dual-mip-fixture",mode6_dual_mip_game],env=env,timeout=60)
+    mode6_argb_dual_game = scratch / "mode6-argb-dual-game"
+    run([proof,"--mode6-dual-argb-fixture",mode6_argb_dual_game],env=env,timeout=60)
+    mode6_argb_dual_mip_game = scratch / "mode6-argb-dual-mip-game"
+    run([proof,"--mode6-dual-mip-argb-fixture",mode6_argb_dual_mip_game],env=env,timeout=60)
     mode6_filter_game = scratch / "mode6-filter-game"
     run([proof,"--mode6-filter-fixture",mode6_filter_game],env=env,timeout=60)
     fixed16_filter_game = scratch / "fixed16-filter-game"
@@ -1113,6 +1174,8 @@ def main() -> None:
     run([proof,"--sprite-mask-fixture",sprite_mask_game],env=env,timeout=60)
     dual_game = scratch / "mode5-dual-game"
     run([proof,"--mode5-dual-fixture",dual_game],env=env,timeout=60)
+    argb_dual_game = scratch / "mode5-argb-dual-game"
+    run([proof,"--mode5-dual-argb-fixture",argb_dual_game],env=env,timeout=60)
     window_game = scratch / "window-game"
     run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
     touch_game = scratch / "touch-game"
@@ -1411,6 +1474,25 @@ def main() -> None:
         if ("ETHORNELL_MODE5_DUAL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_RETAINED_RGB_SOURCES_PRE_ROW" not in dual_gpu
                 or "SCRIPT ERROR" in dual_gpu or "ObjectDB instance" in dual_gpu):
             raise RuntimeError("Actual ordinary native projected RGB dual cache failed")
+        argb_dual_reference=scratch/"mode5-argb-dual-reference"
+        receipt=run(["cargo","test","--locked","--manifest-path",ROOT/"third_party/ethornell-rs/Cargo.toml",
+                     "--target-dir",target,"-p","ethornell-vm","--no-default-features","--features","embedded",
+                     "--lib",*([] if args.debug else ["--release"]),"authored_mode2_axis_reference_matrix","--","--nocapture"],
+                     env=dict(env,ETHORNELL_MODE5_ARGB_DUAL_REFERENCE_DIR=str(argb_dual_reference)),capture=True,timeout=1800)
+        print(receipt,end="")
+        argb_cases=[dict(row,source_format=2,visible=row["mode"]!=0 or row["effective"]!=256) for row in cases]
+        manifest=json.loads((argb_dual_reference/"manifest.json").read_text(encoding="utf-8"))
+        if manifest!=dict(schema="ethornell.native-mode5-argb-dual-oracle.v1",reference_backend="native_q16_q4_and_bitmap_blend",
+                         width=800,height=600,cases=argb_cases):
+            raise RuntimeError("Native named ARGB dual cache independent source/coordinate manifest differs")
+        argb_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",argb_dual_game,scratch/"argb-dual-gpu-save",
+                    launcher_core.parent,"mode5-argb-dual-vulkan",argb_dual_reference],env=env,capture=True,timeout=120)
+        print(argb_gpu,end="")
+        if ("ETHORNELL_MODE5_ARGB_DUAL_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 NAMED_RAW_AMD_Q7_CACHE_MIP_ROW" not in argb_gpu
+                or "SCRIPT ERROR" in argb_gpu or "ObjectDB instance" in argb_gpu):
+            raise RuntimeError("Actual ordinary native projected ARGB dual cache failed")
         sprite_mask_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                              godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
                              "--script","res://tests/ethornell/timed_native_transition.gd","--",sprite_mask_game,scratch/"sprite-mask-gpu-save",
@@ -1427,10 +1509,13 @@ def main() -> None:
         if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
                 or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
             raise RuntimeError("ordinary native BackS Vulkan comparison failed")
-        for kind,game_path in (("native",mode6_native_game),("deform",mode6_deform_game),("dual",mode6_dual_game),("dual-mip",mode6_dual_mip_game),("filter",mode6_filter_game)):
+        for kind,game_path in (("native",mode6_native_game),("deform",mode6_deform_game),("dual",mode6_dual_game),("dual-mip",mode6_dual_mip_game),("filter",mode6_filter_game),
+                               ("argb-dual",mode6_argb_dual_game),("argb-dual-mip",mode6_argb_dual_mip_game)):
             reference=scratch/("mode6-"+kind+"-reference")
             if kind=="dual-mip":write_mode6_dual_mip_reference(reference)
             elif kind=="filter":write_mode6_filter_reference(reference)
+            elif kind=="argb-dual":write_mode6_argb_dual_reference(reference)
+            elif kind=="argb-dual-mip":write_mode6_dual_mip_reference(reference,True)
             else:write_mode6_native_reference(reference,kind=="deform",kind=="dual")
             result=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
@@ -1441,7 +1526,9 @@ def main() -> None:
                                  "deform":(26,13,"SHARED_Q16_Q4_THEN_AMD_Q15"),
                                  "dual":(24,12,"LIVE_RGB1_Q8_ROW_Q4_AMD_Q15"),
                                   "dual-mip":(30,15,"FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL"),
-                                 "filter":(32,15,"FIVE_ORDERED_INTEGER_KINDS_CLIP_RAW_SOURCE_QUIET_RELEASE")}[kind]
+                                 "filter":(32,15,"FIVE_ORDERED_INTEGER_KINDS_CLIP_RAW_SOURCE_QUIET_RELEASE"),
+                                  "argb-dual":(24,12,"NAMED_RAW_AMD_Q7_CACHE_DIRECT_Q15"),
+                                  "argb-dual-mip":(30,15,"FOUR_ARGB_LEVELS_PARTIAL_ALIAS_DIRECT_Q15")}[kind]
             marker=f"ETHORNELL_MODE6_{kind.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={steps} DIRTY_FRAMES={frames} EXACT_RGBA CPU_SUBMISSIONS=0 {suffix}"
             if marker not in result or "SCRIPT ERROR" in result or "ObjectDB instance" in result:
                 raise RuntimeError("Ethornell calibrated native Mode6 ordinary GPU matrix failed: "+kind)

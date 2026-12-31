@@ -1621,6 +1621,56 @@ other source versions, masks/auxiliary modes and private targets
 remain separately qualified or explicitly unsupported rather than
 silently inheriting this rule.
 
+### Named current ARGB2 paired cache in Mode5 and Mode6
+
+The original 40D1D0 / 40D4A0 same-format ARGB2 source stage is a
+separate operator, not the RGB1 Q8 interpolation or any final
+display selector. In the exact 1.656.2 / Compatibility 1.72 profile,
+wp=(256-mix)*primary_alpha, ws=mix*secondary_alpha, total=wp+ws.
+The packed **raw** RCPPS times wp<<7 is converted with truncation,
+without the projective Newton refinement. Its low16 coefficient
+interpolates RGB from secondary toward primary by signed Q7;
+alpha is total>>8. Zero total gives coefficient0 through the original
+indefinite conversion, retaining hidden secondary RGB. Endpoints and
+equal alpha do not bypass reciprocal rounding. Independent bounded
+original callbacks verified 59,624 pixels over 1028 calls. Physical
+AMD instruction comparison verified all 16,842,752 alpha/mix cases,
+including 767 zero-indefinite cases and 219,021 differences from
+rational division. This is the named AMD EPYC9V45 reference, not a
+universal CPU promise.
+
+The existing one 4096-entry numeric reciprocal table is reused.
+The bounded GLSL and Rust coefficient use exact unsigned integer
+round-to-nearest-even emulation of the binary32 product (no device
+floating-point controls, 64-bit requirement or extra lookup).
+Typed raw two-role and profile receipts retain both immutable source
+generations and the exact table revision. Mode5 retains the actual
+configure/mix cache; Mode6 refreshes live level0 roles and selected
+explicitly maintained mip roles, even when the same primary is
+aliased. The shared fixed16 and shared projective sampler apply
+the cache before row deformation/sampling. No materialized CPU
+mixed texture or separate GPU device. Explicit Graph91 bitmap capture
+uses the corresponding exact source math. Different formats,
+unqualified version/profile/table or stale role generations refuse.
+
+Actual authored ordinary phases: Mode5 eight (seven visible, one
+native no-op), Mode6 raw twelve and four-level odd dual mip fifteen.
+All 35 full independent physical Vulkan RGBX images are exact;
+all 25 non-stale Mode6 sampled images are independently exact against
+the corrected original row-local direct Q15 path and actual measured
+AMD SSE. The separate fixed16 final callback retains its qualified Q7
+semantics rather than inheriting that direct projective rule. Two
+small clipped independent controls verify the raw ARGB mixed source
+with row deformation through the actual fixed16 direct-alpha LUT
+and projective direct callback. Native C ABI, explicit capture, strict
+Godot packet compilation and exact source-derived test reference
+reconstruction pass locally. Hosted ordinary full frames and
+independent Stage2/Stage3 on the one main device still required.
+Other CPU profiles and private/auxiliary/unsupported selector
+domains are separate. Active dual/filter combinations require
+their own additional ordinary-matrix proof; no full title or
+handset claim.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

@@ -325,8 +325,15 @@ impl PlanHost {
                         if let Some(row)=row{value["row_deform"]=row;}
                         if let Some(mix)=axis.source_mix{
                             let second=by_id.get(&mix.secondary_texture).ok_or(BAD)?;
-                            value["source_mix"]=json!({"texture":second.frame().key(),"texture_id":second.info().id,
+                            let mut receipt=json!({"texture":second.frame().key(),"texture_id":second.info().id,
                                 "revision":second.info().revision.to_string(),"mix":mix.mix});
+                            if let Some(id)=mix.reciprocal_texture{
+                                let profile=by_id.get(&id).ok_or(BAD)?;
+                                receipt["profile"]=json!("argb_q7_bgi16562_amd_q12");
+                                receipt["reciprocal"]=json!({"texture":profile.frame().key(),"texture_id":profile.info().id,
+                                    "revision":profile.info().revision.to_string()});
+                            }
+                            value["source_mix"]=receipt;
                         }
                         if let Some(filters)=axis.color_filters{
                             let coefficients=by_id.get(&filters.coefficient_texture).ok_or(BAD)?;
@@ -374,6 +381,10 @@ impl PlanHost {
                         let source_mix=perspective.source_mix.map(|mix|{
                             let mut receipt=entry(mix.secondary_texture)?;
                             receipt["mix"]=json!(mix.mix);
+                            if let Some(id)=mix.reciprocal_texture{
+                                receipt["profile"]=json!("argb_q7_bgi16562_amd_q12");
+                                receipt["reciprocal"]=entry(id)?;
+                            }
                             Ok::<_,(Cow<'static,str>,i32)>(receipt)
                         }).transpose()?;
                         let mut receipt=json!({"kind":"perspective_bgi16562_amd_q12",

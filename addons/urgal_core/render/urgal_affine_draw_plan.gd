@@ -463,24 +463,28 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		coefficient_key=second_map.texture if second_map!=null else secondary_key
 		secondary_origin=dst.position-origin
 		axis_constants=Vector4i(int(displacement.level),int(displacement.bilinear),int(second_map!=null),0)
+	var mix_reciprocal_key:=String(command.texture)
 	var virtual_mix: Variant=axis.get("source_mix") if axis!=null else null
 	if virtual_mix!=null:
-		if direct or masked:return _fail("Unqualified projected RGB dual source")
-		var source_mix:=_compile_native_rgb_mix(virtual_mix,packet,int(axis.source_format),source_origin,source_extent,tex_size,[])
+		if direct or masked:return _fail("Unqualified projected dual source")
+		var source_mix:=_compile_native_projected_mix(virtual_mix,packet,int(axis.source_format),source_origin,source_extent,tex_size,
+			String(command.texture),[coefficient_key] if row!=null else [])
 		if not source_mix.ok:return source_mix
 		secondary_key=source_mix.key
 		mix=source_mix.mix
-		# Both retained source snapshots are whole native allocations.
-		# 3 mixes raw texels before affine; 4 additionally row-deforms
-		# that virtual mixed source before the affine sampler.
-		axis_bounds.w=4 if row!=null else 3
+		# Exact source cache precedes row deformation and affine:
+		# 3/4 are RGB1 Q8; 11/12 are the named native ARGB2 Q7.
+		if source_mix.argb:
+			mix_reciprocal_key=source_mix.reciprocal
+			axis_bounds.w=12 if row!=null else 11
+		else:axis_bounds.w=4 if row!=null else 3
 	var color_filter_key:=String(command.texture)
 	var color_filters:Variant=axis.get("color_filters") if axis!=null else null
 	if color_filters!=null:
 		if axis.kind not in ["affine_fixed16","affine_color_filter_plain"] or axis.direct_alpha \
 				or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20]:
 			return _fail("Unqualified native fixed16 color filter source")
-		var qualified:=_compile_native_color_filters(color_filters,packet,[command.texture,secondary_key,coefficient_key],axis.kind=="affine_color_filter_plain")
+		var qualified:=_compile_native_color_filters(color_filters,packet,[command.texture,secondary_key,coefficient_key,mix_reciprocal_key],axis.kind=="affine_color_filter_plain")
 		if not qualified.ok:return qualified
 		color_filter_key=qualified.key
 		# Bit0 remains the native nearest/Q4 selector. The bounded
@@ -567,6 +571,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
 	if not perspective.is_empty():draw.perspective=perspective
 	if color_filters!=null:draw.filters=color_filter_key
+	if mix_reciprocal_key!=String(command.texture):draw.mix_reciprocal=mix_reciprocal_key
 	if horizontal!=null:draw.compute_span=64
 	if mosaic!=null:
 		draw.compute_span=axis_constants.x
@@ -576,18 +581,51 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 
 ## Shared complete RGB1 source pair. The caller supplies its distinct
 ## live or retained native lifetime, not a CPU mixed cache image.
-static func _compile_native_rgb_mix(input:Variant,packet:_Packet,format:int,source_origin:Vector2i,
-		source_extent:Vector2i,tex_size:Vector2i,forbidden:Array)->Dictionary:
-	if format!=1 or not input is Dictionary or not _content_key(input.get("texture")) \
+static func _compile_native_reciprocal_profile(input:Variant,packet:_Packet,forbidden:Array)->Dictionary:
+	if not input is Dictionary or not _content_key(input.get("texture")) or input.texture in forbidden \
+			 or not _int(input.get("texture_id"),1,4294967295) or not _decimal(input.get("revision")):
+		return _fail("Malformed native reciprocal profile descriptor")
+	var key:=String(input.texture)
+	var profile:=packet.entry(key)
+	if profile.is_empty() or profile.native_key!=key or int(profile.width)!=4096 or int(profile.height)!=1:
+		return _fail("Native exact reciprocal allocation differs")
+	var table:=packet.copy_rgba8(key)
+	var hash:=HashingContext.new()
+	if table.size()!=16384 or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(table)!=OK:
+		return _fail("Native reciprocal reference storage differs")
+	if hash.finish().hex_encode()!="3f6f51774a48dd9912c71d0dbbd1a1d0a231ee873fba8ff036afc712f9d9133c":
+		return _fail("Native reciprocal reference profile differs")
+	return {"ok":true,"key":key}
+
+
+static func _compile_native_projected_mix(input:Variant,packet:_Packet,format:int,source_origin:Vector2i,
+		source_extent:Vector2i,tex_size:Vector2i,primary_key:String,forbidden:Array,existing_profile:Variant=null)->Dictionary:
+	if format not in [1,2] or not input is Dictionary or not _content_key(input.get("texture")) \
 			or input.texture in forbidden or not _int(input.get("texture_id"),1,4294967295) \
 			or not _decimal(input.get("revision")) or not _int(input.get("mix"),0,256) \
 			or source_origin!=Vector2i.ZERO or source_extent!=tex_size:
-		return _fail("Unqualified projected RGB dual source")
+		return _fail("Unqualified projected dual source")
 	var key:=String(input.texture)
 	var second_desc:=packet.entry(key)
 	if second_desc.is_empty() or second_desc.native_key!=key or Vector2i(int(second_desc.width),int(second_desc.height))!=source_extent:
-		return _fail("Retained projected RGB dual source extent differs")
-	return {"ok":true,"key":key,"mix":int(input.mix)}
+		return _fail("Retained projected dual source extent differs")
+	if format==1:
+		if input.has("profile") or input.has("reciprocal"):return _fail("RGB1 dual must not borrow ARGB profile")
+		return {"ok":true,"key":key,"mix":int(input.mix),"argb":false}
+	if input.get("profile")!="argb_q7_bgi16562_amd_q12":
+		return _fail("Unqualified ARGB dual reciprocal profile")
+	var reference:Variant=input.get("reciprocal")
+	var profile_key:String
+	if existing_profile!=null:
+		# The projective pass already verified this exact same immutable
+		# table; do not accept a different role or forged revision.
+		if reference!=existing_profile:return _fail("ARGB dual differs from the projective reciprocal receipt")
+		profile_key=String(existing_profile.texture)
+	else:
+		var checked:=_compile_native_reciprocal_profile(reference,packet,forbidden+[primary_key,key])
+		if not checked.ok:return checked
+		profile_key=checked.key
+	return {"ok":true,"key":key,"mix":int(input.mix),"argb":true,"reciprocal":profile_key}
 
 
 ## Shared native projected virtual row input. Both geometry contracts
@@ -666,16 +704,10 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 			return _fail("Malformed native perspective coefficient descriptor")
 	if row_desc.texture==reciprocal_desc.texture:return _fail("Aliased native perspective coefficients")
 	var rows:=packet.entry(row_desc.texture)
-	var reciprocal:=packet.entry(reciprocal_desc.texture)
-	if rows.is_empty() or rows.native_key!=row_desc.texture or int(rows.width)!=8 or int(rows.height)!=extent.y+1 \
-			or reciprocal.is_empty() or reciprocal.native_key!=reciprocal_desc.texture or int(reciprocal.width)!=4096 or int(reciprocal.height)!=1:
-		return _fail("Native perspective exact coefficient allocation differs")
-	var table:=packet.copy_rgba8(reciprocal_desc.texture)
-	var hash:=HashingContext.new()
-	if table.size()!=16384 or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(table)!=OK:
-		return _fail("Native perspective reference storage differs")
-	if hash.finish().hex_encode()!="3f6f51774a48dd9912c71d0dbbd1a1d0a231ee873fba8ff036afc712f9d9133c":
-		return _fail("Native perspective reference profile differs")
+	if rows.is_empty() or rows.native_key!=row_desc.texture or int(rows.width)!=8 or int(rows.height)!=extent.y+1:
+		return _fail("Native perspective exact row allocation differs")
+	var verified_profile:=_compile_native_reciprocal_profile(reciprocal_desc,packet,[command.texture,row_desc.texture])
+	if not verified_profile.ok:return verified_profile
 	var bytes:=packet.copy_rgba8(row_desc.texture)
 	if bytes.size()!=32*(extent.y+1):return _fail("Native perspective row table storage differs")
 	var first_raw:=int(project.span_rows[0])
@@ -736,17 +768,17 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 		virtual_width=deform.extent.x
 	var secondary_key:=String(command.texture)
 	var mix:=0
-	var mix_enabled:=false
+	var mix_kind:=0
 	if project.get("source_mix")!=null:
 		var primary:=packet.entry(command.texture)
 		var full_size:=Vector2i(int(primary.width),int(primary.height))
 		var forbidden:Array=[row_desc.texture,reciprocal_desc.texture]
 		if virtual_width>0:forbidden.append(deform_key)
-		var source_mix:=_compile_native_rgb_mix(project.source_mix,packet,int(project.source_format),source_origin,source_extent,full_size,forbidden)
+		var source_mix:=_compile_native_projected_mix(project.source_mix,packet,int(project.source_format),source_origin,source_extent,full_size,String(command.texture),forbidden,reciprocal_desc)
 		if not source_mix.ok:return source_mix
 		secondary_key=source_mix.key
 		mix=source_mix.mix
-		mix_enabled=true
+		mix_kind=2 if source_mix.argb else 1
 	var filter_key:=String(command.texture)
 	var filter_count:=0
 	if project.get("color_filters")!=null:
@@ -758,7 +790,7 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 	return {"ok":true,"receipt":{"rows":String(row_desc.texture),"reciprocal":String(reciprocal_desc.texture),
 		"deform":deform_key,"secondary":secondary_key,"filters":filter_key,"extent":crop.size,
 		"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
-			crop.size.x,crop.size.y,int(project.source_format),virtual_width,int(mix_enabled),mix,filter_count,int(project.direct),
+			crop.size.x,crop.size.y,int(project.source_format),virtual_width,mix_kind,mix,filter_count,int(project.direct),
 			crop.position.x,crop.position.y,first_raw,end_raw]).to_byte_array()}}
 
 

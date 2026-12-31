@@ -576,6 +576,8 @@ func _exercise_native_mode6() -> bool:
 		[[2,-1,1,229]],
 		[[1,-2,-1,127]],
 		[[2,-2,-1,256]],
+		[[2,4,2,229,128]],
+		[[2,3,2,229,128]],
 	]
 	# Full exact original hardware-profile goldens, not shader readback.
 	var goldens:Array[String]=[
@@ -596,6 +598,8 @@ func _exercise_native_mode6() -> bool:
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/4Q1V//rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/gjlL/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"qFUx/3s2If/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"uW5Z/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/xEMq/79DKv+6RCv/60kx/+tJMf/rSTH/60kx/+tJMf++Oiv/vjgv/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/3kYu/75ILv/CRjT/60kx/+tJMf/rSTH/1kIs/75AK/+jUzv/skxA/+tJMf/rSTH/60kx/9ZCLP/IPSz/wDwu/8g/K/8=",
 	]
 	var filter_rows:Array[String]=[
 		"AAEAAQE47wABAoAAzvETAAIDfwDScDAAAwT/AH/AGQAEBYEAGQTwgA==",
@@ -611,10 +615,11 @@ func _exercise_native_mode6() -> bool:
 	for phase in cases.size():
 		var generation:=phase+1
 		fixture.generation=generation
-		var deformed:=phase in [3,4,6,8,11]
-		var dual:=phase in [5,6,8,11]
+		var deformed:=phase in [3,4,6,8,11,17,18]
+		var dual:=phase in [5,6,8,11,17,18]
+		var argb_dual:=phase>=17
 		var filtered:=(phase>=7 and phase<=14) or phase==16
-		var fixed16:=phase>=10 and phase<=14
+		var fixed16:=(phase>=10 and phase<=14) or phase==18
 		var filter_key:=""
 		var filter_count:=0
 		if phase==3:
@@ -633,11 +638,11 @@ func _exercise_native_mode6() -> bool:
 			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),3,2] if phase==14 else [int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,1)
 			var sampler:Dictionary
 			if fixed16:
-				sampler={"kind":"affine_fixed16","destination":[1,1,5,3] if phase in [12,13] else ([3,2,4,3] if phase==11 else [0,1,4,3]),
-					"start":[-4096,0] if phase in [12,13] else ([-32768,-32768] if phase==11 else [32768,0]),
-					"step_x":[65536,0] if phase in [11,12,13] else [32768,0],
-					"step_y":[0,65536] if phase in [11,12,13] else [0,32768],"filter":"bilinear_q4",
-					"source_format":int(spec[0]),"direct_alpha":false}
+				sampler={"kind":"affine_fixed16","destination":[1,1,5,3] if phase in [12,13] else ([3,2,4,3] if phase in [11,18] else [0,1,4,3]),
+					"start":[-4096,0] if phase in [12,13] else ([-32768,-32768] if phase in [11,18] else [32768,0]),
+					"step_x":[65536,0] if phase in [11,12,13,18] else [32768,0],
+					"step_y":[0,65536] if phase in [11,12,13,18] else [0,32768],"filter":"bilinear_q4",
+					"source_format":int(spec[0]),"direct_alpha":phase==18}
 				if phase==14:
 					sampler={"kind":"affine_color_filter_plain","destination":[0,1,2,2],"start":[65536,0],
 						"step_x":[65536,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}
@@ -650,6 +655,9 @@ func _exercise_native_mode6() -> bool:
 				sampler["row_deform"]={"texture":"img_000000000000c004","texture_id":4,"revision":"1","virtual_extent":[5,2]}
 			if dual:
 				sampler["source_mix"]={"texture":"img_000000000000c005","texture_id":5,"revision":"1","mix":int(spec[4])}
+				if argb_dual:
+					sampler.source_mix["profile"]="argb_q7_bgi16562_amd_q12"
+					sampler.source_mix["reciprocal"]={"texture":ref_key,"texture_id":3,"revision":"1"}
 			if filtered:
 				sampler["color_filters"]={"texture":filter_key,"texture_id":phase-1,"revision":"1","count":filter_count}
 			commands.append(draw)
@@ -672,7 +680,8 @@ func _exercise_native_mode6() -> bool:
 		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
 		var label:String
 		var index:int
-		if phase>=15:label="MODE6_NATIVE_CLIP_GPU_CASE ";index=phase-15
+		if argb_dual:label="NATIVE_ARGB_DUAL_GPU_CASE ";index=phase-17
+		elif phase>=15:label="MODE6_NATIVE_CLIP_GPU_CASE ";index=phase-15
 		elif phase==14:label="PLAIN_ARGB_FILTER_GPU_CASE ";index=0
 		elif phase==13:label="FIXED16_ARGB_FILTER_GPU_CASE ";index=0
 		elif fixed16:label="FIXED16_FILTER_GPU_CASE ";index=phase-10
@@ -695,6 +704,7 @@ func _exercise_native_mode6() -> bool:
 		print("ETHORNELL_NATIVE_FIXED16_ARGB_FILTER_GPU=PASS CASES=1 RAW_ALPHA_Q4_FIVE_INTEGER_FILTERS EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_PLAIN_ARGB_FILTER_GPU=PASS CASES=1 EXACT_CLIP_FIRST_SLOT_SEPARATE_THEN_IN_PLACE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_MODE6_CLIP_GPU=PASS CASES=2 DIRECT_ROW_LOCAL_TEMP_FIRST_VISIBLE_RAW_Q15_Q7_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_ARGB_DUAL_GPU=PASS CASES=2 RAW_AMD_Q12_CACHE_Q7_FIXED16_DIRECT_Q15_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
 	return good and receipt.ok
 
 

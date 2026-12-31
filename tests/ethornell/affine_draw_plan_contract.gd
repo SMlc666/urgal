@@ -870,6 +870,45 @@ func _initialize() -> void:
 	var arp:=perspective_dual.duplicate(true);arp.native_rgbx_perspective.source_format=2
 	project_plan.commands[1]=arp
 	assert(not Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	# The named ARGB cache uses one verified immutable raw reciprocal table
+	# in both fixed16 and perspective paths. No RGB Q8 fallback.
+	arp.native_rgbx_perspective.source_mix.profile="argb_q7_bgi16562_amd_q12"
+	arp.native_rgbx_perspective.source_mix.reciprocal=arp.native_rgbx_perspective.reciprocal.duplicate(true)
+	project_plan.commands[1]=arp
+	var argb_live:=Plan.compile(project_plan,perspective_dual_packet.packet,11)
+	assert(argb_live.ok and argb_live.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,2,2,2,4,2,27,0,1,1,0,0,2]))
+	for invalid:Array in [["texture","img_eeeeeeeeeeeeeeee"],["texture_id",4],["revision","4"]]:
+		var rejected:=arp.duplicate(true)
+		rejected.native_rgbx_perspective.source_mix.reciprocal[invalid[0]]=invalid[1]
+		project_plan.commands[1]=rejected
+		assert(not Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	var argb_fixed:=bilinear.duplicate(true)
+	argb_fixed.native_rgbx_fixed16_sample.source_format=2
+	argb_fixed.native_rgbx_fixed16_sample.source_mix=arp.native_rgbx_perspective.source_mix.duplicate(true)
+	legacy_plan.commands[1]=argb_fixed
+	var fixed_live:=Plan.compile(legacy_plan,perspective_dual_packet.packet,11)
+	assert(fixed_live.ok and fixed_live.draws[0].mix_reciprocal=="img_bbbbbbbbbbbbbbbb")
+	assert(fixed_live.draws[0].constants.to_int32_array()[23]==11)
+	argb_fixed.native_rgbx_fixed16_sample.row_deform=deformation_draw.native_rgbx_perspective.row_deform
+	legacy_plan.commands[1]=argb_fixed
+	var fixed_row:=Plan.compile(legacy_plan,perspective_dual_packet.packet,11)
+	assert(fixed_row.ok and fixed_row.draws[0].constants.to_int32_array()[23]==12)
+	for invalid:Variant in [null,{},{"texture":"img_eeeeeeeeeeeeeeee","texture_id":5,"revision":"5"},{"texture":"img_dddddddddddddddd","texture_id":4,"revision":"4"}]:
+		var rejected:=argb_fixed.duplicate(true)
+		rejected.native_rgbx_fixed16_sample.source_mix.reciprocal=invalid
+		legacy_plan.commands[1]=rejected
+		assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	var wrong_profile:=argb_fixed.duplicate(true)
+	wrong_profile.native_rgbx_fixed16_sample.source_mix.profile="generic"
+	legacy_plan.commands[1]=wrong_profile
+	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	perspective_dual_host.malformed="profile"
+	var malformed_profile:=Capture.new().capture(perspective_dual_host,{},11)
+	assert(malformed_profile.ok)
+	legacy_plan.commands[1]=argb_fixed
+	assert(not Plan.compile(legacy_plan,malformed_profile.packet,11).ok)
+	perspective_dual_host.malformed=""
+	print("NATIVE_ARGB_DUAL_PLAN=PASS FIXED16 PERSPECTIVE SHARED_RAW_PROFILE EXACT_NEGATIVES")
 	var same_role:=perspective_dual.duplicate(true)
 	same_role.native_rgbx_perspective.source_mix={"texture":same_role.texture,"texture_id":1,"revision":"9","mix":256}
 	project_plan.commands[1]=same_role

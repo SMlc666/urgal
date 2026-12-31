@@ -103,6 +103,35 @@ void filter_pair(inout ivec4 first,inout ivec4 second,bool paired,sampler2D reco
 }
 """
 
+const _NATIVE_ARGB_DUAL := """
+// BGI1.656.2 40D4A0 raw RCPPS profile, not the perspective Newton
+// refinement. Integer RTE exactly emulates the native binary32 product
+// and truncating conversion; all intermediates are bounded u32.
+uint mix_profile_word(sampler2D profile,int bucket){
+    uvec4 b=uvec4(round(texelFetch(profile,ivec2(bucket,0),0)*255.0));
+    return b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
+}
+ivec4 native_argb_dual(ivec4 primary,ivec4 secondary,int mix_value,sampler2D profile){
+    uint wp=uint((256-mix_value)*primary.a);
+    uint total=wp+uint(mix_value*secondary.a);
+    uint coeff=0u;
+    if(wp!=0u&&total!=0u){
+        int n=findMSB(total);
+        uint bucket=((total<<uint(23-n))&0x7fffffu)>>11;
+        uint sig=4096u+((mix_profile_word(profile,int(bucket))&0x7fffffu)>>11);
+        uint numerator=wp*sig;
+        int dropped_bits=max(findMSB(numerator)-23,0);
+        if(dropped_bits>0){
+            uint bits=uint(dropped_bits),q=numerator>>bits;
+            uint remainder=numerator&((1u<<bits)-1u),half_value=1u<<(bits-1u);
+            numerator=(q+uint(remainder>half_value||(remainder==half_value&&(q&1u)!=0u)))<<bits;
+        }
+        coeff=numerator>>uint(6+n);
+    }
+    return ivec4(clamp(secondary.rgb+(((primary.rgb-secondary.rgb)*int(coeff))>>7),ivec3(0),ivec3(255)),int(total>>8));
+}
+"""
+
 const _LEGACY_RGB_ALPHA7 := """#version 450
 layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
 layout(set=0,binding=0) uniform sampler2D source_image;
@@ -110,7 +139,9 @@ layout(rgba8,set=0,binding=1) uniform image2D target_image;
 layout(set=0,binding=2) uniform sampler2D secondary_image;
 layout(set=0,binding=3) uniform sampler2D coefficient_image;
 layout(set=0,binding=4) uniform sampler2D filters;
+layout(set=0,binding=5) uniform sampler2D mix_reciprocal;
 layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; ivec4 axis; ivec4 axis_steps; ivec4 axis_bounds; } p;
+""" + _NATIVE_ARGB_DUAL + """
 ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
 ivec4 native_rgbx_source_texel(ivec2 at){
 	ivec4 first=ivec4(floor(texelFetch(source_image,p.src.xy+at,0)*255.0+0.5));
@@ -119,6 +150,9 @@ ivec4 native_rgbx_source_texel(ivec2 at){
 		// Original 40D2C0 mixes straight RGB1 bytes at the
 		// source, not the mode1 premultiplied destination operation.
 		first+=((second-first)*p.level.z)>>8;
+	}else if(p.axis_bounds.w==11||p.axis_bounds.w==12){
+		ivec4 second=ivec4(round(texelFetch(secondary_image,at,0)*255.0));
+		first=native_argb_dual(first,second,p.level.z,mix_reciprocal);
 	}
 	return first;
 }
@@ -129,7 +163,7 @@ ivec4 native_row_raw_texel(ivec2 at) {
 ivec4 native_axis_texel(ivec2 at) {
 	if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.axis_bounds.xy))) return ivec4(0);
 	ivec4 sample_color;
-	if(p.axis_bounds.w==2 || p.axis_bounds.w==4) {
+	if(p.axis_bounds.w==2 || p.axis_bounds.w==4 || p.axis_bounds.w==12) {
 		uvec4 encoded=uvec4(floor(texelFetch(coefficient_image,ivec2(0,at.y),0)*255.0+0.5));
 		int offset=int(encoded.x|(encoded.y<<8)|(encoded.z<<16)|(encoded.w<<24));
 		int left=(offset>>16)+at.x;
@@ -581,6 +615,7 @@ layout(set=0,binding=4) uniform sampler2D deformation;
 layout(set=0,binding=5) uniform sampler2D secondary;
 layout(set=0,binding=6) uniform sampler2D filters;
 layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; ivec4 mix_params; ivec4 crop; } p;
+""" + _NATIVE_ARGB_DUAL + """
 uint word(sampler2D image,ivec2 at){
     uvec4 b=uvec4(round(texelFetch(image,at,0)*255.0));
     return b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
@@ -591,7 +626,8 @@ ivec4 fetch_raw(ivec2 at){
     ivec4 first=ivec4(round(texelFetch(source_image,at+p.source.xy,0)*255.0));
     if(p.mix_params.x!=0){
         ivec4 second=ivec4(round(texelFetch(secondary,at,0)*255.0));
-        first+=((second-first)*p.mix_params.y)>>8;
+        if(p.mix_params.x==2)first=native_argb_dual(first,second,p.mix_params.y,reciprocal);
+        else first+=((second-first)*p.mix_params.y)>>8;
     }
     return first;
 }
@@ -966,6 +1002,12 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 					_retire_perspectives(prepasses)
 					return _fail("Exact RGBX color filter coefficients unavailable")
 				descriptors.append(filters)
+				var mix_profile:RDUniform=_cache.sampled_base_uniform(5,draw.get("mix_reciprocal",draw.key),textures,false)
+				if mix_profile==null:
+					_retire_unused_uniforms(prepared)
+					_retire_perspectives(prepasses)
+					return _fail("Exact native ARGB mixed source profile unavailable")
+				descriptors.append(mix_profile)
 			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
 		if not uniform.is_valid():
 			_retire_unused_uniforms(prepared)
