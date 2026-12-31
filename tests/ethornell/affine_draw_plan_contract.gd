@@ -160,7 +160,7 @@ class ParentRetiring extends Node:
 func _profile_source_contract() -> void:
 	var profile_source:=FileAccess.get_file_as_string(NativePerspectiveProfile.PATH)
 	assert(NativePerspectiveProfile.parse_source(profile_source).size()==8192)
-	assert(NativePerspectiveProfile.parse_source(profile_source.replace("\n","\r\n"))==NativePerspectiveProfile.parse_source(profile_source))
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("\r\n","\n").replace("\n","\r\n"))==NativePerspectiveProfile.parse_source(profile_source))
 	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "")).is_empty())
 	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "0xggg,")).is_empty())
 	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "0x1ffe,")).is_empty())
