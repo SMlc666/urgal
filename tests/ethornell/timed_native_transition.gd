@@ -866,14 +866,23 @@ func _exercise_prefix_effect(launcher:UrgalLauncher,engine:UrgalEthornellEngine,
 	var expected:=FileAccess.get_file_as_bytes(reference)
 	if expected.size()!=FRAME_BYTES:return _fail(0,"Missing independent full prefix reference")
 	engine.framebuffer.canvas_submitted.connect(_submitted)
+	if not engine.request_native_frame_capture():return _fail(1,"Native prefix capture request refused")
 	launcher._process(0.016)
 	if launcher.active_engine!=engine or engine.virtual_clock_ms!=16 \
 		or int(engine.core_host.call("get_frame_index"))!=1 \
 		or not bool(engine.last_step_flags&engine.IR_DIRTY) or bool(engine.last_step_flags&engine.FRAME_DIRTY):
 		return _fail(1,"Native ordinary prefix VM or presentation receipt absent")
 	var actual:=await _resident_bytes(launcher,engine,1)
-	if actual!=expected or _cpu_frames!=0 or engine.framebuffer.surface!=null or not engine.framebuffer.texture is Texture2DRD:
-		return _fail(1,"Native prefix full resident RGBA differs or CPU fallback")
+	if actual.size()!=FRAME_BYTES:return _fail(1,"Native prefix exact resident capture absent or wrong size")
+	if _cpu_frames!=0 or engine.framebuffer.surface!=null or not engine.framebuffer.texture is Texture2DRD:
+		return _fail(1,"Native prefix used CPU fallback or has no resident texture")
+	if actual!=expected:
+		for at in actual.size():
+			if actual[at]!=expected[at]:
+				var pixel:=at>>2
+				var begin:=pixel*4
+				return _fail(1,"Native prefix full resident RGBA differs at (%d,%d): actual=%s expected=%s" % [pixel%SIZE.x,floori(float(pixel)/SIZE.x),str(Array(actual.slice(begin,begin+4))),str(Array(expected.slice(begin,begin+4)))])
+		return _fail(1,"Native prefix full resident RGBA differs")
 	var stats:Dictionary=engine.get_runtime_status().resident_submission_stats
 	if stats.get("dispatches")!=1:return _fail(1,"Native prefix did not execute one real compute draw")
 	# Termination is verified by the existing normal launcher lifecycle.
