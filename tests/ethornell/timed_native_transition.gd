@@ -615,7 +615,9 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		last_tick=20
 	if background=="fixed16-filter":
 		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,22,24]
-		background_dispatches.assign([2,2,2,2,2,2,2,2,2,2,2,1])
+		# One ordinary raster background, then one fixed16 compute.
+		# Stale source retirement leaves just the raster background.
+		background_dispatches.assign([1,1,1,1,1,1,1,1,1,1,1,0])
 		last_tick=26
 	if background=="mode6-filter":
 		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,20,22,26,28,30]
@@ -760,6 +762,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			expected_lists=2 if dirty_ticks.find(tick) in [0,9,10,11,16,18,19] else 1
 		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
+		if background=="fixed16-filter" and stats.get("draw_calls")!=1:
+			return _fail(tick,"Native fixed16 filter raster background count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0: return _fail(tick,"RGBX ordinary render copied or fenced")
 		var expected:=PackedByteArray()
