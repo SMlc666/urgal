@@ -1984,3 +1984,126 @@ all28 separate actual Graph91 captures exact. The ordinary hosted
 main-device regression remains mandatory. Perspective Mode6,
 Sprite mask/vector active slots and raw fourth-channel provenance
 are separately qualified domains, not inferred from this proof.
+
+### Current Mode6 complete qualified RGBX raw-selector routing
+
+The 1.656.2/1.72 Sprite perspective caller chooses the direct callback
+only for raw 0/1/20 with an empty property11 table. The remaining
+qualified selectors call the temporary path, preserving the source's own
+format (1 or 2), then the ordered property11 mutation and same raw router.
+The two paths retain their independently established direct row-local
+versus temporary first-visible-row perspective recurrence, and the named
+AMD reciprocal profile; they are not interchangeable.
+
+For format1 temporary output, the ordinary RGBX final callback preserves
+the native RGB arithmetic/mask/channel/copy/fade behavior. For format2
+temporary output, the final callback uses the exact current ARGB-to-RGBX
+raw profile, including the global Q7 saturation and distinct alpha lanes.
+C1 with format1 remains a real white fade; C1 with format2 is a true native
+no-op (no GPU prepass or final compute). Raw FF parameter3 on format1 is
+not admitted: the original reads the retained fourth byte, whose general
+RGB1 provenance has not been established. Other FF channel modes are
+independently qualified. Invalid format, absent/foreign version, wrong
+direct callback and unsupported property11 entries still fail closed.
+No CPU screen, compatibility path, or second renderer is introduced.
+
+The authored ordinary BP now exercises all 25 raw selectors in each of
+both source formats, with alternating active/inactive filters, clipping,
+actual typed direct/temporary packets and normalized RGBX capture. The
+predecessor refused at its first raw2 draw. The new generated sequence has
+100 VM ticks, 50 dirty frames, 49 ordered prepass/final pairs and one true
+format2 C1 no-op; all 50 normalized 800x600 RGBA frames and the explicit
+Graph91 captures match the independently derived current native pixel
+reference. The shader is separately exercised using actual compiled GPU
+constants. An additional eight clipped/filtered small complete-frame
+cases cover arithmetic/fade/hidden source2 channel/F0 and the distinct
+source-format C1 behavior; seven prepass/final pairs and one no-op.
+The underlying format1 raw callback itself matched 150 complete synthetic
+native/Vulkan images (25 selectors x six parameters). Hosted main-device
+Stage2/Stage3 and ordinary Vulkan checks remain mandatory. This does not
+qualify the original RGBX fourth-byte provenance, unverified reciprocal
+CPU profiles, private targets, or commercial title/handset parity.
+
+### Current Sprite mode3 ordered property11 and exact raw final
+
+The actual draw dispatcher 42B5D7 only chooses the direct mask callback
+for raw 0/1/20 with no active property11 slots. Otherwise 419500 emits
+a format2 temporary (including promotion from source1), then 42FA60
+performs the existing ordered in-place integer filters, and 40B6B0
+applies the current raw selector. Threshold zero clears all four
+temporary bytes before the filters. A positive threshold keeps the
+original hidden RGB and clamps the temporary shift and alpha; source1
+and source2 remain distinct at that stage. This output is the exact
+current format2-to-RGBX raw profile, not the direct Q12 mask and not the
+older generic RGBX callback.
+
+The shared executor now retains the original raw bitmap, separately
+owned configure-time mask and immutable property11 coefficient records
+on the existing device and batch. The final masked/filter pass uses
+the existing pair/tail filter arithmetic and current raw selector;
+no CPU-produced display texture, alternate renderer, or full-frame
+intermediate is introduced. Filter-only and threshold-only changes
+alter their actual scene descriptor/receipt, while mask mutation after
+configuration does not change the retained detached mask. Native C1
+format2 remains a true no-op after validating the complete descriptor.
+
+At threshold >=256 the original 42ABED dispatch collapses to the plain
+bitmap branch. The existing independently initialized plain source2
+filter route now handles that exact endpoint; the deterministic first
+slot rules still apply. Source1 with an active first slot at this
+endpoint remains unqualified (format-mismatch initializer), and absent
+or foreign current profile is refused. The unfiltered source2 endpoint
+uses its exact ordinary raw profile. Explicit Graph91 captures apply
+the same actual filter operations and raw output with source-role
+provenance.
+
+An independently evaluated original 419500 callback matched 600
+complete generated raw ARGB images across both formats, clipped row
+pair/tails, thresholds and shift bounds. The actual ordinary BP
+sequence exercises all 25 raw selectors in both formats and separate
+live threshold, filter, threshold-256 and filter-clear changes: 108 VM
+ticks, 54 dirty stages, 52 actual compute passes and two native C1
+no-ops. Every complete normalized 800x600 RGBA result and explicit
+Graph91 capture matched independently invoked original mask/filter/raw
+arithmetic. A separate eight small exact complete-frame tests (seven
+dispatches, one true no-op) validate ordered mask/filter source roles
+through the existing main-device Stage2/Stage3 oracle. The hosted GPU
+gates remain mandatory. No broader legacy/profile/private destination
+or commercial title/handset parity is asserted.
+
+### Current Sprite mode4 ignores property11, exact same-format raw1 final
+
+For the exact current 1.656.2/1.72 source, the ordinary mode4 caller
+42B65B invokes 414900 with a clipped source/vector descriptor and a
+separate complete allocation, always a same-format temporary. It then
+jumps to 42B2FE **after** the property11 callback; Graph90:5B configures
+raw1. Valid property11 slots are stored but are not sampled or applied
+to this current mode. They must not become an extra CPU raster or GPU
+filter. Other modes and unknown/older active-slot combinations are not
+qualified by this bypass.
+
+For the current format2 temporary the shared vector path uses the
+current raw1 ARGB-to-RGBX profile (including exact global p0 alpha254/255
+saturation independently of its peer). Format1 retains the already
+qualified Q7 RGB interpolation. Both share the original Q16/Q4 vector
+sampling, flat-allocation versus XY clipping, exact source/map/wave
+ownership and a single same-device compute pass. Explicit script-visible
+capture follows the same current callback. Background vector writes
+are not admitted by this profile; forged filter inputs, wrong blend
+or source format, and unrelated raw domains are refused.
+
+Six hundred actual bounded original clipped 414900 callbacks matched
+all complete generated raw sampled images across both source formats,
+both clip modes, variable source/clip sizes and signed vectors/waves.
+The authored ordinary BP has 32 VM ticks, 14 dirty full frames, two
+separate ignored-property-only epochs with no submission, and exact
+current raw1 parameters 0/1/27/128/255. The predecessor refused active
+property11; with the old generic blend profile isolated separately,
+a real mixed-alpha p0 vector frame differed by two bytes. All 14
+complete normalized 800x600 RGBA frames match the independent original
+sampler and raw callback physically, as do the explicit Graph91 port
+captures including both ignored-property controls. Six additional
+small full-frame independent current source cases distinguish current
+format2 from format1. Mandatory actual ordinary Vulkan and main-device
+Stage2/Stage3 remain hosted; private targets, original unused format1
+byte and real handset acceptance are not asserted.

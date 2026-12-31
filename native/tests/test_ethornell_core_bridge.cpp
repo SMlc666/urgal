@@ -813,6 +813,54 @@ void sprite_mask_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+// Current original mask temporary plus in-place property11 and final raw router.
+void sprite_mask_current_filter_fixture(const fs::path& root,int variant=0){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    for(int32_t sf:{1,2}){
+        const auto bitmap=sf==1?16:12,tile=bitmap+1;
+        call(0x90,0x11,{bitmap,3,2,sf});call(0x90,0x11,{tile,1,1,sf});
+        for(int32_t i=0;i<6;++i){call(0x90,0x13,{tile,static_cast<int32_t>(SPRITE_MASK_SOURCE.at(static_cast<size_t>(i)))});call(0x90,0x18,{bitmap,i%3,i/3,tile,128,0});}
+    }
+    constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    call(0x90,0x50);
+    const auto filter=[&](int slot,int kind,uint32_t strength,uint32_t color){
+        call(0x90,0x38,{sprite,0x11,static_cast<int32_t>((strength<<16)|(uint32_t(kind)<<8)|uint32_t(slot)),static_cast<int32_t>(color)});
+    };
+    filter(0,1,256,0xef3801);filter(1,3,127,0);filter(2,5,129,0x80f00419);
+    constexpr std::array<int32_t,25> raw_modes{1,0,0x20,2,3,4,5,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x40,0x41,0x80,0xc0,0xc1,0xf0,0xff};
+    constexpr std::array<int32_t,5> thresholds{128,1,27,255,0};
+    constexpr std::array<int32_t,5> parameters{27,128,0,255,1};
+    for(int32_t sf:{1,2})for(size_t i=0;i<raw_modes.size();++i){
+        const auto bitmap=sf==1?16:12;
+        call(0x90,0x11,{20,3,2,3});call(0x90,0x11,{21,1,1,3});
+        for(int32_t j=0;j<6;++j){call(0x90,0x13,{21,SPRITE_MASK_VALUES.at(static_cast<size_t>(j))});call(0x90,0x18,{20,j%3,j/3,21,128,0});}
+        const auto mode=raw_modes[i],p=mode==0xff?3:(mode==0xc1?128:parameters[i%5]);
+        call(0x90,0x5a,{sprite,i%2==0?-1:7,2,bitmap,20,static_cast<int32_t>(i%2==0?31:2),variant==2?256:thresholds[i%5],mode,p,300});
+        call(0x90,0x13,{20,255});call(0x90,0x54,{sprite,1});wait();
+        if(variant!=0){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,variant==1?3:2,72);return;}
+    }
+    // A live mask threshold/filter-only change, then actual plain endpoint.
+    call(0x90,0x35,{sprite,128});wait();
+    filter(1,4,257,0x7f0102);wait();
+    call(0x90,0x35,{sprite,256});wait();
+    // Clear only the active filters while retaining the original mask state.
+    for(int slot=0;slot<3;++slot)filter(slot,0,0,0);
+    wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 constexpr std::array<std::array<int32_t,4>,6> SPRITE_VECTOR_PHASES{{
     {0,0,256,0},{0,1,128,1},{1,0,256,0},{2,1,128,1},{3,0,27,0},{3,1,256,1}
 }};
@@ -856,6 +904,57 @@ void sprite_vector_fixture(const fs::path& root){
         }
     }
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+// Exact current Sprite mode4 ignores property11 and uses same-format
+// vector intermediate before the native raw1 opacity callback.
+void sprite_vector_current_fixture(const fs::path& root,int variant=0){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    for(int32_t sf:{1,2}){
+        const auto bitmap=sf==1?16:12,tile=bitmap+1;
+        call(0x90,0x11,{bitmap,5,3,sf});call(0x90,0x11,{tile,1,1,sf});
+        constexpr std::array<uint32_t,5> alpha{0,254,255,1,127};
+        for(int32_t i=0;i<15;++i){
+            const uint32_t color=(alpha.at(static_cast<size_t>(i)%5)<<24)|(uint32_t(17*i+1)<<16)|(uint32_t(200-7*i)<<8)|uint32_t(3+11*i);
+            call(0x90,0x13,{tile,static_cast<int32_t>(color)});call(0x90,0x18,{bitmap,i%5,i/5,tile,128,0});
+        }
+    }
+    call(0x90,0x11,{20,5,3,6});call(0x92,0x00,{0,4,6,1,2});call(0x92,0x11,{20,0});
+    constexpr int32_t sprite=std::numeric_limits<int32_t>::min();call(0x90,0x50);
+    const auto filter=[&](int slot,int kind,uint32_t strength,uint32_t color){
+        call(0x90,0x38,{sprite,0x11,static_cast<int32_t>((strength<<16)|(uint32_t(kind)<<8)|uint32_t(slot)),static_cast<int32_t>(color)});
+    };
+    filter(0,1,256,0xef3801);filter(1,5,129,0x80f00419);
+    constexpr std::array<std::array<int32_t,5>,7> stages{{
+        {0,1,0,0,0},{0,0,256,0,1},{1,1,128,1,27},{2,0,256,0,128},
+        {3,1,27,1,255},{3,0,256,1,0},{2,1,256,0,128}
+    }};
+    for(int32_t sf:{1,2}){
+        const auto bitmap=sf==1?16:12;
+        for(size_t i=0;i<stages.size();++i){
+            const auto& q=stages[i];call(0x92,0x11,{20,q[0]});
+            call(0x90,0x5b,{sprite,i%2==0?-1:7,2,bitmap,20,5,0,256,q[4],300});
+            call(0x91,0x0a,{static_cast<int32_t>(0x80111600u),q[1]});
+            call(0x90,0x38,{sprite,0x100,q[2],q[3]});call(0x90,0x54,{sprite,1});wait();
+            if(variant!=0){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,3,72);return;}
+            if(sf==1&&i==0){filter(1,3,127,0);wait();} // property11-only must not change pixels
+        }
+    }
+    for(int slot=0;slot<2;++slot)filter(slot,0,0,0);
+    wait(); // ignored filter clear
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
 // Actual main-display BackMsc. Both selected bitmap generations and
@@ -1208,7 +1307,7 @@ constexpr std::array<Mode6Phase,10> MODE6_PHASES{{
     {2,1,128,30,31,-128,1,2,10,25,-15,2,256},
     {1,1,0,40,41,0,1,1,0,0,90,3,0},
 }};
-void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compatibility=72,bool deform=false,bool filters=false){
+void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compatibility=72,bool deform=false,bool filters=false,int raw_matrix=0){
     Bytes bp;
     const auto push=[&](int32_t v){
         if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
@@ -1235,6 +1334,26 @@ void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compa
     call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
     call(0x90,0x50);
     constexpr int32_t object=std::numeric_limits<int32_t>::min()+1;
+    if(raw_matrix){
+        constexpr std::array<int,25> raw_modes{2,0,1,0x20,3,4,5,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x40,0x41,0x80,0xc0,0xc1,0xf0,0xff};
+        constexpr std::array<int,5> raw_parameters{0,27,128,255,1};
+        const auto filter=[&](int slot,int kind,uint32_t strength,uint32_t color){
+            call(0x90,0x38,{object,0x11,static_cast<int32_t>((strength<<16)|(uint32_t(kind)<<8)|uint32_t(slot)),static_cast<int32_t>(color)});
+        };
+        for(int sf:{1,2})for(size_t i=0;i<raw_modes.size();++i){
+            const int raw=raw_matrix==2?0xff:raw_modes.at(i);
+            const int parameter=raw_matrix==2?3:raw==0xff?(sf==1?2:3):raw==2||raw==0xc1?128:raw_parameters.at(i%raw_parameters.size());
+            const bool clipped=i%3==1,active=(i+size_t(sf))%2==0;
+            const int x=clipped?797:10,y=clipped?597:11;
+            call(0x90,0x5d,{object,(x-400)*65536,(y-300)*65536,0,sf==1?11:12,-1,0,-1,1,1,15*65536,(clipped?35:25)*65536,(clipped?45:15)*65536,3,256,0,0,raw,parameter,100});
+            filter(0,active?1:0,active?256:0,active?0xef3801u:0u);
+            filter(1,active?3:0,active?127:0,0);
+            filter(2,active?5:0,active?129:0,active?0x80f00419u:0u);
+            call(0x90,0x54,{object,1});wait();
+            if(raw_matrix==2){bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,version,compatibility);return;}
+        }
+        bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,version,compatibility);return;
+    }
     if(filters){
         const auto configure=[&](int32_t bitmap,int32_t x,int32_t y,int32_t heading,int32_t bank,int32_t parameter){
             call(0x90,0x5d,{object,(x-400)*65536,(y-300)*65536,0,bitmap,-1,0,-1,1,1,15*65536,heading*65536,bank*65536,3,256,0,0,1,parameter,100});
@@ -1961,6 +2080,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && (std::string_view(argv[1])=="--fixed16-filter-fixture"||std::string_view(argv[1])=="--fixed16-argb-filter-fixture")){
         const fs::path root(argv[2]);assert(fs::create_directory(root));fixed16_filter_fixture(root,std::string_view(argv[1])=="--fixed16-argb-filter-fixture"?1:0);return 0;
     }
+    if (argc == 3 && std::string_view(argv[1])=="--mode6-current-selectors-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root,2,72,false,false,1);return 0;
+    }
     if (argc == 3 && std::string_view(argv[1])=="--mode6-filter-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root,2,72,false,true);return 0;
     }
@@ -2007,8 +2129,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string_view(argv[1]) == "--backrpl-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backrpl_fixture(root);return 0;
     }
+    if (argc==3&&std::string_view(argv[1])=="--sprite-vector-current-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_vector_current_fixture(root);return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-vector-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_vector_fixture(root);return 0;
+    }
+    if (argc==3 && std::string_view(argv[1])=="--sprite-mask-current-filter-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_mask_current_filter_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-mask-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_mask_fixture(root);return 0;
@@ -3030,6 +3158,103 @@ int main(int argc, char** argv) {
             std::puts("ETHORNELL_NATIVE_SPRITE_MASK=PASS TWENTY_TWO_ACTUAL_PHASES CONFIGURE_OWNED_MASK_DIRECT_Q12_FORMAT2_INTERMEDIATE_PLAIN_ENDPOINT");
         }
         {
+            const auto game=root/"sprite-mask-current-filter";sprite_mask_current_filter_fixture(game);
+            Session strict(api,game,root/"sprite-mask-current-filter-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phases=0;
+            for(size_t tick=1;tick<=108;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<108);
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==108));
+                if(!dirty)continue;
+                ++phases;
+                const auto sf=phases<=25?1:2;
+                const bool masked=tick<104,active=tick<106;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert((json.find("\"kind\":\"sprite\"")!=std::string_view::npos)==masked);
+                assert((json.find("\"direct\":false")!=std::string_view::npos)==masked);
+                assert((json.find("affine_color_filter_plain")!=std::string_view::npos)==(tick==104));
+                assert((json.find("color_filters")!=std::string_view::npos)==active);
+                assert(json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos);
+                size_t raw=0,retained=0,coefficients=0;
+                for(uint32_t i=0;i<view.texture_count;++i){
+                    const auto& t=view.textures[i];
+                    if(t.width==2&&t.height==3){assert(t.byte_len==24);++coefficients;continue;}
+                    if(t.width!=3||t.height!=2)continue;
+                    assert(t.byte_len==24);
+                    bool mask=true;
+                    for(size_t j=0;j<6;++j)mask=mask&&t.pixels[j*4]==SPRITE_MASK_VALUES[j]&&t.pixels[j*4+1]==0&&t.pixels[j*4+2]==0&&t.pixels[j*4+3]==255;
+                    if(mask){++retained;continue;}
+                    for(size_t j=0;j<6;++j){
+                        const auto color=SPRITE_MASK_SOURCE[j];
+                        assert(t.pixels[j*4]==static_cast<uint8_t>(color>>16));
+                        assert(t.pixels[j*4+1]==static_cast<uint8_t>(color>>8));
+                        assert(t.pixels[j*4+2]==static_cast<uint8_t>(color));
+                        if(sf==2)assert(t.pixels[j*4+3]==static_cast<uint8_t>(color>>24));
+                    }
+                    ++raw;
+                }
+                assert(raw==1&&retained==size_t(masked)&&coefficients==size_t(active));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==54);
+            for(int variant:{1,2}){
+                const auto other=root/("sprite-mask-current-filter-refuse-"+std::to_string(variant));sprite_mask_current_filter_fixture(other,variant);
+                Session refused(api,other,root/("sprite-mask-current-filter-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);
+                assert(refused.create()==0);
+                UrgalStepResultV1 result{sizeof(result),0,0,0,0};
+                assert(api.step(refused.host.core_instance,16000,&result)==URGAL_CORE_ERR_UNSUPPORTED);
+                assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native Sprite mode3 selector")!=std::string_view::npos);
+            }
+            std::puts("ETHORNELL_NATIVE_SPRITE_MASK_CURRENT_FILTER=PASS 54_ACTUAL_PHASES BOTH_FORMATS_ALL25_FILTERED_TEMP_PLAIN_ENDPOINT_FOREIGN_RGB1_ENDPOINT_REFUSED_NO_CPU_FRAME");
+        }
+        {
+            const auto game=root/"sprite-vector-current";sprite_vector_current_fixture(game);
+            Session strict(api,game,root/"sprite-vector-current-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phase=0;
+            constexpr std::array<int32_t,7> params{0,1,27,128,255,0,128};
+            constexpr std::array<uint8_t,5> alpha{0,254,255,1,127};
+            for(size_t tick=1;tick<=32;++tick){
+                const bool dirty=tick==1||(tick%2==0&&tick>=4&&tick<=28);
+                const auto step=strict.step(16000);strict.pcm(1000);
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==32));
+                if(!dirty)continue;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const auto sf=phase<7?1:2;
+                assert(json.find("vector_q16_q4")!=std::string_view::npos&&json.find("color_filters")==std::string_view::npos);
+                assert((json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==(sf==2));
+                assert(json.find("\"native_bitmap_parameter\":"+std::to_string(params[phase%7]))!=std::string_view::npos);
+                assert(view.texture_count==4);size_t raw=0,map=0,waves=0;
+                for(uint32_t i=0;i<view.texture_count;++i){
+                    const auto& t=view.textures[i];
+                    if(t.width==5&&t.height==3){
+                        ++raw;assert(t.byte_len==60);
+                        for(size_t j=0;j<15;++j){
+                            assert(t.pixels[j*4]==uint8_t(17*j+1)&&t.pixels[j*4+1]==uint8_t(200-7*j)&&t.pixels[j*4+2]==uint8_t(3+11*j));
+                            if(sf==2)assert(t.pixels[j*4+3]==alpha[j%5]);
+                        }
+                    }else if(t.width==30&&t.height==1){++map;assert(t.byte_len==120);}
+                    else if(t.width==20&&t.height==1){++waves;assert(t.byte_len==80);}
+                }
+                assert(raw==1&&map==1&&waves==1);++phase;
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==14);
+            const auto other=root/"sprite-vector-current-foreign";sprite_vector_current_fixture(other,1);
+            Session refused(api,other,root/"sprite-vector-current-foreign-save",URGAL_RENDER_MODE_RENDER_IR);
+            assert(refused.create()==0);UrgalStepResultV1 result{sizeof(result),0,0,0,0};
+            assert(api.step(refused.host.core_instance,16000,&result)==URGAL_CORE_ERR_UNSUPPORTED);
+            assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+            assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native Sprite mode4 source")!=std::string_view::npos);
+            std::puts("ETHORNELL_NATIVE_SPRITE_VECTOR_CURRENT=PASS 14_ACTUAL_PHASES EXACT_PROPERTY11_BYPASS_RAW1_PROFILE_QUIET_FILTER_ONLY_FOREIGN_REFUSED_NO_CPU_FRAME");
+        }
+        {
             const auto game=root/"sprite-vector";sprite_vector_fixture(game);
             Session strict(api,game,root/"sprite-vector-save",URGAL_RENDER_MODE_RENDER_IR);
             assert(strict.create()==0);size_t phase=0;
@@ -3131,6 +3356,52 @@ int main(int argc, char** argv) {
             }
             assert(phases==10);
             std::puts("ETHORNELL_NATIVE_BACKS=PASS TEN_ACTUAL_PHASES FULL_QUAD_ROLES_OFFSCREEN_SKIP_ALIAS_MUTATION_ALL_GENERATIONS");
+        }
+        {
+            const auto game=root/"mode6-current-selectors";mode6_native_fixture(game,2,72,false,false,1);
+            Session strict(api,game,root/"mode6-current-selectors-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,25> modes{2,0,1,0x20,3,4,5,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x40,0x41,0x80,0xc0,0xc1,0xf0,0xff};
+            size_t phases=0;
+            for(int tick=1;tick<=100;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<100);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==100));
+                if(!dirty)continue;
+                const int sf=1+int(phases/25),raw=modes.at(phases%25);
+                const bool active=((phases%25)+size_t(sf))%2==0,direct=!active&&(raw==0||raw==1||raw==0x20);
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find("\"kind\":\"perspective_bgi16562_amd_q12\"")!=std::string_view::npos);
+                assert(json.find("\"native_blend\":"+std::to_string(raw)+",")!=std::string_view::npos);
+                assert(json.find("\"source_format\":"+std::to_string(sf))!=std::string_view::npos);
+                assert(json.find(direct?"\"direct\":true":"\"direct\":false")!=std::string_view::npos);
+                assert((json.find("\"color_filters\":")!=std::string_view::npos)==active);
+                assert(view.texture_count==(active?5u:4u));
+                size_t source=0,table=0,rows=0,profile=0;
+                for(size_t n=0;n<view.texture_count;++n){const auto& t=view.textures[n];
+                    if(t.width==6&&t.height==5){
+                        ++source;assert(t.byte_len==120);
+                        for(size_t q=0;q<30;++q){
+                            assert(t.pixels[4*q]==uint8_t(17*q+5)&&t.pixels[4*q+1]==uint8_t(201-5*q)&&t.pixels[4*q+2]==uint8_t(11*q+3));
+                            if(sf==2)assert(t.pixels[4*q+3]==uint8_t(31*q+13));
+                        }
+                    }else if(t.width==2&&t.height==3){++table;assert(t.byte_len==24);}
+                    else if(t.width==8&&t.height==9){++rows;assert(t.byte_len==288);}
+                    else if(t.width==4096&&t.height==1){++profile;assert(t.byte_len==16384);}
+                }
+                assert(source==1&&table==size_t(active)&&rows==1&&profile==1);
+                ++phases;api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==50);
+            const auto hidden=root/"mode6-current-rgb1-hidden-channel";mode6_native_fixture(hidden,2,72,false,false,2);
+            Session refused(api,hidden,root/"mode6-current-rgb1-hidden-channel-save",URGAL_RENDER_MODE_RENDER_IR);assert(refused.create()==0);
+            UrgalStepResultV1 denied{sizeof(denied),0,0,0,0};
+            assert(api.step(refused.host.core_instance,16000,&denied)==URGAL_CORE_ERR_UNSUPPORTED);
+            assert(!(denied.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+            assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native Sprite mode6 selector 255")!=std::string_view::npos);
+            std::puts("ETHORNELL_NATIVE_MODE6_CURRENT_RAW_MATRIX=PASS 50_ACTUAL_PHASES ALL25_BOTH_FORMATS_DIRECT_TEMP_FILTER_HIDDEN_RGB1_REFUSED_NO_CPU_FRAME");
         }
         for(bool deformed:{false,true}){
             const std::string name=deformed?"mode6-deform":"mode6-native";

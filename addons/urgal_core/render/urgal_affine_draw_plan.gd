@@ -170,6 +170,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var sprite_mask: Variant=command.get("native_rgbx_mask")
 	var sprite_direct: bool=command.blend=="legacy_rgbx_sprite_mask"
 	var sprite: bool=sprite_mask is Dictionary and sprite_mask.get("kind")=="sprite"
+	var sprite_filters:Variant=sprite_mask.get("color_filters") if sprite else null
 	var binary_direct: bool=command.blend=="legacy_rgbx_binary_argb_gate"
 	var binary: bool=sprite_mask is Dictionary and sprite_mask.get("kind")=="binary_argb_gate"
 	var transition_source: Variant=command.get("native_rgbx_secondary")
@@ -180,10 +181,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var current_axis:Variant=command.get("native_rgbx_fixed16_sample")
 	if current_raw and (not _int(command.get("native_bitmap_format"),2,2) or command.sampling!="nearest"
 			or (current_axis!=null and (not current_axis is Dictionary or current_axis.get("kind") not in ["affine_fixed16","affine_color_filter_plain"] or current_axis.get("direct_alpha")!=false))
-			or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null
+			or (command.get("native_rgbx_vector_sample")!=null and (not command.native_rgbx_vector_sample is Dictionary
+				or command.native_rgbx_vector_sample.get("kind")!="vector_q16_q4" or not _int(command.get("native_blend"),1,1)))
+			or command.get("native_rgbx_horizontal_filter")!=null
 			or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null
 			or command.get("native_rgbx_perspective")!=null or (transition_source!=null and not argb_transition)
-			or (sprite_mask!=null and (not binary or binary_direct))):
+			or (sprite_mask!=null and not ((binary and not binary_direct) or (sprite and not sprite_direct)))):
 		return _fail("Current native ordinary raw profile requires exact independent ARGB source")
 	if binary_direct and not binary:return _fail("Direct binary ARGB gate requires exact retained descriptor")
 	if sprite_mask!=null and not (sprite or binary or masked):return _fail("Unknown native mask kind")
@@ -196,6 +199,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		return _fail("Same-format intermediate requires the actual final bitmap operation")
 	if argb_transition and not current_raw:return _fail("ARGB cache requires the exact current raw profile")
 	if sprite_direct and not sprite: return _fail("Direct Sprite mask requires exact retained descriptor")
+	if sprite_filters!=null and (not current_raw or sprite_direct):return _fail("Native masked color filters require the exact current format2 temporary")
 	if sprite and (masked or command.blend=="legacy_rgbx_transition"):
 		return _fail("Native Sprite mask cannot borrow another mask operation")
 	var allowed: Array = [2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27] if arithmetic else ([0x80,0xf0] if copy_interpolation else ([5,0xc0,0xc1] if fade else ([0x40,0x41,0xff] if mask_channel else [0,1,0x20])))
@@ -336,14 +340,15 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	# current raw profile even if its selected final operation is a no-op.
 	if axis!=null and axis.get("color_filters")!=null and not current_raw and (command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20]):
 		return _fail("Unqualified native fixed16 color filter source")
-	var raw_noop:bool=(copy_interpolation and int(command.native_blend)==0xf0 and coverage==256) or (fade and int(command.native_blend)==0xc1 and int(command.native_bitmap_format)==2)
-	if raw_noop and not binary and not argb_transition and mode1_filters==null:return {"ok":true,"invisible":true}
-	if mask_channel and int(command.native_blend)==0xff and int(command.native_bitmap_format)==1 and coverage==3:
+	var final_format:int=int(project.source_format) if not perspective.is_empty() and not project.direct else int(command.native_bitmap_format)
+	var raw_noop:bool=(copy_interpolation and int(command.native_blend)==0xf0 and coverage==256) or (fade and int(command.native_blend)==0xc1 and final_format==2)
+	if raw_noop and not binary and not sprite and not argb_transition and mode1_filters==null:return {"ok":true,"invisible":true}
+	if mask_channel and int(command.native_blend)==0xff and final_format==1 and coverage==3:
 		return _fail("Native RGBX fourth-channel extraction requires source-byte provenance")
 	if not perspective.is_empty() and project.direct:coverage=256-int(command.native_bitmap_parameter)
 	if binary_direct and int(command.native_blend)==0: coverage=0
 	var alpha_noop:=not masked and not binary_direct and not sprite_direct and not arithmetic and not copy_interpolation and not fade and not mask_channel and coverage==0
-	if alpha_noop and mode1_filters==null and not argb_transition:return {"ok":true,"invisible":true}
+	if alpha_noop and mode1_filters==null and not sprite and not argb_transition:return {"ok":true,"invisible":true}
 	var clipped_source := Vector2i.ZERO if not perspective.is_empty() else source_origin+dst.position-origin
 	var axis_constants:=Vector4i.ZERO
 	var axis_steps:=Vector4i.ZERO
@@ -379,7 +384,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		if axis!=null or sprite or masked or direct or command.get("native_rgbx_secondary")!=null \
 				or command.sampling!="nearest" or not vector is Dictionary \
 				or vector.get("kind") not in ["vector_q16_q4","background_vector"] \
-				or not vector.get("clip_xy") is bool or not _int(vector.get("wave_count"),1,65536):
+				or vector.get("color_filters")!=null or not vector.get("clip_xy") is bool or not _int(vector.get("wave_count"),1,65536):
 			return _fail("Unqualified native vector sampling")
 		var background_vector: bool=vector.kind=="background_vector"
 		var map_extent:=source_extent
@@ -423,7 +428,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		clipped_source=source_origin
 		secondary_origin=dst.position-origin
 		axis_constants=Vector4i(int(vector.clip_xy),int(vector.wave_count),0,0)
-		axis_bounds=Vector4i(source_extent.x,source_extent.y,0,5)
+		axis_bounds=Vector4i(source_extent.x,source_extent.y,0,22 if current_raw else 5)
 		if background_vector:
 			# Native 409C00 clips a descriptor against a local rect twice;
 			# an empty intersection leaves that descriptor unmodified.
@@ -549,7 +554,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 				or not _int(sprite_mask.get("format"),3,3) or not _int(sprite_mask.get("source_format"),1,2) \
 				or not _int(sprite_mask.get("threshold"),0,255) or not _int(sprite_mask.get("shift"),0,31 if sprite_direct else 6) \
 				or not sprite_mask.get("direct") is bool or sprite_mask.direct!=sprite_direct \
-				or sprite_direct!=(int(command.native_blend) in [0,1,0x20]) \
+				or sprite_direct!=((int(command.native_blend) in [0,1,0x20]) and sprite_filters==null) \
 				or int(command.native_bitmap_format)!=(int(sprite_mask.source_format) if sprite_direct else 2) \
 				or sprite_mask.get("coefficients")!=null or not _vec(sprite_mask.get("src"),4):
 			return _fail("Unqualified native Sprite mask descriptor")
@@ -564,7 +569,13 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		mix=int(sprite_mask.threshold)
 		axis_constants.x=int(sprite_mask.shift)
 		axis_constants.z=int(sprite_mask.source_format)
-		if not sprite_direct: axis_bounds.w=-1
+		if not sprite_direct: axis_bounds.w=-4 if current_raw else -1
+		if sprite_filters!=null:
+			if color_filters!=null:return _fail("Duplicate native Sprite mask color filters")
+			var qualified:=_compile_native_color_filters(sprite_filters,packet,[command.texture,secondary_key],false)
+			if not qualified.ok:return qualified
+			color_filters=sprite_filters;color_filter_key=qualified.key
+			axis_bounds.z|=int(qualified.count)<<8
 	if direct or masked or rgb_transition or argb_transition:
 		# Two exact immutable source allocations and independent integer source
 		# rectangles; a cache texture or guessed second source is never accepted.
@@ -630,12 +641,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		return _fail("Single bitmap draw cannot borrow a second source")
 	if masked and (dst.size.x<=0 or dst.size.y<=0): return {"ok":true,"invisible":true}
 	if raw_noop or alpha_noop:return {"ok":true,"invisible":true}
-	if current_raw and not binary and not argb_transition:
+	if current_raw and not binary and not sprite and not argb_transition and vector==null:
 		if axis!=null:axis_bounds.z|=2 # typed current raw final on existing fixed16 source
 		else:axis_bounds.w=13
 	var operation := 262 if displacement!=null else (261 if mosaic!=null else (260 if horizontal!=null else (263 if binary_direct else (259 if sprite_direct else (258 if masked else (2+int(command.native_blend) if arithmetic or copy_interpolation or fade or mask_channel else int(direct)))))))
 	var constants := PackedInt32Array([dst.position.x,dst.position.y,dst.size.x,dst.size.y,
-		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),int(command.native_bitmap_format),mix,operation,
+		clipped_source.x,clipped_source.y,secondary_origin.x,secondary_origin.y,int(coverage),final_format,mix,operation,
 		axis_constants.x,axis_constants.y,axis_constants.z,axis_constants.w,axis_steps.x,axis_steps.y,axis_steps.z,axis_steps.w,axis_bounds.x,axis_bounds.y,axis_bounds.z,axis_bounds.w])
 	var draw: Dictionary={"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
@@ -752,12 +763,13 @@ static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidd
 static func _compile_perspective(command:Dictionary,packet:_Packet,project:Variant,
 		extent:Vector2i,source_origin:Vector2i,source_extent:Vector2i,crop:Rect2i)->Dictionary:
 	if not project is Dictionary or project.get("kind")!="perspective_bgi16562_amd_q12" \
-			or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20] \
+			or command.blend not in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel"] \
 			or command.ignore_source_alpha or int(command.native_bitmap_format)!=2 or command.sampling!="nearest" \
 			or extent.y>8191 or extent.x*extent.y>16*1024*1024 \
 			or not _vec(project.get("extent"),2) or not _int(project.extent[0],extent.x,extent.x) \
 			or not _int(project.extent[1],extent.y,extent.y) or not _int(project.get("source_format"),1,2) \
-			or not project.get("direct") is bool or bool(project.direct)!=(project.get("color_filters")==null) \
+			or not project.get("direct") is bool or bool(project.direct)!=(project.get("color_filters")==null and int(command.native_blend) in [0,1,0x20]) \
+			or (int(project.source_format)==1 and int(command.native_blend)==0xff and int(command.native_bitmap_parameter)==3) \
 			or not _vec(project.get("span_rows"),2) or not _int(project.span_rows[0],0,extent.y) \
 			or not _int(project.span_rows[1],0,extent.y-int(project.span_rows[0])) \
 			or not Rect2i(Vector2i.ZERO,extent).encloses(crop) or not crop.has_area() \

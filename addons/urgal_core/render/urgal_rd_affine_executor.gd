@@ -223,7 +223,7 @@ uvec4 native_vector_sample(ivec2 local){
 	return uvec4(native_q4_lerp(top,bottom,f.y));
 }
 uvec4 native_rgbx_sample(ivec2 local) {
-	if(p.axis_bounds.w==5||p.axis_bounds.w==7)return native_vector_sample(local);
+	if(p.axis_bounds.w==5||p.axis_bounds.w==7||p.axis_bounds.w==22)return native_vector_sample(local);
 	if(p.axis_bounds.w==6||p.axis_bounds.w==14){
 		// 40D2C0 RGB1 or named 40D4A0 ARGB cache, before the original final
 		// bitmap mode. Both clip-aligned source receipts remain live.
@@ -237,7 +237,7 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		uint mask_byte=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
 		return mask_byte==0u ? uvec4(0) : uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	}
-	if(p.axis_bounds.w==-1){
+	if(p.axis_bounds.w==-1||p.axis_bounds.w==-4){
 		// 419500: format-2 intermediate sampled in-place by the final
 		// destination blitter. Threshold zero clears hidden RGB too.
 		if(p.level.z==0) return uvec4(0);
@@ -389,7 +389,7 @@ void main() {
 	}
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
-	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==14||p.axis_bounds.w==-3
+	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==14||p.axis_bounds.w==-3||p.axis_bounds.w==-4||p.axis_bounds.w==22||p.axis_bounds.w==17||p.axis_bounds.w==18
 		||((p.axis_bounds.z&2)==2&&(p.axis_bounds.w>=1&&p.axis_bounds.w<=4||p.axis_bounds.w==11||p.axis_bounds.w==12)));
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
 	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.
@@ -565,21 +565,6 @@ void main() {
 		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
-	if(p.level.y==1) {
-		// Native RGB -> RGB parameter branch interpolates from SOURCE
-		// toward the destination with floor((256-coverage)/2), not the
-		// straight-alpha source weights used by ARGB.
-		int w=int((256u-coverage)>>1u);
-		// 419bf0 has a distinct odd destination tail on a nearest out-of-
-		// range sample. Format1 in-bounds samples carry alpha255 as receipt.
-		if(p.axis_bounds.w==8 && p.axis_bounds.z==0 && ((p.dest.z&1)!=0)
-			&& local.x==p.dest.z-1 && s.a==0u && coverage<256u){
-			d.rgb=uvec3(0u);imageStore(target_image,target,vec4(d)/255.0);return;
-		}
-		d.rgb=uvec3(clamp(ivec3(s.rgb)+(((ivec3(d.rgb)-ivec3(s.rgb))*w)>>7),ivec3(0),ivec3(255)));
-		imageStore(target_image,target,vec4(d)/255.0);
-		return;
-	}
     if(p.axis_bounds.w>=15&&p.axis_bounds.w<=18){
         ivec3 src=ivec3(s.rgb),dst=ivec3(d.rgb),value=dst;
         int parameter=256-int(coverage);
@@ -605,6 +590,22 @@ void main() {
         d.rgb=uvec3(clamp(value,ivec3(0),ivec3(255)));
         imageStore(target_image,target,vec4(d)/255.0);return;
     }
+	if(p.level.y==1) {
+		// Native RGB -> RGB parameter branch interpolates from SOURCE
+		// toward the destination with floor((256-coverage)/2), not the
+		// straight-alpha source weights used by ARGB.
+		int w=int((256u-coverage)>>1u);
+		// 419bf0 has a distinct odd destination tail on a nearest out-of-
+		// range sample. Format1 in-bounds samples carry alpha255 as receipt.
+		if(p.axis_bounds.w==8 && p.axis_bounds.z==0 && ((p.dest.z&1)!=0)
+			&& local.x==p.dest.z-1 && s.a==0u && coverage<256u){
+			d.rgb=uvec3(0u);imageStore(target_image,target,vec4(d)/255.0);return;
+		}
+		d.rgb=uvec3(clamp(ivec3(s.rgb)+(((ivec3(d.rgb)-ivec3(s.rgb))*w)>>7),ivec3(0),ivec3(255)));
+		imageStore(target_image,target,vec4(d)/255.0);
+		return;
+	}
+
 	if(p.axis_bounds.w!=0 && p.axis.w==1) {
 		// Native direct scaled nearest 41AE80 / bilinear 41A790: alpha7=127 selects
 		// the separate full-strength LUT entry, irrespective of peer.

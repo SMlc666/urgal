@@ -611,14 +611,43 @@ func _exercise_native_mode6() -> bool:
 		"AAEAAQE47wABAoAAzvETAAIDfwDScDAAAwT/AH/AGQAEBYEAGQTwgA==",
 		"AAEAAQE47wABA38AAAAAAAIFgQAZBPCA",
 	]
+	# Independent current raw callback (source1/2 normalized RGBX, both original temporary paths).
+	var current_raw_cases:Array=[
+		[1,2,128,-1,1,false],
+		[2,2,256,1,1,true],
+		[1,193,128,4,2,true],
+		[2,193,128,-1,1,false],
+		[1,8,128,1,1,false],
+		[2,255,3,4,2,true],
+		[1,255,4,-1,1,false],
+		[2,240,127,1,1,false],
+	]
+	var current_raw_goldens:Array[String]=[
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx//+Aaf//f3D//4B2//+Ce//rSTH/60kx/+tJMf//ekj//4RW//+NX///lmb/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rYU//62lU/+tlVv/rY1b/7VxU/+tJMf/rSTH/60kx/+tsO//rZUb/7H5I/+ttRf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/f46R/3+Ulf9/k5n/60kx/+tJMf/rSTH/60kx/3+Mf/9/lYX/f5KM/+tJMf/rSTH/60kx/+tJMf9/jH//f4x//3+Mf/8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/oRir/6UQu/+lDMP/pRDP/6EU0/+tJMf/rSTH/4SQY/+xAIf/qRib/6Esq/+dQLP/rSTH/60kx/+EkGP/hJBj/4SQY/+EkGP/hJBj/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/q6ur/5ycnP+Li4v/60kx/+tJMf/rSTH/60kx/wAAAP+ysrL/l5eX/+tJMf/rSTH/60kx/+tJMf8AAAD/AAAA/wAAAP8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/11vcf9fbX//XG+L/1hzlP/rSTH/60kx/+tJMf+FYi//bnZK/1iJXP9Em2v/60kx/+tJMf/rSTH/AAAA/wAAAP8AAAD/AAAA/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf+fYEf/olxR/6NbWP+iXF7/oF5j/+tJMf/rSTH/cyMY/7dVL/+rXz3/oGlG/5ZyTv/rSTH/60kx/3MjGP9zIxj/cyMY/3MjGP9zIxj/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+	]
+	var prior_phases:=cases.size()
+	for i:int in current_raw_cases.size():
+		var raw_case:Array=current_raw_cases[i]
+		cases.append([[raw_case[0],raw_case[3],raw_case[4],256-int(raw_case[2])]])
+		goldens.append(current_raw_goldens[i])
 	var good:=true
 	for phase in cases.size():
 		var generation:=phase+1
 		fixture.generation=generation
 		var deformed:=phase in [3,4,6,8,11,17,18]
 		var dual:=phase in [5,6,8,11,17,18]
-		var argb_dual:=phase>=17
-		var filtered:=(phase>=7 and phase<=14) or phase==16
+		var argb_dual:=phase in [17,18]
+		var current_raw:=phase>=prior_phases
+		var raw_case:Array=current_raw_cases[phase-prior_phases] if current_raw else []
+		var mode:=int(raw_case[1]) if current_raw else 1
+		var filtered:=(phase>=7 and phase<=14) or phase==16 or (current_raw and bool(raw_case[5]))
 		var fixed16:=(phase>=10 and phase<=14) or phase==18
 		var filter_key:=""
 		var filter_count:=0
@@ -628,14 +657,24 @@ func _exercise_native_mode6() -> bool:
 		if phase==5:
 			fixture.rows.append({"key":"img_000000000000c005","width":3,"height":2,
 				"rgba":Marshalls.base64_to_raw("RsgKDQPH/PX6BxkAKVGsRngWWsjSYw3/")})
-		if filtered:
+		if phase==prior_phases:
+			fixture.rows.append({"key":"img_000000000000c020","width":2,"height":3,"rgba":Marshalls.base64_to_raw("AAEAAQE47wABA38AAAAAAAIFgQAZBPCA")})
+		if current_raw and filtered:
+			filter_key="img_000000000000c020"
+			filter_count=3
+		elif filtered:
 			filter_key="img_%016x"%(0xc006+phase-7)
 			var coefficient:=Marshalls.base64_to_raw(filter_rows[0 if phase==16 else phase-7])
 			filter_count=coefficient.size()>>3
 			fixture.rows.append({"key":filter_key,"width":2,"height":filter_count,"rgba":coefficient})
 		var commands:Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
 		for spec:Array in cases[phase]:
-			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),3,2] if phase==14 else [int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,1)
+			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),3,2] if phase==14 else [int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,mode)
+			if current_raw:
+				if mode in [2,8]:draw.blend="legacy_rgbx_arithmetic"
+				elif mode==0xc1:draw.blend="legacy_rgbx_fade"
+				elif mode==0xf0:draw.blend="legacy_rgbx_copy_interpolation"
+				elif mode==0xff:draw.blend="legacy_rgbx_mask_channel"
 			var sampler:Dictionary
 			if fixed16:
 				sampler={"kind":"affine_fixed16","destination":[1,1,5,3] if phase in [12,13] else ([3,2,4,3] if phase in [11,18] else [0,1,4,3]),
@@ -648,7 +687,7 @@ func _exercise_native_mode6() -> bool:
 						"step_x":[65536,0],"step_y":[0,65536],"filter":"nearest","source_format":2,"direct_alpha":false}
 				draw["native_rgbx_fixed16_sample"]=sampler
 			else:
-				sampler={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),"direct":not filtered,"span_rows":[0,3],
+				sampler={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),"direct":not filtered and not current_raw,"span_rows":[0,3],
 					"rows":{"texture":row_key,"texture_id":2,"revision":"1"},"reciprocal":{"texture":ref_key,"texture_id":3,"revision":"1"}}
 				draw["native_rgbx_perspective"]=sampler
 			if deformed:
@@ -659,7 +698,7 @@ func _exercise_native_mode6() -> bool:
 					sampler.source_mix["profile"]="argb_q7_bgi16562_amd_q12"
 					sampler.source_mix["reciprocal"]={"texture":ref_key,"texture_id":3,"revision":"1"}
 			if filtered:
-				sampler["color_filters"]={"texture":filter_key,"texture_id":phase-1,"revision":"1","count":filter_count}
+				sampler["color_filters"]={"texture":filter_key,"texture_id":fixture.rows.size() if current_raw else phase-1,"revision":"1","count":filter_count}
 			commands.append(draw)
 		var expected:=Marshalls.base64_to_raw(goldens[phase])
 		var packet:=capture.capture(fixture,{},generation)
@@ -668,7 +707,8 @@ func _exercise_native_mode6() -> bool:
 		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
 		var rendered:=await _wait(session,"render",generation)
 		var stats:Dictionary=rendered.get("submission_stats",{})
-		if not rendered.ok or stats.get("dispatches",-1)!=(1 if fixed16 else 2)*(commands.size()-1) or stats.get("draw_lists",-1)!=1:good=false;break
+		var expected_dispatches:=0 if current_raw and int(raw_case[0])==2 and mode==0xc1 else (1 if fixed16 else 2)*(commands.size()-1)
+		if not rendered.ok or stats.get("dispatches",-1)!=expected_dispatches or stats.get("draw_lists",-1)!=1:good=false;break
 		for metric:String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0:good=false
 		var read:=await _wait(session,"capture",generation)
@@ -680,7 +720,8 @@ func _exercise_native_mode6() -> bool:
 		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
 		var label:String
 		var index:int
-		if argb_dual:label="NATIVE_ARGB_DUAL_GPU_CASE ";index=phase-17
+		if current_raw:label="MODE6_CURRENT_RAW_GPU_CASE ";index=phase-prior_phases
+		elif argb_dual:label="NATIVE_ARGB_DUAL_GPU_CASE ";index=phase-17
 		elif phase>=15:label="MODE6_NATIVE_CLIP_GPU_CASE ";index=phase-15
 		elif phase==14:label="PLAIN_ARGB_FILTER_GPU_CASE ";index=0
 		elif phase==13:label="FIXED16_ARGB_FILTER_GPU_CASE ";index=0
@@ -705,6 +746,7 @@ func _exercise_native_mode6() -> bool:
 		print("ETHORNELL_NATIVE_PLAIN_ARGB_FILTER_GPU=PASS CASES=1 EXACT_CLIP_FIRST_SLOT_SEPARATE_THEN_IN_PLACE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_MODE6_CLIP_GPU=PASS CASES=2 DIRECT_ROW_LOCAL_TEMP_FIRST_VISIBLE_RAW_Q15_Q7_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_ARGB_DUAL_GPU=PASS CASES=2 RAW_AMD_Q12_CACHE_Q7_FIXED16_DIRECT_Q15_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_MODE6_CURRENT_RAW_GPU=PASS CASES=8 BOTH_FORMATS_TEMP_RAW_CURRENT_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
 	return good and receipt.ok
 
 
@@ -935,6 +977,135 @@ func _exercise_native_rain_current() -> bool:
 	return good and receipt.ok and names.size()==62
 
 
+func _exercise_current_sprite_mask_filter() -> bool:
+	var size:=Vector2i(7,5)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var source_key:="img_000000000000cd01"
+	var mask_key:="img_000000000000cd02"
+	var filter_key:="img_000000000000cd03"
+	fixture.rows.assign([
+		{"key":source_key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("3BlQyArcyP/IKPoBBVrIgDJaCv5kWjwA")},
+		{"key":mask_key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("AQAA/xsAAP+AAAD//gAA/z8AAP//AAD/")},
+		{"key":filter_key,"width":2,"height":3,"rgba":Marshalls.base64_to_raw("AAEAAQE47wABA38AAAAAAAIFgQAZBPCA")},
+	])
+	# Full current native callback reference, not GPU readback.
+	var cases:Array=[
+		[1,1,27,128,6,-1,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/1BjS/+CLGD/60kx/+tJMf/rSTH/60kx/+tJMf9QNxD/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,1,0,255,2,2,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/RyIn/zxmT//rSTH/60kx/+tJMf/rSTH/60kx/4lEVP88NQz/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[1,255,3,0,6,4,2,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/AAAA/wAAAP8AAAD/60kx/+tJMf/rSTH/60kx/wAAAP8AAAD/AAAA/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,0,128,255,2,5,3,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf9HIif/PGZP/+tJMf/rSTH/60kx/+tJMf/rSTH/iURU/zw1DP8="],
+		[1,193,128,128,6,-1,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,2,256,128,6,2,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/61RK/+ucc//rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/razH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[1,128,0,128,2,4,2,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/AAoU/wBTQv8ABE3/60kx/+tJMf/rSTH/60kx/wAAAP8AIgD/AAAA/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,255,3,128,6,0,3,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/s7Oz/7+/v/8AAAD/60kx/+tJMf/rSTH/60kx/wAAAP+/v7//AAAA/+tJMf/rSTH/60kx/+tJMf8="],
+	]
+	var good:=true
+	for i in cases.size():
+		var row:Array=cases[i]
+		var generation:=i+1
+		fixture.generation=generation
+		var mode:=int(row[1])
+		var p:=int(row[2])
+		var draw:=_legacy_draw(source_key,1,[int(row[5]),int(row[6]),3,2],null,256-p,false,2,mode)
+		if mode==2:draw.blend="legacy_rgbx_arithmetic"
+		elif mode==0xc1:draw.blend="legacy_rgbx_fade"
+		elif mode==0x80:draw.blend="legacy_rgbx_copy_interpolation"
+		elif mode==0xff:draw.blend="legacy_rgbx_mask_channel"
+		draw["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+		draw["native_rgbx_mask"]={"kind":"sprite","texture":mask_key,"texture_id":2,"revision":"1","src":[0,0,1,1],
+			"format":3,"source_format":int(row[0]),"threshold":int(row[3]),"shift":int(row[4]),"direct":false,
+			"color_filters":{"texture":filter_key,"texture_id":3,"revision":"1","count":3}}
+		var expected:=Marshalls.base64_to_raw(row[7])
+		var packet:=capture.capture(fixture,{},generation)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,
+			"logical_height":size.y,"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"71",
+			"commands":[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]},draw]}
+		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		if not rendered.ok or stats.get("dispatches",-1)!=(0 if mode==0xc1 else 1) or stats.get("draw_lists",-1)!=1:good=false;break
+		for metric:String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(metric,-1)!=0:good=false
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for j in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("CURRENT_SPRITE_MASK_FILTER_GPU_CASE ",i," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and cases.size()==8:print("ETHORNELL_NATIVE_MASK_CURRENT_FILTER_GPU=PASS CASES=8 EXACT_SOURCE_FORMAT2_TEMP_FILTER_RAW_STAGE2_STAGE3_NO_CPU_FRAME")
+	return good and receipt.ok and cases.size()==8
+
+
+func _exercise_current_sprite_vector() -> bool:
+	var size:=Vector2i(7,5)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var source_key:="img_000000000000ce01"
+	var map_key:="img_000000000000ce02"
+	var waves_key:="img_000000000000ce03"
+	fixture.rows.assign([
+		{"key":source_key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("3BlQ/grcyADIKPr/BVrIATJaCn9kWjz+")},
+		{"key":map_key,"width":12,"height":1,"rgba":Marshalls.base64_to_raw("/38AAAAAAAD/fwAAAAAAAACAAAABAAAAAAD/fwIAAAD/f/9/AwAAAAAAAIABAAAA")},
+		{"key":waves_key,"width":4,"height":1,"rgba":Marshalls.base64_to_raw("AAAAAAEAAAD9/wAABwAAAA==")},
+	])
+	var cases:Array=[
+		[1,0,true,-1,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/wrcyP9pguH/60kx/+tJMf/rSTH/60kx/+tJMf8AAAD/lkGb/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,0,true,1,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/cGVD/60kx/6tlh//rSTH/60kx/+tJMf/rSTH/rSos/+tJMf+WQZv/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,0,false,-1,1,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf+rZYf/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/lkGb/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[1,128,false,4,2,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/4zFA/3qSfP+qZYn/60kx/+tJMf/rSTH/60kx/6wqLP91JBj/wEVm/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,27,false,4,2,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/3R5M/+tJMf+yYX7/60kx/+tJMf/rSTH/60kx/7QuLf/rSTH/n0GO/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+		[2,255,true,5,3,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],
+	]
+	var good:=true
+	for i in cases.size():
+		var row:Array=cases[i]
+		var generation:=i+1
+		fixture.generation=generation
+		var format:=int(row[0])
+		var draw:=_legacy_draw(source_key,1,[int(row[3]),int(row[4]),3,2],null,256-int(row[1]),false,format,1)
+		if format==2:draw["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+		draw["native_rgbx_vector_sample"]={"kind":"vector_q16_q4","clip_xy":bool(row[2]),"wave_count":4,
+			"map":{"texture":map_key,"texture_id":2,"revision":"1"},"waves":{"texture":waves_key,"texture_id":3,"revision":"1"}}
+		var expected:=Marshalls.base64_to_raw(row[5])
+		var packet:=capture.capture(fixture,{},generation)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,
+			"logical_height":size.y,"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"72",
+			"commands":[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]},draw]}
+		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		if not rendered.ok or stats.get("dispatches",-1)!=1 or stats.get("draw_lists",-1)!=1:good=false;break
+		for metric:String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(metric,-1)!=0:good=false
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for j in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("CURRENT_SPRITE_VECTOR_GPU_CASE ",i," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and cases.size()==6:print("ETHORNELL_NATIVE_SPRITE_VECTOR_CURRENT_GPU=PASS CASES=6 EXACT_SAME_FORMAT_Q4_RAW1_CURRENT_ALPHA_STAGE2_STAGE3_NO_CPU_FRAME")
+	return good and receipt.ok and cases.size()==6
+
+
 func _execute_matrix(directory: String, cases: Array, expected_cases: int) -> bool:
 	var actual := _surface(Vector2i(64,64))
 	var reference := _surface(Vector2i(64,64))
@@ -1009,6 +1180,8 @@ func _run() -> void:
 	if not await _exercise_native_backml_odd(): quit(1); return
 	if not await _exercise_native_mode6(): quit(1); return
 	if not await _exercise_native_rain_current(): quit(1); return
+	if not await _exercise_current_sprite_mask_filter(): quit(1); return
+	if not await _exercise_current_sprite_vector(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

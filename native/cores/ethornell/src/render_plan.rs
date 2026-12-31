@@ -315,9 +315,14 @@ impl PlanHost {
                                 let table=by_id.get(&coefficient_texture).ok_or(BAD)?;
                                 value["coefficients"]=json!({"texture":table.frame().key(),"texture_id":table.info().id,"revision":table.info().revision.to_string()});
                             }
-                            NativeRgbxMaskKind::Sprite{source_format,threshold,shift,direct}=>{
+                            NativeRgbxMaskKind::Sprite{source_format,threshold,shift,direct,color_filters}=>{
                                 value["kind"]=json!("sprite");value["source_format"]=json!(source_format);
                                 value["threshold"]=json!(threshold);value["shift"]=json!(shift);value["direct"]=json!(direct);
+                                if let Some(filters)=color_filters{
+                                    let source=by_id.get(&filters.coefficient_texture).ok_or(BAD)?;
+                                    value["color_filters"]=json!({"texture":source.frame().key(),"texture_id":source.info().id,
+                                        "revision":source.info().revision.to_string(),"count":filters.count});
+                                }
                             }
                             NativeRgbxMaskKind::BinaryArgbGate{direct}=>{
                                 value["kind"]=json!("binary_argb_gate");value["direct"]=json!(direct);

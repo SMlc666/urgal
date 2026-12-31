@@ -36,6 +36,24 @@ class GeneratedMaskHost extends GeneratedHost:
 		return coeff
 
 
+
+class GeneratedSpriteMaskFilterHost extends GeneratedMaskHost:
+	var malformed: String=""
+	func get_render_ir_texture_count()->int:return 4
+	func get_render_ir_texture_key(index:int)->String:
+		return "img_ffffffffffffffff" if index==3 else super.get_render_ir_texture_key(index)
+	func get_render_ir_texture_width(index:int)->int:
+		return 2 if index==3 else super.get_render_ir_texture_width(index)
+	func get_render_ir_texture_height(index:int)->int:
+		return 3 if index==3 else super.get_render_ir_texture_height(index)
+	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index!=3:return super.get_render_ir_texture_rgba8(index)
+		var table:=Marshalls.base64_to_raw("AAEAAQE47wABA38AAAAAAAIFgQAZBPCA")
+		if malformed=="order":table.encode_u32(8,256)
+		if malformed=="kind":table.encode_u32(0,6<<8)
+		return table
+
+
 class GeneratedPerspectiveHost extends GeneratedMaskHost:
 	var malformed: String=""
 	var deformed:=false
@@ -522,6 +540,49 @@ func _initialize() -> void:
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
 	print("NATIVE_SPRITE_MASK_PLAN=PASS DIRECT_Q12_INTERMEDIATE_VIRTUAL_FORMAT2_OWNED_CLIP_NEGATIVES")
+	var sprite_filter_host:=GeneratedSpriteMaskFilterHost.new()
+	var sprite_filter_packet:=Capture.new().capture(sprite_filter_host,{},11)
+	assert(sprite_filter_packet.ok)
+	var filtered_mask:=sprite_intermediate.duplicate(true)
+	filtered_mask["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+	filtered_mask.native_rgbx_mask["color_filters"]={"texture":"img_ffffffffffffffff","texture_id":4,"revision":"4","count":3}
+	for sf in [1,2]:
+		for family:Array in [[0,"legacy_rgb_alpha7"],[1,"legacy_rgb_alpha7"],[0x20,"legacy_rgb_alpha7"],
+			[2,"legacy_rgbx_arithmetic"],[3,"legacy_rgbx_arithmetic"],[4,"legacy_rgbx_arithmetic"],[6,"legacy_rgbx_arithmetic"],
+			[7,"legacy_rgbx_arithmetic"],[8,"legacy_rgbx_arithmetic"],[9,"legacy_rgbx_arithmetic"],[0x21,"legacy_rgbx_arithmetic"],
+			[0x22,"legacy_rgbx_arithmetic"],[0x23,"legacy_rgbx_arithmetic"],[0x24,"legacy_rgbx_arithmetic"],[0x25,"legacy_rgbx_arithmetic"],
+			[0x26,"legacy_rgbx_arithmetic"],[0x27,"legacy_rgbx_arithmetic"],[5,"legacy_rgbx_fade"],[0xc0,"legacy_rgbx_fade"],[0xc1,"legacy_rgbx_fade"],
+			[0x80,"legacy_rgbx_copy_interpolation"],[0xf0,"legacy_rgbx_copy_interpolation"],[0x40,"legacy_rgbx_mask_channel"],[0x41,"legacy_rgbx_mask_channel"],[0xff,"legacy_rgbx_mask_channel"]]:
+			var tested:=filtered_mask.duplicate(true)
+			tested.blend=family[1];tested.native_blend=family[0]
+			tested.native_bitmap_parameter=3 if family[0]==0xff else 27
+			tested.opacity=float(256-int(tested.native_bitmap_parameter))/256.0
+			tested.native_rgbx_mask.source_format=sf
+			legacy_plan.commands[1]=tested
+			var compiled_filtered_mask:=Plan.compile(legacy_plan,sprite_filter_packet.packet,11)
+			assert(compiled_filtered_mask.ok,str(compiled_filtered_mask))
+			if family[0]==0xc1:assert(compiled_filtered_mask.draws.is_empty())
+			else:
+				var words:PackedInt32Array=compiled_filtered_mask.draws[0].constants.to_int32_array()
+				assert(words[9]==2 and words[22]==3<<8 and words[23]==-4 and compiled_filtered_mask.draws[0].filters=="img_ffffffffffffffff")
+			tested.erase("native_rgbx_raw_profile")
+			assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	for malformed:String in ["order","kind"]:
+		sprite_filter_host.malformed=malformed
+		var invalid_packet:=Capture.new().capture(sprite_filter_host,{},11)
+		legacy_plan.commands[1]=filtered_mask
+		assert(invalid_packet.ok and not Plan.compile(legacy_plan,invalid_packet.packet,11).ok)
+	for invalid:Array in [["texture",legacy.texture],["texture","img_aaaaaaaaaaaaaaaa"],["count",0],["count",17]]:
+		var changed:=filtered_mask.duplicate(true)
+		changed.native_rgbx_mask.color_filters[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	var wrong_direct:=filtered_mask.duplicate(true)
+	wrong_direct.blend="legacy_rgbx_sprite_mask";wrong_direct.native_blend=1;wrong_direct.native_rgbx_mask.direct=true
+	legacy_plan.commands[1]=wrong_direct
+	assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	print("NATIVE_SPRITE_MASK_FILTER_PLAN=PASS BOTH_FORMATS_ALL25_CURRENT_TEMP_NOOP_PROFILE_SLOT_ALIAS_DIRECT_NEGATIVES")
+
 	# Binary native ARGB gate has independent direct Q7 and zero-word
 	# intermediate semantics, not the graded Sprite mode3 mask.
 	var binary_gate:=legacy.duplicate(true)
@@ -605,6 +666,30 @@ func _initialize() -> void:
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,vector_packet.packet,11).ok)
 	print("NATIVE_VECTOR_SAMPLE_PLAN=PASS SAME_FORMAT EXACT_MAP_AND_WAVE_EXTENT OWNER_NEGATIVES")
+	var current_sprite_vector:=vector_command.duplicate(true)
+	current_sprite_vector["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+	current_sprite_vector.native_bitmap_format=2;current_sprite_vector.ignore_source_alpha=false
+	for param in [0,1,27,128,255,256]:
+		current_sprite_vector.native_bitmap_parameter=param
+		current_sprite_vector.opacity=float(256-param)/256.0
+		legacy_plan.commands[1]=current_sprite_vector
+		var current_vector_plan:=Plan.compile(legacy_plan,vector_packet.packet,11)
+		assert(current_vector_plan.ok,str(current_vector_plan))
+		if param==256:assert(current_vector_plan.draws.is_empty())
+		else:assert(current_vector_plan.draws[0].constants.to_int32_array()[23]==22)
+	current_sprite_vector.native_bitmap_parameter=0;current_sprite_vector.opacity=1.0
+	for invalid: Array in [["native_bitmap_format",1],["native_blend",2],
+		["native_rgbx_raw_profile","unknown"]]:
+		var changed:=current_sprite_vector.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,vector_packet.packet,11).ok)
+	for invalid:Array in [["kind","background_vector"],["color_filters",{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2","count":1}]]:
+		var changed:=current_sprite_vector.duplicate(true)
+		changed.native_rgbx_vector_sample[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,vector_packet.packet,11).ok)
+	print("NATIVE_CURRENT_SPRITE_VECTOR_PLAN=PASS EXACT_RAW1_ARGB_PROFILE_PARAMETER_ENDPOINTS_NO_FILTER_BACKGROUND_NEGATIVES")
 	var ripple:=vector_command.duplicate(true)
 	ripple.blend="legacy_rgbx_copy_interpolation"
 	ripple.native_blend=0x80
@@ -1151,6 +1236,44 @@ func _initialize() -> void:
 			assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
 	print("NATIVE_PLAIN_CURRENT_RAW_MATRIX=PASS ALL22_ADDITIONAL_SELECTOR_FAMILIES CURRENT_PROFILE_ONLY")
 	print("NATIVE_TRANSFORMED_CURRENT_RAW_MATRIX=PASS ALL22_ADDITIONAL_SELECTOR_FAMILIES BOTH_SOURCES CURRENT_PROFILE_ONLY")
+
+	# Current perspective raw selector chooses direct only for 0/1/20
+	# without active slots. Both genuine same-format temporaries retain
+	# their actual native descriptor format through the final router.
+	for perspective_format:int in [1,2]:
+		for has_slots:bool in [false,true]:
+			for family:Array in [[0,"legacy_rgb_alpha7"],[1,"legacy_rgb_alpha7"],[0x20,"legacy_rgb_alpha7"],
+				[2,"legacy_rgbx_arithmetic"],[3,"legacy_rgbx_arithmetic"],[4,"legacy_rgbx_arithmetic"],[6,"legacy_rgbx_arithmetic"],
+				[7,"legacy_rgbx_arithmetic"],[8,"legacy_rgbx_arithmetic"],[9,"legacy_rgbx_arithmetic"],
+				[0x21,"legacy_rgbx_arithmetic"],[0x22,"legacy_rgbx_arithmetic"],[0x23,"legacy_rgbx_arithmetic"],[0x24,"legacy_rgbx_arithmetic"],
+				[0x25,"legacy_rgbx_arithmetic"],[0x26,"legacy_rgbx_arithmetic"],[0x27,"legacy_rgbx_arithmetic"],
+				[5,"legacy_rgbx_fade"],[0xc0,"legacy_rgbx_fade"],[0xc1,"legacy_rgbx_fade"],
+				[0x80,"legacy_rgbx_copy_interpolation"],[0xf0,"legacy_rgbx_copy_interpolation"],
+				[0x40,"legacy_rgbx_mask_channel"],[0x41,"legacy_rgbx_mask_channel"],[0xff,"legacy_rgbx_mask_channel"]]:
+				var projected_raw:=project.duplicate(true)
+				projected_raw.blend=family[1];projected_raw.native_blend=family[0]
+				projected_raw.native_bitmap_parameter=(3 if perspective_format==2 else 2) if family[0]==0xff else 27
+				projected_raw.opacity=float(256-int(projected_raw.native_bitmap_parameter))/256.0
+				projected_raw.native_rgbx_perspective.source_format=perspective_format
+				var expected_direct:=not has_slots and int(family[0]) in [0,1,0x20]
+				projected_raw.native_rgbx_perspective.direct=expected_direct
+				if has_slots:projected_raw.native_rgbx_perspective["color_filters"]=filter_draw.native_rgbx_perspective.color_filters.duplicate(true)
+				project_plan.commands[1]=projected_raw
+				var selected_packet:Variant=filter_packet.packet if has_slots else project_packet.packet
+				var compiled_project:=Plan.compile(project_plan,selected_packet,11)
+				assert(compiled_project.ok,str(compiled_project))
+				if perspective_format==2 and family[0]==0xc1:assert(compiled_project.draws.is_empty())
+				else:
+					var project_words:PackedInt32Array=compiled_project.draws[0].constants.to_int32_array()
+					assert(project_words[9]==(2 if expected_direct else perspective_format))
+					assert(project_words[23]==(14 if expected_direct else 16)+perspective_format)
+				projected_raw.native_rgbx_perspective.direct=not expected_direct
+				assert(not Plan.compile(project_plan,selected_packet,11).ok)
+				if perspective_format==1 and family[0]==0xff:
+					projected_raw.native_rgbx_perspective.direct=false
+					projected_raw.native_bitmap_parameter=3;projected_raw.opacity=253.0/256.0
+					assert(not Plan.compile(project_plan,selected_packet,11).ok)
+	print("NATIVE_PERSPECTIVE_CURRENT_RAW_MATRIX=PASS ALL25_SELECTOR_FAMILIES BOTH_FORMATS_DIRECT_TEMP_FILTER_AND_HIDDEN_LANE_REFUSAL")
 
 	print("NATIVE_PLAIN_ARGB_FILTER_PLAN=PASS EXACT_CLIP_IDENTITY_DETERMINISTIC_FIRST_SLOT_NEGATIVES")
 	print("NATIVE_FIXED16_COLOR_FILTER_PLAN=PASS SHARED_FILTER_PACKET_RGB1_ARGB2_INTERMEDIATE_ONLY_COUNT_ALIAS_FOREIGN_NEGATIVES")

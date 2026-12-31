@@ -659,6 +659,22 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 		dirty_ticks=[1]
 		for i in range(2,last_tick,2):dirty_ticks.append(i)
 		background_dispatches.resize(dirty_ticks.size());background_dispatches.fill(3);background_dispatches[-1]=1
+	if background=="sprite-vector-current":
+		dirty_ticks=[1,4,6,8,10,12,14,16,18,20,22,24,26,28]
+		background_dispatches.resize(14);background_dispatches.fill(1)
+		last_tick=32
+	if background=="sprite-mask-current-filter":
+		dirty_ticks=[1]
+		for i in range(2,108,2):dirty_ticks.append(i)
+		background_dispatches.resize(54);background_dispatches.fill(1)
+		background_dispatches[22]=0;background_dispatches[47]=0 # format2 C1 exact no-op.
+		last_tick=108
+	if background=="mode6-current-selectors":
+		dirty_ticks=[1]
+		for i in range(2,100,2):dirty_ticks.append(i)
+		background_dispatches.resize(50);background_dispatches.fill(3)
+		background_dispatches[47]=1 # Current format2 C1 is a true raw no-op.
+		last_tick=100
 	if background=="mode6-filter":
 		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,20,22,26,28,30]
 		background_dispatches.assign([3,3,3,3,3,3,3,3,3,3,3,3,3,3,1])
@@ -726,12 +742,13 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	var reference_cases: Array=[]
 	var reference_phase_ticks: Array[int]=[]
 	var prior_exact_pixels:=PackedByteArray()
-	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual","mode5-argb-dual","backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors"]
-	if background in ["backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors"]:
+	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual","mode5-argb-dual","backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors","mode6-current-selectors","sprite-mask-current-filter","sprite-vector-current"]
+	if background in ["backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors","mode6-current-selectors","sprite-mask-current-filter","sprite-vector-current"]:
 		if reference_dir.is_empty():return _fail(0,"Independent native background reference absent")
 		var expected_reference_ticks:Array[int]=[]
 		expected_reference_ticks.assign(dirty_ticks)
 		if background in ["plain-current-selectors","transformed-current-selectors"]:expected_reference_ticks.append_array([52,54])
+		if background=="sprite-vector-current":expected_reference_ticks.append_array([2,30])
 		var manifest:Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
 		if not manifest is Dictionary or manifest.get("schema")!=("ethornell.native-backmsc-tile-oracle.v1" if background=="backmsc" else "ethornell.native-"+background+"-oracle.v1") \
 				or int(manifest.get("width",0))!=SIZE.x or int(manifest.get("height",0))!=SIZE.y \
@@ -805,7 +822,7 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			expected_lists=2 if dirty_ticks.find(tick) in [0,9,10,11,16,18,19] else 1
 		if stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
-		if background in ["fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode5-argb-dual","rain-owned","particle-current","plain-current-selectors","transformed-current-selectors","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter"] and stats.get("draw_calls")!=1:
+		if background in ["fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode5-argb-dual","rain-owned","particle-current","plain-current-selectors","transformed-current-selectors","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","sprite-mask-current-filter","sprite-vector-current"] and stats.get("draw_calls")!=1:
 			return _fail(tick,"Native fixed16 filter raster background count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0: return _fail(tick,"RGBX ordinary render copied or fenced")
@@ -845,8 +862,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|mode5-argb-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|rain-owned-vulkan|particle-current-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan|backml-argb-vulkan|backml-version-vulkan|mode6-native-vulkan|mode6-deform-vulkan|mode6-dual-vulkan|mode6-dual-mip-vulkan|mode6-filter-vulkan|mode6-argb-dual-vulkan|mode6-argb-dual-mip-vulkan|fixed16-filter-vulkan|fixed16-argb-filter-vulkan|plain-argb-filter-vulkan|mode1-argb-cache-vulkan|mode1-filter-vulkan|mode5-identity-vulkan|mode5-fractional-identity-vulkan|mode5-dual-filter-vulkan|mode6-dual-filter-vulkan|mode6-dual-mip-filter-vulkan|plain-current-selectors-vulkan|transformed-current-selectors-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|mode5-argb-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|rain-owned-vulkan|particle-current-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan|backml-argb-vulkan|backml-version-vulkan|mode6-native-vulkan|mode6-deform-vulkan|mode6-dual-vulkan|mode6-dual-mip-vulkan|mode6-filter-vulkan|mode6-argb-dual-vulkan|mode6-argb-dual-mip-vulkan|fixed16-filter-vulkan|fixed16-argb-filter-vulkan|plain-argb-filter-vulkan|mode1-argb-cache-vulkan|mode1-filter-vulkan|mode5-identity-vulkan|mode5-fractional-identity-vulkan|mode5-dual-filter-vulkan|mode6-dual-filter-vulkan|mode6-dual-mip-filter-vulkan|plain-current-selectors-vulkan|transformed-current-selectors-vulkan|mode6-current-selectors-vulkan|sprite-mask-current-filter-vulkan|sprite-vector-current-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3]=="window-vulkan" else 100.0).timeout.connect(_deadline)
@@ -884,6 +901,9 @@ func _run() -> void:
 	if args[3]=="mode6-dual-mip-vulkan": background="mode6-dual-mip"
 	if args[3]=="mode6-argb-dual-vulkan": background="mode6-argb-dual"
 	if args[3]=="mode6-argb-dual-mip-vulkan": background="mode6-argb-dual-mip"
+	if args[3]=="mode6-current-selectors-vulkan": background="mode6-current-selectors"
+	if args[3]=="sprite-mask-current-filter-vulkan": background="sprite-mask-current-filter"
+	if args[3]=="sprite-vector-current-vulkan": background="sprite-vector-current"
 	if args[3]=="mode6-filter-vulkan": background="mode6-filter"
 	if args[3]=="fixed16-filter-vulkan": background="fixed16-filter"
 	if args[3]=="fixed16-argb-filter-vulkan": background="fixed16-argb-filter"
@@ -892,7 +912,7 @@ func _run() -> void:
 	if args[3]=="plain-argb-filter-vulkan": background="plain-argb-filter"
 	if args[3]=="backml-version-vulkan": background="backml-version"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -963,6 +983,12 @@ func _run() -> void:
 	elif background in ["mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter"]:
 		var steps:=22 if background=="mode5-dual-filter" else (24 if background=="mode6-dual-filter" else 30)
 		print("ETHORNELL_"+background.to_upper().replace("-","_")+"_NORMAL=PASS BACKEND=VULKAN VM_STEPS=%d DIRTY_FRAMES=%d EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_CURRENT_RAW_NAMED_DUAL_FILTER"%[steps,steps>>1])
+	elif background=="sprite-vector-current":
+		print("ETHORNELL_SPRITE_VECTOR_CURRENT_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 PROPERTY11_BYPASS_RAW1_CURRENT_QUIET")
+	elif background=="sprite-mask-current-filter":
+		print("ETHORNELL_SPRITE_MASK_CURRENT_FILTER_NORMAL=PASS BACKEND=VULKAN VM_STEPS=108 DIRTY_FRAMES=54 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_FORMATS_ALL25_TEMP_FILTER_LIVE_ENDPOINT")
+	elif background=="mode6-current-selectors":
+		print("ETHORNELL_MODE6_CURRENT_RAW_MATRIX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=100 DIRTY_FRAMES=50 EXACT_RGBA CPU_SUBMISSIONS=0 ALL25_BOTH_FORMATS_DIRECT_TEMP_FILTER")
 	elif background=="mode6-filter":
 		print("ETHORNELL_MODE6_FILTER_NORMAL=PASS BACKEND=VULKAN VM_STEPS=32 DIRTY_FRAMES=15 EXACT_RGBA CPU_SUBMISSIONS=0 FIVE_ORDERED_INTEGER_KINDS_CLIP_RAW_SOURCE_QUIET_RELEASE")
 	elif background=="mode6-argb-dual":
