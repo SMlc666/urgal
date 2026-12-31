@@ -884,7 +884,7 @@ func _exercise_prefix_effect(launcher:UrgalLauncher,engine:UrgalEthornellEngine,
 				return _fail(1,"Native prefix full resident RGBA differs at (%d,%d): actual=%s expected=%s" % [pixel%SIZE.x,floori(float(pixel)/SIZE.x),str(Array(actual.slice(begin,begin+4))),str(Array(expected.slice(begin,begin+4)))])
 		return _fail(1,"Native prefix full resident RGBA differs")
 	var stats:Dictionary=engine.get_runtime_status().resident_submission_stats
-	if stats.get("dispatches")!=1:return _fail(1,"Native prefix did not execute one real compute draw")
+	if stats.get("dispatches")!=2:return _fail(1,"Native BackGrd plus prefix must execute exactly two real compute draws")
 	# Termination is verified by the existing normal launcher lifecycle.
 	# No extra present or input is manufactured after the measured draw.
 	return true
@@ -986,7 +986,7 @@ func _run() -> void:
 		quit(1)
 		return
 	if args[3]=="prefix-effect-vulkan":
-		print("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA ONE_COMPUTE CPU_SUBMISSIONS=0")
+		print("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA TWO_COMPUTES CPU_SUBMISSIONS=0")
 	elif background=="backgrd":
 		print("ETHORNELL_BACKGRD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=29 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 UNSIGNED_Q16_EFFECTIVE_PARAMETER")
 	elif background=="backs":

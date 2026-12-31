@@ -28,11 +28,22 @@ WINDOWS = os.name == "nt"
 
 
 def write_current_prefix_effect_reference(path: Path, phase: int) -> None:
-    """Independent source-qualified first draw of the existing authored BP."""
+    """Independent source-qualified first BackGrd + Effector draw."""
     left, right = (40,68,100), (220,15,106)
     size = 800*600
+    # The authored Graph90:46 (10,0,4) is BackGrd, not a bitmap copy.
+    # Its zero-padded radius4 Q16 result is the prefix the effect consumes.
+    # Count the intersections with the two authored constant stripes.
+    prefix = []
+    reciprocal = (131072//9+2)&65535
+    for x in range(800):
+        lo, hi = x-4,x+4
+        nleft = max(0,min(hi,399)-max(lo,0)+1)
+        nright = max(0,min(hi,799)-max(lo,400)+1)
+        prefix.append(tuple(min(255,((nleft*(a>>1)+nright*(b>>1))*reciprocal)>>16)
+                            for a,b in zip(left,right)))
     def tap(x:int,y:int) -> tuple[int,int,int]:
-        return (left if x<400 else right) if 0<=x<800 and 0<=y<600 else (0,0,0)
+        return prefix[x] if 0<=x<800 and 0<=y<600 else (0,0,0)
     output=bytearray()
     if phase==1:
         # Native H clamp, radius7, byte-halved sum and exact Q16 reciprocal.
@@ -54,7 +65,7 @@ def write_current_prefix_effect_reference(path: Path, phase: int) -> None:
             d=32767*cycle[(y*4)%16]
             for x in range(800):
                 q=y*800+x+(d>>16)+((d>>15)&1)
-                output.extend((*((left if q%800<400 else right) if 0<=q<size else (0,0,0)),255))
+                output.extend((*((prefix[q%800]) if 0<=q<size else (0,0,0)),255))
     elif phase==15:
         # First actual feedback p128 has independently initialized black history.
         output=bytearray(v for x in range(800) for v in (*(c>>1 for c in tap(x,0)),255))*600
@@ -2176,7 +2187,7 @@ def main() -> None:
                         scratch/f"current-prefix-effect-{phase}-save",launcher_core.parent,"prefix-effect-vulkan",prefix_reference],
                         env=env,capture=True,timeout=120)
             print(prefix_gpu,end="")
-            if ("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA ONE_COMPUTE CPU_SUBMISSIONS=0" not in prefix_gpu
+            if ("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA TWO_COMPUTES CPU_SUBMISSIONS=0" not in prefix_gpu
                     or "SCRIPT ERROR" in prefix_gpu or "ObjectDB instance" in prefix_gpu):
                 raise RuntimeError(f"Actual ordinary native prefix effect phase {phase} failed")
         rain_owned_reference=scratch/"rain-owned-reference"
