@@ -89,6 +89,17 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$modal_focus_log"
 
+# Authoring a smaller scrollbar range is not a physical tracking action.
+scroll_range_log="$run/entis-scroll-range-projection.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_scroll_range_projection.gd >"$scroll_range_log" 2>&1 ||
+    grep -Eiq '^ERROR:|SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$scroll_range_log" ||
+    ! grep -Fxq 'PASS entis_scroll_range_projection: authored range edits, model/readback/thumb identity and real tracking receipts' "$scroll_range_log"; then
+    cat "$scroll_range_log" >&2
+    exit 1
+fi
+cat "$scroll_range_log"
+
 # Generated file-backed sprites use this same codec-enabled entry point.
 # A plain passing exit without completing the restored animation is not enough.
 bitmap_log="$run/entis-loaded-bitmap-owner.log"
