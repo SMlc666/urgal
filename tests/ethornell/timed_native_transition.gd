@@ -920,18 +920,22 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			expected_lists=2 if dirty_ticks.find(tick) in [30,32,34] else 1
 		if background=="backmsc":
 			expected_lists=2 if dirty_ticks.find(tick) in [0,9,10,11,16,18,19] else 1
-		if background in ["bitmap-work","bitmap-retained"] or background.begins_with("bitmap-priority-") or background.begins_with("bitmap-stateless-"):
-			var count:=dispatches
-			var calls:=count+1-int(tick==1 and (background.begins_with("bitmap-priority-") or background.begins_with("bitmap-stateless-")))
-			if stats.get("dispatches")!=count or stats.get("image_copies")!=count or stats.get("draw_calls")!=calls:
-				return _fail(tick,"Native work-bitmap ordinary submission mismatch")
+		var bitmap_work_submission:=background in ["bitmap-work","bitmap-retained"] or background.begins_with("bitmap-priority-") or background.begins_with("bitmap-stateless-")
+		if bitmap_work_submission:
+			# The source1 BackN uses one opaque raster draw. Each prefix
+			# compute owns exactly one GPU image snapshot (pure input or
+			# feedback history); it is not another raster draw.
+			if stats.get("dispatches")!=dispatches or stats.get("image_copies")!=dispatches or stats.get("draw_calls")!=1 or stats.get("draw_lists")!=1:
+				return _fail(tick,"Native work-bitmap ordinary submission mismatch: dispatches/image_copies/draw_calls/draw_lists actual=%s expected=%s" % [str([stats.get("dispatches"),stats.get("image_copies"),stats.get("draw_calls"),stats.get("draw_lists")]),str([dispatches,dispatches,1,1])])
 		elif stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
 			return _fail(tick,"RGBX ordered resident dispatch count differs")
 		if background in ["fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode5-argb-dual","rain-owned","particle-current","plain-current-selectors","transformed-current-selectors","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","sprite-mask-current-filter","sprite-vector-current"] and stats.get("draw_calls")!=1:
 			return _fail(tick,"Native fixed16 filter raster background count differs")
 		for metric: String in ["copies","submits","syncs","readbacks"]:
-			var expected_metric:=1 if metric=="copies" and tick==1 and (background.begins_with("bitmap-priority-") or background.begins_with("bitmap-stateless-")) else 0
-			if stats.get(metric,-1)!=expected_metric: return _fail(tick,"RGBX ordinary render copied or fenced")
+			# recorded_image_copy also increments the total copies counter.
+			# Explicit work and observer readbacks are not ordinary batches.
+			var expected_metric:=dispatches if metric=="copies" and bitmap_work_submission else 0
+			if stats.get(metric,-1)!=expected_metric: return _fail(tick,"RGBX ordinary metric %s differs: actual=%s expected=%d" % [metric,str(stats.get(metric,-1)),expected_metric])
 		var expected:=PackedByteArray()
 		if not native_reference:
 			var phase:=dirty_ticks.find(tick)
