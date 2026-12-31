@@ -3578,11 +3578,14 @@ func _track_native_modal_focus(window: CsxHostClass.HostWindow, frames: Array) -
 			break
 		common += 1
 	var restore_ref: WeakRef
+	var replaced_scope := _modal_focus_stack.size() > common
 	while _modal_focus_stack.size() > common:
 		restore_ref = _modal_focus_stack.pop_back()["previous"]
 	var new_scope := common < frames.size()
 	for index in range(common, frames.size()):
-		var previous := _last_projected_native_focus if index == common else null
+		# A sibling may open in the same publication as the old dialog
+		# returns. Keep the surviving scope's bookmark (even if empty).
+		var previous := (restore_ref if replaced_scope else _last_projected_native_focus) if index == common else null
 		_modal_focus_stack.append({"frame": weakref(frames[index]), "previous": previous})
 	return restore_ref.get_ref() as CsxHostClass.HostSprite if not new_scope and restore_ref != null else null
 
