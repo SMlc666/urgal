@@ -1384,7 +1384,7 @@ def main() -> None:
     run([proof,"--mode5-identity-fixture",mode5_identity_game],env=env,timeout=60)
     argb_dual_filter_games={}
     for mode in ("mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter"):
-        game=scratch/(mode+"-game");run([proof,"--"+mode+"-fixture",game],env=env,timeout=60);argb_dual_filter_games[mode]=game
+        filter_game=scratch/(mode+"-game");run([proof,"--"+mode+"-fixture",filter_game],env=env,timeout=60);argb_dual_filter_games[mode]=filter_game
     mode6_native_game = scratch / "mode6-native-game"
     run([proof,"--mode6-native-fixture",mode6_native_game],env=env,timeout=60)
     mode6_deform_game = scratch / "mode6-deform-game"
