@@ -284,9 +284,26 @@ impl PlanHost {
                     };
                     let secondary = native_rgbx_transition.map(|transition| {
                         let texture = by_id.get(&transition.secondary_texture).ok_or(BAD)?;
-                        Ok::<_,(Cow<'static,str>,i32)>(json!({"texture":texture.frame().key(),"texture_id":texture.info().id,
-                            "revision":texture.info().revision.to_string(),"src":transition.secondary_src,"mix":transition.mix,
-                            "kind":if transition.rgb_cache{"rgb_cache"}else{"direct_argb"}}))
+                        use ethornell_vm::render::NativeRgbxTransitionKind;
+                        let mut receipt=json!({"texture":texture.frame().key(),"texture_id":texture.info().id,
+                            "revision":texture.info().revision.to_string(),"src":transition.secondary_src,"mix":transition.mix});
+                        receipt["kind"]=json!(match transition.kind{
+                            NativeRgbxTransitionKind::DirectArgb=>"direct_argb",
+                            NativeRgbxTransitionKind::RgbCache=>"rgb_cache",
+                            NativeRgbxTransitionKind::ArgbCache{reciprocal_texture}=>{
+                                let profile=by_id.get(&reciprocal_texture).ok_or(BAD)?;
+                                receipt["profile"]=json!("argb_q7_bgi16562_amd_q12");
+                                receipt["reciprocal"]=json!({"texture":profile.frame().key(),"texture_id":profile.info().id,
+                                    "revision":profile.info().revision.to_string()});
+                                "argb_cache"
+                            }
+                        });
+                        if let Some(filters)=transition.color_filters{
+                            let source=by_id.get(&filters.coefficient_texture).ok_or(BAD)?;
+                            receipt["color_filters"]=json!({"texture":source.frame().key(),"texture_id":source.info().id,
+                                "revision":source.info().revision.to_string(),"count":filters.count});
+                        }
+                        Ok::<_,(Cow<'static,str>,i32)>(receipt)
                     }).transpose()?;
                     let mask=native_rgbx_mask.map(|mask| {
                         let source=by_id.get(&mask.mask_texture).ok_or(BAD)?;

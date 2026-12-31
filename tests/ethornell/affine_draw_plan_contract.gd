@@ -974,6 +974,39 @@ func _initialize() -> void:
 	assert(not Plan.compile(legacy_plan,malformed_profile.packet,11).ok)
 	perspective_dual_host.malformed=""
 	print("NATIVE_ARGB_DUAL_PLAN=PASS FIXED16 PERSPECTIVE SHARED_RAW_PROFILE EXACT_NEGATIVES")
+	var mode1_argb:=legacy.duplicate(true)
+	mode1_argb.rect=[0,0,2,2]
+	mode1_argb.clip=null
+	mode1_argb.src=[0,0,1,1]
+	mode1_argb.blend="legacy_rgbx_copy_interpolation"
+	mode1_argb.native_blend=0x80
+	mode1_argb.native_bitmap_format=2
+	mode1_argb.native_bitmap_parameter=27
+	mode1_argb.opacity=229.0/256.0
+	mode1_argb.ignore_source_alpha=false
+	mode1_argb.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	mode1_argb.native_rgbx_secondary=arp.native_rgbx_perspective.source_mix.duplicate(true)
+	mode1_argb.native_rgbx_secondary.kind="argb_cache"
+	mode1_argb.native_rgbx_secondary.src=[0,0,1,1]
+	legacy_plan.commands[1]=mode1_argb
+	var mode1_plan:=Plan.compile(legacy_plan,perspective_dual_packet.packet,11)
+	assert(mode1_plan.ok and mode1_plan.draws.size()==1 and mode1_plan.draws[0].constants.to_int32_array()[23]==14 and mode1_plan.draws[0].mix_reciprocal=="img_bbbbbbbbbbbbbbbb")
+	for field:Array in [["kind","rgb_cache"],["profile","generic"],["mix",257],["src",[0,0,0.5,1]],
+			["reciprocal",null],["reciprocal",{"texture":mode1_argb.texture,"texture_id":1,"revision":"1"}]]:
+		var changed:=mode1_argb.duplicate(true)
+		changed.native_rgbx_secondary[field[0]]=field[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	var no_profile:=mode1_argb.duplicate(true);no_profile.erase("native_rgbx_raw_profile")
+	legacy_plan.commands[1]=no_profile
+	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	var noop_argb:=mode1_argb.duplicate(true);noop_argb.blend="legacy_rgbx_fade";noop_argb.native_blend=0xc1
+	legacy_plan.commands[1]=noop_argb
+	assert(Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok and Plan.compile(legacy_plan,perspective_dual_packet.packet,11).draws.is_empty())
+	noop_argb.native_rgbx_secondary.reciprocal=null;legacy_plan.commands[1]=noop_argb
+	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	print("NATIVE_MODE1_ARGB_CACHE_PLAN=PASS CURRENT_RAW_PROFILE_EXACT_TABLE_ROLE_MALFORMED_NOOP_REFUSED")
+
 	var same_role:=perspective_dual.duplicate(true)
 	same_role.native_rgbx_perspective.source_mix={"texture":same_role.texture,"texture_id":1,"revision":"9","mix":256}
 	project_plan.commands[1]=same_role
@@ -999,6 +1032,35 @@ func _initialize() -> void:
 		filter_host.malformed=bad
 		var malformed_filter:=Capture.new().capture(filter_host,{},11)
 		assert(malformed_filter.ok and not Plan.compile(project_plan,malformed_filter.packet,11).ok)
+	filter_host.malformed=""
+	var filtered_mode1:=mode1_argb.duplicate(true)
+	filtered_mode1.blend="legacy_rgb_alpha7";filtered_mode1.native_blend=1
+	filtered_mode1.native_rgbx_secondary["color_filters"]=filter_draw.native_rgbx_perspective.color_filters.duplicate(true)
+	legacy_plan.commands[1]=filtered_mode1
+	var mode1_filters:=Plan.compile(legacy_plan,filter_packet.packet,11)
+	assert(mode1_filters.ok and mode1_filters.draws[0].constants.to_int32_array()[22]==16<<8 and mode1_filters.draws[0].constants.to_int32_array()[23]==14 and mode1_filters.draws[0].filters=="img_ffffffffffffffff")
+	for invalid:Array in [["texture",filtered_mode1.texture],["texture",filtered_mode1.native_rgbx_secondary.texture],["texture","img_bbbbbbbbbbbbbbbb"],["count",0],["count",17],["count",15]]:
+		var rejected:=filtered_mode1.duplicate(true)
+		rejected.native_rgbx_secondary.color_filters[invalid[0]]=invalid[1];legacy_plan.commands[1]=rejected
+		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	var filter_rgb:=filtered_mode1.duplicate(true)
+	filter_rgb.native_bitmap_format=1;filter_rgb.ignore_source_alpha=true;filter_rgb.erase("native_rgbx_raw_profile")
+	filter_rgb.native_rgbx_secondary.kind="rgb_cache";filter_rgb.native_rgbx_secondary.erase("profile");filter_rgb.native_rgbx_secondary.erase("reciprocal")
+	legacy_plan.commands[1]=filter_rgb
+	var rgb_filtered:=Plan.compile(legacy_plan,filter_packet.packet,11)
+	assert(rgb_filtered.ok and rgb_filtered.draws[0].constants.to_int32_array()[23]==6 and rgb_filtered.draws[0].constants.to_int32_array()[22]==16<<8)
+	filter_rgb.native_rgbx_secondary.erase("color_filters");legacy_plan.commands[1]=filter_rgb
+	assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	var direct_filtered:=filtered_mode1.duplicate(true);direct_filtered.native_rgbx_secondary.kind="direct_argb";direct_filtered.native_rgbx_secondary.erase("profile");direct_filtered.native_rgbx_secondary.erase("reciprocal");direct_filtered.erase("native_rgbx_raw_profile");direct_filtered.blend="legacy_rgbx_transition"
+	legacy_plan.commands[1]=direct_filtered
+	assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	legacy_plan.commands[1]=filtered_mode1
+	for invalid:String in ["filter_order","filter_kind","filter_slot"]:
+		filter_host.malformed=invalid
+		var malformed_mode1:=Capture.new().capture(filter_host,{},11)
+		assert(malformed_mode1.ok and not Plan.compile(legacy_plan,malformed_mode1.packet,11).ok)
+	filter_host.malformed=""
+	print("NATIVE_MODE1_FILTER_PLAN=PASS EXACT_ARGB_RGB1_SLOTS_MALFORMED_ALIAS_DIRECT_REFUSED")
 	var fixed_filter:=sampled_alpha.duplicate(true)
 	fixed_filter.native_blend=1
 	fixed_filter.native_bitmap_parameter=27
@@ -1027,6 +1089,19 @@ func _initialize() -> void:
 		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
 	legacy_plan.commands[1]=fixed_filter
 	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	for sample:Dictionary in [fixed_filter,filtered_argb]:
+		var current:=sample.duplicate(true);current.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+		legacy_plan.commands[1]=current
+		var qualified_current:=Plan.compile(legacy_plan,filter_packet.packet,11)
+		assert(qualified_current.ok and qualified_current.draws[0].constants.to_int32_array()[22]&2==2)
+		assert(qualified_current.draws[0].constants.to_int32_array()[22]>>8==16 and qualified_current.draws[0].constants.to_int32_array()[23]==1)
+		current.native_rgbx_fixed16_sample.direct_alpha=true
+		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	var wrong_current:=sampled_alpha.duplicate(true);wrong_current.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	wrong_current.native_rgbx_fixed16_sample.source_format=2;wrong_current.native_rgbx_fixed16_sample.direct_alpha=true
+	legacy_plan.commands[1]=wrong_current
+	assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	print("NATIVE_FIXED16_CURRENT_RAW=PASS EXACT_VERSION_TEMPORARY_FORMAT2_DIRECT_DOMAIN_REFUSED")
 	var plain:=filtered_argb.duplicate(true)
 	plain.rect=[-1,2,2,2]
 	plain.clip=[0,2,1,2]
@@ -1050,6 +1125,33 @@ func _initialize() -> void:
 		first_host.malformed=bad
 		var first_packet:=Capture.new().capture(first_host,{},11)
 		assert(first_packet.ok and Plan.compile(legacy_plan,first_packet.packet,11).ok==(bad=="plain_black_zero"))
+	# Current 42AE6F->42FA60->40B6B0 calls the same typed raw
+	# router for every qualified selector, not just raw0/1/20.
+	for family:Array in [[2,"legacy_rgbx_arithmetic"],[3,"legacy_rgbx_arithmetic"],[4,"legacy_rgbx_arithmetic"],
+		[6,"legacy_rgbx_arithmetic"],[7,"legacy_rgbx_arithmetic"],[8,"legacy_rgbx_arithmetic"],[9,"legacy_rgbx_arithmetic"],
+		[0x21,"legacy_rgbx_arithmetic"],[0x22,"legacy_rgbx_arithmetic"],[0x23,"legacy_rgbx_arithmetic"],[0x24,"legacy_rgbx_arithmetic"],
+		[0x25,"legacy_rgbx_arithmetic"],[0x26,"legacy_rgbx_arithmetic"],[0x27,"legacy_rgbx_arithmetic"],
+		[5,"legacy_rgbx_fade"],[0xc0,"legacy_rgbx_fade"],[0xc1,"legacy_rgbx_fade"],
+		[0x80,"legacy_rgbx_copy_interpolation"],[0xf0,"legacy_rgbx_copy_interpolation"],
+		[0x40,"legacy_rgbx_mask_channel"],[0x41,"legacy_rgbx_mask_channel"],[0xff,"legacy_rgbx_mask_channel"]]:
+		for native_source:Dictionary in [plain,fixed_filter,filtered_argb]:
+			var candidate:=native_source.duplicate(true)
+			candidate.native_blend=family[0];candidate.blend=family[1]
+			legacy_plan.commands[1]=candidate
+			assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+			candidate["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+			legacy_plan.commands[1]=candidate
+			var candidate_result:=Plan.compile(legacy_plan,filter_packet.packet,11)
+			assert(candidate_result.ok,str(candidate_result))
+			if not candidate_result.draws.is_empty():
+				var candidate_words:PackedInt32Array=candidate_result.draws[0].constants.to_int32_array()
+				assert(candidate_words[22]&2==2 and candidate_words[22]>>8==16)
+			else:assert(family[0]==0xc1)
+			candidate.native_rgbx_raw_profile="foreign"
+			assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	print("NATIVE_PLAIN_CURRENT_RAW_MATRIX=PASS ALL22_ADDITIONAL_SELECTOR_FAMILIES CURRENT_PROFILE_ONLY")
+	print("NATIVE_TRANSFORMED_CURRENT_RAW_MATRIX=PASS ALL22_ADDITIONAL_SELECTOR_FAMILIES BOTH_SOURCES CURRENT_PROFILE_ONLY")
+
 	print("NATIVE_PLAIN_ARGB_FILTER_PLAN=PASS EXACT_CLIP_IDENTITY_DETERMINISTIC_FIRST_SLOT_NEGATIVES")
 	print("NATIVE_FIXED16_COLOR_FILTER_PLAN=PASS SHARED_FILTER_PACKET_RGB1_ARGB2_INTERMEDIATE_ONLY_COUNT_ALIAS_FOREIGN_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_COLOR_FILTER_PLAN=PASS SIXTEEN_ORDERED_INTEGER_RECORDS_FOREIGN_ALIAS_COUNT_KIND_ORDER_NEGATIVES")

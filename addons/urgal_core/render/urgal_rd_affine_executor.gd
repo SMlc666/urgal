@@ -101,6 +101,20 @@ void filter_pair(inout ivec4 first,inout ivec4 second,bool paired,sampler2D reco
         }
     }
 }
+void filter_pair_rgb1(inout ivec4 first,inout ivec4 second,bool paired,sampler2D records,int count){
+    for(int i=0;i<count;i++){
+        uint packed=filter_word(records,ivec2(0,i)),color=filter_word(records,ivec2(1,i));
+        uint kind=(packed>>8)&255u;int strength=int(packed>>16);
+        if(kind==3u&&color==0u){
+            int coverage=max(256-strength,0);
+            first.rgb=(first.rgb*coverage)>>8;second.rgb=(second.rgb*coverage)>>8;
+            if(strength!=0){first.a=0;second.a=0;}
+        }else{
+            first=filter_pixel(first,kind,color,strength);
+            if(paired)second=filter_pixel(second,kind,color,strength);
+        }
+    }
+}
 """
 
 const _NATIVE_ARGB_DUAL := """
@@ -210,12 +224,12 @@ uvec4 native_vector_sample(ivec2 local){
 }
 uvec4 native_rgbx_sample(ivec2 local) {
 	if(p.axis_bounds.w==5||p.axis_bounds.w==7)return native_vector_sample(local);
-	if(p.axis_bounds.w==6){
-		// 40D2C0 same-format RGB1 cache, before the original final
+	if(p.axis_bounds.w==6||p.axis_bounds.w==14){
+		// 40D2C0 RGB1 or named 40D4A0 ARGB cache, before the original final
 		// bitmap mode. Both clip-aligned source receipts remain live.
 		ivec4 a=ivec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 		ivec4 b=ivec4(floor(texelFetch(secondary_image,p.src.zw+local,0)*255.0+0.5));
-		return uvec4(a+(((b-a)*p.level.z)>>8));
+		return p.axis_bounds.w==14 ? uvec4(native_argb_dual(a,b,p.level.z,mix_reciprocal)) : uvec4(a+(((b-a)*p.level.z)>>8));
 	}
 	if(p.axis_bounds.w==-2||p.axis_bounds.w==-3){
 		// Native binary format-3 mask: each pixel selects the entire
@@ -368,13 +382,15 @@ void main() {
 	if(filter_count>0){
 		ivec4 first=ivec4(native_rgbx_sample(ivec2(pair_x,local.y)));
 		ivec4 second=paired?ivec4(native_rgbx_sample(ivec2(pair_x+1,local.y))):ivec4(0);
-		filter_pair(first,second,paired,filters,filter_count);
+		if(p.axis_bounds.w==6&&p.level.y==1)filter_pair_rgb1(first,second,paired,filters,filter_count);
+		else filter_pair(first,second,paired,filters,filter_count);
 		s=uvec4((local.x&1)==0?first:second);
 		filtered_peer=uvec4((local.x&1)==0?second:first);
 	}
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
-	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==-3);
+	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==14||p.axis_bounds.w==-3
+		||((p.axis_bounds.z&2)==2&&(p.axis_bounds.w>=1&&p.axis_bounds.w<=4||p.axis_bounds.w==11||p.axis_bounds.w==12)));
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
 	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.
 	if(operation==2+0xff && p.level.x>=4 && p.axis_bounds.w!=10) {
@@ -717,18 +733,7 @@ void main(){
             if(p.target.z==1){
                 // Native same-format RGB1 filters do not inspect alpha
                 // pairs. Color-zero kind3 is a distinct saturating fade.
-                for(int i=0;i<p.mix_params.z;i++){
-                    uint packed=filter_word(filters,ivec2(0,i)),color=filter_word(filters,ivec2(1,i));
-                    uint kind=(packed>>8)&255u;int strength=int(packed>>16);
-                    if(kind==3u&&color==0u){
-                        int coverage=max(256-strength,0);
-                        first.rgb=(first.rgb*coverage)>>8;second.rgb=(second.rgb*coverage)>>8;
-                        if(strength!=0){first.a=0;second.a=0;}
-                    }else{
-                        first=filter_pixel(first,kind,color,strength);
-                        if(paired)second=filter_pixel(second,kind,color,strength);
-                    }
-                }
+                filter_pair_rgb1(first,second,paired,filters,p.mix_params.z);
             }else filter_pair(first,second,paired,filters,p.mix_params.z);
             imageStore(intermediate,ivec2(x,row),vec4(first)/255.0);
             if(paired)imageStore(intermediate,ivec2(x+1,row),vec4(second)/255.0);
