@@ -918,6 +918,7 @@ fn composite_cpu_sprite(
     composite_cpu_sprite_rows(fb, fb_w, fb_h, 0..fb_h, sprite, img, opacity_scale);
 }
 
+#[cfg(test)]
 fn composite_siglus_sprite_rows(
     fb: &mut [u8],
     fb_w: u32,
@@ -1223,79 +1224,137 @@ fn composite_sprite_slice(
     omitted
 }
 
-// The real basic-WIPE plan already promotes lower-order sprites into both
-// complete inputs. Render each of those independently on opaque black and
-// blend the completed pixels exactly once (not each constituent sprite).
-// Never apply `under` a second time or discard its promoted copies.
-const BASIC_WIPE_STRIP_BYTES: usize = 1024 * 1024;
+type FrozenCpuDraws = Vec<(CpuSpriteGeometry, Arc<RgbaImage>)>;
 
-fn composite_basic_wipe(
+fn freeze_cpu_draws(sprites: &[RenderSprite], images: &ImageManager) -> FrozenCpuDraws {
+    sprites
+        .iter()
+        .filter_map(|item| {
+            let sprite = &item.sprite;
+            if !sprite.visible {
+                return None;
+            }
+            Some((
+                CpuSpriteGeometry::from(sprite),
+                images.get(sprite.image_id.as_ref()?)?,
+            ))
+        })
+        .collect()
+}
+
+fn composite_frozen_draws(
     fb: &mut [u8],
     width: u32,
     height: u32,
-    wipe: &WipeRenderPlan,
-    images: &ImageManager,
-) -> bool {
-    let p = wipe.progress.clamp(0.0, 1.0);
-    // Preserve the existing conservative visible-E-mote refusal across all
-    // wipe partitions, even the nonselected input of an endpoint.
-    let omitted = [&wipe.under, &wipe.current, &wipe.next, &wipe.over]
-        .into_iter()
-        .flatten()
-        .any(|item| item.sprite.visible && item.sprite.emote_render.is_some());
-    if wipe.wipe_type == 1 || (wipe.wipe_type == 0 && p >= 1.0) {
-        composite_sprite_slice(fb, width, height, &wipe.current, images, 255, None);
-    } else {
-        composite_sprite_slice(fb, width, height, &wipe.next, images, 255, None);
-        if wipe.wipe_type == 0 && p > 0.0 {
-            // A second full-size framebuffer is not necessary for basic
-            // crossfades. Build the current scene in bounded row strips,
-            // with the exact same ordinary sprite compositor and full-scene
-            // coordinates. Image handles are resolved once per input scene.
-            let inputs: Vec<_> = wipe
-                .current
-                .iter()
-                .filter_map(|item| {
-                    let sprite = &item.sprite;
-                    if !sprite.visible {
-                        return None;
+    draws: &[(CpuSpriteGeometry, Arc<RgbaImage>)],
+    opacity: u8,
+) {
+    for (sprite, image) in draws {
+        composite_cpu_sprite(fb, width, height, sprite, image, opacity);
+    }
+}
+
+/// The exact existing CPU WIPE composition, frozen to the frame's own
+/// geometry and Arc pixel allocations. No live VM, image handle, generated
+/// mask or E-mote packet is needed by the old CPU ABI. This is still the
+/// original best-effort CPU operation for non-basic WIPE families.
+#[derive(Debug)]
+struct FrozenCpuWipe {
+    wipe_type: i32,
+    progress: f32,
+    under: FrozenCpuDraws,
+    current: FrozenCpuDraws,
+    next: FrozenCpuDraws,
+    over: FrozenCpuDraws,
+}
+
+impl FrozenCpuWipe {
+    fn capture(wipe: &WipeRenderPlan, images: &ImageManager) -> Self {
+        let basic = matches!(wipe.wipe_type, 0..=2);
+        let p = wipe.progress.clamp(0.0, 1.0);
+        let only_current = wipe.wipe_type == 1 || (wipe.wipe_type == 0 && p >= 1.0);
+        Self {
+            wipe_type: wipe.wipe_type,
+            progress: wipe.progress,
+            under: if basic {
+                Vec::new()
+            } else {
+                freeze_cpu_draws(&wipe.under, images)
+            },
+            current: if !basic || only_current || (wipe.wipe_type == 0 && p > 0.0) {
+                freeze_cpu_draws(&wipe.current, images)
+            } else {
+                Vec::new()
+            },
+            next: if !basic || !only_current {
+                freeze_cpu_draws(&wipe.next, images)
+            } else {
+                Vec::new()
+            },
+            over: freeze_cpu_draws(&wipe.over, images),
+        }
+    }
+
+    fn composite(&self, fb: &mut [u8], width: u32, height: u32) {
+        let p = self.progress.clamp(0.0, 1.0);
+        if !matches!(self.wipe_type, 0..=2) {
+            composite_frozen_draws(fb, width, height, &self.under, 255);
+            let cur_a = (p * 255.0).round() as u8;
+            let next_a = 255u8.saturating_sub(cur_a);
+            composite_frozen_draws(fb, width, height, &self.next, next_a);
+            composite_frozen_draws(fb, width, height, &self.current, cur_a);
+        } else if self.wipe_type == 1 || (self.wipe_type == 0 && p >= 1.0) {
+            // Complete inputs already promote lower-order sprites; never
+            // apply the independent UNDER a second time for a basic WIPE.
+            composite_frozen_draws(fb, width, height, &self.current, 255);
+        } else {
+            composite_frozen_draws(fb, width, height, &self.next, 255);
+            if self.wipe_type == 0 && p > 0.0 {
+                // Preserve the existing exact bounded row-strip crossfade.
+                let stride = width as usize * 4;
+                let rows_per_strip = (BASIC_WIPE_STRIP_BYTES / stride)
+                    .max(1)
+                    .min(height as usize);
+                let mut scratch = vec![0u8; rows_per_strip * stride];
+                for first in (0..height as usize).step_by(rows_per_strip) {
+                    let end = (first + rows_per_strip).min(height as usize);
+                    let strip = &mut scratch[..(end - first) * stride];
+                    for pixel in strip.as_chunks_mut::<4>().0 {
+                        *pixel = [0, 0, 0, 255];
                     }
-                    Some((sprite, images.get(sprite.image_id.as_ref()?)?))
-                })
-                .collect();
-            let stride = width as usize * 4;
-            let rows_per_strip = (BASIC_WIPE_STRIP_BYTES / stride)
-                .max(1)
-                .min(height as usize);
-            let mut scratch = vec![0u8; rows_per_strip * stride];
-            for first in (0..height as usize).step_by(rows_per_strip) {
-                let end = (first + rows_per_strip).min(height as usize);
-                let strip = &mut scratch[..(end - first) * stride];
-                for pixel in strip.as_chunks_mut::<4>().0 {
-                    *pixel = [0, 0, 0, 255];
-                }
-                for (sprite, image) in &inputs {
-                    composite_siglus_sprite_rows(
-                        strip,
-                        width,
-                        height,
-                        first as u32..end as u32,
-                        sprite,
-                        image,
-                        255,
-                    );
-                }
-                for (old, current) in fb[first * stride..end * stride]
-                    .iter_mut()
-                    .zip(strip.iter())
-                {
-                    *old = (f32::from(*old) * (1.0 - p) + f32::from(*current) * p).round() as u8;
+                    for (sprite, image) in &self.current {
+                        composite_cpu_sprite_rows(
+                            strip,
+                            width,
+                            height,
+                            first as u32..end as u32,
+                            sprite,
+                            image,
+                            255,
+                        );
+                    }
+                    for (old, current) in fb[first * stride..end * stride]
+                        .iter_mut()
+                        .zip(strip.iter())
+                    {
+                        *old =
+                            (f32::from(*old) * (1.0 - p) + f32::from(*current) * p).round() as u8;
+                    }
                 }
             }
         }
+        composite_frozen_draws(fb, width, height, &self.over, 255);
     }
-    composite_sprite_slice(fb, width, height, &wipe.over, images, 255, None);
-    omitted
+}
+
+const BASIC_WIPE_STRIP_BYTES: usize = 1024 * 1024;
+
+fn wipe_omits_emote(wipe: &WipeRenderPlan) -> bool {
+    // Conservative visible-E-mote omission even in the unselected input.
+    [&wipe.under, &wipe.current, &wipe.next, &wipe.over]
+        .into_iter()
+        .flatten()
+        .any(|item| item.sprite.visible && item.sprite.emote_render.is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,43 +1389,49 @@ impl<Framebuffer> TranslatedRenderOutput<Framebuffer> {
 }
 
 /// The eager public translator continues to return actual RGBA8 bytes. Only
-/// the owner-side IR-only translator can defer ordinary CPU composition.
+/// the owner-side IR-only translator can defer CPU composition.
 #[derive(Debug)]
 enum CpuPreparation {
     Eager(Vec<u8>),
-    DeferredOrdinary,
+    Deferred,
 }
 
 enum CpuRenderPolicy {
     Eager { emote: bool },
-    DeferredOrdinary,
+    Deferred,
 }
 
 impl CpuPreparation {
     fn into_eager(self) -> Vec<u8> {
         match self {
             Self::Eager(rgba) => rgba,
-            Self::DeferredOrdinary => unreachable!("public translation always renders CPU"),
+            Self::Deferred => unreachable!("public translation always renders CPU"),
         }
     }
 }
 
-/// A current CPU frame is either materialized, or an immutable ordinary
+/// A current CPU frame is either materialized, or an immutable
 /// fallback from the very same captured VM submission and pixel allocations.
 /// ImageHandle alone is not a snapshot: an ImageManager can replace its
 /// backing in place before a later framebuffer lease is acquired.
 #[derive(Debug)]
 pub(crate) enum CapturedFramebuffer {
     Eager(Arc<Vec<u8>>),
-    DeferredOrdinary(DeferredOrdinaryFramebuffer),
+    Deferred(DeferredFramebuffer),
 }
 
 #[derive(Debug)]
-pub(crate) struct DeferredOrdinaryFramebuffer {
+pub(crate) struct DeferredFramebuffer {
     width: u32,
     height: u32,
-    draws: Vec<(CpuSpriteGeometry, Arc<RgbaImage>)>,
+    scene: FrozenCpuScene,
     rgba: OnceLock<Arc<Vec<u8>>>,
+}
+
+#[derive(Debug)]
+enum FrozenCpuScene {
+    Ordinary(FrozenCpuDraws),
+    Wipe(FrozenCpuWipe),
 }
 
 impl CapturedFramebuffer {
@@ -1383,28 +1448,15 @@ impl CapturedFramebuffer {
     ) -> Self {
         match preparation {
             CpuPreparation::Eager(rgba) => Self::eager(rgba),
-            CpuPreparation::DeferredOrdinary => {
-                assert!(frame.wipe.is_none(), "only ordinary plans can defer CPU");
-                // Compile only the ordinary geometry and resolve the image
-                // as the old fallback did, before returning from the same
-                // owner step. Do not keep a live handle or a full captured
-                // Sprite (which could retain an entire album or E-mote/mesh).
-                let draws = frame
-                    .sprites
-                    .into_iter()
-                    .filter_map(|item| {
-                        let sprite = item.sprite;
-                        if !sprite.visible {
-                            return None;
-                        }
-                        let image = images.get(sprite.image_id.as_ref()?)?;
-                        Some((CpuSpriteGeometry::from(&sprite), image))
-                    })
-                    .collect();
-                Self::DeferredOrdinary(DeferredOrdinaryFramebuffer {
+            CpuPreparation::Deferred => {
+                let scene = match frame.wipe.as_ref() {
+                    Some(wipe) => FrozenCpuScene::Wipe(FrozenCpuWipe::capture(wipe, images)),
+                    None => FrozenCpuScene::Ordinary(freeze_cpu_draws(&frame.sprites, images)),
+                };
+                Self::Deferred(DeferredFramebuffer {
                     width,
                     height,
-                    draws,
+                    scene,
                     rgba: OnceLock::new(),
                 })
             }
@@ -1414,20 +1466,25 @@ impl CapturedFramebuffer {
     pub(crate) fn materialized(&self) -> Option<&Arc<Vec<u8>>> {
         match self {
             Self::Eager(rgba) => Some(rgba),
-            Self::DeferredOrdinary(frame) => frame.rgba.get(),
+            Self::Deferred(frame) => frame.rgba.get(),
         }
     }
 
     pub(crate) fn pixels(&self) -> &Arc<Vec<u8>> {
         match self {
             Self::Eager(rgba) => rgba,
-            Self::DeferredOrdinary(frame) => frame.rgba.get_or_init(|| {
+            Self::Deferred(frame) => frame.rgba.get_or_init(|| {
                 let mut rgba = opaque_black_framebuffer(frame.width, frame.height);
                 // IR-only historically omitted CPU E-mote execution but
                 // used each ordinary image fallback. This is that exact
                 // operation, with no VM or mutable resource access.
-                for (sprite, image) in &frame.draws {
-                    composite_cpu_sprite(&mut rgba, frame.width, frame.height, sprite, image, 255);
+                match &frame.scene {
+                    FrozenCpuScene::Ordinary(draws) => {
+                        composite_frozen_draws(&mut rgba, frame.width, frame.height, draws, 255)
+                    }
+                    FrozenCpuScene::Wipe(wipe) => {
+                        wipe.composite(&mut rgba, frame.width, frame.height)
+                    }
                 }
                 Arc::new(rgba)
             }),
@@ -1512,8 +1569,8 @@ impl RenderFrameCache {
         frame_index: u64,
         ir_only: bool,
     ) -> Result<TranslatedRenderOutput<CapturedFramebuffer>, String> {
-        let policy = if ir_only && frame.wipe.is_none() {
-            CpuRenderPolicy::DeferredOrdinary
+        let policy = if ir_only {
+            CpuRenderPolicy::Deferred
         } else {
             CpuRenderPolicy::Eager { emote: !ir_only }
         };
@@ -1695,13 +1752,16 @@ fn translate_siglus_render_frame_with_memo(
         })
     };
 
-    if matches!(cpu_policy, CpuRenderPolicy::DeferredOrdinary) {
-        debug_assert!(frame.wipe.is_none());
-        let omitted = frame
-            .sprites
-            .iter()
-            .any(|item| item.sprite.visible && item.sprite.emote_render.is_some());
-        return finish(CpuPreparation::DeferredOrdinary, omitted);
+    if matches!(cpu_policy, CpuRenderPolicy::Deferred) {
+        let omitted = if let Some(wipe) = &frame.wipe {
+            wipe_omits_emote(wipe)
+        } else {
+            frame
+                .sprites
+                .iter()
+                .any(|item| item.sprite.visible && item.sprite.emote_render.is_some())
+        };
+        return finish(CpuPreparation::Deferred, omitted);
     }
 
     // Composite RGBA8 framebuffer from decoded upstream textures.
@@ -1710,21 +1770,8 @@ fn translate_siglus_render_frame_with_memo(
     let cpu_frame_omits_emote = if let Some(wipe) = &frame.wipe {
         let lw = logical_width;
         let lh = logical_height;
-        if matches!(wipe.wipe_type, 0..=2) {
-            composite_basic_wipe(&mut fb, lw, lh, wipe, images)
-        } else {
-            // The remaining effect families keep the previous best-effort
-            // alpha approximation. This is not evidence of effect parity.
-            let under = composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255, None);
-            let p = wipe.progress.clamp(0.0, 1.0);
-            let cur_a = (p * 255.0).round() as u8;
-            let next_a = 255u8.saturating_sub(cur_a);
-            let next = composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a, None);
-            let current =
-                composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a, None);
-            let over = composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255, None);
-            under || next || current || over
-        }
+        FrozenCpuWipe::capture(wipe, images).composite(&mut fb, lw, lh);
+        wipe_omits_emote(wipe)
     } else {
         let lw = logical_width;
         let lh = logical_height;
@@ -2338,7 +2385,7 @@ mod tests {
         let mut wipe = WipeRenderPlan {
             under: vec![make(under, 2, 0)],
             next: vec![make(old, 0, 0)],
-            current: vec![make(current, 1, 0)],
+            current: vec![make(current.clone(), 1, 0)],
             over: vec![make(over, 2, 1)],
             wipe_type: 0,
             progress: 0.,
@@ -2354,17 +2401,20 @@ mod tests {
         ] {
             wipe.wipe_type = kind;
             wipe.progress = progress;
-            let out = translate_siglus_render_frame(
-                &RenderFrame {
-                    sprites: vec![],
-                    wipe: Some(wipe.clone()),
-                },
-                &images,
-                3,
-                2,
-                1,
-            )
-            .unwrap();
+            let frame = RenderFrame {
+                sprites: vec![],
+                wipe: Some(wipe.clone()),
+            };
+            let out = translate_siglus_render_frame(&frame, &images, 3, 2, 1).unwrap();
+            let delayed = RenderFrameCache::default()
+                .translate_for_host(frame, &images, 3, 2, 1, true)
+                .unwrap();
+            assert!(delayed.framebuffer_rgba.materialized().is_none());
+            assert_eq!(delayed.ir_json, out.ir_json);
+            assert_eq!(
+                delayed.framebuffer_rgba.pixels().as_slice(),
+                out.framebuffer_rgba
+            );
             let px = out.framebuffer_rgba.as_chunks::<4>().0;
             assert_eq!(
                 px,
@@ -2392,18 +2442,46 @@ mod tests {
         ] {
             composite_sprite_slice(&mut legacy, 3, 2, layer, &images, alpha, None);
         }
-        let out = translate_siglus_render_frame(
-            &RenderFrame {
-                sprites: vec![],
-                wipe: Some(wipe),
-            },
-            &images,
-            3,
-            2,
-            1,
-        )
-        .unwrap();
+        let frame = RenderFrame {
+            sprites: vec![],
+            wipe: Some(wipe),
+        };
+        let out = translate_siglus_render_frame(&frame, &images, 3, 2, 1).unwrap();
         assert_eq!(out.framebuffer_rgba, legacy);
+        let mut cache = RenderFrameCache::default();
+        let delayed = cache
+            .translate_for_host(frame.clone(), &images, 3, 2, 1, true)
+            .unwrap();
+        assert!(delayed.framebuffer_rgba.materialized().is_none());
+        assert_eq!(delayed.ir_json, out.ir_json);
+        images
+            .replace_image(
+                &current,
+                RgbaImage {
+                    width: 1,
+                    height: 1,
+                    center_x: 0,
+                    center_y: 0,
+                    rgba: vec![140, 21, 201, 255],
+                },
+            )
+            .unwrap();
+        let next_expected = translate_siglus_render_frame(&frame, &images, 3, 2, 2).unwrap();
+        let next_delayed = cache
+            .translate_for_host(frame, &images, 3, 2, 2, true)
+            .unwrap();
+        assert!(next_delayed.framebuffer_rgba.materialized().is_none());
+        assert_ne!(next_expected.framebuffer_rgba, legacy);
+        drop(images);
+        assert_eq!(delayed.framebuffer_rgba.pixels().as_slice(), legacy);
+        assert_eq!(
+            next_delayed.framebuffer_rgba.pixels().as_slice(),
+            next_expected.framebuffer_rgba
+        );
+        assert!(Arc::ptr_eq(
+            delayed.framebuffer_rgba.pixels(),
+            delayed.framebuffer_rgba.pixels()
+        ));
     }
 
     #[test]
@@ -3115,6 +3193,18 @@ mod emote_material_lease_tests {
                 assert!(
                     out.cpu_frame_omits_emote,
                     "ordinary image is not E-mote evidence"
+                );
+                let delayed = RenderFrameCache::default()
+                    .translate_for_host(wipe, &images, 64, 48, 0, true)
+                    .unwrap();
+                assert!(
+                    delayed.cpu_frame_omits_emote
+                        && delayed.framebuffer_rgba.materialized().is_none()
+                );
+                assert_eq!(delayed.ir_json, out.ir_json);
+                assert_eq!(
+                    delayed.framebuffer_rgba.pixels().as_slice(),
+                    out.framebuffer_rgba
                 );
             }
         }

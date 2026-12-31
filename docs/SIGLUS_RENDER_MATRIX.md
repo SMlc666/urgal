@@ -176,23 +176,22 @@ Captures MUST execute the exact same render graph as live presentation so 3D mes
 | 6 | `render_frame(&mut self, images: &ImageManager, frame: &RenderFrame) -> Result<()>` | Execute the full frame render graph to the presentation surface. |
 | 7 | `capture_render_frame(&mut self, images: &ImageManager, frame: &RenderFrame, logical_width: u32, logical_height: u32) -> Result<RgbaImage>` | Execute the identical render graph offscreen and return RGBA8 readback (`FrameCaptureBackend`). |
 
-### 5.3 Ordinary native IR-only CPU fallback ownership (#808)
+### 5.3 Native IR-only CPU framebuffer lease ownership (#808)
 
 The production Siglus Vulkan path selects `RENDER_IR` and consumes only its
 native draw plan and leased texture pixels. Previously the same owner step
 also allocated, cleared and composited a complete software framebuffer,
-although `FRAME_DIRTY` was not returned. Ordinary (non-global-WIPE) IR-only
+although `FRAME_DIRTY` was not returned. IR-only ordinary and global-WIPE
 frames now retain the actual submitted sprite order, only the ordinary CPU
 geometry and immutable ordinary image allocations during the same owner
 step, then defer that fallback work. They do not retain a live ImageHandle,
 whole sprite, unrelated E-mote/material owner or mesh data for CPU drawing.
-An explicit v1 framebuffer acquire materializes the same old ordinary
+An explicit v1 framebuffer acquire materializes the same existing
 software operation once for that captured frame, including the existing
 ordinary-image fallback for E-mote; it never resolves a live ImageManager
 handle after the step. Subsequent same-frame leases share that allocation
 but keep their distinct ABI lease IDs. Earlier CPU and IR leases remain
-independent through image replacement, later steps and resize. CPU/HYBRID,
-global-WIPE and inherently flat RealLive/AVG32 captures remain eager;
+independent through image replacement, later steps and resize. CPU/HYBRID and inherently flat RealLive/AVG32 captures remain eager;
 no new ABI mode, shader, rendering capability or numerical gate is asserted.
 
 The generated ordinary project exercises actual normal VM rectangles and a
@@ -205,8 +204,19 @@ The tests also hold both old native texture and CPU leases across real steps,
 replace an image in place before materialization and drop its manager,
 check visible/hidden E-mote fallback and a foreign image handle, and drive
 real authored global WIPE back to ordinary rendering plus flat-engine IR
-leases. These establish removed redundant CPU raster work and v1 lifetime
-equivalence, not a measured handset or complete GPU-frame speedup.
+leases. The global-WIPE path freezes only the needed same-frame geometry
+and pixel allocations, preserving the basic WIPE completed-scene row-strip
+math, endpoint selection, and prior non-basic CPU approximation on explicit
+acquisition. The real authored transition at 160x120 and 1281x721 produced
+28 complete native frames including 12 live WIPE frames. Direct comparison
+of 52,850,556 bytes of old/new IR, ordered descriptors and their pixels, and
+explicit CPU ABI RGBA was exact. The IR-only owner now holds zero CPU
+framebuffer bytes for each live transition until acquire (formerly 76,800
+and 3,694,404 bytes). The local compact unoptimized native step medians from
+30 live samples per extent changed 1,478 to 671 microseconds and 28,090 to
+623 microseconds; no GPU or handset timing is implied. These establish
+removed redundant CPU raster work and v1 lifetime equivalence, not a new
+software renderer capability or numerical parity claim.
 
 ---
 
