@@ -274,7 +274,7 @@ void main() {
 	int operation=p.level.w;
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
 	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.
-	if(operation==2+0xff && p.level.x>=4) {
+	if(operation==2+0xff && p.level.x>=4 && p.axis_bounds.w!=10) {
 		operation=0;
 		coverage=256u;
 	}
