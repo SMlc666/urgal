@@ -1689,3 +1689,64 @@ device witness must be followed by an actual handset normal launch including
 persisted document provider, native input, visible presentation and isolated
 save/quit. No stock compatibility, missing animation, original audio or
 handset performance passes are implied by this matrix.
+
+
+### Current BGI 1.656.2 retained rain and ordinary raw profile
+
+The exact version/Compatibility receipt selects the retained ARGB rain sender,
+not texture sprites per drop. The current screen allocation is format2, and
+the display object owns its integer position, priority, visibility and raw
+selector. C0:42 backdates the independent stage clock and resets the drop list
+from the pending configuration; it is not a particle count. Stage advancement
+is independent from draw visibility and global C0:4F publication. Native slot
+order shares the CRT random stream, preserving three ordered values per spawn;
+the 500ms stage reset, unsigned remainder and single current commit deadline
+are distinct. The generator overwrites its private ARGB plane in list order
+with the original inclusive clipped Q12 line semantics, including the x-major
+last-row admission and updated-X Euler rotation. Unqualified singular
+projection, angle/volume domain, dimensions and excessive retained work are
+explicit errors, not truncated or synthetic draws.
+
+Main RGBX presentation now has two exact source-qualified paths. Unmasked
+and binary-masked temporary use the ordinary current-version raw format2→RGBX
+receipt (`bgi_16562_argb_to_rgbx`). It is distinct from older plain/affine or
+BackML replacing/temporary callbacks. The original global Q7 coefficient
+initialization deliberately promotes alpha7 index127 to128: raw0, raw1/20
+with p0, raw80 and p0 fade/interpolation, and the FF fallback therefore differ
+from mixed-pair 127 weighting. Positive raw1/20 uses its local unsaturated
+Q7 table. Current raw screen uses full alpha-product Q8; overlay/hard light
+retain the unclamped intermediate and Q12 alpha-product (including alpha1).
+C1 ARGB→RGBX is a genuine no-op. The shared GPU ordinary raw receipt also
+preserves the other validated integer raw selector branches.
+
+C0:43's format3 mask uses its own screen dimensions and exact bitmap
+generation, including integer subrect. A stale descriptor draws nothing.
+The direct raw0/1/20 gate has a *different* local Q7 table: any nonzero mask
+byte admits the source, alpha7=127 remains 127 and raw0 passes literal p0.
+Every other selector first observes the entire selected ARGB word or four
+zero bytes. That virtual source is sampled on the same device before the
+native raw operation; no pre-blended CPU final frame or new renderer. Source
+alpha/hidden RGB, gate zero/one/255, and raw FF fourth-channel extraction are
+separate. Normalized RGBX output does not claim hidden target-byte identity.
+
+Evidence is deliberately source/fixture scoped: isolated native clock,
+spawn, coefficient, rotation and line tests; 40,000 synthetic full line images
+and 1,000 ordered 12-line frames; 4,000 direct and 4,000 intermediate binary
+mask images; exact ordinary generated multi-frame retained plane digests;
+all 25 selectors × six parameters in both mask states, 300 full synthetic
+native→Vulkan comparisons (14 validated native no-ops); all 62 independently generated fixture packets accepted by the actual shared Godot plan compiler and exact same-device Vulkan readback (60 dispatches, two native no-ops). The resident Godot stage2/stage3 oracle is included for CI; handset and actual hosted resident acceptance are distinct. No commercial title material is included.
+The current main ordinary RGBX owner is qualified; older rain versions,
+unproven private/window targets, near-plane singular/wrapping/budget cases,
+particle render families, nonzero effectors, actual commercial runtime
+coverage and Android handset acceptance remain separate and unclaimed.
+
+The first source-qualified Rain/raw + BackML/neutral integration additionally
+runs the ordinary generated C ABI VM for nine ticks / eight dirty stages.
+The six visible retained 64x48 native source planes match independent original
+simulation hashes (including continued hidden clock); ordinary binary gate0/255,
+raw temporary selector128, stale descriptor retirement and exact rebind/raw2
+are compared as full 800x600 resident RGBX. Local physical Vulkan has zero
+unequal bytes across all eight independent native-router references, with six
+real compute draws and no scene CPU frame. The existing hosted ordinary renderer
+and independent 62-case actual Stage2/Stage3 oracle remain required; handset and
+other native effects are not inferred from these cases.

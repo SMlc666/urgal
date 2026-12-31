@@ -222,7 +222,7 @@ func _initialize() -> void:
 	assert(constants[12] == 0.0 and constants[13] == 0.25 and constants[14] == 1.0 and constants[15] == 0.75)
 	assert(constants[16] == 0.5 and constants[17] == 0.0)
 	for mode: String in Plan.BLENDS:
-		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]: continue # Proven integer path is tested separately below.
+		if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask","legacy_rgbx_binary_argb_gate"]: continue # Proven integer path is tested separately below.
 		draw.blend = mode
 		var candidate := Plan.compile(plan,packet,11)
 		assert(candidate.ok)
@@ -522,6 +522,71 @@ func _initialize() -> void:
 		legacy_plan.commands[1]=changed
 		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
 	print("NATIVE_SPRITE_MASK_PLAN=PASS DIRECT_Q12_INTERMEDIATE_VIRTUAL_FORMAT2_OWNED_CLIP_NEGATIVES")
+	# Binary native ARGB gate has independent direct Q7 and zero-word
+	# intermediate semantics, not the graded Sprite mode3 mask.
+	var binary_gate:=legacy.duplicate(true)
+	binary_gate.sampling="nearest"
+	binary_gate.blend="legacy_rgbx_binary_argb_gate"
+	binary_gate.native_blend=0
+	binary_gate.native_bitmap_parameter=128
+	binary_gate.opacity=0.5
+	binary_gate.native_rgbx_mask={"kind":"binary_argb_gate","texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2",
+		"src":[0,0,1,1],"format":3,"direct":true}
+	legacy_plan.commands[1]=binary_gate
+	var binary_plan:=Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(binary_plan.ok and binary_plan.draws.size()==1,str(binary_plan))
+	var binary_words:PackedInt32Array=binary_plan.draws[0].constants.to_int32_array()
+	assert(binary_words[8]==0 and binary_words[11]==263 and binary_words[23]==0)
+	binary_gate.native_blend=1
+	legacy_plan.commands[1]=binary_gate
+	assert(Plan.compile(legacy_plan,mask_capture.packet,11).draws[0].constants.to_int32_array()[8]==128)
+	var binary_temp:=binary_gate.duplicate(true)
+	binary_temp.blend="legacy_rgbx_copy_interpolation"
+	binary_temp.native_blend=0x80
+	binary_temp.native_rgbx_mask.direct=false
+	legacy_plan.commands[1]=binary_temp
+	var binary_temp_plan:=Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(binary_temp_plan.ok and binary_temp_plan.draws.size()==1)
+	assert(binary_temp_plan.draws[0].constants.to_int32_array()[11]==130 and binary_temp_plan.draws[0].constants.to_int32_array()[23]==-2)
+	for invalid:Array in [["kind","unknown"],["format",2],["direct",false],["texture",legacy.texture],
+		["src",[0,0,0.5,1]],["threshold",0],["shift",0],["coefficients",masked.native_rgbx_mask.coefficients]]:
+		var changed:=binary_gate.duplicate(true)
+		changed.native_rgbx_mask[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	for invalid:Array in [["ignore_source_alpha",true],["sampling","linear"],["native_blend",2],["native_rgbx_mask",null]]:
+		var changed:=binary_gate.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	print("NATIVE_BINARY_ARGB_GATE_PLAN=PASS DIRECT_Q7_LITERAL_P0_VIRTUAL_ZERO_WORD_EXACT_OWNERSHIP_NEGATIVES")
+	binary_temp.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	legacy_plan.commands[1]=binary_temp
+	assert(Plan.compile(legacy_plan,mask_capture.packet,11).draws[0].constants.to_int32_array()[23]==-3)
+	var current_raw:=legacy.duplicate(true)
+	current_raw.sampling="nearest"
+	current_raw.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	legacy_plan.commands[1]=current_raw
+	assert(Plan.compile(legacy_plan,packet,11).draws[0].constants.to_int32_array()[23]==13)
+	for invalid:Array in [["native_bitmap_format",1],["sampling","linear"],["native_rgbx_raw_profile","unknown"],["ignore_source_alpha",true]]:
+		var changed:=current_raw.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,packet,11).ok)
+	binary_gate.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	legacy_plan.commands[1]=binary_gate
+	assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	# C1 is a native no-op only after accepting the actual binary source.
+	var no_op:=binary_temp.duplicate(true)
+	no_op.blend="legacy_rgbx_fade"
+	no_op.native_blend=0xc1
+	legacy_plan.commands[1]=no_op
+	var accepted_no_op:=Plan.compile(legacy_plan,mask_capture.packet,11)
+	assert(accepted_no_op.ok and accepted_no_op.draws.is_empty())
+	no_op.native_rgbx_mask.src=[0,0,0.5,1]
+	legacy_plan.commands[1]=no_op
+	assert(not Plan.compile(legacy_plan,mask_capture.packet,11).ok)
+	print("NATIVE_CURRENT_RAW_PROFILE=PASS DISTINCT_GLOBAL_LUT_AND_LOCAL_BINARY_DIRECT_TABLE_EXACT_OWNERSHIP_NEGATIVES")
 	var vector_packet:=Capture.new().capture(GeneratedVectorHost.new(),{},11)
 	assert(vector_packet.ok)
 	var vector_command:=legacy.duplicate(true)

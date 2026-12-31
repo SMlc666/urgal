@@ -1594,6 +1594,34 @@ constexpr std::array<std::array<int32_t,5>,16> SPRITE_MODE1_PHASES{{
 }};
 constexpr std::array<uint32_t,6> MODE1_A{0xc8dc1950u,0xff0adcc8u,0x01c828fau,0x80055ac8u,0xfe325a0au,0x00645a3cu};
 constexpr std::array<uint32_t,6> MODE1_B{0x0014c896u,0x80b4141eu,0xff5a3c0au,0x01d32824u,0xc8c80ad2u,0xfdf0dca0u};
+// Actual authored native Rain state, independent of the synthetic GPU
+// router oracle; retained-plane source hashes are independently checked.
+void rain_owned_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    const auto wait=[&](){call(0x80,0x5f);};
+    constexpr int32_t rain=static_cast<int32_t>(0xc1000000u);
+    call(0x80,0x60,{2,0,0});call(0x80,0x00,{1});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    call(0xc0,0x40,{64,48});call(0xc0,0x46,{rain,-100,300,1000,100,-1000,2000});
+    call(0xc0,0x47,{rain,60});call(0xc0,0x48,{rain,350});call(0xc0,0x49,{rain,static_cast<int32_t>(0xffc05a28u)});
+    call(0xc0,0x4a,{rain,4});call(0xc0,0x4b,{rain,20});call(0xc0,0x4c,{rain,0,0,0});call(0xc0,0x4d,{rain,0,0,0});
+    call(0xc0,0x4e,{rain,100});call(0xc0,0x42,{rain,40});call(0xc0,0x44,{rain,1});call(0xc0,0x45,{rain,0,0,1,0,100});
+    call(0xc0,0x4f,{1,60});wait();wait();
+    call(0x90,0x11,{30,64,48,3});call(0x90,0x13,{30,0});call(0xc0,0x43,{rain,30});wait();
+    call(0x90,0x13,{30,255});call(0xc0,0x45,{rain,0,0,1,128,100});wait();
+    call(0xc0,0x45,{rain,0,0,128,37,100});wait();
+    call(0x90,0x12,{30});call(0x90,0x11,{30,64,48,3});call(0x90,0x13,{30,1});wait();
+    call(0xc0,0x43,{rain,30});call(0xc0,0x45,{rain,0,0,2,64,100});wait();
+    call(0xc0,0x44,{rain,0});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 void sprite_mode1_fixture(const fs::path& root){
     Bytes bp;
     const auto push=[&](int32_t value){
@@ -1723,6 +1751,9 @@ int main(int argc, char** argv) {
     }
     if (argc==3&&std::string_view(argv[1])=="--mode5-mip-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_mip_fixture(root);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--rain-owned-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));rain_owned_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--sprite-mode1-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));sprite_mode1_fixture(root);return 0;
@@ -3743,6 +3774,36 @@ int main(int argc, char** argv) {
             }
             assert(phase==8);
             std::puts("ETHORNELL_NATIVE_BACKRPL=PASS EIGHT_ACTUAL_PHASES DIRECT_RGBX_NEAREST_Q4_SOURCE_TRANSLATION_RETAINED_OWNER");
+        }
+        {
+            const auto game=root/"rain-owned";rain_owned_fixture(game);
+            Session strict(api,game,root/"rain-owned-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<uint64_t,8> plane_hash{0x6e431751526de325ULL,0x8034abb30ffe2146ULL,0x65304116f5e5f4a7ULL,0xfb1c09fe92504da8ULL,0xc3f9c56086fba5caULL,0,0xa0c986aff587eaa5ULL,0};
+            constexpr std::array<int,8> mask_gate{-1,-1,0,255,255,-1,1,-1};
+            for(size_t tick=1;tick<=9;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==(tick<9));assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==9));
+                if(tick==9)continue;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const auto hash=plane_hash[tick-1];const auto gate=mask_gate[tick-1];bool have_plane=false,have_mask=false;
+                for(uint32_t i=0;i<view.texture_count;++i){
+                    const auto& tex=view.textures[i];
+                    if(tex.width==800&&tex.height==600)continue;
+                    assert(tex.width==64&&tex.height==48&&tex.byte_len==64*48*4);
+                    const bool mask=gate>=0&&[&](){for(size_t j=0;j<tex.byte_len;j+=4)if(tex.pixels[j]!=gate)return false;return true;}();
+                    if(mask){assert(!have_mask);have_mask=true;continue;}
+                    uint64_t actual=0xcbf29ce484222325ULL;for(size_t j=0;j<tex.byte_len;++j)actual=(actual^tex.pixels[j])*0x100000001b3ULL;
+                    assert(!have_plane&&actual==hash);have_plane=true;
+                }
+                assert(have_plane==(hash!=0)&&have_mask==(gate>=0));
+                assert((json.find("\"kind\":\"binary_argb_gate\"")!=std::string_view::npos)==(gate>=0));
+                const bool raw=tick==1||tick==2||tick==5||tick==7;
+                assert((json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==raw);
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            std::puts("ETHORNELL_NATIVE_RAIN_OWNED=PASS EIGHT_ACTUAL_STAGES EXACT_RETAINED_SOURCE_MASK_STALE_REBIND_HIDDEN");
         }
         {
             const auto game=root/"sprite-mode1";sprite_mode1_fixture(game);

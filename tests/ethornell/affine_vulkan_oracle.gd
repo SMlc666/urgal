@@ -848,6 +848,93 @@ func _exercise_native_backml_odd() -> bool:
 	return good and receipt.ok
 
 
+## Independently generated full native raw-pixel references. The source
+## fixture contains authored synthetic bytes only, no original assets.
+## Reuse exactly the same main-device resident renderer and compare both
+## readback and presented canvas; no CPU submission or second backend.
+func _exercise_native_rain_current() -> bool:
+	var value:Variant=JSON.parse_string(FileAccess.get_file_as_string("res://tests/ethornell/native_rain_source_fixture.json"))
+	if not value is Dictionary or value.get("schema")!="urgal.ethornell.rain.generated-native.v1" or not value.get("cases") is Array:return false
+	var cases:Array=value.cases
+	if cases.size()!=62:return false
+	var size:=Vector2i(12,9)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var key_a:="img_000000000000ae01"
+	var key_mask:="img_000000000000ae02"
+	var key_base:="img_000000000000ae03"
+	var names:={}
+	var generation:=0
+	var good:=true
+	for row:Dictionary in cases:
+		if not row.get("name") is String or names.has(row.name):good=false;break
+		names[row.name]=true
+		var k:=int(row.index)
+		# Different generated content has a different immutable source key.
+		key_a="img_%016x"%(0xae0000+k*3+1)
+		key_mask="img_%016x"%(0xae0000+k*3+2)
+		key_base="img_%016x"%(0xae0000+k*3+3)
+		var mode:=int(row.selector)
+		var p:=int(row.parameter)
+		var masked:bool=row.masked
+		var source:=PackedByteArray()
+		var base:=PackedByteArray()
+		var gate:=PackedByteArray()
+		for i in 45:
+			source.append_array(PackedByteArray([(i*29+k*17+3)%256,(i*63+k*11+101)%256,(i*83+k*23+57)%256,[0,1,2,127,128,253,254,255][(i+k)%8]]))
+		for i in 108:
+			base.append_array(PackedByteArray([(i*13+k*37+17)%256,(i*57+k*3+91)%256,(i*89+k*19+43)%256,255]))
+		for i in 104:gate.append_array(PackedByteArray([[0,1,255,128][(i+k)%4],0,0,255]))
+		var expected:=Marshalls.base64_to_raw(String(row.expected))
+		if expected.size()!=size.x*size.y*4:good=false;break
+		fixture.rows.assign([{"key":key_a,"width":9,"height":5,"rgba":source},{"key":key_mask,"width":13,"height":8,"rgba":gate},
+			{"key":key_base,"width":12,"height":9,"rgba":base}])
+		generation+=1;fixture.generation=generation
+		var captured:=capture.capture(fixture,{},generation)
+		if not captured.ok:good=false;break
+		var sx:=k%3
+		var sy:=k%2
+		var draw:=_legacy_draw(key_a,1,[1-sx,2-sy,9,5],[1,2,9-sx,5-sy],256-p,false,2,mode)
+		var direct:bool=masked and mode in [0,1,0x20]
+		if direct:draw.blend="legacy_rgbx_binary_argb_gate"
+		elif mode in [2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27]:draw.blend="legacy_rgbx_arithmetic"
+		elif mode in [0x80,0xf0]:draw.blend="legacy_rgbx_copy_interpolation"
+		elif mode in [5,0xc0,0xc1]:draw.blend="legacy_rgbx_fade"
+		elif mode in [0x40,0x41,0xff]:draw.blend="legacy_rgbx_mask_channel"
+		if not direct:draw.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+		if masked:
+			draw.native_rgbx_mask={"kind":"binary_argb_gate","texture":key_mask,"texture_id":2,"revision":"1",
+				"src":[2.0/13.0,1.0/8.0,9.0/13.0,5.0/8.0],"format":3,"direct":direct}
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,"logical_height":size.y,
+			"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"81",
+			"commands":[{"op":"clear","color":[0,0,0,1]},_legacy_draw(key_base,3,[0,0,size.x,size.y],null,256,true),draw]}
+		if not session.submit_owned(plan,captured.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		if not rendered.ok or rendered.get("capture_status")!="pending":push_error(str(rendered));good=false;break
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		for key:String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(key,-1)!=0:good=false
+		if not good:break
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for i in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("NATIVE_RAIN_CURRENT_GPU_CASE ",row.name," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+		if not good:break
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and names.size()==62:print("ETHORNELL_NATIVE_RAIN_CURRENT_GPU=PASS CASES=62 EXACT_SOURCE_NORMALIZED_RGBA EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+	return good and receipt.ok and names.size()==62
+
+
 func _execute_matrix(directory: String, cases: Array, expected_cases: int) -> bool:
 	var actual := _surface(Vector2i(64,64))
 	var reference := _surface(Vector2i(64,64))
@@ -921,6 +1008,7 @@ func _run() -> void:
 	if not await _exercise_legacy_rgbx(): quit(1); return
 	if not await _exercise_native_backml_odd(): quit(1); return
 	if not await _exercise_native_mode6(): quit(1); return
+	if not await _exercise_native_rain_current(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

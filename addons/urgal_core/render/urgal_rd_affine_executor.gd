@@ -217,6 +217,12 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		ivec4 b=ivec4(floor(texelFetch(secondary_image,p.src.zw+local,0)*255.0+0.5));
 		return uvec4(a+(((b-a)*p.level.z)>>8));
 	}
+	if(p.axis_bounds.w==-2||p.axis_bounds.w==-3){
+		// Native binary format-3 mask: each pixel selects the entire
+		// ARGB word or zero, including hidden RGB. No graded alpha.
+		uint mask_byte=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
+		return mask_byte==0u ? uvec4(0) : uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+	}
 	if(p.axis_bounds.w==-1){
 		// 419500: format-2 intermediate sampled in-place by the final
 		// destination blitter. Threshold zero clears hidden RGB too.
@@ -227,7 +233,7 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		sample_color.a=p.axis.z==1 ? uint(cover) : (sample_color.a*uint(cover))>>8u;
 		return sample_color;
 	}
-	if(p.axis_bounds.w==0 || (p.axis_bounds.w>=15&&p.axis_bounds.w<=18))
+	if(p.axis_bounds.w==0 || p.axis_bounds.w==13 || (p.axis_bounds.w>=15&&p.axis_bounds.w<=18))
         return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
 	if((p.axis_bounds.z&1)==1) {
@@ -368,6 +374,7 @@ void main() {
 	}
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
+	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==-3);
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
 	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.
 	if(operation==2+0xff && p.level.x>=4 && p.axis_bounds.w!=10) {
@@ -387,6 +394,17 @@ void main() {
 		ivec4 mixed=a+(((b-a)*p.level.z)>>8);
 		if(mixed.a!=0) {
 			d.rgb=uvec3(clamp(((ivec3(d.rgb)*(256-mixed.a))>>8)+mixed.rgb,ivec3(0),ivec3(255)));
+			imageStore(target_image,target,vec4(d)/255.0);
+		}
+		return;
+	}
+	if(operation==263) {
+		// Native direct binary mask (format3/ARGB2 -> RGBX). Unlike
+		// ordinary raw0 pairs it never copies even opaque ARGB.
+		uint gate=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
+		int k=int(((s.a>>1u)*uint(256-p.level.x))>>8u);
+		if(gate!=0u && k!=0){
+			d.rgb=uvec3(clamp(ivec3(d.rgb)+(((ivec3(s.rgb)-ivec3(d.rgb))*k)>>7),ivec3(0),ivec3(255)));
 			imageStore(target_image,target,vec4(d)/255.0);
 		}
 		return;
@@ -460,7 +478,7 @@ void main() {
 			// The native copy router ignores object p. 2->RGBX copies
 			// seven-bit premultiplied RGB, not source-over. The target's
 			// fourth byte is unused; retain opaque presentation alpha.
-			d.rgb=p.level.y==1 ? s.rgb : (s.rgb*(s.a>>1u))>>7u;
+			d.rgb=p.level.y==1 ? s.rgb : (s.rgb*(current_raw&&s.a>=254u ? 128u : s.a>>1u))>>7u;
 			imageStore(target_image,target,vec4(d)/255.0);
 			return;
 		}
@@ -478,7 +496,7 @@ void main() {
 				else {
 					if(s.a<2u) return;
 					ivec3 dv=ivec3(d.rgb);
-					d.rgb=uvec3(dv+(((ivec3(faded)-dv)*int(s.a>>1u))>>7));
+					d.rgb=uvec3(dv+(((ivec3(faded)-dv)*(current_raw&&s.a>=254u ? 128 : int(s.a>>1u)))>>7));
 				}
 			}
 			imageStore(target_image,target,vec4(d)/255.0);
@@ -498,7 +516,7 @@ void main() {
 			mode=aliases[mode-0x21];intensity=256-intensity;
 		}
 		bool rgb=p.level.y==1;
-		if(intensity==0 || (!rgb && !backml16562 && s.a<2u && mode!=7)) return;
+		if(intensity==0 || (!rgb && !backml16562 && !current_raw && s.a<2u && mode!=7)) return;
 		if(backml16562 && !rgb && intensity==256 && (mode==2||mode==3)) return;
 		int k=rgb ? intensity>>1 : (int(s.a>>1u)*intensity)>>8;
 		ivec3 sv=ivec3(s.rgb), dv=ivec3(d.rgb), out_rgb=dv;
@@ -509,14 +527,14 @@ void main() {
 			if(rgb) out_rgb=dv+(((sv-ivec3(256))*k*(dv*2))>>16);
 			else out_rgb=dv+((((sv*dv)>>8)-dv)*k>>7);
 		} else if(mode==6) {
-			if(backml16562 && !rgb) weighted=(sv*((int(s.a)*intensity)>>8))>>8;
+			if((backml16562||current_raw) && !rgb) weighted=(sv*((int(s.a)*intensity)>>8))>>8;
 			out_rgb=dv+weighted-((dv*weighted)>>8);
 		}
 		else if(mode==7 && !rgb) out_rgb=(dv*(256-((int(s.a)*intensity)>>8)))>>8;
 		else if(mode==8 || mode==9) {
 			ivec3 mask=mode==8 ? dv : sv;
 			ivec3 low=(sv*dv)>>7;
-			if(backml16562){
+			if(backml16562||current_raw){
 				ivec3 high=2*(sv+dv)-ivec3(255)-low;
 				ivec3 overlay=mix(low,high,greaterThan(mask,ivec3(127)));
 				out_rgb=rgb ? dv+(((overlay-dv)*intensity)>>8) :
@@ -583,7 +601,7 @@ void main() {
 	bool copy_rgb=false;
 	if(coverage==256u && s.a>=254u) {
 		int peer=local.x^1;
-		copy_rgb=peer>=p.dest.z || (filter_count>0?filtered_peer.a:native_rgbx_sample(ivec2(peer,local.y)).a)>=254u;
+		copy_rgb=current_raw || peer>=p.dest.z || (filter_count>0?filtered_peer.a:native_rgbx_sample(ivec2(peer,local.y)).a)>=254u;
 	}
 	// Original BackML 419900 fully covered ARGB p0 copies only
 	// qualifying opaque pairs/odd tail. Its mixed-alpha pair is a true
@@ -875,7 +893,7 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 
 
 static func _is_legacy(draw: Dictionary) -> bool:
-	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]
+	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask","legacy_rgbx_binary_argb_gate"]
 
 
 func _initialize_legacy_pipeline() -> bool:

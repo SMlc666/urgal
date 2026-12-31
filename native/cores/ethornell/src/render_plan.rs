@@ -261,7 +261,7 @@ impl PlanHost {
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
-                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample,native_rgbx_horizontal_filter,native_rgbx_mosaic,native_rgbx_displacement,native_rgbx_perspective, ..
+                    linear_sampling, clip, blend_mode, native_rgbx_parameter, native_rgbx_raw_profile, native_rgbx_transition, native_rgbx_mask, native_rgbx_fixed16_sample,native_rgbx_vector_sample,native_rgbx_horizontal_filter,native_rgbx_mosaic,native_rgbx_displacement,native_rgbx_perspective, ..
                 } => {
                     let tex = by_id.get(texture).ok_or(BAD)?;
                     let blend = match entry.blend {
@@ -278,6 +278,7 @@ impl PlanHost {
                         Some(HostPlanBlend::LegacyRgbxTransition) => "legacy_rgbx_transition",
                         Some(HostPlanBlend::LegacyRgbxMasked) => "legacy_rgbx_masked",
                         Some(HostPlanBlend::LegacyRgbxSpriteMask) => "legacy_rgbx_sprite_mask",
+                        Some(HostPlanBlend::LegacyRgbxBinaryArgbGate) => "legacy_rgbx_binary_argb_gate",
                         Some(HostPlanBlend::Unrecovered(raw)) => return Err(unrecovered_blend_error(raw, draw_index)),
                         None => return Err(BAD),
                     };
@@ -300,6 +301,9 @@ impl PlanHost {
                             NativeRgbxMaskKind::Sprite{source_format,threshold,shift,direct}=>{
                                 value["kind"]=json!("sprite");value["source_format"]=json!(source_format);
                                 value["threshold"]=json!(threshold);value["shift"]=json!(shift);value["direct"]=json!(direct);
+                            }
+                            NativeRgbxMaskKind::BinaryArgbGate{direct}=>{
+                                value["kind"]=json!("binary_argb_gate");value["direct"]=json!(direct);
                             }
                         }
                         Ok::<_,(Cow<'static,str>,i32)>(value)
@@ -407,9 +411,10 @@ impl PlanHost {
                         "opacity":opacity,"ignore_source_alpha":ignore_source_alpha,
                         "sampling":if *linear_sampling {"linear"} else {"nearest"},
                         "blend":blend,"native_blend":blend_mode,"rasterized_text":entry.rasterized_text,
-                        "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked"|"legacy_rgbx_sprite_mask") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
+                        "native_bitmap_format":if matches!(blend,"legacy_rgb_alpha7"|"legacy_rgbx_arithmetic"|"legacy_rgbx_copy_interpolation"|"legacy_rgbx_fade"|"legacy_rgbx_mask_channel"|"legacy_rgbx_transition"|"legacy_rgbx_masked"|"legacy_rgbx_sprite_mask"|"legacy_rgbx_binary_argb_gate") { Some(if *ignore_source_alpha {1} else {2}) } else { None },
                         "native_rgbx_secondary":secondary,
                         "native_rgbx_mask":mask,
+                        "native_rgbx_raw_profile":native_rgbx_raw_profile.map(|profile|match profile{ethornell_vm::render::NativeRgbxRawProfile::Bgi16562ArgbToRgbx=>"bgi_16562_argb_to_rgbx"}),
                         "native_rgbx_fixed16_sample":fixed16,
                         "native_rgbx_vector_sample":vector,
                         "native_rgbx_horizontal_filter":native_rgbx_horizontal_filter.map(|filter|json!({
