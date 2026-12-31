@@ -659,6 +659,69 @@ func _initialize() -> void:
 	ml_plan.commands[1]=ml_temp
 	assert(not Plan.compile(ml_plan,packet,11).ok,"Unqualified version-dependent BackML overlay")
 	print("NATIVE_BACKML_PLAN=PASS ODD_TARGET_DIRECT_MODE8_TEMP_Q4_FORMAT_GEOMETRY_UNQUALIFIED_REFUSED")
+	var argb_backml:=ml_direct.duplicate(true)
+	argb_backml.ignore_source_alpha=false
+	argb_backml.native_bitmap_format=2
+	argb_backml.native_rgbx_fixed16_sample.kind="backml_argb_scaled_fixed16"
+	argb_backml.native_rgbx_fixed16_sample.source_format=2
+	argb_backml.native_rgbx_fixed16_sample.direct_alpha=true
+	argb_backml.native_rgbx_fixed16_sample.filter="bilinear_q4"
+	ml_plan.commands[1]=argb_backml
+	var scaled_argb:=Plan.compile(ml_plan,packet,11)
+	assert(scaled_argb.ok and scaled_argb.draws[0].constants.to_int32_array().slice(14,16)==PackedInt32Array([2,1]))
+	var full_argb:=argb_backml.duplicate(true)
+	full_argb.rect=[0,0,2,2]
+	full_argb.native_rgbx_fixed16_sample.kind="backml_argb_full_fixed16"
+	full_argb.native_rgbx_fixed16_sample.destination=[0,0,2,2]
+	full_argb.native_rgbx_fixed16_sample.start=[0,0]
+	full_argb.native_rgbx_fixed16_sample.step_x=[65536,0]
+	full_argb.native_rgbx_fixed16_sample.step_y=[0,65536]
+	full_argb.native_rgbx_fixed16_sample.filter="nearest"
+	full_argb.native_rgbx_fixed16_sample.direct_alpha=false
+	full_argb.native_bitmap_parameter=0
+	full_argb.opacity=1.0
+	var full_plan:=ml_plan.duplicate(true)
+	full_plan.logical_width=2
+	full_plan.logical_height=2
+	full_plan.logical_size=[2,2]
+	full_plan.commands[1]=full_argb
+	var full_argb_receipt:=Plan.compile(full_plan,packet,11)
+	assert(full_argb_receipt.ok and full_argb_receipt.draws.size()==1)
+	var full_argb_words:PackedInt32Array=full_argb_receipt.draws[0].constants.to_int32_array()
+	assert(full_argb_words[8]==256 and full_argb_words[14]==2 and full_argb_words[15]==0 and full_argb_words[23]==9)
+	for bad: Array in [["start",[65536,0]],["start",[32768,0]],["step_x",[65535,0]],["direct_alpha",true],["filter","bilinear_q4"],["source_format",1]]:
+		var changed:=full_argb.duplicate(true)
+		changed.native_rgbx_fixed16_sample[bad[0]]=bad[1]
+		full_plan.commands[1]=changed
+		assert(not Plan.compile(full_plan,packet,11).ok,"BackML full ARGB admission")
+	print("NATIVE_BACKML_ARGB_PLAN=PASS FULL_INTEGER_CROP_P0_PAIR_FLAG_SCALED_LUT_EXACT_NEGATIVES")
+	var version_temp:=argb_backml.duplicate(true)
+	version_temp.blend="legacy_rgbx_arithmetic"
+	version_temp.native_blend=8
+	version_temp.native_rgbx_fixed16_sample.kind="backml_bgi16562_fixed16"
+	version_temp.native_rgbx_fixed16_sample.direct_alpha=false
+	ml_plan.commands[1]=version_temp
+	var version_receipt:=Plan.compile(ml_plan,packet,11)
+	assert(version_receipt.ok and version_receipt.draws[0].constants.to_int32_array()[23]==10)
+	for bad: Array in [["direct_alpha",true],["source_format",1],["destination",[0,0,2,2]],["kind","backml_fixed16"]]:
+		var changed:=version_temp.duplicate(true)
+		changed.native_rgbx_fixed16_sample[bad[0]]=bad[1]
+		ml_plan.commands[1]=changed
+		assert(not Plan.compile(ml_plan,packet,11).ok,"Versioned BackML must preserve exact native domain and geometry")
+	var hidden:=version_temp.duplicate(true)
+	hidden.native_bitmap_format=1
+	hidden.ignore_source_alpha=true
+	hidden.native_rgbx_fixed16_sample.source_format=1
+	hidden.blend="legacy_rgbx_mask_channel"
+	hidden.native_blend=0xff
+	hidden.native_bitmap_parameter=3
+	hidden.opacity=253.0/256.0
+	ml_plan.commands[1]=hidden
+	assert(not Plan.compile(ml_plan,packet,11).ok,"Native RGB1 hidden fourth byte is still unqualified")
+	hidden.native_bitmap_parameter=4
+	hidden.opacity=252.0/256.0
+	assert(Plan.compile(ml_plan,packet,11).ok,"Versioned format1 channel copy is qualified")
+	print("NATIVE_BACKML_VERSION_PLAN=PASS DISTINCT_TEMPORARY_FORMAT_DOMAIN_GEOMETRY_HIDDEN_CHANNEL_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

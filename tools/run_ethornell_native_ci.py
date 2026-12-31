@@ -177,6 +177,111 @@ def write_backdst_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":manifest}),encoding="utf-8")
 
 
+def write_backml_version_reference(directory: Path) -> None:
+    """Independent native 1.656.2 virtual bitmap final-router, authored source bytes."""
+    directory.mkdir()
+    phases=[
+        (1,2,128,65536,0),(1,3,128,65536,0),(1,4,27,32768,1),(1,5,255,65536,0),
+        (1,6,128,32768,1),(1,7,27,65536,0),(1,8,256,65536,0),(1,9,127,32768,1),
+        (1,0x21,0,65536,0),(1,0x26,27,32768,1),(1,0x27,255,65536,0),(1,0x40,0,65536,0),
+        (1,0x41,0,65536,0),(1,0xff,4,32768,1),
+        (2,2,128,65536,0),(2,3,27,32768,1),(2,4,255,65536,0),(2,5,0,65536,0),
+        (2,6,256,32768,1),(2,7,27,65536,0),(2,8,256,65536,0),(2,9,127,32768,1),
+        (2,0x22,0,65536,0),(2,0x24,0,32768,1),(2,0x26,27,32768,1),
+        (2,0x40,0,65536,0),(2,0x80,17,65536,0),(2,0xc1,0,65536,0),
+        (2,0xff,3,65536,0),(2,0xff,4,65536,0),
+    ]
+    rgb=((200,100,40),(20,240,190),(255,0,127),(1,250,5),(0,0,0),(80,160,240))
+    alphas=(254,255,128,27,0,1)
+    def sample(x: int,y: int,anchor: int,linear: int) -> tuple[int,...]:
+        q=x*65536-anchor
+        def tap(i: int)->tuple[int,...]:return (*rgb[y*3+i],alphas[y*3+i]) if 0<=i<3 and 0<=y<2 else (0,0,0,0)
+        if not linear:return tap((q+32768)//65536)
+        left,right=tap(q//65536),tap(q//65536+1)
+        return tuple(v+(z-v)*((q>>12)&15)//16 for v,z in zip(left,right))
+    def bitmap(s: tuple[int,...],d: tuple[int,...],fmt: int,mode: int,p: int,peer_alpha: int)->bytes:
+        if 0x21<=mode<=0x27:mode,p=(2,3,4,6,7,8,9)[mode-0x21],256-p
+        a=s[3]
+        if mode==0x40:return bytes((0,0,0,255) if (any(s[:3]) if fmt==1 else (a==255 if p==0 else a!=0)) else (*d,255))
+        if mode==0x41:return bytes((0,0,0,255))
+        if mode==0xff:
+            if p==3:return bytes((a,a,a,255))
+            return bytes((*s[:3],255) if fmt==1 or a>=254 and peer_alpha>=254 else (*d,255))
+        if mode==0x80:return bytes((*s[:3],255) if fmt==1 else (0,0,0,255))
+        if mode==0xc1:return bytes((*tuple((v*(256-p)+255*p)//256 for v in s[:3]),255) if fmt==1 else (*d,255))
+        if mode in (5,0xc0):return bytes((*tuple(v*(256-p)//256 for v in s[:3]),255) if fmt==1 else ((0,0,0,255) if p==0 else (*d,255)))
+        result=[]
+        k=(a//2)*p//256
+        for sv,dv in zip(s[:3],d):
+            weighted=sv*p//256 if fmt==1 else sv*k//128
+            if mode==2:v=dv if fmt==2 and p==256 else dv+weighted
+            elif mode==3:v=dv if fmt==1 or p==256 else dv-weighted
+            elif mode==4:v=dv+((sv-256)*(p//2)*(dv*2)//65536 if fmt==1 else (sv*dv//256-dv)*k//128)
+            elif mode==6:
+                if fmt==2:weighted=sv*(a*p//256)//256
+                v=dv+weighted-dv*weighted//256
+            elif mode==7:v=dv if fmt==1 else dv*(256-a*p//256)//256
+            else:
+                product=sv*dv//128
+                overlay=2*(sv+dv)-255-product if (dv if mode==8 else sv)>127 else product
+                v=dv+(overlay-dv)*p//256 if fmt==1 else dv+(overlay-dv)*(a*p//16)//4096
+            result.append(min(255,max(0,v)))
+        return bytes((*result,255))
+    cases=[]
+    for i,(fmt,mode,parameter,anchor,linear) in enumerate(phases):
+        base=tuple(v*(256-i%2)//256 for v in (100,80,60))
+        def pixel(x: int,y: int)->bytes:
+            return bitmap(sample(x,y,anchor,linear),base,fmt,mode,parameter,sample(x^1,y,anchor,linear)[3])
+        rows=[b"".join(pixel(x,y) for x in range(800)) for y in range(3)]
+        pixels=rows[0]+rows[1]+rows[2]*598
+        name=f"frame-{i+1}.rgba";(directory/name).write_bytes(pixels)
+        cases.append({"file":name,"tick":1 if i==0 else 2*i})
+    for i in range(30,35):
+        color=(0,0,0,255) if i%2==0 else (80,180,50,255)
+        name=f"frame-{i+1}.rgba";(directory/name).write_bytes(bytes(color)*800*600)
+        cases.append({"file":name,"tick":2*i})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backml-version-oracle.v1",
+        "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
+def write_backml_argb_reference(directory: Path) -> None:
+    """Independent RGBX original fast pair and scaled direct LUT."""
+    directory.mkdir()
+    parameters=[0,1,27,128,255,256,0,27,0,128,0,0,256]
+    front=(200,100,40);back=(100,80,60)
+    alpha_full=(255,254,127,255)
+    alpha_small=(254,255,128,27,0,1)
+    def full_alpha(x: int) -> int:return alpha_full[x] if x<4 else 128
+    def tap(x: int,y: int) -> tuple[int,...]:
+        return (*front,alpha_small[y*3+x]) if 0<=x<3 and 0<=y<2 else (0,0,0,0)
+    manifest=[]
+    for i,p in enumerate(parameters):
+        def pixel(x: int,y: int) -> bytes:
+            if i in (5,12):return bytes((*back,255))
+            full=i<5 or i==10
+            if full or i==11:
+                # For phase 11 actual Q16 nearest step 65537 maps these
+                # 800 pixels to the same coordinates but uses the scaled LUT.
+                a=full_alpha(x);rgb=front
+            elif i in (6,7):
+                v=tap(x-1,y);rgb,a=v[:3],v[3]
+            else:
+                q=x*65536-32768;xx=q//65536;f=(q>>12)&15
+                l,r=tap(xx,y),tap(xx+1,y)
+                v=tuple(v+(z-v)*f//16 for v,z in zip(l,r));rgb,a=v[:3],v[3]
+            if full and p==0:
+                return bytes((*rgb,255)) if a>=254 and full_alpha(x^1)>=254 else bytes((*back,255))
+            weight=(((a>>1) if full or a<254 else 128)*(256-p))>>8
+            return bytes((*[d+(s-d)*weight//128 for s,d in zip(rgb,back)],255))
+        rows=[b"".join(pixel(x,y) for x in range(800)) for y in range(3)]
+        pixels=rows[0]+rows[1]+rows[2]*598
+        assert len(pixels)==800*600*4
+        name=f"frame-{i+1}.rgba";(directory/name).write_bytes(pixels)
+        manifest.append({"file":name,"tick":1+2*i})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-backml-argb-oracle.v1",
+        "width":800,"height":600,"cases":manifest}),encoding="utf-8")
+
+
 def write_backml_reference(directory: Path) -> None:
     """Independent original RGB1 direct/temporary BackML pixel formula."""
     directory.mkdir()
@@ -652,6 +757,10 @@ def main() -> None:
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
     sprite_mode1_game = scratch / "sprite-mode1-game"
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    backml_version_game = scratch / "backml-version-game"
+    run([proof,"--backml-version-fixture",backml_version_game],env=env,timeout=60)
+    backml_argb_game = scratch / "backml-argb-game"
+    run([proof,"--backml-argb-fixture",backml_argb_game],env=env,timeout=60)
     backml_game = scratch / "backml-game"
     run([proof,"--backml-fixture",backml_game],env=env,timeout=60)
     backs_game = scratch / "backs-game"
@@ -988,6 +1097,26 @@ def main() -> None:
         if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
                 or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
             raise RuntimeError("ordinary native BackS Vulkan comparison failed")
+        backml_version_reference=scratch/"backml-version-reference"
+        write_backml_version_reference(backml_version_reference)
+        backml_version_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backml_version_game,scratch/"backml-version-gpu-save",
+                               launcher_core.parent,"backml-version-vulkan",backml_version_reference],env=env,capture=True,timeout=120)
+        print(backml_version_gpu,end="")
+        if ("ETHORNELL_BACKML_VERSION_NORMAL=PASS BACKEND=VULKAN VM_STEPS=70 DIRTY_FRAMES=35 EXACT_RGBA CPU_SUBMISSIONS=0 VERSIONED_TWO_FORMATS_BASE_CLEAR_NOOP" not in backml_version_gpu
+                or "SCRIPT ERROR" in backml_version_gpu or "ObjectDB instance" in backml_version_gpu):
+            raise RuntimeError("Ethornell version-qualified BackML ordinary GPU matrix failed")
+        backml_argb_reference=scratch/"backml-argb-reference"
+        write_backml_argb_reference(backml_argb_reference)
+        backml_argb_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",backml_argb_game,scratch/"backml-argb-gpu-save",
+                               launcher_core.parent,"backml-argb-vulkan",backml_argb_reference],env=env,capture=True,timeout=120)
+        print(backml_argb_gpu,end="")
+        if ("ETHORNELL_BACKML_ARGB_NORMAL=PASS BACKEND=VULKAN VM_STEPS=27 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_PAIR_ONLY_P0_SCALED_LUT" not in backml_argb_gpu
+                or "SCRIPT ERROR" in backml_argb_gpu or "ObjectDB instance" in backml_argb_gpu):
+            raise RuntimeError("ordinary native BackML direct ARGB Vulkan comparison failed")
         backml_reference=scratch/"backml-reference"
         write_backml_reference(backml_reference)
         backml_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",

@@ -1045,6 +1045,42 @@ qualified advancing scene, after the initial 219 validations. A separately gener
 revealed manual MESSAGE_KEY page is separately qualified below; it is
 not confused with the hard-WAIT admission.
 
+The shared native bridge can optionally issue the exact bounded ordered
+descriptor receipt of its already fully acquired current frame. UTR1 is
+the instance epoch, descriptor count and fixed little-endian ordered
+scalar rows (ID, extent, source stride, immutable allocation token and
+existing canonical content key), not a sequence hash, pixel sampling or
+a native address. The native owner refuses stale, foreign, transition,
+empty, malformed or legacy snapshots. This adds one GDExtension getter,
+not a new native core ABI or engine-specific renderer. Only an explicitly
+opted-in script-free native capture on a strictly advancing frame with
+complete canonical descriptors and exact same receipt bytes can issue a
+new logical packet sharing the same immutable validated rows/dictionaries.
+The previous accepted visual plan remains independent; this receipt never
+qualifies rendering, input, history or display reuse on its own. Any
+changed receipt takes the existing complete capture. A first packet,
+default capture, alternate aliases, script peer, same-frame acquisition,
+legacy or non-current source may not use the shortcut. An unknown format
+only declines the optimization.
+
+Actual local authored native A/B across six alternating pairs (same native
+core and all three full-raster hashes exact in every process) reduced the
+12-tick hard-WAIT capture median from 17.29 to 0.83 ms and manual
+MESSAGE_KEY from 17.64 to 0.83 ms. The complete pre-render fast-path
+medians for the same 12 ticks changed 62.19→50.60 ms and 69.68→55.31 ms;
+cold full qualification measured 18.43→19.95 and 18.26→19.42 ms; changed
+Enter measured 0.46→0.52 and 0.67→0.50 ms. A same-process alternating
+exact previous/new packet-only control over 55 actual chronological frames
+independently gives 13 unchanged median 1224→25 us, 40 changed
+528.5→532 us, and 36 paired cold 219-row captures 1223→1236 us, with every
+ordered descriptor/payload exact. It isolates small changed/cold receipt
+cost rather than inferring it from full-process measurements. Existing
+native unit, shared real Siglus/peer Ethornell provenance, same-frame and
+default 167 independent alias reads, forged script, legacy, epoch,
+owner, stale frame and changed input controls remain required. This is
+local source/host work, not a measured phone frame rate, hosted GPU
+acceptance or commercial-original parity.
+
 A real accepted compact source is first fully validated against a narrow
 known schema. Every dictionary key count, scalar leaf/known string, clip,
 explicit 2D pivot and exact frame-index field is checked; duplicate,
@@ -1128,7 +1164,8 @@ submission by the input-count rule. Altering the actual message
 observation to pointer offers 2/3 (or no offer) is refused. A real
 Enter consumes actual wait sequence1, then real PAGE reveal changes
 the source and emits distinct wait2 with 512 new native RGBA reads
-during the transition.
+during the transition on the pre-glyph-reuse native core. The independently
+proved native glyph change below reduces that actual transition to 76.
 
 Separate actual authored source controls: the first Enter during
 incomplete reveal makes the first wait visible at frame5 without any
@@ -1158,3 +1195,65 @@ after one retained native generation. The independent native ink
 constraints remain for both pages. Hosted Godot and Android are
 NOT_RUN locally; these local timings and offscreen shader proofs are
 not phone FPS, stock game parity, or CPU/GPU byte parity.
+
+### Native projected glyph raster owner lifetime
+
+The native MWND projected-glyph path previously rerasterized all glyph
+shadow/fuchi/body layers whenever text reveal marked the projection dirty,
+even though those raster inputs were unchanged. The existing ImageManager
+replaced the Arc and revision of every baked image, so the host correctly
+observed new texture ownership and could not avoid retransfers. The fix
+retains only the existing per-glyph slot's proven raster, not a generic
+content hash cache or an alternate renderer. The key is the actual local
+raster character, size, vertical mode, complete style and owner-local
+selected font epoch. Glyph positions, reveal and visibility are separate
+layout/sprite state. Every retained layer needs the exact ImageHandle,
+current ImageManager owner, immutable Arc, revision and raster bearing
+offset. Changes, disabled layers, missing glyphs, failed/foreign/stale
+owners, mutable image replacement, clear/inactive slots and selected
+font/project/host/fallback changes take the existing raster path. A
+failed no-font resolution does not repeatedly dirty unchanged emergency
+bitmap text. No missing glyph is certified as a valid loaded face proof.
+
+The actual normal R/PAGE fixture, old and new native cores, 42 distinct
+native frames, was executed in six paired alternating processes each:
+all 12x42 full IR JSON, complete CPU RGBA8, exact ordered native descriptor
+key/extent and canonical payload bytes, and native input/wait receipt
+matched. Allocation stamps 3,973→289; actual native RGBA reads
+3,973→295 (first reveal 3,461→219, next 512→76). Existing shared renderer
+binding execution on those actual packets created 1,370→87 local texture
+IDs and retired 1,334→51. These are actual binding owner results, not
+measured Godot driver uploads. Median native step sum was
+650.405→418.059ms across 42 local Hybrid ticks; first reveal
+526.704→312.986ms/30, next reveal 119.342→103.106ms/12, first
+post-Enter step 13.586→12.063ms, and cold first step
+18.313→18.618ms (no claim of a cold speedup). Actual source acquisition
+median 56.866→41.106ms/42. These local generated controls are not
+phone FPS, a device performance gate, or stock game parity.
+
+The separate actual authored same 20-character mixed A/中 line uses real
+R/PAGE, actual clear and explicit Sans→Serif primary font selection,
+with native fallback for the CJK scalar. All 14 complete old/new IR,
+native raster, ordered descriptors/payloads and exact wait receipts
+match, while the two selected-face page rasters differ as intended.
+First+second actual new glyph allocations 321→81; every 40 glyph layer
+stamps of the changed-face page are newly witnessed, sharing only the
+unchanged background with the preceding page. The fork source tests
+also verify actual fresh raster comparison, exact offset/size/vertical
+and style changes, mutable image repair, missing/disabled layers,
+foreign owner refusal/retry and native font/project/host/fallback
+invalidation (484 full VM tests passed, seven existing ignored).
+
+Actual independently captured 42-frame old/new generated sources were
+both run through the existing production parameter packer and offscreen
+Vulkan old packed/direct shaders. Both A/B series exact42/42 and every
+direct physical RGBA8 output matches old/new source42/42 on the same
+local device. This does not claim CPU and GPU byte parity (existing
+text rounding residual remains), nor Godot or mobile upload timing.
+The new source gate in the existing hosted Siglus job is red on the
+actual old native library at frame3 (previously visible immutable owner
+vanishes), green on the final new native core, and requires exact
+ordinary and changed-face allocation/transfer/binding counts, actual
+same-line/clear/new-scope receipts and fresh changed-font ownership.
+Native host and existing actual Vulkan ordinary device gates remain
+required; no new diagnostic workflow.

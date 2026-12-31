@@ -278,6 +278,8 @@ func _test_native_read_provider() -> void:
 	# A fresh successful acquisition must check bytes, not reuse by ID,
 	# generation or address. Repeating that acquisition must preserve them.
 	var fresh_plan := String(host.call("acquire_render_ir_json"))
+	assert((host.call("get_render_ir_texture_descriptor_receipt", int(host.call("get_frame_index"))) as PackedByteArray).is_empty(),
+		"Legacy native V1 textures cannot issue an immutable ordered receipt")
 	var fresh_key := String(host.call("get_render_ir_texture_key", 0))
 	var fresh_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
 	var parsed: Variant = JSON.parse_string(fresh_plan)

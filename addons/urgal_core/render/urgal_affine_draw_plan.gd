@@ -203,12 +203,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var source_extent := Vector2i(roundi(source_width),roundi(source_height))
 	var axis: Variant=command.get("native_rgbx_fixed16_sample")
 	if axis!=null:
-		if not axis is Dictionary or axis.get("kind") not in ["affine_fixed16","background_fixed16","backml_fixed16","backml_direct_fixed16"] or not _vec(axis.get("destination"),4) \
+		if not axis is Dictionary or axis.get("kind") not in ["affine_fixed16","background_fixed16","backml_fixed16","backml_direct_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16","backml_bgi16562_fixed16"] or not _vec(axis.get("destination"),4) \
 				or not _vec(axis.get("start"),2) or not _vec(axis.get("step_x"),2) or not _vec(axis.get("step_y"),2) \
 				or axis.get("filter") not in ["nearest","bilinear_q4"] \
 				or not _int(axis.get("source_format"),1,2) or not axis.get("direct_alpha") is bool \
-				or bool(axis.direct_alpha)!=(int(axis.source_format)==2 and int(command.native_blend) in [0,1,0x20]) \
-				or command.sampling!="nearest" or int(command.native_bitmap_format)!=(2 if axis.kind=="affine_fixed16" else 1) \
+				or bool(axis.direct_alpha)!=(int(axis.source_format)==2 and int(command.native_blend) in [0,1,0x20] and axis.kind!="backml_argb_full_fixed16") \
+				or command.sampling!="nearest" or int(command.native_bitmap_format)!=(int(axis.source_format) if axis.kind=="backml_bgi16562_fixed16" else (2 if axis.kind in ["affine_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16"] else 1)) \
 				or not (arithmetic or copy_interpolation or fade or mask_channel or command.blend=="legacy_rgb_alpha7") or masked or sprite or rgb_transition:
 			return _fail("Unqualified native fixed16 RGBX source")
 		if axis.kind=="background_fixed16" and (not copy_interpolation or int(command.native_blend)!=0x80
@@ -224,6 +224,22 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 				or (int(command.native_blend)!=1 if axis.kind=="backml_direct_fixed16" else
 					int(command.native_blend) not in [2,4,5,6,0x21,0x41,0x80,0xc0,0xc1,0xf0])):
 			return _fail("Native BackML requires an exact same-format layer selector")
+		if axis.kind=="backml_bgi16562_fixed16" and (axis.direct_alpha or not (arithmetic or copy_interpolation or fade or mask_channel)
+				or command.ignore_source_alpha!=(int(axis.source_format)==1)
+				or axis.get("row_deform")!=null or axis.get("source_mix")!=null
+				or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null
+				or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null):
+			return _fail("Native BackML 1.656.2 requires an exact temporary bitmap source")
+		if axis.kind in ["backml_argb_scaled_fixed16","backml_argb_full_fixed16"] and (int(axis.source_format)!=2
+				or command.ignore_source_alpha or int(command.native_blend)!=1 or command.blend!="legacy_rgb_alpha7"
+				or axis.get("row_deform")!=null or axis.get("source_mix")!=null
+				or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null
+				or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null):
+			return _fail("Native BackML ARGB requires the qualified direct alpha path")
+		if axis.kind=="backml_argb_full_fixed16" and (axis.filter!="nearest" or axis.direct_alpha
+				or not _int(axis.step_x[0],65536,65536) or not _int(axis.step_x[1],0,0)
+				or not _int(axis.step_y[0],0,0) or not _int(axis.step_y[1],65536,65536)):
+			return _fail("Native BackML full ARGB requires identity crop")
 		for v: Variant in axis.destination:
 			if not _int(v,0,8192): return _fail("Native fixed16 destination outside target bounds")
 		for pair: Array in [axis.start,axis.step_x,axis.step_y]:
@@ -250,6 +266,10 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	if axis!=null:
 		if axis.kind!="affine_fixed16" and (origin!=Vector2i.ZERO or extent!=size or dst.position!=Vector2i.ZERO or dst.size!=size):
 			return _fail("Native direct background affine target extent differs")
+		if axis.kind=="backml_argb_full_fixed16":
+			for k in 2:
+				if not _int(axis.start[k],0,2147483647) or (int(axis.start[k])&65535)!=0 or (int(axis.start[k])>>16)+dst.size[k]>source_extent[k]:
+					return _fail("Native BackML full ARGB crop escaped source")
 		var exact_destination: Array=[dst.position.x,dst.position.y,dst.size.x,dst.size.y] if dst.has_area() else [0,0,0,0]
 		for i in range(4):
 			# Native JSON integral numbers arrive as float Variants. The
@@ -289,7 +309,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	if axis!=null:
 		axis_constants=Vector4i(int(axis.start[0]),int(axis.start[1]),int(axis.source_format),int(axis.direct_alpha))
 		axis_steps=Vector4i(int(axis.step_x[0]),int(axis.step_x[1]),int(axis.step_y[0]),int(axis.step_y[1]))
-		axis_bounds=Vector4i(source_extent.x,source_extent.y,int(axis.filter=="bilinear_q4"),8 if axis.kind=="backml_direct_fixed16" else 1)
+		axis_bounds=Vector4i(source_extent.x,source_extent.y,int(axis.filter=="bilinear_q4"),8 if axis.kind=="backml_direct_fixed16" else (9 if axis.kind=="backml_argb_full_fixed16" else (10 if axis.kind=="backml_bgi16562_fixed16" else 1)))
 		clipped_source=source_origin
 	var secondary_key: String = command.texture
 	var secondary_origin := Vector2i.ZERO

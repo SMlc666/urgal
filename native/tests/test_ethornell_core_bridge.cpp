@@ -950,6 +950,157 @@ void backml_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
 }
 
+// Same native BackML direct selector with format2 source. The fully
+// covered fast crop and scaled LUT deliberately produce different p0 images.
+constexpr std::array<std::array<int32_t,6>,12> BACKML_ARGB_PHASES{{
+    {11,0,0,0,0,65536},{11,1,1,0,0,65536},{11,0x20,27,0,0,65536},
+    {11,1,128,0,0,65536},{11,1,255,0,0,65536},{11,1,256,0,0,65536},
+    {13,1,0,0,65536,65536},{13,0x20,27,0,65536,65536},
+    {13,1,0,1,32768,65536},{13,1,128,1,32768,65536},
+    {11,0,0,1,0,65536},{11,1,0,0,0,65535}
+}};
+void backml_argb_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});
+    call(0x90,0x11,{11,800,600,2});call(0x90,0x13,{11,static_cast<int32_t>(0x80c86428u)});
+    call(0x90,0x11,{12,1,600,2});
+    constexpr std::array<uint32_t,4> full_alpha{255,254,127,255};
+    for(int x=0;x<4;++x){
+        call(0x90,0x13,{12,static_cast<int32_t>((full_alpha.at(x)<<24)|0x00c86428u)});
+        call(0x90,0x18,{11,x,0,12,128,0});
+    }
+    call(0x90,0x11,{13,3,2,2});call(0x90,0x11,{14,1,1,2});
+    constexpr std::array<uint32_t,6> small_alpha{254,255,128,27,0,1};
+    for(int i=0;i<6;++i){
+        call(0x90,0x13,{14,static_cast<int32_t>((small_alpha.at(i)<<24)|0x00c86428u)});
+        call(0x90,0x18,{13,i%3,i/3,14,128,0});
+    }
+    call(0x90,0x4c,{1,1});call(0x91,0x40,{0,0,10,0,0,0,65536,65536,0});
+    call(0x91,0x42,{1,1});
+    int prior=-1;size_t phase=0;
+    for(const auto& q:BACKML_ARGB_PHASES){
+        if(prior!=q[0]){call(0x91,0x46,{1,q[0],0,0});prior=q[0];}
+        call(0x91,0x43,{1,q[4],0});call(0x91,0x47,{1,phase==10?360*65536:0,q[5],65536,q[3]});
+        call(0x91,0x44,{1,q[1]});call(0x91,0x45,{1,q[2]});wait();++phase;
+    }
+    call(0x90,0x11,{11,800,600,2});call(0x90,0x13,{11,0x00112233});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+}
+
+// A data-only authored PE resource. No executed native code or game
+// executable is needed to exercise the production bounded version parser.
+void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t compatibility){
+    const auto word=[](Bytes& b,size_t pos,uint16_t v){assert(pos+2<=b.size());b[pos]=static_cast<uint8_t>(v);b[pos+1]=static_cast<uint8_t>(v>>8);};
+    const auto wide=[](std::string_view v){Bytes b;for(const char ch:v)b.insert(b.end(),{static_cast<uint8_t>(ch),0});b.insert(b.end(),{0,0});return b;};
+    const auto align=[](Bytes& b){while(b.size()%4)b.push_back(0);};
+    const auto block=[&](std::string_view key,const Bytes& value,uint16_t length,uint16_t type,const std::vector<Bytes>& children={}){
+        Bytes b(6);const auto k=wide(key);b.insert(b.end(),k.begin(),k.end());align(b);
+        b.insert(b.end(),value.begin(),value.end());
+        for(const auto& child:children){align(b);b.insert(b.end(),child.begin(),child.end());}
+        assert(b.size()<=65535);word(b,0,static_cast<uint16_t>(b.size()));word(b,2,length);word(b,4,type);return b;
+    };
+    const auto name=wide("Ethornell");
+    const auto version=wide("Version : 1.656."+std::to_string(build)+" - Compatibility : 1."+std::to_string(compatibility));
+    const auto strings=block("StringFileInfo",{},0,1,{block("040904B0",{},0,1,{
+        block("InternalName",name,static_cast<uint16_t>(name.size()/2),1),
+        block("FileVersion",version,static_cast<uint16_t>(version.size()/2),1)})});
+    const auto translation=block("VarFileInfo",{},0,1,{block("Translation",Bytes{9,4,0xb0,4},4,0)});
+    Bytes fixed(52);u32(fixed,0,0xfeef04bd);u32(fixed,4,0x10000);u32(fixed,8,0x00010290);u32(fixed,12,uint32_t(build)<<16);
+    u32(fixed,16,0x00010290);u32(fixed,20,uint32_t(build)<<16);u32(fixed,24,0x3f);u32(fixed,32,0x40004);u32(fixed,36,1);
+    const Bytes info=block("VS_VERSION_INFO",fixed,52,0,{strings,translation});
+    Bytes pe(2048);pe[0]='M';pe[1]='Z';u32(pe,0x3c,0x80);
+    pe[0x80]='P';pe[0x81]='E';word(pe,0x84,0x14c);word(pe,0x86,1);word(pe,0x94,224);word(pe,0x96,0x102);
+    constexpr size_t opt=0x98;word(pe,opt,0x10b);u32(pe,opt+8,1536);u32(pe,opt+28,0x400000);
+    u32(pe,opt+32,0x1000);u32(pe,opt+36,0x200);word(pe,opt+40,4);word(pe,opt+48,4);
+    u32(pe,opt+56,0x2000);u32(pe,opt+60,0x200);word(pe,opt+68,2);
+    u32(pe,opt+72,0x100000);u32(pe,opt+76,0x1000);u32(pe,opt+80,0x100000);u32(pe,opt+84,0x1000);
+    u32(pe,opt+92,16);u32(pe,opt+112,0x1000);u32(pe,opt+116,static_cast<uint32_t>(88+info.size()));
+    constexpr size_t section=opt+224,raw=512;
+    const std::string_view resource=".rsrc";std::copy(resource.begin(),resource.end(),pe.begin()+section);
+    u32(pe,section+8,static_cast<uint32_t>(88+info.size()));u32(pe,section+12,0x1000);u32(pe,section+16,1536);
+    u32(pe,section+20,raw);u32(pe,section+36,0x40000040);
+    word(pe,raw+14,1);u32(pe,raw+16,16);u32(pe,raw+20,0x80000018);
+    word(pe,raw+24+14,1);u32(pe,raw+40,1);u32(pe,raw+44,0x80000030);
+    word(pe,raw+48+14,1);u32(pe,raw+64,1033);u32(pe,raw+68,72);
+    u32(pe,raw+72,0x1000+88);u32(pe,raw+76,static_cast<uint32_t>(info.size()));u32(pe,raw+80,1200);
+    assert(raw+88+info.size()<=pe.size());std::copy(info.begin(),info.end(),pe.begin()+raw+88);
+    write(root/"fixture.exe",pe);
+    const std::string_view config="[game]\napi-set = \"amachoco\"\n";
+    write(root/"config.toml",Bytes(config.begin(),config.end()));
+}
+
+// Native non-direct BackML modes. Format1/2 use distinct 1.656.2 bitmap
+// routers, not the previous portable presentation selector family.
+struct BackmlVersionPhase{int32_t format,mode,parameter,anchor,linear;};
+constexpr std::array<BackmlVersionPhase,30> BACKML_VERSION_PHASES{{
+    {1,2,128,65536,0},{1,3,128,65536,0},{1,4,27,32768,1},{1,5,255,65536,0},
+    {1,6,128,32768,1},{1,7,27,65536,0},{1,8,256,65536,0},{1,9,127,32768,1},
+    {1,0x21,0,65536,0},{1,0x26,27,32768,1},{1,0x27,255,65536,0},{1,0x40,0,65536,0},
+    {1,0x41,0,65536,0},{1,0xff,4,32768,1},
+    {2,2,128,65536,0},{2,3,27,32768,1},{2,4,255,65536,0},{2,5,0,65536,0},
+    {2,6,256,32768,1},{2,7,27,65536,0},{2,8,256,65536,0},{2,9,127,32768,1},
+    {2,0x22,0,65536,0},{2,0x24,0,32768,1},{2,0x26,27,32768,1},
+    {2,0x40,0,65536,0},{2,0x80,17,65536,0},{2,0xc1,0,65536,0},
+    {2,0xff,3,65536,0},{2,0xff,4,65536,0}
+}};
+void backml_version_fixture(const fs::path& root,uint16_t build=2,uint16_t compatibility=72){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});
+    call(0x90,0x11,{11,3,2,1});call(0x90,0x11,{12,3,2,2});
+    call(0x90,0x11,{13,1,1,1});call(0x90,0x11,{14,1,1,2});
+    constexpr std::array<uint32_t,6> rgb{0xc86428,0x14f0be,0xff007f,0x01fa05,0,0x50a0f0};
+    constexpr std::array<uint32_t,6> alphas{254,255,128,27,0,1};
+    for(int i=0;i<6;++i){
+        call(0x90,0x13,{13,static_cast<int32_t>(rgb.at(i))});
+        call(0x90,0x13,{14,static_cast<int32_t>((alphas.at(i)<<24)|rgb.at(i))});
+        call(0x90,0x18,{11,i%3,i/3,13,128,0});call(0x90,0x18,{12,i%3,i/3,14,128,0});
+    }
+    call(0x90,0x11,{15,800,600,1});call(0x90,0x13,{15,0x0050b432});
+    call(0x90,0x50);call(0x90,0x56,{0,0,15,128,0,10});call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
+    call(0x90,0x09,{100});call(0x90,0x4c,{1,1});
+    call(0x91,0x40,{0,0,10,0,0,0,65536,65536,0});call(0x91,0x42,{1,1});
+    int source=0;int phase=0;
+    for(const auto& q:BACKML_VERSION_PHASES){
+        // Separate base level toggles force a genuine new ordered plan even
+        // when the tested overlay selector is a native no-op.
+        call(0x91,0x45,{0,phase%2});
+        const int bitmap=q.format==1?11:12;
+        if(source!=bitmap){call(0x91,0x46,{1,bitmap,0,0});source=bitmap;}
+        call(0x91,0x43,{1,q.anchor,0});call(0x91,0x47,{1,0,65536,65536,q.linear});
+        call(0x91,0x44,{1,q.mode});call(0x91,0x45,{1,q.parameter});wait();++phase;
+    }
+    // The source-format mismatch in the replacing base has true distinct
+    // clear and no-op routes; the lower native background makes them visible.
+    call(0x91,0x42,{1,0});call(0x90,0x11,{16,800,600,2});call(0x90,0x13,{16,static_cast<int32_t>(0xffaa4422u)});
+    call(0x91,0x46,{0,16,0,0});call(0x91,0x45,{0,128});wait(); // outer full cover clears
+    call(0x91,0x46,{0,12,0,0});call(0x91,0x45,{0,0});wait(); // scaled mismatch preserves lower
+    call(0x91,0x46,{0,16,0,0});call(0x91,0x47,{0,360*65536,65536,65536,0});wait(); // inner p0 clear
+    call(0x91,0x45,{0,128});wait(); // inner p>0 mismatch preserves lower
+    call(0x90,0x11,{16,800,600,2});wait(); // stale base clears
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,build,compatibility);
+}
+
 // Authored real BackSTR / BackRTT, a source extent unlike the target.
 void backaffine_fixture(const fs::path& root){
     Bytes bp;
@@ -1284,6 +1435,12 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backs-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backs_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backml-version-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backml_version_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--backml-argb-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backml_argb_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backml-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backml_fixture(root);return 0;
@@ -2430,6 +2587,103 @@ int main(int argc, char** argv) {
             }
             assert(phases==10);
             std::puts("ETHORNELL_NATIVE_BACKS=PASS TEN_ACTUAL_PHASES FULL_QUAD_ROLES_OFFSCREEN_SKIP_ALIAS_MUTATION_ALL_GENERATIONS");
+        }
+        {
+            const auto game=root/"backml-version";backml_version_fixture(game);
+            Session strict(api,game,root/"backml-version-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phases=0;
+            for(int tick=1;tick<=70;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<70);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==70));
+                if(!dirty)continue;
+                const auto phase=phases++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool temporary=phase<30&&phase!=1&&phase!=5&&phase!=22&&phase!=27;
+                assert((json.find("\"kind\":\"backml_bgi16562_fixed16\"")!=std::string_view::npos)==temporary);
+                const bool clear_base=phase==30||phase==32||phase==34;
+                assert(view.texture_count==(phase<30?2+size_t(temporary):1+size_t(clear_base)));
+                assert(json.find("runtime:backml:")==std::string_view::npos);
+                size_t source_texture_count=0,black_count=0,base_count=0,lower_count=0;
+                for(size_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];
+                    if(tex.width==3&&tex.height==2){
+                        ++source_texture_count;assert(tex.byte_len==24);
+                        constexpr std::array<std::array<uint8_t,3>,6> rgb{{{200,100,40},{20,240,190},{255,0,127},{1,250,5},{0,0,0},{80,160,240}}};
+                        constexpr std::array<uint8_t,6> alpha{254,255,128,27,0,1};
+                        for(size_t i=0;i<6;++i){
+                            for(size_t c=0;c<3;++c)assert(tex.pixels[i*4+c]==rgb[i][c]);
+                            if(BACKML_VERSION_PHASES.at(phase).format==2)assert(tex.pixels[i*4+3]==alpha[i]);
+                        }
+                    }else if(tex.width==1&&tex.height==1){
+                        ++black_count;assert(tex.byte_len==4&&tex.pixels[0]==0&&tex.pixels[1]==0&&tex.pixels[2]==0&&tex.pixels[3]==255);
+                    }else{
+                        assert(tex.width==800&&tex.height==600&&tex.byte_len==800*600*4);
+                        if(tex.pixels[0]==100){++base_count;assert(tex.pixels[1]==80&&tex.pixels[2]==60);}
+                        else{++lower_count;assert(tex.pixels[0]==80&&tex.pixels[1]==180&&tex.pixels[2]==50);}
+                    }
+                }
+                assert(lower_count==1&&base_count==size_t(phase<30)&&source_texture_count==size_t(temporary)&&black_count==size_t(clear_base));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==35);
+            // Identical real BP with missing metadata, an adjacent engine
+            // version, or a different compatibility line must NOT admit
+            // the newly recovered layer domain.
+            for(int variant=0;variant<3;++variant){
+                const auto other=root/("backml-version-refuse-"+std::to_string(variant));
+                backml_version_fixture(other,variant==1?3:2,variant==2?71:72);
+                if(variant==0)assert(fs::remove(other/"fixture.exe"));
+                Session refused(api,other,root/("backml-version-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);
+                assert(refused.create()==0);
+                UrgalStepResultV1 result{sizeof(result),0,0,0,0};int status=0;
+                for(int tick=0;tick<8&&status==0;++tick){status=api.step(refused.host.core_instance,16000,&result);refused.pcm(1000);}
+                assert(status==URGAL_CORE_ERR_UNSUPPORTED);
+                assert(std::string_view(api.last_error(refused.host.core_instance)).find("unqualified native BackML")!=std::string_view::npos);
+            }
+            std::puts("ETHORNELL_NATIVE_BACKML_VERSION=PASS THIRTY_FIVE_ACTUAL_PHASES VERSION_RESOURCE_API_FALLBACK_TWO_FORMATS_BASE_CLEAR_NOOP_STALE_UNKNOWN_REFUSED");
+        }
+        {
+            const auto game=root/"backml-argb";backml_argb_fixture(game);
+            Session strict(api,game,root/"backml-argb-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phases=0;
+            for(int tick=1;tick<=27;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick%2==1&&tick<27;
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==27));
+                if(!dirty)continue;
+                const auto phase=phases++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool absent=phase==5||phase==12,full=phase<5||phase==10,scaled=!absent&&!full;
+                assert((json.find("\"kind\":\"backml_argb_full_fixed16\"")!=std::string_view::npos)==full);
+                assert((json.find("\"kind\":\"backml_argb_scaled_fixed16\"")!=std::string_view::npos)==scaled);
+                assert(view.texture_count==(absent?1u:2u));
+                assert(json.find("runtime:backml:")==std::string_view::npos);
+                size_t base_count=0,argb_count=0;
+                for(size_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];assert(tex.width==800||tex.width==3);
+                    if(tex.pixels[0]==100){assert(tex.width==800&&tex.height==600);++base_count;continue;}
+                    ++argb_count;
+                    constexpr std::array<uint8_t,6> small_alpha{254,255,128,27,0,1};
+                    constexpr std::array<uint8_t,4> full_alpha{255,254,127,255};
+                    for(size_t j=0;j<tex.byte_len;j+=4){
+                        assert(tex.pixels[j]==200&&tex.pixels[j+1]==100&&tex.pixels[j+2]==40);
+                        const auto x=(j/4)%800;
+                        const auto a=tex.width==3?small_alpha.at(j/4):(x<4?full_alpha.at(x):128);
+                        assert(tex.pixels[j+3]==a);
+                    }
+                }
+                assert(base_count==1&&argb_count==(absent?0u:1u));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==13);
+            std::puts("ETHORNELL_NATIVE_BACKML_ARGB=PASS THIRTEEN_ACTUAL_PHASES FULL_CROP_PAIR_ONLY_P0_SCALED_LUT_RAW_ALPHA_STALE");
         }
         {
             const auto game=root/"backml";backml_fixture(game);

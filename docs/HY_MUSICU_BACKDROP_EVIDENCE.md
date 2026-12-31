@@ -97,6 +97,24 @@ Other rhythm differences (clef, note feedback and staff) are separate.
   `416880..4168D7` and `41B6A5` pass the accumulated unprocessed
   delta. Do not reuse the port's existing 20 Hz lamp counter for this.
 
+The port's independent Timer chart clock is measured in 88,200 integer PCM
+units per elapsed second. Rounding each host delivery separately biased that
+clock at regular rates such as 144 Hz. The port now retains the signed
+sub-unit rounding remainder until the next Timer delivery, resets it at a
+fresh chart or a direct sample seek, and discards it when an absolute Wave
+sample owns the cursor. Wave still advances only the positive exact integer
+sample difference, uses the existing exclusive previous scoring interval,
+and does not rewind on an old sample. Visual 30 Hz and lamp 20 Hz phases
+are separate and unchanged.
+
+`test_hy_timer_partition.gd` drives the ordinary generated launcher, silent
+PCM, an independently authored note and actual Window key input at exactly
+2s of Timer delivery (single, 60 Hz, 144 Hz including overlay pause). The
+previous 144 Hz cursor was 176,544 instead of 176,400, yielding GREAT rather
+than GOOD at the generated threshold. The corrected chart cursor, score and
+full submitted CPU frames agree. This is an elapsed-time port correction,
+not proof of original Timer hardware scheduling or native/handset parity.
+
 ## Character input shapes
 
 The native token splitter at `40EFE8` takes the next comma-delimited

@@ -143,6 +143,53 @@ int main() {
     assert(stats.copied_bytes==byte_count && stats.legacy_compare_bytes==0 &&
            stats.verified_reuse_bytes==byte_count);
 
+    // The exact descriptor receipt borrows no view or pixel pointer. Check
+    // its little-endian schema independently and ensure every scalar/row
+    // identity change (including epoch) produces a different receipt.
+    std::array<uint8_t,texture::kMaxDescriptorReceiptBytes> receipt{}, changed{};
+    constexpr uint64_t epoch = 0x9182736455abcdefu;
+    const auto count = texture::ordered_descriptor_receipt(epoch,after,receipt);
+    assert(count == 16 + after.size()*32);
+    auto read_le = [](const auto& input, size_t at, size_t width) {
+        uint64_t v = 0;
+        for (size_t i = 0; i < width; ++i) v |= uint64_t(input[at+i]) << (i*8);
+        return v;
+    };
+    assert(receipt[0]=='U' && receipt[1]=='T' && receipt[2]=='R' && receipt[3]=='1');
+    assert(read_le(receipt,4,4)==after.size() && read_le(receipt,8,8)==epoch);
+    for (size_t i=0; i<after.size(); ++i) {
+        const auto& row=after[i];
+        const size_t at=16+i*32;
+        assert(read_le(receipt,at,4)==row.texture_id &&
+               read_le(receipt,at+4,4)==row.width &&
+               read_le(receipt,at+8,4)==row.height &&
+               read_le(receipt,at+12,4)==row.source_stride &&
+               read_le(receipt,at+16,8)==row.immutable_token &&
+               read_le(receipt,at+24,8)==row.content_hash);
+    }
+    assert(texture::ordered_descriptor_receipt(epoch,after,changed)==count && receipt==changed);
+    auto differs = [&] {
+        return texture::ordered_descriptor_receipt(epoch,after,changed)==count && receipt!=changed;
+    };
+    assert(texture::ordered_descriptor_receipt(epoch+1,after,changed)==count && receipt!=changed);
+    std::swap(after[0],after[1]); assert(differs()); std::swap(after[0],after[1]);
+    ++after[0].texture_id; assert(differs()); --after[0].texture_id;
+    ++after[0].immutable_token; assert(differs()); --after[0].immutable_token;
+    ++after[0].content_hash; assert(differs()); --after[0].content_hash;
+    ++after[0].source_stride; assert(differs()); --after[0].source_stride;
+    std::swap(after[0].width,after[0].height); assert(differs()); std::swap(after[0].width,after[0].height);
+    assert(texture::ordered_descriptor_receipt(epoch,after,changed)==count && receipt==changed);
+    const auto token=after[0].immutable_token;
+    after[0].immutable_token=0;
+    assert(texture::ordered_descriptor_receipt(epoch,after,changed)==0);
+    after[0].immutable_token=token;
+    --after[0].height;
+    assert(texture::ordered_descriptor_receipt(epoch,after,changed)==0); ++after[0].height;
+    assert(texture::ordered_descriptor_receipt(0,after,changed)==0 &&
+           texture::ordered_descriptor_receipt(epoch,after,std::span<uint8_t>(changed).first(count-1))==0 &&
+           texture::ordered_descriptor_receipt(epoch,Cache{},changed)==0);
+    std::cout << "NATIVE_EXACT_DESCRIPTOR_RECEIPT=PASS COMPLETE_ORDER_EPOCH_TOKEN_SHAPE_STRIDE_KEY LEGACY_MALFORMED_REFUSED\n";
+
     std::cout << "NATIVE_TEXTURE_PROVENANCE=PASS LEGACY_SCAN_BYTES=" << byte_count
               << " EXACT_REUSE_SCAN_BYTES=0 MALFORMED_AND_ALIAS_REFUSED\n";
 }

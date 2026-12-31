@@ -190,6 +190,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_timer_partition.gd \
     tests/kogado_hy/test_hy_musicu_anime_zero.gd \
     tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
     tests/kogado_hy/test_hy_owned_natural_window.gd \
@@ -241,6 +242,7 @@ direct_tests=(\
     tests/test_entis_hosted_player.gd \
     tests/test_entis_native_button_lifecycle.gd \
     tests/test_entis_input_filter_lifecycle.gd \
+    tests/test_entis_standard_virtual_keys.gd \
     tests/test_entis_scoped_filter_lifecycle.gd \
     tests/test_runtime_trace.gd \
     tests/kogado_hy/test_hy_profile_letter_trace.gd \
@@ -325,6 +327,10 @@ run_direct_case() {
     if [[ "$test" == tests/test_entis_input_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_input_filter_lifecycle:' "$log"; then
         echo 'Entis input filter lifecycle test exited before final teardown.' >&2
         return 1
+    fi
+    if [[ "$test" == tests/test_entis_standard_virtual_keys.gd ]] && ! grep -q '^PASS entis_standard_virtual_keys:' "$log"; then
+      echo 'Entis standard keyboard mapping did not reach its final authored input checks.' >&2
+      exit 1
     fi
     if [[ "$test" == tests/test_entis_scoped_filter_lifecycle.gd ]] && ! grep -q '^PASS entis_scoped_filter_lifecycle:' "$log"; then
         echo 'Entis scoped filter lifecycle test exited before final teardown.' >&2

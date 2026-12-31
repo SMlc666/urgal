@@ -315,6 +315,9 @@ impl PlanHost {
                             ethornell_vm::render::NativeFixed16Kind::BackgroundCopy=>"background_fixed16",
                             ethornell_vm::render::NativeFixed16Kind::BackgroundLayer=>"backml_fixed16",
                             ethornell_vm::render::NativeFixed16Kind::BackgroundDirectLayer=>"backml_direct_fixed16",
+                            ethornell_vm::render::NativeFixed16Kind::BackgroundDirectArgbScaled=>"backml_argb_scaled_fixed16",
+                            ethornell_vm::render::NativeFixed16Kind::BackgroundDirectArgbFull=>"backml_argb_full_fixed16",
+                            ethornell_vm::render::NativeFixed16Kind::BackgroundLayerBgi16562=>"backml_bgi16562_fixed16",
                         },"destination":axis.destination,"start":axis.start_q16,
                             "step_x":axis.step_x_q16,"step_y":axis.step_y_q16,"source_format":axis.source_format,
                             "direct_alpha":axis.direct_alpha,"filter":if axis.bilinear_q4{"bilinear_q4"}else{"nearest"}});

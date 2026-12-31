@@ -3,6 +3,7 @@ extends RefCounted
 
 ## Raw viewport input for UrgalCoreHost; engine keyboard codes follow the
 ## Windows VK values consumed by the Windows-native engine cores.
+const Win32Keys = preload("res://addons/urgal_core/input/urgal_win32_keys.gd")
 const POINTER_MOVE := 0
 const POINTER_BUTTON := 1
 const POINTER_WHEEL := 2
@@ -43,30 +44,7 @@ func _logical(pos: Vector2, screen_to_logical: Callable) -> Vector2:
 
 
 static func _virtual_key(keycode: int) -> int:
-	if (keycode >= KEY_0 and keycode <= KEY_9) or (keycode >= KEY_A and keycode <= KEY_Z):
-		return keycode
-	if keycode >= KEY_F1 and keycode <= KEY_F12:
-		return 0x70 + keycode - KEY_F1
-	match keycode:
-		KEY_ESCAPE: return 0x1B
-		KEY_ENTER, KEY_KP_ENTER: return 0x0D
-		KEY_SPACE: return 0x20
-		KEY_BACKSPACE: return 0x08
-		KEY_DELETE: return 0x2E
-		KEY_TAB: return 0x09
-		KEY_SHIFT: return 0x10
-		KEY_CTRL: return 0x11
-		KEY_META: return 0x5B
-		KEY_ALT: return 0x12
-		KEY_HOME: return 0x24
-		KEY_END: return 0x23
-		KEY_LEFT: return 0x25
-		KEY_UP: return 0x26
-		KEY_RIGHT: return 0x27
-		KEY_DOWN: return 0x28
-		KEY_PAGEUP: return 0x21
-		KEY_PAGEDOWN: return 0x22
-	return 0
+	return Win32Keys.native_key(keycode)
 
 
 # Keep this bridge usable before the editor builds its script-class cache.

@@ -1161,6 +1161,104 @@ No generic substitution or title-specific compatibility fallback is allowed.
 Complete each native ABI/format variant with an explicit source-qualified
 model and corresponding actual ordinary GPU evidence.
 
+### Held BackML direct ARGB source qualification
+
+The next independent BackML slice supports only source2 raw 0/1/20
+direct layers onto the actual RGBX target, not replacing/mismatched
+source2 base or virtual temporary selector families. Native 419900 admits
+a completely covered integral identity crop (full-turn rotation is an
+identity; a fractional anchor or pivot alone still disqualifies the fast
+path). For the original full-crop p0 path, a pair copies only if both
+source alphas are at least 254; a qualifying odd last pixel copies itself.
+Mixed-alpha pairs are genuine no-ops. For positive p, the fully covered
+path uses Q7 alpha weight with coverage 256-p. The transformed nearest/Q4
+direct path instead uses its established original scaled LUT, with
+alpha254/255 mapped to weight 128 before coverage; this is not the fast
+pair shortcut. Both are typed, source-bounded shared GPU receipts and never
+materialize a full CPU source raster.
+
+Original source evidence: 700 complete synthetic transformed direct
+callback images exact; 700 fully covered native images exact on RGB lanes
+after recovering the p0 pair/no-op branch. Original hidden RGBX fourth
+byte differs on 52 full-copy images (pair payload copied; odd copied tail
+clears its fourth byte), so the opaque presentation/normalized Graph91
+capture is explicitly not claimed as a raw format1 buffer match. Separate
+actual authored Graph91 full normalized captures: 36 full-crop pairs and
+8 scaled nearest/Q4 states, including endpoint/no-op and mixed alpha.
+Actual BURIKO C ABI ordinary fixture: 27 steps / 13 strict typed plans,
+correct source1/source2 texture bytes, generation invalidation, full-turn
+identity and a nearby genuine non-identity scale; same shared source
+packet and no CPU submission. Independent hosted requires thirteen
+ordinary 800×600 frames and four separate odd-width resident ARGB cases,
+all full RGBA presentation bytes exact. Local stages do not claim hosted
+GPU, commercial title or handset acceptance.
+
+The source2 replacing base and temporary modes remain explicit
+unsupported in this direct slice; their format-mismatch clear/no-op
+predicates and version-specific final bitmap routing are separate work.
+
+### Held BackML 1.656.2 version-qualified temporary and mismatched base
+
+A BackML layer's non-direct transform samples into a **same-format virtual
+bitmap**, followed by the version-dependent native bitmap router into
+RGBX. This is neither the generic display selector nor a CPU-composed
+background. The ordinary host selects the new receipt only through the
+existing bounded PE version parser when both Engine **1.656.2** and
+Compatibility **1.72** are exact; the qualifier survives independently
+selected BP API fallback. No title-name or filename inference, no new
+legacy-global kernel replacement. Absent/adjacent/conflicting version
+evidence leaves the new modes unsupported.
+
+The normalized opaque target behavior for this qualified domain is:
+
+| Selector | Source1 virtual RGB | Source2 virtual ARGB |
+| --- | --- | --- |
+| 2,3 / 21,22 | Q8 add; subtract no-op | Q7 alpha-weighted add/subtract; effective p256 is no-op |
+| 4 / 23 | Signed Q16 multiplicative delta | Q7 alpha-weighted multiply |
+| 6 / 24 | Q8 screen | Alpha-product Q8 before the screen operation (not display Q7) |
+| 7 / 25 | No-op | Q8 alpha cutout |
+| 8,9 / 26,27 | Unclamped overlay/hard-light intermediate, signed Q8 interpolation | Same native intermediate, signed Q12 alpha-product interpolation |
+| 5,C0,C1 | RGB black/white fades with integer shift after the sum | C0 p0 mismatched copy clears, positive p no-op; C1 no-op |
+| 40,41 | Nonzero RGB conditional clear / clear | Native alpha conditional clear / clear |
+| 80,F0 | Copy; F0 positive p signed Q7 raw-channel mix | Mismatched copy clears; F0 p0 clears, positive p raw Q7 mix, p256 no-op |
+| FF | B/G/R channel isolation; p>=4 RGB copy | B/G/R/alpha channel isolation; p>=4 opaque pair or odd-tail copy |
+
+Aliases first invert the authoritative native integer parameter. RGB1 FF
+p3 extracts unused hidden source payload, not normalized RGBX alpha; it
+remains explicitly unsupported. The versioned shader reads the existing
+same-device raw fixed16 source (nearest or sequential Q4), applies the
+bounded integer operation to the existing resident target in chain order,
+and does not allocate/upload a temporary raster. Older display and
+portable-source kernels retain their separately scoped semantics.
+
+Source2 replacing base mismatch has three distinct outcomes: an outer
+integral zero-rotation **screen**-cover branch clears before the native
+format-restricted blit; otherwise a completely covered inner identity
+crop with p0 clears; all other valid source2 base mismatch leaves the
+lower background untouched. Missing/inactive/stale base still black.
+The explicit base-clear bit and immutable ordered source revisions
+participate in retained scene identity, so quiet no-ops do not submit a
+fake frame or drop a lower owner's pixels.
+
+Independent original callbacks over wholly synthetic images reproduce
+11,000 complete images per source format (22 temporary selector
+families; RGB1 hidden p3 excluded), plus 3,000 source2 base predicate
+cases. A distinct actual Graph91 test compares all 2,370 full normalized
+RGBA captures (both formats, endpoints, nearest/Q4, translated odd
+extents) to original callback-derived per-selector synthetic digests.
+Raw format1 fourth-byte copy payload equality is deliberately not
+claimed. An explicit unbounded scene capture also proves both lower-owner
+outcomes and the smaller inner crop; the existing priority-bounded
+Graph91:05 background-first order is a separate capture contract and is
+not altered or claimed equivalent to ordinary chain order here.
+The authored data-only PE resource/ordinary BP fixture verifies
+35 strict typed plans with both formats and five observable base
+clear/no-op/stale states; negative metadata controls keep the older
+profile fail-closed. Hosted acceptance requires the same 35 full
+800×600 ordinary Vulkan frames plus 13 independent 9×3 resident
+cases, zero differing bytes, no CPU presentation, no threshold
+relaxation. Local evidence is not an actual hosted GPU or handset pass.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

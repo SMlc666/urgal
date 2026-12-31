@@ -1,6 +1,8 @@
 extends RefCounted
 ## Native XML input/output conversion. No platform events or Host state.
 
+const Win32Keys = preload("res://addons/urgal_core/input/urgal_win32_keys.gd")
+
 const DIRECTION_INDICES := {"up": 0, "down": 1, "left": 2, "right": 3}
 const FIRST_BUTTON_INDEX := 4
 const MAX_BUTTON_INDEX := 31
@@ -45,55 +47,31 @@ static func _numeric_keyboard_code(text: String) -> int:
 			return -1
 	return value
 
-static func _keyboard_virtual_key(virtual_key: int) -> int:
-	# Native Win32 VKs are not Godot's special-key enum. Digits and
-	# letters share ASCII values; the ordinary named keys must map.
-	match virtual_key:
-		0x08: return KEY_BACKSPACE
-		0x09: return KEY_TAB
-		0x0D: return KEY_ENTER
-		0x10: return KEY_SHIFT
-		0x11: return KEY_CTRL
-		0x1B: return KEY_ESCAPE
-		0x20: return KEY_SPACE
-		0x21: return KEY_PAGEUP
-		0x22: return KEY_PAGEDOWN
-		0x23: return KEY_END
-		0x24: return KEY_HOME
-		0x25: return KEY_LEFT
-		0x26: return KEY_UP
-		0x27: return KEY_RIGHT
-		0x28: return KEY_DOWN
-		0x2D: return KEY_INSERT
-		0x2E: return KEY_DELETE
-	if virtual_key >= 0x30 and virtual_key <= 0x39 or virtual_key >= 0x41 and virtual_key <= 0x5A:
-		return virtual_key
-	if virtual_key >= 0x70 and virtual_key <= 0x7B:
-		return KEY_F1 + (virtual_key - 0x70)
-	return 0
-
-static func decode_assignment(device: String, key_name: String) -> Dictionary:
+static func decode_assignments(device: String, key_name: String) -> Array[Dictionary]:
 	if device == "keyboard":
-		var key_code := 0
+		var keys := PackedInt32Array()
 		match key_name:
-			"up": key_code = KEY_UP
-			"down": key_code = KEY_DOWN
-			"left": key_code = KEY_LEFT
-			"right": key_code = KEY_RIGHT
+			"up": keys.append(KEY_UP)
+			"down": keys.append(KEY_DOWN)
+			"left": keys.append(KEY_LEFT)
+			"right": keys.append(KEY_RIGHT)
 			_:
 				if key_name.begins_with("ascii:"):
 					var chars := key_name.trim_prefix("ascii:").to_upper()
 					if not chars.is_empty():
-						key_code = chars.unicode_at(0)
+						keys.append(chars.unicode_at(0))
 				elif key_name.begins_with("code:"):
-					key_code = _keyboard_virtual_key(_numeric_keyboard_code(key_name.trim_prefix("code:")))
-		if key_code > 0:
-			return {"device": "keyboard", "key": key_code}
+					keys = Win32Keys.godot_keys(_numeric_keyboard_code(key_name.trim_prefix("code:")))
+		var assignments: Array[Dictionary] = []
+		for key: int in keys:
+			if key > 0:
+				assignments.append({"device": "keyboard", "key": key})
+		return assignments
 	elif device == "mouse":
 		if key_name == "up" or key_name == "down":
 			# The original XML names the wheel-axis direction (negative
 			# delta is "down"). Its own outputs decide the action.
-			return {"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}
+			return [{"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}]
 		if key_name.begins_with("code:"):
 			var numeric := key_name.trim_prefix("code:")
 			var button_code := 0
@@ -114,5 +92,5 @@ static func decode_assignment(device: String, key_name: String) -> Dictionary:
 				0x26: button = MOUSE_BUTTON_WHEEL_DOWN
 				0x28: button = MOUSE_BUTTON_WHEEL_UP
 			if button > 0:
-				return {"device": "mouse", "key": button}
-	return {}
+				return [{"device": "mouse", "key": button}]
+	return []

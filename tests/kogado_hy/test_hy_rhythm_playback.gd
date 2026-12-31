@@ -391,6 +391,7 @@ func _run() -> void:
 			p._process(1.2)
 			check(mc.gauge == 22 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
+	_test_fractional_timer_wave_handoff(p, mixer, mc)
 	_test_wave(p, mixer, mc)
 	_test_wave_tree_resume(p, mixer, engine)
 	_test_mobile_rhythm_suspend(p, mixer, engine)
@@ -671,6 +672,51 @@ func _test_lamp_delivery(p: Player, mixer: Mixer, engine: TestEngine) -> void:
 	check(phases.size() == 2 and phases[0] == phases[1], "one large or 24 regular deliveries end at identical phase")
 	engine.generated_first_l = false
 	p.config_state.timing_mode = prior_mode
+
+
+func _test_fractional_timer_wave_handoff(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:
+	# The real playback controller chooses which clock owns the same chart.
+	# Model only the mixer sample/latency as in the existing Wave tests.
+	var wave := WaveFixture.new(p)
+	p._performance = wave
+	p.config_state.rank = 1
+	p.config_state.auto_free = 0
+	p.config_state.timing_mode = 1
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	var half_unit := 0.5 / HyMusicuController.AUDIO_UNITS_PER_SEC
+	p._process(half_unit)
+	check(mc.current_pcm_pos == 1 and is_equal_approx(mc._timer_unit_fraction, -0.5),
+		"Timer retains its signed rounding remainder before Wave takeover")
+	p.config_state.timing_mode = 0
+	wave.mixed = wave.delay + 7.0 / HyMusicuController.AUDIO_UNITS_PER_SEC
+	p._process(0.01)
+	check(mc.current_pcm_pos == 7 and mc._judgment_start == 2 and is_zero_approx(mc._timer_unit_fraction),
+		"Wave exact integer sample overrides Timer fraction and keeps exclusive previous boundary")
+	p.config_state.timing_mode = 1
+	p._process(half_unit)
+	check(mc.current_pcm_pos == 8 and is_equal_approx(mc._timer_unit_fraction, -0.5),
+		"returning to Timer accumulates only its newly delivered fraction")
+	p._process(0.0)
+	check(mc.current_pcm_pos == 8 and is_equal_approx(mc._timer_unit_fraction, -0.5),
+		"zero-time Timer dispatch cannot consume or erase rounding residue")
+	p.config_state.timing_mode = 0
+	wave.mixed = wave.delay + 6.0 / HyMusicuController.AUDIO_UNITS_PER_SEC
+	p._process(0.01)
+	check(mc.current_pcm_pos == 8 and is_zero_approx(mc._timer_unit_fraction),
+		"Wave backward mixer sample never rewinds the chart or retains old Timer credit")
+	p.config_state.timing_mode = 1
+	p._process(half_unit)
+	check(mc.current_pcm_pos == 9 and is_equal_approx(mc._timer_unit_fraction, -0.5),
+		"Timer again begins from the integer owned Wave boundary")
+	key(KEY_ESCAPE)
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	check(mc.current_pcm_pos == 0 and is_zero_approx(mc._timer_unit_fraction), "fresh PLAY owner resets fractional timer")
+	p._process(half_unit)
+	p._process(half_unit)
+	check(mc.current_pcm_pos == 1 and is_zero_approx(mc._timer_unit_fraction), "fresh two half-unit deliveries have no bias")
+	key(KEY_ESCAPE)
 
 
 func _test_wave(p: Player, mixer: Mixer, mc: HyMusicuController) -> void:

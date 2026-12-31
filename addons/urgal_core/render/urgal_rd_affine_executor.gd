@@ -326,6 +326,20 @@ void main() {
 		int mode=operation-2;
 		if(mode==5) mode=0xc0; // exact native dispatch alias, p already authoritative
 		int intensity=p.level.x;
+		bool backml16562=p.axis_bounds.w==10;
+		if(backml16562 && mode==0xff && intensity>=4) {
+			// Native mismatched copy only accepts opaque pairs (or odd tail).
+			bool copy_rgb=p.level.y==1 || (s.a>=254u && ((local.x^1)>=p.dest.z ||
+				native_rgbx_sample(ivec2(local.x^1,local.y)).a>=254u));
+			if(copy_rgb) {d.rgb=s.rgb;imageStore(target_image,target,vec4(d)/255.0);}
+			return;
+		}
+		if(backml16562 && p.level.y==2 && (mode==0x80 || mode==0xc0 || (mode==0xf0 && intensity==0))) {
+			// The temporary is ARGB but the final target is RGBX. Native
+			// mismatched copy clears; nonzero C0 is a true no-op.
+			if(mode!=0xc0 || intensity==0){d.rgb=uvec3(0);imageStore(target_image,target,vec4(d)/255.0);}
+			return;
+		}
 		if(mode==0x40 || mode==0x41) {
 			// Source-qualified mask or unconditional covered-rectangle
 			// clear. The display's fourth byte is not coverage.
@@ -388,7 +402,8 @@ void main() {
 			mode=aliases[mode-0x21];intensity=256-intensity;
 		}
 		bool rgb=p.level.y==1;
-		if(intensity==0 || (!rgb && s.a<2u && mode!=7)) return;
+		if(intensity==0 || (!rgb && !backml16562 && s.a<2u && mode!=7)) return;
+		if(backml16562 && !rgb && intensity==256 && (mode==2||mode==3)) return;
 		int k=rgb ? intensity>>1 : (int(s.a>>1u)*intensity)>>8;
 		ivec3 sv=ivec3(s.rgb), dv=ivec3(d.rgb), out_rgb=dv;
 		ivec3 weighted=rgb ? (sv*intensity)>>8 : (sv*k)>>7;
@@ -397,14 +412,24 @@ void main() {
 		else if(mode==4) {
 			if(rgb) out_rgb=dv+(((sv-ivec3(256))*k*(dv*2))>>16);
 			else out_rgb=dv+((((sv*dv)>>8)-dv)*k>>7);
-		} else if(mode==6) out_rgb=dv+weighted-((dv*weighted)>>8);
+		} else if(mode==6) {
+			if(backml16562 && !rgb) weighted=(sv*((int(s.a)*intensity)>>8))>>8;
+			out_rgb=dv+weighted-((dv*weighted)>>8);
+		}
 		else if(mode==7 && !rgb) out_rgb=(dv*(256-((int(s.a)*intensity)>>8)))>>8;
 		else if(mode==8 || mode==9) {
 			ivec3 mask=mode==8 ? dv : sv;
 			ivec3 low=(sv*dv)>>7;
-			ivec3 high=ivec3(255)-(((ivec3(256)-sv)*(ivec3(256)-dv))>>7);
-			ivec3 overlay=clamp(mix(low,high,greaterThan(mask,ivec3(127))),ivec3(0),ivec3(255));
-			out_rgb=dv+(((overlay-dv)*k)>>7);
+			if(backml16562){
+				ivec3 high=2*(sv+dv)-ivec3(255)-low;
+				ivec3 overlay=mix(low,high,greaterThan(mask,ivec3(127)));
+				out_rgb=rgb ? dv+(((overlay-dv)*intensity)>>8) :
+					dv+(((overlay-dv)*((int(s.a)*intensity)>>4))>>12);
+			}else{
+				ivec3 high=ivec3(255)-(((ivec3(256)-sv)*(ivec3(256)-dv))>>7);
+				ivec3 overlay=clamp(mix(low,high,greaterThan(mask,ivec3(127))),ivec3(0),ivec3(255));
+				out_rgb=dv+(((overlay-dv)*k)>>7);
+			}
 		}
 		d.rgb=uvec3(clamp(out_rgb,ivec3(0),ivec3(255)));
 		imageStore(target_image,target,vec4(d)/255.0);
@@ -439,6 +464,10 @@ void main() {
 		int peer=local.x^1;
 		copy_rgb=peer>=p.dest.z || native_rgbx_sample(ivec2(peer,local.y)).a>=254u;
 	}
+	// Original BackML 419900 fully covered ARGB p0 copies only
+	// qualifying opaque pairs/odd tail. Its mixed-alpha pair is a true
+	// no-op, unlike the scaled direct LUT or ordinary Sprite router.
+	if(p.axis_bounds.w==9 && coverage==256u && !copy_rgb) return;
 	if(copy_rgb) d.rgb=s.rgb;
 	else {
 		int w=int(((s.a>>1u)*coverage)>>8u);

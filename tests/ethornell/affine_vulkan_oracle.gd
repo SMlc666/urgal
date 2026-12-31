@@ -547,13 +547,42 @@ func _exercise_native_backml_odd() -> bool:
 	var key:="img_000000000000b001"
 	var source:=PackedByteArray()
 	for i in 21:source.append_array(PackedByteArray([i*9+20,240-i*7,11+i*5,13+i]))
-	fixture.rows.assign([{"key":key,"width":7,"height":3,"rgba":source}])
+	var key_full:="img_000000000000b002"
+	var key_scaled:="img_000000000000b003"
+	var full_source:=PackedByteArray()
+	var full_alpha:=[255,254,127,255,254,128,0,255,254]
+	for y in 3:
+		for x in 9:full_source.append_array(PackedByteArray([x*9+20,240-x*7,11+x*5,full_alpha[x]]))
+	var scaled_source:=source.duplicate()
+	var scaled_alpha:=[254,255,128,0,1,127,253]
+	for i in 21:scaled_source[i*4+3]=scaled_alpha[i%7]
+	fixture.rows.assign([{"key":key,"width":7,"height":3,"rgba":source},
+		{"key":key_full,"width":9,"height":3,"rgba":full_source},{"key":key_scaled,"width":7,"height":3,"rgba":scaled_source}])
 	var base:=[235,73,49]
 	var good:=true
-	for phase in 4:
+	# Independent original callback goldens of the synthetic source bytes
+	# above (BGR converted to opaque RGBX). They cover the different
+	# 1.656.2 temporary bitmap domain, not the old display selector.
+	var version_cases: Array=[
+		[0,8,255,-65536,0,"1wAA/9uHBP/cgwb/3n8I/997Cf/hdwv/4nMN/+RvD//XAAD/1wAA/+VrEf/nZxP/6GMV/+pfF//rWxn/61cb/+1THf/XAAD/1wAA/+5PH//wSyD/8Uki//NFJP/0QSb/9j0o//c5Kv/XAAD/"],
+		[0,9,128,-32768,1,"fkYZ/4uXGv+Tkhv/nI0c/6SIHf+sgx7/tH4f/5dAHP91JBj/mz8c/8V0If/NbyL/1Woj/95lJP/mYCX/7Fsm/7M5H/91JBj/uDgg/+1RKP/uTCn/70cq//BFK//wQyz/8UEt/9EyI/91JBj/"],
+		[2,8,255,-65536,0,"60kx/9uHBP/cgwb/5GQc/+tJMf/qSTD/5l4f/+RvD//rSTH/60kx/+VrEf/nZxP/6VYj/+tJMf/rSTD/61Am/+1THf/rSTH/60kx/+5PH//wSyD/7kkp/+tJMf/rSDD/8EMs//c5Kv/rSTH/"],
+		[2,9,128,-32768,1,"tUcl/4yWGv+pfyD/11or/+tJMf/bVyz/wnAk/8FEJv/rSTH/w0Qm/8VzIf/UZSb/5VEt/+tJMf/pTi7/61Yo/89BKP/rSTH/0UAo/+1QKP/tSyv/7Egv/+tJMf/sRy//70Mu/949Kv/rSTH/"],
+		[2,6,256,-32768,1,"7HQz/+3xO//twzz/7HE2/+tJMf/tbzj/8LRI/+1sOf/rSTH/7Ws6//POWP/xqVH/7mg9/+tJMf/uZT//85pd/+5jQP/rSTH/7mNB//irdP/1j2b/72BE/+tJMf/vXUb/94By//BbR//rSTH/"],
+		[1,255,4,0,0,"FPAL/x3pEP/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf9cuDP/FPAL/x3pEP/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf9cuDP/FPAL/x3pEP/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf9cuDP/"],
+		[2,255,4,-65536,0,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/"],
+		[0,255,4,-32768,1,"CngF/xjsDf8h5RL/Kt4X/zPXHP880CH/Rckm/yVjFP8AAAD/KV8X/1e7MP9gtDX/aa06/3KmP/97n0T/hJhJ/0RKJv8AAAD/SUco/5aKU/+fg1j/qHxd/7F1Yv+6bmf/w2ds/2QyN/8AAAD/"],
+		[2,128,17,-65536,0,"AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/"],
+		[2,240,0,-32768,1,"AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/"],
+		[2,240,128,-32768,1,"emAb/4GaH/+GlyH/ipMk/4+QJv+TjCn/mIkr/4hWIv91JBj/ilQk/6GCMP+lfjP/qns1/653OP+zdDr/t3A9/5dJK/91JBj/mkgs/8BpQv/FZkT/yWJH/85fSf/SW0z/11hO/6c9NP91JBj/"],
+		[2,2,256,-65536,0,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/"],
+		[2,192,128,-65536,0,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/"],
+	]
+	for phase in (8+version_cases.size()):
 		var generation:=phase+1
 		var specifications: Array=[[true,false,128,-65536]] if phase==0 else ([[true,true,128,-32768]] if phase==1 else (
 			[[false,true,27,-32768],[true,false,128,-65536]] if phase==2 else [[true,false,256,-65536]]))
+		if phase>=4:specifications=[]
 		var commands: Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
 		var expected:=PackedByteArray()
 		for y in size.y:
@@ -581,6 +610,42 @@ func _exercise_native_backml_odd() -> bool:
 						if direct:
 							expected[at+c]=0 if (not linear and x==size.x-1 and (nearest<0 or nearest>=7) and p>0) else v+floori(float((d-v)*(p>>1))/128.0)
 						else:expected[at+c]=mini(255,d+floori(float(v*p)/256.0))
+		if phase>=4 and phase<8:
+			var full:=phase<6
+			var linear:=phase==7
+			var parameter:=0 if phase in [4,6] else (27 if full else 128)
+			var start:=0 if full else (-32768 if linear else -65536)
+			var argb_draw:=_legacy_draw(key_full if full else key_scaled,2 if full else 3,[0,0,size.x,size.y],null,256-parameter,false,2,1)
+			var argb_axis: Dictionary={"kind":"backml_argb_full_fixed16" if full else "backml_argb_scaled_fixed16",
+				"destination":[0,0,size.x,size.y],"start":[start,0],"step_x":[65536,0],"step_y":[0,65536],
+				"filter":"bilinear_q4" if linear else "nearest","source_format":2,"direct_alpha":not full}
+			argb_draw["native_rgbx_fixed16_sample"]=argb_axis
+			commands.append(argb_draw)
+			for y in size.y:
+				for x in size.x:
+					var at:=(y*size.x+x)*4
+					var alpha:=int(full_source[at+3]) if full else _background_affine_value(scaled_source,argb_axis,x,y,3)
+					var peer:=x^1
+					var copy:=full and parameter==0 and alpha>=254 and (peer>=size.x or int(full_source[(y*size.x+peer)*4+3])>=254)
+					var weight:=0 if full and parameter==0 else (((128 if not full and alpha>=254 else alpha>>1)*(256-parameter))>>8)
+					for c in 3:
+						var value:=int(full_source[at+c]) if full else _background_affine_value(scaled_source,argb_axis,x,y,c)
+						var d:=int(expected[at+c])
+						expected[at+c]=value if copy else d+floori(float((value-d)*weight)/128.0)
+		if phase>=8:
+			var spec: Array=version_cases[phase-8]
+			var role:=int(spec[0])
+			var format:=1 if role==0 else 2
+			var p:=int(spec[2])
+			var raw:=int(spec[1])
+			var draw:=_legacy_draw([key,key_full,key_scaled][role],role+1,[0,0,size.x,size.y],null,256-p,false,format,raw)
+			draw.blend="legacy_rgbx_mask_channel" if raw==0xff else ("legacy_rgbx_copy_interpolation" if raw in [0x80,0xf0] else ("legacy_rgbx_fade" if raw==0xc0 else "legacy_rgbx_arithmetic"))
+			draw["native_rgbx_fixed16_sample"]={"kind":"backml_bgi16562_fixed16","destination":[0,0,size.x,size.y],
+				"start":[int(spec[3]),0],"step_x":[65536,0],"step_y":[0,65536],"filter":"bilinear_q4" if int(spec[4])==1 else "nearest",
+				"source_format":format,"direct_alpha":false}
+			commands.append(draw)
+			expected=Marshalls.base64_to_raw(String(spec[5]))
+			if expected.size()!=size.x*size.y*4: good=false;break
 		fixture.generation=generation
 		var packet:=capture.capture(fixture,{},generation)
 		var plan: Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,
@@ -599,7 +664,7 @@ func _exercise_native_backml_odd() -> bool:
 		for j in 3:await process_frame
 		await RenderingServer.frame_post_draw
 		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
-		print("BACKML_ODD_GPU_CASE ",phase," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		print("BACKML_VERSION_GPU_CASE " if phase>=8 else "BACKML_ODD_GPU_CASE ",phase-8 if phase>=8 else phase," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
 		good=good and stage2.ok and stage3.ok
 	var closed:=session.begin_close()
 	var receipt:=await _wait(session,"close") if closed else {"ok":false}
@@ -607,6 +672,8 @@ func _exercise_native_backml_odd() -> bool:
 	reference.viewport.queue_free()
 	if good and receipt.ok:
 		print("ETHORNELL_NATIVE_BACKML_GPU=PASS CASES=4 DIRECT_ODD_NEAREST_Q4_ORDERED_VIRTUAL_TEMP EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_BACKML_ARGB_GPU=PASS CASES=4 FULL_PAIR_ODD_TAIL_P0_SCALED_LUT EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_BACKML_VERSION_GPU=PASS CASES=13 DISTINCT_BGI16562_TEMPORARY_ROUTER_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
 	return good and receipt.ok
 
 
