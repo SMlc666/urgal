@@ -1750,3 +1750,41 @@ unequal bytes across all eight independent native-router references, with six
 real compute draws and no scene CPU frame. The existing hosted ordinary renderer
 and independent 62-case actual Stage2/Stage3 oracle remain required; handset and
 other native effects are not inferred from these cases.
+
+### Current private Window capture and retained Particle source
+
+The current native Window-owned plain format2 backing capture preserves
+the private bytes, not its separate main-display alpha/selector. The
+qualified complete Window extent/member capture also keeps explicitly
+attached parent/child/nested ownership; other private target classes,
+text/overlay and unknown formats are not inferred. Independent authored
+Graph90:83 and source capture controls are distinct from the ordinary
+main renderer.
+
+The current Particle source flow keeps C0:05 display-only, and C0:08
+publishes the retained native screen plane, with real generation
+ownership, clear/retirement, current CVTT coordinate conversions and
+priority validation. The admitted main-screen format2-to-RGBX final
+draw borrows the same source-qualified current raw operation as Rain,
+not a per-particle GPU fallback or a full CPU frame. Explicit Graph91
+ordinary RGBX capture uses this same final route. Firefly same- and
+mixed-format centered cache, actual selected half-size source, current
+integer format2 destination and named AMD alpha-over pair handling
+are independently qualified source-side operations. The exact raw
+coefficient profile is not universal across CPUs. Later particle world
+generator details, other private targets, and other source profiles
+remain separately bounded.
+
+The actual same authored retained source/final receipt was rechecked
+after the named current target2 alpha correction: four of eight planes
+change for alpha254, and 16 full independent final Vulkan comparisons
+(14 dispatches, two source-defined no-ops) are exact. The new ordinary
+generated native Snow fixture fails the prior strict core at tick5,
+then executes 27 ticks /13 dirty frames on this composition. C0:05
+preserves the exact retained token, two explicit live commits produce
+distinct 7x5 full source patterns (30 paired pixels and five odd tails),
+and the final explicit commit retires them. All13 full independent
+800x600 normalized RGBA images and 12 exact current raw shader
+dispatches match; the remaining C1 is a true no-op. No CPU final frame
+or user game assets. Official ordinary hardware and handset acceptance
+remain separate.

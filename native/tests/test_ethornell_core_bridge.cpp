@@ -1596,6 +1596,44 @@ constexpr std::array<uint32_t,6> MODE1_A{0xc8dc1950u,0xff0adcc8u,0x01c828fau,0x8
 constexpr std::array<uint32_t,6> MODE1_B{0x0014c896u,0x80b4141eu,0xff5a3c0au,0x01d32824u,0xc8c80ad2u,0xfdf0dca0u};
 // Actual authored native Rain state, independent of the synthetic GPU
 // router oracle; retained-plane source hashes are independently checked.
+// Same actual current retained Snow generator/control as the native VM
+// contract. Vary display-only raw selector and clipping on one committed
+// screen, then explicitly commit the advanced world; never synthesize a
+// separate render command or alter the source bitmap from the test host.
+void particle_current_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto value:args)push(value);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    constexpr int32_t particle=static_cast<int32_t>(0xc0000000u);
+    call(0x80,0x60,{2,0,0});call(0x80,0x00,{1});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    call(0x90,0x11,{30,7,5,2});call(0x90,0x13,{30,static_cast<int32_t>(0xfeb06020u)});
+    call(0xc0,0x00,{64,48});call(0xc0,0x24,{0,30});
+    call(0xc0,0x25,{0,0,0,0,256*256,0,0,0,0,0,0});
+    call(0xc0,0x0b,{particle,0,0,0,0,0,0,80,32,24});
+    call(0xc0,0x20,{particle,0,1,0});call(0xc0,0x09,{particle,0});
+    call(0xc0,0x05,{particle,0,0,0x80,0,10});wait();
+    call(0xc0,0x08,{particle});wait();
+    constexpr std::array<std::array<int32_t,2>,8> controls{{{0,27},{1,0},{0x20,128},{0x80,0},{6,27},{8,128},{0xff,3},{0xc1,128}}};
+    size_t index=0;
+    for(const auto& q:controls){
+        if(index==4){call(0xc0,0x08,{particle});wait();}
+        call(0xc0,0x05,{particle,index&1?5:-31,index%3?3:-20,q[0],q[1],100});wait();
+        ++index;
+    }
+    call(0xc0,0x05,{particle,5,3,1,0,100});wait();
+    call(0xc0,0x08,{particle});wait();
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 void rain_owned_fixture(const fs::path& root){
     Bytes bp;
     const auto push=[&](int32_t value){
@@ -1751,6 +1789,9 @@ int main(int argc, char** argv) {
     }
     if (argc==3&&std::string_view(argv[1])=="--mode5-mip-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_mip_fixture(root);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--particle-current-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));particle_current_fixture(root);return 0;
     }
     if(argc==3&&std::string_view(argv[1])=="--rain-owned-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));rain_owned_fixture(root);return 0;
@@ -3774,6 +3815,46 @@ int main(int argc, char** argv) {
             }
             assert(phase==8);
             std::puts("ETHORNELL_NATIVE_BACKRPL=PASS EIGHT_ACTUAL_PHASES DIRECT_RGBX_NEAREST_Q4_SOURCE_TRANSLATION_RETAINED_OWNER");
+        }
+        {
+            const auto game=root/"particle-current";particle_current_fixture(game);
+            Session strict(api,game,root/"particle-current-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<int,13> modes{128,128,0,1,32,128,128,6,8,255,193,1,1};
+            constexpr std::array<int,13> params{0,0,27,0,128,0,0,27,128,3,128,0,0};
+            uint32_t retained_id=0;uint64_t retained_token=0;size_t phases=0;
+            for(size_t tick=1;tick<=27;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick<27&&tick%2==1;
+                assert(step.frame_index==tick&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty&&bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==27));
+                if(!dirty)continue;
+                UrgalRenderIrWithProvenanceV1 receipt{};auto& view=receipt.base;view.struct_size=sizeof(receipt);
+                assert(api.acquire_render_ir(strict.host.core_instance,&view)==0&&view.texture_count==2&&receipt.provenance_version==1&&receipt.provenance_count==2);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos);
+                assert(json.find("\"native_blend\":"+std::to_string(modes.at(phases)))!=std::string_view::npos);
+                assert(json.find("\"native_bitmap_parameter\":"+std::to_string(params.at(phases)))!=std::string_view::npos);++phases;
+                bool plane=false;
+                for(uint32_t i=0;i<view.texture_count;++i){
+                    const auto& tex=view.textures[i];if(tex.width==800&&tex.height==600)continue;
+                    assert(!plane&&tex.width==64&&tex.height==48&&tex.byte_len==64*48*4);plane=true;
+                    const auto& provenance=receipt.provenance[i];assert(provenance.texture_id==tex.texture_id&&provenance.immutable_token!=0);
+                    if(retained_id)assert(tex.texture_id==retained_id);
+                    retained_id=tex.texture_id;
+                    if(tick==1||tick==3||tick==13||tick==25){assert(retained_token!=provenance.immutable_token);retained_token=provenance.immutable_token;}
+                    else assert(retained_token==provenance.immutable_token);
+                    const size_t origin_x=tick<13?31:47;
+                    for(size_t y=0;y<48;++y)for(size_t x=0;x<64;++x){
+                        const bool visible=tick!=1&&tick!=25&&x>=origin_x&&x<origin_x+7&&y>=22&&y<27;
+                        const std::array<uint8_t,4> expected=!visible?std::array<uint8_t,4>{0,0,0,0}:
+                            (x==origin_x+6?std::array<uint8_t,4>{176,96,32,254}:std::array<uint8_t,4>{175,95,31,254});
+                        assert(std::equal(expected.begin(),expected.end(),tex.pixels+(y*64+x)*4));
+                    }
+                }
+                assert(plane);api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==13);
+            std::puts("ETHORNELL_NATIVE_PARTICLE_CURRENT=PASS THIRTEEN_ACTUAL_STAGES EXACT_SOURCE_PAIR_TAIL_DISPLAY_RETENTION_COMMIT_RETIRE");
         }
         {
             const auto game=root/"rain-owned";rain_owned_fixture(game);
