@@ -5,6 +5,7 @@
 #include "urgal_local_file_io.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -908,6 +909,22 @@ void call_core_host_get_render_ir_texture_provenance(void*, GDExtensionClassInst
     set_return_string(r_ret, std::to_string(inst->texture_instance_epoch) + ":" + std::to_string(token));
 }
 
+void call_core_host_get_render_ir_texture_descriptor_receipt(void*, GDExtensionClassInstancePtr instance,
+    const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    const int64_t expected = argc == 1 ? variant_to_int64(args[0]) : -1;
+    if (!can_read_owner_state(inst) || !can_enter_core(*inst) || !inst->core_instance ||
+        expected <= 0 || uint64_t(expected) != inst->frame_index ||
+        inst->cached_ir_frame_index != inst->frame_index) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+    std::array<uint8_t, core_host::render_textures::kMaxDescriptorReceiptBytes> bytes;
+    const size_t size = core_host::render_textures::ordered_descriptor_receipt(
+        inst->texture_instance_epoch, inst->cached_ir_textures, bytes);
+    set_return_raw_bytes(r_ret, size ? bytes.data() : nullptr, size);
+}
+
 void call_core_host_get_render_ir_texture_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
@@ -998,6 +1015,8 @@ void register_core_host_bindings() {
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_render_ir_texture_provenance", call_core_host_get_render_ir_texture_provenance, GDEXTENSION_VARIANT_TYPE_STRING,
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_descriptor_receipt", call_core_host_get_render_ir_texture_descriptor_receipt,
+            GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {{"expected_frame", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_render_ir_texture_rgba8", call_core_host_get_render_ir_texture_rgba8, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "pop_message_box", call_core_host_pop_message_box, GDEXTENSION_VARIANT_TYPE_STRING, {});

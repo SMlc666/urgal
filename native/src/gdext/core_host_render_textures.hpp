@@ -7,12 +7,57 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_set>
 
 namespace urgal::gdext::core_host::render_textures {
 
 inline constexpr uint32_t kMaxRenderIrTextures = 512u;
 inline constexpr size_t kMaxRenderIrTextureTotalBytes = 128u * 1024u * 1024u;
+inline constexpr size_t kDescriptorReceiptHeaderBytes = 16u;
+inline constexpr size_t kDescriptorReceiptRowBytes = 32u;
+inline constexpr size_t kMaxDescriptorReceiptBytes =
+    kDescriptorReceiptHeaderBytes + kMaxRenderIrTextures * kDescriptorReceiptRowBytes;
+
+// Exact opaque ordered descriptor metadata, not a digest. All row fields
+// below come from the already validated, detached snapshot. The host
+// verifies that snapshot belongs to the requested live acquired frame.
+// Format UTR1, little-endian count and instance epoch, then for each row:
+// texture ID, width, height, source stride (u32), immutable token and
+// canonical content key (u64). No pointers, pixels or lease addresses.
+inline size_t ordered_descriptor_receipt(
+    uint64_t epoch, const std::vector<UrgalCoreHostInstance::CachedIrTexture>& textures,
+    std::span<uint8_t> output) noexcept {
+    if (!epoch || textures.empty() || textures.size() > kMaxRenderIrTextures) return 0;
+    const size_t total = kDescriptorReceiptHeaderBytes + textures.size() * kDescriptorReceiptRowBytes;
+    if (output.size() < total) return 0;
+    size_t at = 0;
+    auto write_le = [&](uint64_t value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i) {
+            output[at++] = static_cast<uint8_t>(value & 0xffu);
+            value >>= 8u;
+        }
+    };
+    output[at++] = 'U'; output[at++] = 'T'; output[at++] = 'R'; output[at++] = '1';
+    write_le(textures.size(), 4);
+    write_le(epoch, 8);
+    size_t bytes = 0;
+    for (const auto& row : textures) {
+        if (!row.texture_id || !row.immutable_token || !row.width || !row.height ||
+            row.width > kMaxFramebufferDim || row.height > kMaxFramebufferDim ||
+            row.source_stride < uint64_t(row.width) * 4u) return 0;
+        const uint64_t packed = uint64_t(row.width) * row.height * 4u;
+        if (packed != row.rgba8.size() || packed > kMaxRenderIrTextureTotalBytes - bytes) return 0;
+        bytes += static_cast<size_t>(packed);
+        write_le(row.texture_id, 4);
+        write_le(row.width, 4);
+        write_le(row.height, 4);
+        write_le(row.source_stride, 4);
+        write_le(row.immutable_token, 8);
+        write_le(row.content_hash, 8);
+    }
+    return at;
+}
 
 // Both borrowed ABI view types use the same packed RGBA representation.
 enum class StridePolicy { Explicit, ZeroMeansTight };

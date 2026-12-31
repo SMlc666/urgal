@@ -1045,6 +1045,42 @@ qualified advancing scene, after the initial 219 validations. A separately gener
 revealed manual MESSAGE_KEY page is separately qualified below; it is
 not confused with the hard-WAIT admission.
 
+The shared native bridge can optionally issue the exact bounded ordered
+descriptor receipt of its already fully acquired current frame. UTR1 is
+the instance epoch, descriptor count and fixed little-endian ordered
+scalar rows (ID, extent, source stride, immutable allocation token and
+existing canonical content key), not a sequence hash, pixel sampling or
+a native address. The native owner refuses stale, foreign, transition,
+empty, malformed or legacy snapshots. This adds one GDExtension getter,
+not a new native core ABI or engine-specific renderer. Only an explicitly
+opted-in script-free native capture on a strictly advancing frame with
+complete canonical descriptors and exact same receipt bytes can issue a
+new logical packet sharing the same immutable validated rows/dictionaries.
+The previous accepted visual plan remains independent; this receipt never
+qualifies rendering, input, history or display reuse on its own. Any
+changed receipt takes the existing complete capture. A first packet,
+default capture, alternate aliases, script peer, same-frame acquisition,
+legacy or non-current source may not use the shortcut. An unknown format
+only declines the optimization.
+
+Actual local authored native A/B across six alternating pairs (same native
+core and all three full-raster hashes exact in every process) reduced the
+12-tick hard-WAIT capture median from 17.29 to 0.83 ms and manual
+MESSAGE_KEY from 17.64 to 0.83 ms. The complete pre-render fast-path
+medians for the same 12 ticks changed 62.19→50.60 ms and 69.68→55.31 ms;
+cold full qualification measured 18.43→19.95 and 18.26→19.42 ms; changed
+Enter measured 0.46→0.52 and 0.67→0.50 ms. A same-process alternating
+exact previous/new packet-only control over 55 actual chronological frames
+independently gives 13 unchanged median 1224→25 us, 40 changed
+528.5→532 us, and 36 paired cold 219-row captures 1223→1236 us, with every
+ordered descriptor/payload exact. It isolates small changed/cold receipt
+cost rather than inferring it from full-process measurements. Existing
+native unit, shared real Siglus/peer Ethornell provenance, same-frame and
+default 167 independent alias reads, forged script, legacy, epoch,
+owner, stale frame and changed input controls remain required. This is
+local source/host work, not a measured phone frame rate, hosted GPU
+acceptance or commercial-original parity.
+
 A real accepted compact source is first fully validated against a narrow
 known schema. Every dictionary key count, scalar leaf/known string, clip,
 explicit 2D pivot and exact frame-index field is checked; duplicate,

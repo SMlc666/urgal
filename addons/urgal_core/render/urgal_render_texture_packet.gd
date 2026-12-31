@@ -20,6 +20,7 @@ var _by_key: Dictionary = {}
 var _bindings: Dictionary = {}
 var _descriptor_rows: Array = [] # exact native order: key,width,height,immutable allocation/revision
 var _complete_provenance := false
+var _native_descriptor_receipt := PackedByteArray()
 
 
 func belongs_to(source: RefCounted) -> bool:
@@ -40,10 +41,16 @@ func shares_exact_owned_payloads(previous: UrgalRenderTexturePacket, source: Ref
 	if previous == null or not belongs_to(source) or not previous.belongs_to(source) \
 			or _sequence <= previous._sequence or previous._frame_index <= 0 or _frame_index <= previous._frame_index \
 			or not _complete_provenance or not previous._complete_provenance \
-			or _descriptor_rows.is_empty() or previous._descriptor_rows != _descriptor_rows \
-			or _by_key.size() != _bindings.size() or previous._by_key.size() != previous._bindings.size() \
-			or previous._bindings.size() != _bindings.size():
+			or _descriptor_rows.is_empty() or _by_key.size() != _bindings.size() \
+			or previous._by_key.size() != previous._bindings.size() or previous._bindings.size() != _bindings.size():
 		return false
+	# A complete matching native receipt creates a new generation of
+	# the exact already verified immutable dictionaries and ordered rows.
+	if not _native_descriptor_receipt.is_empty() and _native_descriptor_receipt==previous._native_descriptor_receipt \
+			and is_same(_descriptor_rows,previous._descriptor_rows) and is_same(_by_key,previous._by_key) \
+			and is_same(_bindings,previous._bindings):
+		return true
+	if previous._descriptor_rows != _descriptor_rows: return false
 	for key: String in _bindings:
 		var payload: Payload = _bindings[key]
 		if payload == null or not is_same(payload,previous._bindings.get(key)):
@@ -117,6 +124,19 @@ static func _valid_provenance(stamp: String) -> bool:
 	return true
 
 
+## The only qualifying source is the actual script-free native owner.
+## Its UTR1 receipt is the ordered bounded scalar descriptor table, not
+## a hash of that table. An unknown format is just ineligible for reuse.
+static func _read_native_descriptor_receipt(host: Object, frame: int) -> PackedByteArray:
+	if not host.has_method("get_render_ir_texture_descriptor_receipt"): return PackedByteArray()
+	var receipt: Variant=host.call("get_render_ir_texture_descriptor_receipt",frame)
+	if not receipt is PackedByteArray or receipt.size()<16 or receipt.size()>16+32*MAX_TEXTURE_DESCRIPTORS \
+			or receipt[0]!=85 or receipt[1]!=84 or receipt[2]!=82 or receipt[3]!=49 \
+			or receipt.decode_u64(8)==0: return PackedByteArray()
+	var count:int=receipt.decode_u32(4)
+	return receipt if count>0 and count<=MAX_TEXTURE_DESCRIPTORS and receipt.size()==16+32*count else PackedByteArray()
+
+
 static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source: RefCounted,
 		sequence_id: int, previous: UrgalRenderTexturePacket, expected_frame_index: int,
 		allow_verified_native_duplicates := false) -> Dictionary:
@@ -139,9 +159,29 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	# same methods and counterfeit a stamp but has no such capability.
 	# Preserve the existing revalidation contract for ordinary capture,
 	# same-frame reacquisition, legacy sources and all script peers.
-	var reuse_native_duplicates := allow_verified_native_duplicates and has_provenance \
-		and host.is_class("UrgalCoreHost") and host.get_script() == null \
-		and previous != null and previous._frame_index > 0 and expected_frame_index > previous._frame_index
+	var native_owner := allow_verified_native_duplicates and has_provenance \
+		and host.is_class("UrgalCoreHost") and host.get_script() == null
+	var reuse_native_duplicates := native_owner and previous != null \
+		and previous._frame_index > 0 and expected_frame_index > previous._frame_index
+	var descriptor_receipt := PackedByteArray()
+	if native_owner and expected_frame_index>0 and aliases_by_hash.is_empty():
+		descriptor_receipt=_read_native_descriptor_receipt(host,expected_frame_index)
+	if reuse_native_duplicates and not descriptor_receipt.is_empty() \
+			and previous._complete_provenance and not previous._descriptor_rows.is_empty() \
+			and previous._native_descriptor_receipt==descriptor_receipt \
+			and previous._by_key.size()==previous._bindings.size():
+		if not _same_native_frame(host, expected_frame_index):
+			return _fail("Native Render IR frame changed during descriptor receipt")
+		var packet: UrgalRenderTexturePacket = new()
+		packet._source=source
+		packet._sequence=sequence_id
+		packet._frame_index=expected_frame_index
+		packet._by_key=previous._by_key
+		packet._bindings=previous._bindings
+		packet._descriptor_rows=previous._descriptor_rows
+		packet._complete_provenance=true
+		packet._native_descriptor_receipt=descriptor_receipt
+		return {"ok":true,"packet":packet,"uploaded":0,"descriptor_receipt_reused":true}
 	var provenance_present: Variant = null
 	var current_stamp_keys := {}
 	var descriptor_rows: Array = []
@@ -238,4 +278,8 @@ static func _capture_complete(host: Object, aliases_by_hash: Dictionary, source:
 	descriptor_rows.make_read_only()
 	packet._descriptor_rows = descriptor_rows
 	packet._complete_provenance = provenance_present == true
-	return {"ok": true, "packet": packet, "uploaded": transferred}
+	# A receipt can become a baseline only after full existing validation
+	# of every descriptor/alias byte on this owned acquired frame.
+	if packet._complete_provenance and not descriptor_receipt.is_empty() and descriptor_receipt.decode_u32(4)==int(count):
+		packet._native_descriptor_receipt=descriptor_receipt
+	return {"ok": true, "packet": packet, "uploaded": transferred, "descriptor_receipt_reused":false}

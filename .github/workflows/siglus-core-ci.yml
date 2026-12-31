@@ -991,7 +991,7 @@ jobs:
             --script res://tests/test_native_render_texture_provenance.gd -- \
             "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/game" siglus "$TMP_DIR/saves" \
             | tee "$TMP_DIR/texture_provenance.log"
-          grep -Fx 'NATIVE_TEXTURE_PACKET_PROVENANCE=PASS ENGINE=siglus SAME_ALLOCATION_NO_REREAD EXACT_CHANGED_BYTES STALE_FOREIGN_REFUSED RESET_EPOCH' "$TMP_DIR/texture_provenance.log"
+          grep -Fx 'NATIVE_TEXTURE_PACKET_PROVENANCE=PASS ENGINE=siglus SAME_ALLOCATION_NO_REREAD EXACT_CHANGED_BYTES STALE_FOREIGN_REFUSED RESET_EPOCH EXACT_ORDERED_RECEIPT' "$TMP_DIR/texture_provenance.log"
 
       - name: Compare generated raster files through physical and delegated VFS
         run: |
