@@ -875,6 +875,72 @@ local/direct outputs. These local Vulkan proofs are not native Godot
 hosted or mobile device acceptance. The independent software replay
 helper is not used as this WGPU oracle.
 
+### Bounded ordinary sprite compute dispatch
+
+The previous sprite program launched a full-target 8x8 workgroup grid
+for every sprite, including tiny moving text glyphs. The existing shader
+now receives only a workgroup origin and extent via its push constant.
+It continues to evaluate the exact same absolute framebuffer pixel
+centres, native scissor, coverage, UV, tint, mask, blend and alpha, with
+the same full logical target binding and lifetime. No renderer, texture
+copy, batch, draw ordering or fallback semantics are replaced.
+
+The neutral affine coverage helper narrows to the trusted integer
+scissor and a conservative f32 rectangle or Q8 affine bound. Bounded
+f32 rectangle endpoint sums are covered with an additional one-pixel
+guard. Exact axis-aligned Q8 quads (including reflections) keep their
+horizontal/vertical side sign even after f32 arithmetic. For general
+affine triangles, the helper only qualifies exact non-tie Q8 corners
+in a bounded scalar domain. Exact area sign must exceed its f32 error
+bound; any shader-accepted edge implies a true barycentric weight at
+least -E/area, so the enlarged AABB retains all possible extrapolated
+coverage. Degenerate/uncertain area, half ties or coordinates outside the
+proof domain keep the original scissored GPU extent, and malformed
+scissor or target metadata keeps the full grid. Empty/ambiguous geometry
+still records the original dispatch. It never changes clipping or
+qualifies an unsupported renderer operation.
+
+Physical local Vulkan (one llvmpipe device, exact production sprite shader
+variants compiled and validated): old saturated-alpha full-grid vs
+bounded-grid outputs are byte-identical **1,374/1,374 per typed-local and
+resident-direct path**. This comprises the complete 637+637 actual
+transition source matrix, 59 rich ordinary/mixed frames (mask, Overlay
+and genuine E-mote history/replacement/rejection), 35 independently
+authored transparent-alpha frames, 3 additional actual native authored
+affine frames and 3 real native text frames including the full 219-draw
+page. Existing independent WGPU residuals, required snapshots and exact
+ownership/rollback are unchanged. All non-sprite shader sources remain
+byte-identical. The new native affine fixture executes real rotations,
+negative and fractional scales, pivot, native clipping and blend
+properties: 33 actual sprites, 27 general affine and six clipped,
+physical workgroups 9,900→1,311. The three selected real text frames
+contain 329 sprites and physical workgroups 2,467,500→8,158
+(157,920,000→522,112 invocations), same dispatch count. The actual
+complete 219-sprite hard/manual source page has 1,642,500→3,766
+workgroups; the authored 42-frame chronological text source totals
+30,105,000→108,432 (calculated from every production-packed sprite).
+
+On six warmed alternating local Vulkan pairs with both pipelines
+retained, identical full pixels each run, the three selected text frames
+queue wall-time medians were 232.269→24.777 ms (local) and
+232.813→28.286 ms (direct). Record medians 4.451→4.380 ms and
+4.440→4.595 ms. For the three general frames, queue medians
+3.655→2.893 and 3.956→3.132 ms; record 0.314→0.387 and 0.276→0.328 ms.
+The production bound+push-byte packing measured on the actual 219-draw
+text page was 0.504 ms median; 11 general draws 0.052 ms. Initial cold
+shader JIT can cost substantially more than prior warmed shader (the
+initial local general new queue 123.6 ms versus 3.8 ms); these are
+warmed offscreen software-Vulkan numbers, not real Android GPU FPS,
+a phone latency claim or complete game parity.
+
+Existing hosted Vulkan adds the actual native affine fixture and
+same-device old-full-extent vs bounded-extent exact complete-pixel
+comparison using the same local shader and owner, with the complete
+native texture packet and unchanged draw counts. Native source also
+checks both full 219-sprite text scopes and the existing core-host
+negative guards. All prior independent WGPU/typed local/main-graph
+actual and native owner tests remain required. No tolerance change.
+
 ### Ordinary native player on the direct resident graph (product promotion)
 
 The ordinary Siglus-family player now selects the real main
