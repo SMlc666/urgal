@@ -118,6 +118,20 @@ class GeneratedDisplacementHost extends GeneratedMaskHost:
 		return super.get_render_ir_texture_rgba8(index)
 
 
+class GeneratedPrefixMapHost extends GeneratedMaskHost:
+	var mismatched:=false
+	func get_render_ir_texture_width(index:int)->int:return 2 if index==0 else (4 if index==2 and mismatched else 3)
+	func get_render_ir_texture_height(index:int)->int:return 2 if index==0 else 3
+	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==0:return super.get_render_ir_texture_rgba8(index)
+		var bytes:=PackedByteArray()
+		bytes.resize(4*get_render_ir_texture_width(index)*get_render_ir_texture_height(index))
+		for i in range(0,bytes.size(),4):
+			bytes.encode_s16(i,(-32 if index==1 else 32767)+i)
+			bytes.encode_s16(i+2,32-i)
+		return bytes
+
+
 class GeneratedVectorHost extends GeneratedHost:
 	func get_render_ir_texture_count() -> int: return 3
 	func get_render_ir_texture_key(index:int)->String:
@@ -229,6 +243,122 @@ func _initialize() -> void:
 		"ignore_source_alpha":false,"sampling":"nearest","blend":"source_over"}
 	var plan := {"schema":"urgal.render.affine.v1","frame_index":11,"logical_width":32,
 		"logical_height":24,"sequence":"5","stream":"6","commands":[{"op":"clear","color":[0,0,0,1]},draw]}
+	# A current gradient is an ordered destination operation, not an
+	# uploaded screen texture. Its only inputs are the named profile,
+	# integer radius and strict edge mode; following draws remain ordered.
+	var gradient:Dictionary={"op":"native_rgbx_prefix_gradient","profile":"bgi16562_rgbx_horizontal","radius":7,"clamp_edges":true}
+	var effect_plan:=plan.duplicate(true)
+	effect_plan.commands.append(gradient)
+	effect_plan.commands.append(draw.duplicate(true))
+	var effect_result:=Plan.compile(JSON.parse_string(JSON.stringify(effect_plan)),packet,11)
+	assert(effect_result.ok and effect_result.draws.size()==3)
+	assert(effect_result.draws[0].blend=="source_over" and effect_result.draws[1].blend=="native_rgbx_prefix_gradient" \
+		and effect_result.draws[2].blend=="source_over")
+	assert(effect_result.draws[1].constants.to_int32_array()==PackedInt32Array([32,24,7,1]))
+	for malformed in [{"radius":0},{"radius":257},{"radius":1.5},{"clamp_edges":1},{"profile":"unknown"},{"texture":"img_0123456789abcdef"},{"target":1}]:
+		var rejected:=effect_plan.duplicate(true)
+		rejected.commands[2].merge(malformed,true)
+		assert(not Plan.compile(rejected,packet,11).ok)
+	var no_clear:=effect_plan.duplicate(true)
+	no_clear.commands.remove_at(0)
+	assert(not Plan.compile(no_clear,packet,11).ok)
+	assert(not Plan.compile(effect_plan,packet,12).ok)
+	print("NATIVE_CURRENT_PREFIX_GRADIENT_PLAN=PASS ORDERED_TYPED_OPERATION EXACT_PROFILE_NEGATIVES")
+	var prefix_affine_op:Dictionary={"op":"native_rgbx_prefix_affine","profile":"bgi16562_rgbx_partition_invariant_fixed16",
+		"start":[-65536,0],"step_x":[65536,0],"step_y":[0,65536],"filter":"bilinear_q4"}
+	var affine_plan:=effect_plan.duplicate(true)
+	affine_plan.commands.insert(3,prefix_affine_op)
+	assert(Session._json_tree(affine_plan,false))
+	var affine_result:=Plan.compile(JSON.parse_string(JSON.stringify(affine_plan)),packet,11)
+	assert(affine_result.ok and affine_result.draws.size()==4)
+	assert(affine_result.draws[1].blend=="native_rgbx_prefix_gradient" and affine_result.draws[2].blend=="native_rgbx_prefix_affine")
+	assert(affine_result.draws[2].constants.to_int32_array()==PackedInt32Array([0,0,32,24,0,0,0,0,
+		256,1,0,130,-65536,0,1,0,65536,0,0,65536,32,24,1,19]))
+	for malformed in [{"profile":"unknown"},{"filter":"linear"},{"start":[0,0.5]},{"step_x":[2147483647,0]},
+		{"step_y":[0,-2147483648]},{"start":[2147483647,0]},{"target":1},{"texture":"img_0123456789abcdef"}]:
+		var rejected:=affine_plan.duplicate(true)
+		rejected.commands[3].merge(malformed,true)
+		assert(not Plan.compile(rejected,packet,11).ok)
+	print("NATIVE_CURRENT_PREFIX_AFFINE_PLAN=PASS SHARED_FIXED16_BOUNDS EXACT_PROFILE_ORDER_NEGATIVES")
+
+	var prefix_map:Dictionary={"op":"native_rgbx_prefix_displacement","profile":"bgi16562_rgbx_displacement",
+		"level":128,"bilinear":true,"map":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2","format":4},
+		"second":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3","format":4}}
+	var map_plan:=plan.duplicate(true)
+	map_plan["logical_width"]=2;map_plan["logical_height"]=2;map_plan["commands"]=[plan.commands[0],prefix_map]
+	var map_host:=GeneratedPrefixMapHost.new()
+	var current_packet:=Capture.new().capture(map_host,{},11)
+	assert(current_packet.ok and Session._json_tree(map_plan,false))
+	var current_map:=Plan.compile(JSON.parse_string(JSON.stringify(map_plan)),current_packet.packet,11)
+	assert(current_map.ok and current_map.draws.size()==1)
+	assert(current_map.draws[0].constants.to_int32_array()==PackedInt32Array([0,0,2,2,0,0,0,0,0,1,0,262,128,1,1,0,0,0,0,0,0,0,0,19]))
+	assert(current_map.draws[0].map_key=="img_aaaaaaaaaaaaaaaa" and current_map.draws[0].second_key=="img_bbbbbbbbbbbbbbbb")
+	for invalid in [{"level":0},{"level":256},{"level":1.5},{"bilinear":1},{"profile":"unknown"},{"target":1},
+		{"map":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2","format":2}},
+		{"map":{"texture":"img_ffffffffffffffff","texture_id":2,"revision":"2","format":4}},
+		{"second":{"texture":"img_0123456789abcdef","texture_id":1,"revision":"1","format":4}}]:
+		var rejected:=map_plan.duplicate(true)
+		rejected.commands[1].merge(invalid,true)
+		assert(not Plan.compile(rejected,current_packet.packet,11).ok)
+	map_host.mismatched=true
+	var mismatch_packet:=Capture.new().capture(map_host,{},11)
+	assert(mismatch_packet.ok and not Plan.compile(map_plan,mismatch_packet.packet,11).ok)
+	var endpoint:=map_plan.duplicate(true)
+	endpoint.commands[1]["level"]=256;endpoint.commands[1]["second"]=null
+	var endpoint_result:=Plan.compile(endpoint,current_packet.packet,11)
+	assert(endpoint_result.ok and endpoint_result.draws[0].map_key==endpoint_result.draws[0].second_key)
+	assert(not Plan.compile(endpoint,packet,11).ok)
+	var too_large:=endpoint.duplicate(true);too_large["logical_width"]=4
+	assert(not Plan.compile(too_large,current_packet.packet,11).ok)
+	print("NATIVE_CURRENT_PREFIX_DISPLACEMENT_PLAN=PASS RAW_LARGER_MAPS ENDPOINTS DUAL_EXTENT_PROFILE_NEGATIVES")
+
+	var current_prefix_ripple_op:Dictionary={"op":"native_rgbx_prefix_ripple","profile":"bgi16562_rgbx_ripple","wave_count":4,"clip_xy":true,
+		"filter":"bilinear_q4","map":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2"},
+		"waves":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3"}}
+	var current_prefix_ripple_plan:=map_plan.duplicate(true);current_prefix_ripple_plan.commands[1]=current_prefix_ripple_op
+	var current_prefix_ripple_packet:=Capture.new().capture(GeneratedVectorHost.new(),{},11)
+	assert(current_prefix_ripple_packet.ok and Session._json_tree(current_prefix_ripple_plan,false))
+	var current_prefix_ripple_result:=Plan.compile(JSON.parse_string(JSON.stringify(current_prefix_ripple_plan)),current_prefix_ripple_packet.packet,11)
+	assert(current_prefix_ripple_result.ok and current_prefix_ripple_result.draws.size()==1)
+	assert(current_prefix_ripple_result.draws[0].constants.to_int32_array()==PackedInt32Array([0,0,2,2,0,0,0,0,0,1,0,130,1,4,1,0,0,0,2,2,2,2,0,20]))
+	assert(current_prefix_ripple_result.draws[0].map_key=="img_aaaaaaaaaaaaaaaa" and current_prefix_ripple_result.draws[0].second_key=="img_bbbbbbbbbbbbbbbb")
+	for bad in [{"clip_xy":1},{"filter":"linear"},{"profile":"unknown"},{"wave_count":0},{"wave_count":65537},{"wave_count":3},{"target":1},
+		{"waves":current_prefix_ripple_op.map},{"map":{"texture":"img_ffffffffffffffff","texture_id":2,"revision":"2"}},
+		{"waves":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3","format":4}}]:
+		var rejected:=current_prefix_ripple_plan.duplicate(true);rejected.commands[1].merge(bad,true)
+		assert(not Plan.compile(rejected,current_prefix_ripple_packet.packet,11).ok)
+	assert(not Plan.compile(current_prefix_ripple_plan,current_packet.packet,11).ok)
+	print("NATIVE_CURRENT_PREFIX_RIPPLE_PLAN=PASS OWNED_VECTOR_WAVE_ALLOCATION EXACT_PROFILE_NEGATIVES")
+
+	var feedback_plan:=plan.duplicate(true)
+	var owner:int=-1862270976
+	feedback_plan["feedback_owners"]=[{"owner":owner,"epoch":"9"},{"owner":owner+1,"epoch":"11"}]
+	feedback_plan["scene_sequence"]="5";feedback_plan["retained_scene"]=false
+	feedback_plan.commands.append({"op":"native_rgbx_prefix_feedback","profile":"bgi16562_rgbx_feedback","owner":owner,"epoch":"9","alpha":0})
+	feedback_plan.commands.append(draw.duplicate(true))
+	assert(Session._json_tree(feedback_plan,false))
+	var compiled_feedback:=Plan.compile(JSON.parse_string(JSON.stringify(feedback_plan)),packet,11)
+	assert(compiled_feedback.ok and compiled_feedback.draws.size()==3 and compiled_feedback.feedback_owners.size()==2)
+	assert(compiled_feedback.draws[1].feedback_owner==owner and compiled_feedback.draws[1].feedback_epoch=="9")
+	assert(compiled_feedback.draws[1].constants.to_int32_array()==PackedInt32Array([0,0,32,24,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,21]))
+	for malformed:Dictionary in [{"owner":owner+2},{"epoch":"8"},{"epoch":9},{"alpha":-1},{"alpha":257},{"alpha":0.5},{"profile":"unknown"},{"texture":"img_0123456789abcdef"}]:
+		var rejected:=feedback_plan.duplicate(true)
+		rejected.commands[2].merge(malformed,true)
+		assert(not Plan.compile(rejected,packet,11).ok)
+	for bad_roster:Variant in [null,{},[],[{"owner":owner,"epoch":"9"},{"owner":owner,"epoch":"11"}],[{"owner":owner,"epoch":"0"}],[{"owner":owner,"epoch":"9","extra":true}]]:
+		var rejected:=feedback_plan.duplicate(true)
+		rejected["feedback_owners"]=bad_roster
+		assert(not Plan.compile(rejected,packet,11).ok)
+	var repeated:=feedback_plan.duplicate(true);repeated.commands.append(repeated.commands[2].duplicate(true))
+	assert(not Plan.compile(repeated,packet,11).ok)
+	var retained:=feedback_plan.duplicate(true)
+	retained["retained_scene"]=true;retained["forced"]=true;retained["scene_sequence"]="4"
+	assert(Plan.compile(retained,packet,11).ok and Plan.compile(retained,packet,11).retained_scene)
+	retained["scene_sequence"]="5";assert(not Plan.compile(retained,packet,11).ok)
+	retained["scene_sequence"]="4";retained["forced"]=false;assert(not Plan.compile(retained,packet,11).ok)
+	feedback_plan["scene_sequence"]="4";assert(not Plan.compile(feedback_plan,packet,11).ok)
+	print("NATIVE_CURRENT_PREFIX_FEEDBACK_PLAN=PASS EXACT_ROSTER_EPOCH_RETAINED_SEQUENCE_NEGATIVES")
+
 	var parsed = JSON.parse_string(JSON.stringify(plan))
 	var result := Plan.compile(parsed,packet,11)
 	assert(result.ok and result.size == Vector2i(32,24) and result.draws.size() == 1)

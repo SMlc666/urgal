@@ -27,6 +27,43 @@ TIMED_FRAME_BYTES = 800 * 600 * 4
 WINDOWS = os.name == "nt"
 
 
+def write_current_prefix_effect_reference(path: Path, phase: int) -> None:
+    """Independent source-qualified first draw of the existing authored BP."""
+    left, right = (40,68,100), (220,15,106)
+    size = 800*600
+    def tap(x:int,y:int) -> tuple[int,int,int]:
+        return (left if x<400 else right) if 0<=x<800 and 0<=y<600 else (0,0,0)
+    output=bytearray()
+    if phase==1:
+        # Native H clamp, radius7, byte-halved sum and exact Q16 reciprocal.
+        row=bytearray()
+        reciprocal=(131072+30)//15
+        for x in range(800):
+            values=[sum(tap(min(799,max(0,q)),0)[c]>>1 for q in range(x-7,x+8)) for c in range(3)]
+            row.extend((*[min(255,(v*reciprocal)>>16) for v in values],255))
+        output=row*600
+    elif phase==3:
+        # Exact first affine Q16 coordinate -1, identity stride.
+        output=bytearray(v for x in range(800) for v in (*tap(x-1,0),255))*600
+    elif phase==5:
+        # Current raw map [32,-16] with p128 has offset (+1,-1).
+        output=bytearray(v for y in range(600) for x in range(800) for v in (*tap(x+1,y-1),255))
+    elif phase==10:
+        cycle=(0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6)
+        for y in range(600):
+            d=32767*cycle[(y*4)%16]
+            for x in range(800):
+                q=y*800+x+(d>>16)+((d>>15)&1)
+                output.extend((*((left if q%800<400 else right) if 0<=q<size else (0,0,0)),255))
+    elif phase==15:
+        # First actual feedback p128 has independently initialized black history.
+        output=bytearray(v for x in range(800) for v in (*(c>>1 for c in tap(x,0)),255))*600
+    else:
+        raise ValueError("Unqualified generated prefix reference phase")
+    assert len(output)==TIMED_FRAME_BYTES
+    path.write_bytes(output)
+
+
 def write_backmsc_reference(directory: Path) -> None:
     """Independent analytic tile intersection oracle; no engine/shader output."""
     colors = [(255,253,199),(17,211,93),(90,3,241),(255,35,99),
@@ -1482,6 +1519,16 @@ def main() -> None:
     print(native,end="")
     if "ETHORNELL_NATIVE_PARTICLE_CURRENT=PASS THIRTEEN_ACTUAL_STAGES EXACT_SOURCE_PAIR_TAIL_DISPLAY_RETENTION_COMMIT_RETIRE" not in native:
         raise RuntimeError("Ordinary current retained Particle source contract not witnessed")
+    if "ETHORNELL_NATIVE_PREFIX_GRADIENT_ABI=PASS THREE_ORDINARY_BP_PHASES EXACT_PREFIX_SOURCE NO_CPU_TARGET_TEXTURE" not in native:
+        raise RuntimeError("Ordinary native target-prefix gradient contract not witnessed")
+    if "ETHORNELL_NATIVE_PREFIX_AFFINE_ABI=PASS TWO_ORDINARY_BP_PHASES SHARED_GRADIENT_ORDER EXACT_PREFIX_SOURCE" not in native:
+        raise RuntimeError("Ordinary native target-prefix affine contract not witnessed")
+    if "ETHORNELL_NATIVE_PREFIX_DISPLACEMENT_ABI=PASS FIVE_ORDINARY_BP_PHASES RAW_LARGER_MAPS ENDPOINTS NO_CPU_TARGET_TEXTURE" not in native:
+        raise RuntimeError("current native prefix displacement ABI marker missing")
+    if "ETHORNELL_NATIVE_PREFIX_RIPPLE_ABI=PASS FIVE_ORDINARY_BP_PHASES EXACT_VECTOR_WAVE_LAYOUT STALE_NO_WRITE NO_CPU_TARGET_TEXTURE" not in native:
+        raise RuntimeError("current native prefix ripple ABI marker missing")
+    if "ETHORNELL_NATIVE_PREFIX_FEEDBACK_ABI=PASS FOUR_ORDINARY_BP_PHASES ALPHA_ZERO_STILL_WRITES OWNER_ROSTER NO_CPU_TARGET_TEXTURE" not in native:
+        raise RuntimeError("current native prefix feedback ABI marker missing")
     if "ETHORNELL_NATIVE_RAIN_OWNED=PASS EIGHT_ACTUAL_STAGES EXACT_RETAINED_SOURCE_MASK_STALE_REBIND_HIDDEN" not in native:
         raise RuntimeError("Ordinary retained Rain source contract not witnessed")
     if "ETHORNELL_HOST_MESSAGES=PASS FORMS=5 CASES=16 EXACT_BRANCH_AND_SAVE PAUSED_CLOCK_OWNER" not in native:
@@ -2112,6 +2159,26 @@ def main() -> None:
         if ("ETHORNELL_PARTICLE_CURRENT_NORMAL=PASS BACKEND=VULKAN VM_STEPS=27 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_SOURCE_PAIR_TAIL_DISPLAY_COMMIT_RETIRE" not in particle_current_gpu
                 or "SCRIPT ERROR" in particle_current_gpu or "ObjectDB instance" in particle_current_gpu):
             raise RuntimeError("Actual ordinary current retained Particle failed")
+        for phase in (1,3,5,10,15):
+            prefix_game=scratch/f"current-prefix-effect-{phase}-game"
+            prefix_reference=scratch/f"current-prefix-effect-{phase}.rgba"
+            run([proof,"--prefix-effect-fixture",prefix_game,str(phase)],env=env,timeout=60)
+            write_current_prefix_effect_reference(prefix_reference,phase)
+            prefix_handoff=run([godot,"--headless","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/native_affine_handoff.gd","--",core,prefix_game],
+                        env=env,capture=True,timeout=30)
+            print(prefix_handoff,end="")
+            if ("ETHORNELL_NATIVE_AFFINE_HANDOFF=PASS ACTUAL_GDEXT_IR SAME_OWNER_GENERATION" not in prefix_handoff or "SCRIPT ERROR" in prefix_handoff):
+                raise RuntimeError(f"Actual native prefix effect handoff phase {phase} failed")
+            prefix_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",prefix_game,
+                        scratch/f"current-prefix-effect-{phase}-save",launcher_core.parent,"prefix-effect-vulkan",prefix_reference],
+                        env=env,capture=True,timeout=120)
+            print(prefix_gpu,end="")
+            if ("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA ONE_COMPUTE CPU_SUBMISSIONS=0" not in prefix_gpu
+                    or "SCRIPT ERROR" in prefix_gpu or "ObjectDB instance" in prefix_gpu):
+                raise RuntimeError(f"Actual ordinary native prefix effect phase {phase} failed")
         rain_owned_reference=scratch/"rain-owned-reference"
         write_rain_owned_reference(rain_owned_reference)
         rain_owned_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",

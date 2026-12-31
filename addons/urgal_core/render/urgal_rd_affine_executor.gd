@@ -202,7 +202,7 @@ ivec4 native_vector_texel(ivec2 at){
 int native_signed_word(uint lo,uint hi){return int((lo|(hi<<8))<<16)>>16;}
 uvec4 native_vector_sample(ivec2 local){
 	ivec2 point=p.src.zw+local;
-	bool background=p.axis_bounds.w==7;
+	bool background=p.axis_bounds.w==7||p.axis_bounds.w==20;
 	int map_extent_x=background?p.axis_steps.z:p.axis_bounds.x;
 	int at=(point.y*map_extent_x+point.x)*2;
 	int map_width=textureSize(secondary_image,0).x;
@@ -223,7 +223,7 @@ uvec4 native_vector_sample(ivec2 local){
 	return uvec4(native_q4_lerp(top,bottom,f.y));
 }
 uvec4 native_rgbx_sample(ivec2 local) {
-	if(p.axis_bounds.w==5||p.axis_bounds.w==7||p.axis_bounds.w==22)return native_vector_sample(local);
+	if(p.axis_bounds.w==5||p.axis_bounds.w==7||p.axis_bounds.w==20||p.axis_bounds.w==22)return native_vector_sample(local);
 	if(p.axis_bounds.w==6||p.axis_bounds.w==14){
 		// 40D2C0 RGB1 or named 40D4A0 ARGB cache, before the original final
 		// bitmap mode. Both clip-aligned source receipts remain live.
@@ -247,7 +247,7 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		sample_color.a=p.axis.z==1 ? uint(cover) : (sample_color.a*uint(cover))>>8u;
 		return sample_color;
 	}
-	if(p.axis_bounds.w==0 || p.axis_bounds.w==13 || (p.axis_bounds.w>=15&&p.axis_bounds.w<=18))
+	if(p.axis_bounds.w==0 || p.axis_bounds.w==13 || p.axis_bounds.w==21 || (p.axis_bounds.w>=15&&p.axis_bounds.w<=18))
         return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
 	if((p.axis_bounds.z&1)==1) {
@@ -364,7 +364,7 @@ void native_displacement(ivec2 local){
 	}else sampled=native_displacement_texel(local+delta);
 	ivec2 target=p.dest.xy+local;
 	vec4 before=imageLoad(target_image,target);
-	imageStore(target_image,target,vec4(vec3(sampled.rgb)/255.0,before.a));
+	imageStore(target_image,target,vec4(vec3(sampled.rgb)/255.0,p.axis_bounds.w==19?1.0:before.a));
 }
 """ + _NATIVE_COLOR_FILTERS + """
 void main() {
@@ -495,6 +495,9 @@ void main() {
 			// seven-bit premultiplied RGB, not source-over. The target's
 			// fourth byte is unused; retain opaque presentation alpha.
 			d.rgb=p.level.y==1 ? s.rgb : (s.rgb*(current_raw&&s.a>=254u ? 128u : s.a>>1u))>>7u;
+			// The current known main-prefix affine writes normalized RGBX,
+			// including zero RGB outside its owner snapshot.
+			if(p.axis_bounds.w==19||p.axis_bounds.w==20) d.a=255u;
 			imageStore(target_image,target,vec4(d)/255.0);
 			return;
 		}
@@ -602,6 +605,7 @@ void main() {
 			d.rgb=uvec3(0u);imageStore(target_image,target,vec4(d)/255.0);return;
 		}
 		d.rgb=uvec3(clamp(ivec3(s.rgb)+(((ivec3(d.rgb)-ivec3(s.rgb))*w)>>7),ivec3(0),ivec3(255)));
+		if(p.axis_bounds.w==21)d.a=255u;
 		imageStore(target_image,target,vec4(d)/255.0);
 		return;
 	}
@@ -751,6 +755,45 @@ void main(){
 """
 
 
+const _PREFIX_GRADIENT := """#version 450
+// Current BGI 1.656.2 ordinary main RGBX prefix gradient, H zero/clamp.
+// Each invocation owns one row, using the exact byte-halved sliding sum.
+// The caller must provide a distinct immutable snapshot of its own target;
+// no texture upload or read-after-write alias is valid.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D source_prefix;
+layout(rgba8, set = 0, binding = 1) uniform writeonly image2D output_rgbx;
+layout(push_constant, std430) uniform Parameters {
+    ivec2 extent;
+    uint radius;
+    uint clamp_edges;
+} p;
+uvec3 half_sample(int x, int y) {
+    if (p.clamp_edges != 0u) x = clamp(x, 0, p.extent.x - 1);
+    else if (x < 0 || x >= p.extent.x) return uvec3(0u);
+    return uvec3(round(texelFetch(source_prefix, ivec2(x,y),0).rgb * 255.0)) >> 1u;
+}
+void main() {
+    int y = int(gl_GlobalInvocationID.x);
+    if (y >= p.extent.y || p.extent.x <= 0 || p.radius == 0u ||
+        p.radius > 256u || p.clamp_edges > 1u) return;
+    int r = int(min(p.radius,255u));
+    uint count = uint(2*r+1);
+    uint reciprocal = (131072u + 2u*count) / count;
+    uvec3 sum = uvec3(0u);
+    for (int x=-r; x<=r; ++x) sum += half_sample(x,y);
+    for (int x=0; x<p.extent.x; ++x) {
+        uvec3 rgb = min((sum*reciprocal)>>16u,uvec3(255u));
+        // The shared main target normalizes its X lane to opaque.
+        imageStore(output_rgbx,ivec2(x,y),vec4(vec3(rgb)/255.0,1.0));
+        if (x+1<p.extent.x) {
+            sum -= half_sample(x-r,y);
+            sum += half_sample(x+r+1,y);
+        }
+    }
+}
+"""
+
 var _rd: RenderingDevice
 var _cache: _Cache
 var _batch: _Batch
@@ -760,7 +803,13 @@ var _legacy_shader := RID()
 var _legacy_pipeline := RID()
 var _perspective_shader := RID()
 var _perspective_pipeline := RID()
+var _prefix_gradient_shader := RID()
+var _prefix_gradient_pipeline := RID()
 var _transient: _Transient
+# Native feedback history uses the existing sealed transient versions. It is
+# committed only by the exact owning scene handoff, never by a draw receipt.
+var _feedback_versions:Dictionary={}
+var _feedback_pending:Dictionary={}
 var _pipelines: Dictionary = {}
 
 
@@ -842,7 +891,7 @@ func _retire_unused_uniforms(uniforms: Array[RID]) -> void:
 ## Caller supplies its own checked attachment and closes the batch. No
 ## attachment generation advances until the owner marks a recorded list.
 func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary,
-		target := RID(), targets: _Targets = null) -> Dictionary:
+		target := RID(), targets: _Targets = null, logical_size := Vector2i.ZERO, generation := 0) -> Dictionary:
 	if not _owns_context() or not framebuffer.is_valid() or not _shader.is_valid() \
 			or not _batch.owns_global_graph(_rd) or not _batch.reserve_draw_count(draws.size()):
 		return _fail("Invalid affine attachment, batch owner or command budget")
@@ -851,7 +900,7 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 			if targets == null: return _fail("Legacy RGBX alpha requires the caller's exact storage attachment")
 			var storage := targets.storage_attachment(target,framebuffer)
 			if not storage.is_valid(): return _fail("Legacy RGBX alpha requires color/storage RGBA8 support")
-			return _record_mixed(framebuffer,storage,clear,draws,textures)
+			return _record_mixed(framebuffer,storage,clear,draws,textures,targets,logical_size,generation)
 	var format := _rd.framebuffer_get_format(framebuffer)
 	var uniforms: Array[RID] = []
 	var by_sample: Dictionary = {}
@@ -898,8 +947,111 @@ func record(framebuffer: RID, clear: Color, draws: Array[Dictionary], textures: 
 	return {"ok":true}
 
 
+static func _is_prefix(draw:Dictionary)->bool:
+	return draw.blend in ["native_rgbx_prefix_gradient","native_rgbx_prefix_affine","native_rgbx_prefix_displacement","native_rgbx_prefix_ripple","native_rgbx_prefix_feedback"]
+
+
+func begin_feedback_frame(roster:Dictionary,size:Vector2i)->bool:
+	if not _owns_context() or not _batch.owns_global_graph(_rd) or not _feedback_pending.is_empty():return false
+	var next:Dictionary={}
+	for owner:Variant in roster:
+		var prior:Dictionary=_feedback_versions.get(owner,{})
+		if not prior.is_empty() and prior.epoch==roster[owner] and prior.size==size:
+			if not _transient.owns_version(prior.lease):return false
+			next[owner]=prior
+	_feedback_pending={"roster":roster,"next":next,"allocations":{},"seen":{},"staged":{},"size":size}
+	return true
+
+
+func _prepare_feedback(draw:Dictionary,size:Vector2i)->Dictionary:
+	if _feedback_pending.is_empty() or _feedback_pending.size!=size:return {}
+	var owner:int=draw.feedback_owner
+	if _feedback_pending.roster.get(owner)!=draw.feedback_epoch or _feedback_pending.seen.has(owner):return {}
+	_feedback_pending.seen[owner]=true
+	var prior:Dictionary=_feedback_pending.next.get(owner,{})
+	var source:RefCounted=prior.get("lease")
+	if source==null:
+		var blank:=_transient.create_cleared(size,Color(0,0,0,0))
+		if not blank.is_valid():return {}
+		_feedback_pending.allocations[blank]=null
+		source=_transient.seal(blank)
+		if source==null:return {}
+		_feedback_pending.allocations[blank]=source
+	var candidate:=_transient.create_cleared(size,Color.BLACK)
+	if not candidate.is_valid():return {}
+	_feedback_pending.allocations[candidate]=null
+	return {"source":source,"candidate":candidate}
+
+
+func _record_feedback(draw:Dictionary,receipt:Dictionary,owner:_Targets,target:RID,framebuffer:RID,size:Vector2i,generation:int)->bool:
+	var candidate:RID=receipt.candidate
+	if not _transient.snapshot_resident_prefix(owner,target,framebuffer,size,generation,candidate):return false
+	var token:=_transient.seal(candidate)
+	if token==null:return false
+	_feedback_pending.allocations[candidate]=token
+	if not _transient.can_stage(token):return false
+	_feedback_pending.staged[draw.feedback_owner]=token
+	_feedback_pending.next[draw.feedback_owner]={"epoch":draw.feedback_epoch,"lease":token,"size":size}
+	return true
+
+
+func stage_feedback_frame()->bool:
+	if _feedback_pending.is_empty() or not _batch.owns_global_graph(_rd):return false
+	for token:RefCounted in _feedback_pending.staged.values():
+		if not _transient.can_stage(token):return false
+	# Blank initial inputs are frame-owned only; all candidates remain sealed
+	# provisional until the existing scene transaction decides their lifetime.
+	for rid:RID in _feedback_pending.allocations.keys():
+		var token:RefCounted=_feedback_pending.allocations[rid]
+		if token!=null and token in _feedback_pending.staged.values():continue
+		if not (_transient.retire_version(token) if token!=null else _transient.retire(rid)):return false
+		_feedback_pending.allocations.erase(rid)
+	return true
+
+
+func abort_feedback_frame()->void:
+	if _feedback_pending.is_empty():return
+	for rid:RID in _feedback_pending.allocations:
+		var token:RefCounted=_feedback_pending.allocations[rid]
+		if token!=null:_transient.retire_version(token)
+		else:_transient.retire(rid)
+	_feedback_pending={}
+
+
+func finalize_feedback_frame(accepted:bool)->Dictionary:
+	if _feedback_pending.is_empty() or not _owns_context() or _batch.owns_active_frame(_rd):return {}
+	var pending:=_feedback_pending
+	var produced:int=pending.staged.size()
+	var reused:int=pending.next.size()-produced
+	var retiring:int=_feedback_versions.size()-reused
+	var ok:=true
+	if accepted:
+		# Check every old owner and candidate before any publication.
+		for prior:Dictionary in _feedback_versions.values():
+			if not _transient.owns_version(prior.lease):ok=false
+		for token:RefCounted in pending.staged.values():
+			if not _transient.can_publish(token):ok=false
+		if ok:
+			for token:RefCounted in pending.staged.values():
+				if not _transient.publish(token):ok=false;break
+		if ok:
+			for owner:Variant in _feedback_versions:
+				var prior:Dictionary=_feedback_versions[owner]
+				if pending.next.get(owner,{})!=prior:_transient.retire_version(prior.lease)
+			_feedback_versions=pending.next
+			_feedback_pending={}
+	if not accepted or not ok:abort_feedback_frame()
+	return {"ok":ok,"published_versions":produced if accepted and ok else 0,
+		"discarded_versions":produced if not accepted or not ok else 0,
+		"reused_versions":reused if accepted and ok else 0,
+		"retired_versions":retiring if accepted and ok else 0,"retained_versions":_feedback_versions.size()}
+
+
+func feedback_version_count()->int:return _feedback_versions.size()
+
+
 static func _is_legacy(draw: Dictionary) -> bool:
-	return draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask","legacy_rgbx_binary_argb_gate"]
+	return _is_prefix(draw) or draw.blend in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask","legacy_rgbx_binary_argb_gate"]
 
 
 func _initialize_legacy_pipeline() -> bool:
@@ -972,21 +1124,90 @@ func _record_perspectives(prepasses:Dictionary)->bool:
 ## Ordinary draws still use the one normal list. A mixed plan closes its
 ## raster segments around exact destination-dependent bitmap dispatches; RD's
 ## main graph owns the color/storage resource transitions and all leases.
-func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary) -> Dictionary:
+func _initialize_prefix_gradient_pipeline() -> bool:
+	if _prefix_gradient_pipeline.is_valid():return true
+	var source:=RDShaderSource.new()
+	source.source_compute=_PREFIX_GRADIENT
+	var spirv:=_rd.shader_compile_spirv_from_source(source)
+	if spirv==null or not spirv.compile_error_compute.is_empty():return false
+	_prefix_gradient_shader=_rd.shader_create_from_spirv(spirv)
+	if _prefix_gradient_shader.is_valid():_prefix_gradient_pipeline=_rd.compute_pipeline_create(_prefix_gradient_shader)
+	return _prefix_gradient_pipeline.is_valid()
+
+
+func _retire_mixed_sources(prepasses:Dictionary, scratch:RID)->void:
+	_retire_perspectives(prepasses)
+	if scratch.is_valid():_transient.retire(scratch)
+
+
+func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary, owner:_Targets, logical_size:Vector2i, generation:int) -> Dictionary:
 	var leading_clear := 1 if _is_legacy(draws[0]) else 0
 	var projectors:=0
+	var gradients:=0
+	var prefix_ops:=0
+	var feedback_ops:=0
 	for draw:Dictionary in draws:
 		if draw.has("perspective"):projectors+=1
-	if not _batch.reserve_draw_count(draws.size()+leading_clear+2*projectors) or not _initialize_legacy_pipeline() \
+		if draw.blend=="native_rgbx_prefix_gradient":gradients+=1
+		if _is_prefix(draw):prefix_ops+=1
+		if draw.blend=="native_rgbx_prefix_feedback":feedback_ops+=1
+	# A feedback effect records its actual output copy and at most two
+	# initial clears (one candidate, one blank prior), in this same batch.
+	if not _batch.reserve_draw_count(draws.size()+leading_clear+2*projectors+prefix_ops+2*feedback_ops+(1 if prefix_ops>feedback_ops else 0)) or not _initialize_legacy_pipeline() \
 			or (projectors>0 and not _initialize_perspective_pipeline()):
 		return _fail("Legacy RGBX alpha pipeline or command budget unavailable")
+	var scratch:=RID()
+	if prefix_ops>0:
+		if owner==null or not owner.prefix_attachment_valid(target,framebuffer,logical_size,generation,_batch) \
+				or (gradients>0 and not _initialize_prefix_gradient_pipeline()):
+			return _fail("Exact main prefix operation owner or pipeline unavailable")
+		if prefix_ops>feedback_ops:
+			scratch=_transient.create_cleared(logical_size,Color.BLACK)
+			if not scratch.is_valid():return _fail("Shared immutable main prefix scratch unavailable")
 	var format := _rd.framebuffer_get_format(framebuffer)
 	var prepared: Array[RID] = []
 	var pipelines: Array[RID] = []
 	var prepasses:Dictionary={}
+	var feedback:Dictionary={}
 	# Preflight every uniform and pipeline, including the exact owned storage
 	# image, before recording the first clear. No partial frame is published.
 	for draw: Dictionary in draws:
+		if _is_prefix(draw):
+			var gradient:bool=draw.blend=="native_rgbx_prefix_gradient"
+			var stateful:bool=draw.blend=="native_rgbx_prefix_feedback"
+			var history:Dictionary={}
+			if stateful:
+				history=_prepare_feedback(draw,logical_size)
+				if history.is_empty():
+					_retire_unused_uniforms(prepared)
+					_retire_mixed_sources(prepasses,scratch)
+					return _fail("Exact native feedback history unavailable")
+				feedback[prepared.size()]=history
+			var sampled:=_transient.sampled_version_uniform(0,history.source,logical_size,false) if stateful else _transient.sampled_uniform(0,scratch,logical_size,false)
+			var dest:=RDUniform.new()
+			dest.uniform_type=RenderingDevice.UNIFORM_TYPE_IMAGE
+			dest.binding=1
+			dest.add_id(target)
+			var descriptors:Array[RDUniform]=[sampled,dest]
+			if not gradient:
+				# The shared integer shader's other bindings are
+				# inactive unless this is an exact displacement map. Bind this same immutable
+				# snapshot, never an unrelated texture or the write target.
+				for binding in range(2,6):
+					if draw.blend in ["native_rgbx_prefix_displacement","native_rgbx_prefix_ripple"] and binding in [2,3]:
+						descriptors.append(_cache.sampled_base_uniform(binding,draw.map_key if binding==2 else draw.second_key,textures,false))
+					elif stateful:descriptors.append(_transient.sampled_version_uniform(binding,history.source,logical_size,false))
+					else:descriptors.append(_transient.sampled_uniform(binding,scratch,logical_size,false))
+			var prefix_uniform:=RID()
+			if not descriptors.has(null):
+				prefix_uniform=_rd.uniform_set_create(descriptors,_prefix_gradient_shader if gradient else _legacy_shader,0)
+			if not prefix_uniform.is_valid():
+				_retire_unused_uniforms(prepared)
+				_retire_mixed_sources(prepasses,scratch)
+				return _fail("Exact main prefix snapshot binding unavailable")
+			prepared.append(prefix_uniform)
+			pipelines.append(_prefix_gradient_pipeline if gradient else _legacy_pipeline)
+			continue
 		var legacy := _is_legacy(draw)
 		var pipeline := _legacy_pipeline if legacy else _pipeline_for(format,draw.blend)
 		var source: RDUniform = null
@@ -994,7 +1215,7 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			var prepass:=_prepare_perspective(draw,textures)
 			if prepass.is_empty():
 				_retire_unused_uniforms(prepared)
-				_retire_perspectives(prepasses)
+				_retire_mixed_sources(prepasses,scratch)
 				return _fail("Exact projective intermediate unavailable")
 			prepasses[prepared.size()]=prepass
 			source=_transient.sampled_uniform(0,prepass.target,prepass.extent,false)
@@ -1011,31 +1232,31 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 				var second: RDUniform = _cache.sampled_base_uniform(2,draw.secondary,textures,false)
 				if second == null:
 					_retire_unused_uniforms(prepared)
-					_retire_perspectives(prepasses)
+					_retire_mixed_sources(prepasses,scratch)
 					return _fail("Exact RGBX second source unavailable")
 				descriptors.append(second)
 				var coefficients: RDUniform = _cache.sampled_base_uniform(3,draw.get("coefficient",draw.key),textures,false)
 				if coefficients == null:
 					_retire_unused_uniforms(prepared)
-					_retire_perspectives(prepasses)
+					_retire_mixed_sources(prepasses,scratch)
 					return _fail("Exact RGBX coefficient source unavailable")
 				descriptors.append(coefficients)
 				var filters:RDUniform=_cache.sampled_base_uniform(4,draw.get("filters",draw.key),textures,false)
 				if filters==null:
 					_retire_unused_uniforms(prepared)
-					_retire_perspectives(prepasses)
+					_retire_mixed_sources(prepasses,scratch)
 					return _fail("Exact RGBX color filter coefficients unavailable")
 				descriptors.append(filters)
 				var mix_profile:RDUniform=_cache.sampled_base_uniform(5,draw.get("mix_reciprocal",draw.key),textures,false)
 				if mix_profile==null:
 					_retire_unused_uniforms(prepared)
-					_retire_perspectives(prepasses)
+					_retire_mixed_sources(prepasses,scratch)
 					return _fail("Exact native ARGB mixed source profile unavailable")
 				descriptors.append(mix_profile)
 			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
 		if not uniform.is_valid():
 			_retire_unused_uniforms(prepared)
-			_retire_perspectives(prepasses)
+			_retire_mixed_sources(prepasses,scratch)
 			return _fail("Mixed affine draw source or pipeline unavailable")
 		prepared.append(uniform)
 		pipelines.append(pipeline)
@@ -1043,8 +1264,12 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 	# source bindings preflight, before the first visible clear.
 	if not _record_perspectives(prepasses):
 		_retire_unused_uniforms(prepared)
-		_retire_perspectives(prepasses)
+		_retire_mixed_sources(prepasses,scratch)
 		return _fail("Exact projective source pass was not recorded")
+	if prefix_ops>0 and not owner.begin_prefix_frame(target,framebuffer,logical_size,generation,_batch):
+		_retire_unused_uniforms(prepared)
+		_retire_mixed_sources(prepasses,scratch)
+		return _fail("Exact prefix gradient target generation expired")
 	var index := 0
 	var needs_clear := true
 	while index < draws.size() or needs_clear:
@@ -1054,7 +1279,7 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 				PackedColorArray([clear]) if needs_clear else PackedColorArray())
 			if list <= 0:
 				_retire_unused_uniforms(prepared.slice(index))
-				_retire_perspectives(prepasses)
+				_retire_mixed_sources(prepasses,scratch)
 				return _fail("Could not open mixed owned raster segment")
 			needs_clear = false
 			var segment_uniforms: Array[RID] = []
@@ -1073,31 +1298,44 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			_rd.draw_list_end()
 			if not _batch.recorded_draw_list(framebuffer,segment_uniforms,index-start):
 				_retire_unused_uniforms(prepared.slice(start))
-				_retire_perspectives(prepasses)
+				_retire_mixed_sources(prepasses,scratch)
 				return _fail("Mixed raster segment was not retained by its owner")
 		else:
 			var draw: Dictionary = draws[index]
+			var gradient:bool=draw.blend=="native_rgbx_prefix_gradient"
+			var prefix:bool=_is_prefix(draw)
+			if prefix and not feedback.has(index) and not _transient.snapshot_resident_prefix(owner,target,framebuffer,logical_size,generation,scratch):
+				_retire_unused_uniforms(prepared.slice(index))
+				_retire_mixed_sources(prepasses,scratch)
+				return _fail("Exact main prefix copy failed")
 			if not _batch.reserve_upload(0):
 				_retire_unused_uniforms(prepared.slice(index))
-				_retire_perspectives(prepasses)
+				_retire_mixed_sources(prepasses,scratch)
 				return _fail("Legacy RGBX alpha dispatch budget unavailable")
 			var commands := _rd.compute_list_begin()
 			if commands <= 0:
 				_retire_unused_uniforms(prepared.slice(index))
-				_retire_perspectives(prepasses)
+				_retire_mixed_sources(prepasses,scratch)
 				return _fail("Could not open exact legacy RGBX dispatch")
-			_rd.compute_list_bind_compute_pipeline(commands,_legacy_pipeline)
+			_rd.compute_list_bind_compute_pipeline(commands,pipelines[index])
 			_rd.compute_list_bind_uniform_set(commands,prepared[index],0)
 			_rd.compute_list_set_push_constant(commands,draw.constants,draw.constants.size())
-			var extent: Vector2i = draw.scissor.size
-			var span: int=draw.get("compute_span",1)
-			var rows: int=draw.get("compute_rows",1)
-			_rd.compute_list_dispatch(commands,ceili(float(extent.x)/float(8*span)),ceili(float(extent.y)/float(8*rows)),1)
+			if gradient:
+				_rd.compute_list_dispatch(commands,ceili(float(logical_size.y)/64.0),1,1)
+			else:
+				var extent: Vector2i = draw.scissor.size
+				var span: int=draw.get("compute_span",1)
+				var rows: int=draw.get("compute_rows",1)
+				_rd.compute_list_dispatch(commands,ceili(float(extent.x)/float(8*span)),ceili(float(extent.y)/float(8*rows)),1)
 			_rd.compute_list_end()
 			var uploads: Array[RID] = []
-			_batch.recorded_dispatch(prepared[index],uploads,0)
+			_batch.recorded_dispatch(prepared[index],uploads,0,target if prefix else RID())
+			if feedback.has(index) and not _record_feedback(draw,feedback[index],owner,target,framebuffer,logical_size,generation):
+				_retire_unused_uniforms(prepared.slice(index+1))
+				_retire_mixed_sources(prepasses,scratch)
+				return _fail("Exact native feedback output history copy failed")
 			index += 1
-	_retire_perspectives(prepasses)
+	_retire_mixed_sources(prepasses,scratch)
 	return {"ok":true}
 
 func dispose() -> void:
@@ -1115,7 +1353,13 @@ func dispose() -> void:
 	if _perspective_shader.is_valid():_rd.free_rid(_perspective_shader)
 	_perspective_pipeline=RID()
 	_perspective_shader=RID()
+	if _prefix_gradient_pipeline.is_valid():_rd.free_rid(_prefix_gradient_pipeline)
+	if _prefix_gradient_shader.is_valid():_rd.free_rid(_prefix_gradient_shader)
+	_prefix_gradient_pipeline=RID()
+	_prefix_gradient_shader=RID()
 	if _transient!=null:_transient.dispose()
+	_feedback_pending={}
+	_feedback_versions={}
 	_transient=null
 	if _shader.is_valid(): _rd.free_rid(_shader)
 	_shader = RID()

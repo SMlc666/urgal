@@ -1836,6 +1836,58 @@ void rain_owned_fixture(const fs::path& root){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
+// Generated ordinary BP, not a constructed render packet. A qualified
+// current effect has no extra framebuffer texture in the complete C ABI
+// receipt, and consecutive effects retain true owner order.
+void prefix_gradient_fixture(const fs::path& root,int phase){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x00284464});call(0x90,0x4c,{1,1});
+    call(0x90,0x11,{11,400,600,1});call(0x90,0x13,{11,0x00dc0f6a});
+    call(0x90,0x18,{10,400,0,11,128,0});call(0x90,0x46,{10,0,4});
+    if(phase==1||phase==2||phase==4||phase==7||phase==12){
+        call(0x91,0x60);call(0x91,0x66,{static_cast<int32_t>(0x91000000u),1,7,100});
+        if(phase==2){call(0x91,0x60);call(0x91,0x66,{static_cast<int32_t>(0x91000001u),0,256,101});}
+    }
+    if(phase==3||phase==4){
+        call(0x91,0x60);
+        call(0x91,0x68,{static_cast<int32_t>(phase==3?0x91000000u:0x91000001u),
+            (phase==3?399:400)<<16,300<<16,0,65536,phase==3?65536:131072,phase==3?0:1,256,phase==3?100:101});
+    }
+    if(phase>=5&&phase<=9){
+        call(0x90,0x11,{30,804,603,4});call(0x91,0x10,{30,2,-1,804,603});
+        const auto second_width=phase==8?805:804;
+        call(0x90,0x11,{31,second_width,603,4});call(0x91,0x10,{31,-3,2,second_width,603});
+        call(0x91,0x60);
+        call(0x91,0x65,{static_cast<int32_t>(phase==7?0x91000001u:0x91000000u),30,phase==5?-1:31,
+            phase==7?0:(phase==9?256:128),phase==6||phase==9?1:0,phase==7?101:100});
+    }
+    if(phase>=10&&phase<=14){
+        call(0x90,0x11,{30,800,600,6});
+        if(phase==13)call(0x92,0x01,{0,4,16,1,1,1,200});
+        else call(0x92,0x00,{0,4,16,1,600});
+        call(0x92,0x11,{30,phase==11?2:(phase==12?3:(phase==13?1:0))});
+        call(0x91,0x60);
+        const auto owner=static_cast<int32_t>(phase==12?0x91000001u:0x91000000u);
+        call(0x91,0x67,{owner,30,800,0,256,phase==12?101:100});
+        call(0x90,0x38,{owner,255,phase==10||phase==13?0:1,0});
+        call(0x91,0x0a,{static_cast<int32_t>(0x80111600u),phase==11||phase==13?1:0});
+        if(phase==14)call(0x90,0x12,{30});
+    }
+    if(phase>=15){
+        call(0x91,0x60);call(0x91,0x69,{static_cast<int32_t>(0x91000000u),phase==15?128:(phase==16?0:256),100});
+        if(phase==18){call(0x91,0x60);call(0x91,0x69,{static_cast<int32_t>(0x91000001u),64,101});}
+    }
+    call(0x80,0x5f);call(0x80,0x5f);
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 // Current source-specific 40D1D0 cache followed by the exact raw
 // 40B6B0 non-direct selector, with clipped and same-key roles.
 constexpr std::array<std::array<int32_t,5>,27> SPRITE_MODE1_ARGB_CACHE_PHASES{{
@@ -2004,6 +2056,107 @@ struct Session {
         return samples;
     }
 };
+}
+
+static void check_prefix_gradient_contract(const UrgalCoreApiV1& api,const fs::path& root){
+    uint64_t base_hash=0;
+    for(int phase=0;phase<19;++phase){
+        const auto game=root/("gradient-"+std::to_string(phase));
+        prefix_gradient_fixture(game,phase);
+        Session strict(api,game,root/("gradient-save-"+std::to_string(phase)),URGAL_RENDER_MODE_RENDER_IR);
+        assert(strict.create()==0);
+        const auto step=strict.step(16000);
+        assert((step.flags&URGAL_STEP_FLAG_IR_DIRTY)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+        UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+        const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+        const auto count_key=[&](std::string_view key){size_t count=0,pos=0;while((pos=json.find(key,pos))!=std::string_view::npos){++count;pos+=key.size();}return count;};
+        const auto displacement=phase>=5&&phase<=9&&phase!=8;
+        const auto ripple=phase>=10&&phase<14;
+        assert(view.texture_count==static_cast<uint32_t>(phase==6||ripple?3:(displacement?2:1))&&count_key("\"op\":\"texture\"")==1);
+        const auto source=std::find_if(view.textures,view.textures+view.texture_count,[](const auto& item){return item.width==800&&item.height==600;});
+        assert(source!=view.textures+view.texture_count);const auto& tex=*source;assert(tex.byte_len==800*600*4);
+        uint64_t source_hash=0xcbf29ce484222325ULL;for(size_t j=0;j<tex.byte_len;++j)source_hash=(source_hash^tex.pixels[j])*0x100000001b3ULL;
+        if(phase==0)base_hash=source_hash;else assert(source_hash==base_hash);
+        const size_t gradients=phase<3?static_cast<size_t>(phase):static_cast<size_t>(phase==4||phase==7||phase==12);
+        assert(count_key("\"op\":\"native_rgbx_prefix_gradient\"")==gradients);
+        assert(count_key("\"profile\":\"bgi16562_rgbx_horizontal\"")==gradients);
+        if(gradients>0){
+            assert(json.find("\"op\":\"texture\"")<json.find("\"op\":\"native_rgbx_prefix_gradient\""));
+            const auto first=json.find("\"radius\":7");assert(first!=std::string_view::npos&&json.find("\"clamp_edges\":true")<first);
+            if(gradients==2){const auto second=json.find("\"radius\":256");assert(second>first&&second!=std::string_view::npos&&json.find("\"clamp_edges\":false",first)<second);}
+        }
+        const auto affines=static_cast<size_t>(phase==3||phase==4);
+        assert(count_key("\"op\":\"native_rgbx_prefix_affine\"")==affines);
+        if(affines){
+            const auto affine=json.find("\"op\":\"native_rgbx_prefix_affine\"");
+            assert(json.find("\"op\":\"texture\"")<affine);
+            if(phase==4)assert(json.find("\"op\":\"native_rgbx_prefix_gradient\"")<affine);
+            assert(json.find("\"profile\":\"bgi16562_rgbx_partition_invariant_fixed16\"")!=std::string_view::npos);
+            assert(json.find(phase==3?"\"start\":[-65536,0]":"\"start\":[0,9830400]")!=std::string_view::npos);
+            assert(json.find(phase==3?"\"step_y\":[0,65536]":"\"step_y\":[0,32768]")!=std::string_view::npos);
+            assert(json.find(phase==3?"\"filter\":\"nearest\"":"\"filter\":\"bilinear_q4\"")!=std::string_view::npos);
+        }
+        assert(count_key("\"op\":\"native_rgbx_prefix_displacement\"")==static_cast<size_t>(displacement));
+        if(displacement){
+            const auto at=json.find("\"op\":\"native_rgbx_prefix_displacement\"");
+            assert(json.find("\"op\":\"texture\"")<at&&json.find("\"profile\":\"bgi16562_rgbx_displacement\"")!=std::string_view::npos);
+            assert(json.find(phase==7||phase==9?"\"level\":256":"\"level\":128")!=std::string_view::npos);
+            assert(json.find(phase==6||phase==9?"\"bilinear\":true":"\"bilinear\":false")!=std::string_view::npos);
+            assert(count_key("\"format\":4")==static_cast<size_t>(phase==6?2:1));
+            if(phase==7)assert(json.find("\"op\":\"native_rgbx_prefix_gradient\"")<at);
+            size_t first_count=0,second_count=0;
+            for(uint32_t i=0;i<view.texture_count;++i){const auto& map=view.textures[i];if(&map==source)continue;
+                assert(map.width==804&&map.height==603&&map.byte_len==804*603*4);
+                const bool first=map.pixels[0]==32;
+                const std::array<uint8_t,4> expected=first?std::array<uint8_t,4>{32,0,240,255}:std::array<uint8_t,4>{208,255,32,0};
+                if(first)++first_count;else ++second_count;
+                for(size_t j=0;j<map.byte_len;++j)assert(map.pixels[j]==expected[j%4]);
+            }
+            assert(first_count==static_cast<size_t>(phase!=9)&&second_count==static_cast<size_t>(phase==6||phase==9));
+        }
+        assert(count_key("\"op\":\"native_rgbx_prefix_ripple\"")==static_cast<size_t>(ripple));
+        if(ripple){
+            const auto at=json.find("\"op\":\"native_rgbx_prefix_ripple\"");
+            assert(json.find("\"op\":\"texture\"")<at&&json.find("\"profile\":\"bgi16562_rgbx_ripple\"")!=std::string_view::npos);
+            assert(json.find("\"wave_count\":3200")!=std::string_view::npos);
+            assert(json.find(phase==10||phase==13?"\"filter\":\"nearest\"":"\"filter\":\"bilinear_q4\"")!=std::string_view::npos);
+            assert(json.find(phase==11||phase==13?"\"clip_xy\":true":"\"clip_xy\":false")!=std::string_view::npos);
+            if(phase==12)assert(json.find("\"op\":\"native_rgbx_prefix_gradient\"")<at);
+            const auto map=std::find_if(view.textures,view.textures+view.texture_count,[](const auto& item){return item.width==8192&&item.height==118;});
+            const auto waves=std::find_if(view.textures,view.textures+view.texture_count,[](const auto& item){return item.width==256&&item.height==13;});
+            assert(map!=view.textures+view.texture_count&&waves!=view.textures+view.texture_count);
+            assert(map->byte_len==8192*118*4&&waves->byte_len==256*13*4);
+            const int mode=phase==11?2:(phase==12?3:(phase==13?1:0));
+            for(size_t i=0;i<800u*600u;++i){
+                const auto p=map->pixels+i*8;const auto x_axis=mode==0||mode==2;
+                assert(p[0]==(x_axis?255:0)&&p[1]==(x_axis?127:0)&&p[2]==(x_axis?0:255)&&p[3]==(x_axis?0:127));
+                const auto expected_phase=static_cast<uint16_t>((mode==1||mode==2?i%800:i/800)*4);
+                assert(p[4]==static_cast<uint8_t>(expected_phase)&&p[5]==static_cast<uint8_t>(expected_phase>>8)&&p[6]==0&&p[7]==0);
+            }
+            constexpr std::array<int16_t,16> cycle{0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6};
+            for(size_t i=0;i<3200;++i){const auto q=waves->pixels+i*4;
+                auto word=cycle[i%16];if(phase==13&&(i/16)%3!=1)word=static_cast<int16_t>(word/2);
+                assert(q[0]==static_cast<uint8_t>(word)&&q[1]==static_cast<uint8_t>(static_cast<uint16_t>(word)>>8)&&q[2]==0&&q[3]==0);
+            }
+        }
+        const size_t feedback=phase>=15?static_cast<size_t>(phase==18?2:1):0;
+        assert(count_key("\"op\":\"native_rgbx_prefix_feedback\"")==feedback);
+        if(feedback){
+            const auto at=json.find("\"op\":\"native_rgbx_prefix_feedback\"");
+            assert(json.find("\"op\":\"texture\"")<at);
+            assert(count_key("\"profile\":\"bgi16562_rgbx_feedback\"")==feedback);
+            assert(json.find("\"retained_scene\":false")!=std::string_view::npos);
+            assert(json.find("\"alpha\":"+std::to_string(phase==15?128:(phase==16?0:256)))!=std::string_view::npos);
+            assert(count_key("\"epoch\":\"1\"")==2);
+            if(feedback==2)assert(count_key("\"epoch\":\"2\"")==2&&json.find("\"alpha\":64")!=std::string_view::npos);
+        }
+        api.release_render_ir(strict.host.core_instance,&view);
+    }
+    std::puts("ETHORNELL_NATIVE_PREFIX_FEEDBACK_ABI=PASS FOUR_ORDINARY_BP_PHASES ALPHA_ZERO_STILL_WRITES OWNER_ROSTER NO_CPU_TARGET_TEXTURE");
+    std::puts("ETHORNELL_NATIVE_PREFIX_GRADIENT_ABI=PASS THREE_ORDINARY_BP_PHASES EXACT_PREFIX_SOURCE NO_CPU_TARGET_TEXTURE");
+    std::puts("ETHORNELL_NATIVE_PREFIX_AFFINE_ABI=PASS TWO_ORDINARY_BP_PHASES SHARED_GRADIENT_ORDER EXACT_PREFIX_SOURCE");
+    std::puts("ETHORNELL_NATIVE_PREFIX_DISPLACEMENT_ABI=PASS FIVE_ORDINARY_BP_PHASES RAW_LARGER_MAPS ENDPOINTS NO_CPU_TARGET_TEXTURE");
+    std::puts("ETHORNELL_NATIVE_PREFIX_RIPPLE_ABI=PASS FIVE_ORDINARY_BP_PHASES EXACT_VECTOR_WAVE_LAYOUT STALE_NO_WRITE NO_CPU_TARGET_TEXTURE");
 }
 
 int main(int argc, char** argv) {
@@ -2187,6 +2340,15 @@ int main(int argc, char** argv) {
         std::puts("WRITER_OPEN=PASS");
         return 0;
     }
+    if(argc==4&&std::string_view(argv[1])=="--prefix-effect-fixture"){
+        const fs::path root(argv[2]);const int phase=std::stoi(argv[3]);
+        assert((phase==1||phase==3||phase==5||phase==10||phase==15)&&fs::create_directory(root));
+        prefix_gradient_fixture(root,phase);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--prefix-gradient-contract"){
+        auto loaded=urgal::UrgalCoreLoader::instance().load(argv[2]);assert(loaded.ok());
+        Scratch scratch;check_prefix_gradient_contract(*loaded.api,scratch.path);return 0;
+    }
     assert(argc == 3);
     auto loaded = urgal::UrgalCoreLoader::instance().load(argv[1]);
     if (!loaded.ok()) std::fprintf(stderr, "%s\n", loaded.error.c_str());
@@ -2202,6 +2364,7 @@ int main(int argc, char** argv) {
     const auto root = scratch.path;
     fixture(root / "a", 0x81, &tone);
     fixture(root / "b", 0x80);
+    check_prefix_gradient_contract(api,root);
     {
         Session old(api, root / "a", root / "old_save");
         auto d = old.desc();

@@ -29,7 +29,7 @@ class OwnerNegative extends RefCounted:
 		var other := Executor.new()
 		var size := Vector2i(8,8)
 		var draws: Array[Dictionary] = []
-		var ok: bool = cache.initialize(device,batch) and targets.initialize(device,false).ok
+		var ok: bool = cache.initialize(device,batch) and targets.initialize(device,false,batch).ok
 		var target := targets.allocate(size,true) if ok else RID()
 		var framebuffer := targets.framebuffer(target,size,1)
 		ok = ok and framebuffer.is_valid() and not other.initialize(device,cache,foreign).ok \
@@ -37,6 +37,22 @@ class OwnerNegative extends RefCounted:
 		# Valid attachment but no active owned batch must leave its generation unchanged.
 		ok = ok and not executor.record(framebuffer,Color.BLACK,draws,bindings.render_entries()).ok \
 			and not targets.mark_drawn(target,size,1,batch)
+		# Prefix effects cannot sample a foreign owner, wrong size or
+		# generation. None may begin a clear, copy or dispatch.
+		var gradient:Array[Dictionary]=[{"blend":"native_rgbx_prefix_gradient",
+			"constants":PackedInt32Array([8,8,7,1]).to_byte_array()}]
+		var other_targets:=Targets.new()
+		ok=ok and other_targets.initialize(device,false,batch).ok
+		var foreign_target:=other_targets.allocate(size,true)
+		ok=ok and foreign_target.is_valid() and batch.begin(true) \
+			and not executor.record(framebuffer,Color.BLACK,gradient,bindings.render_entries(),target,targets,Vector2i(7,8),1).ok \
+			and not executor.record(framebuffer,Color.BLACK,gradient,bindings.render_entries(),target,targets,size,0).ok \
+			and not executor.record(framebuffer,Color.BLACK,gradient,bindings.render_entries(),target,other_targets,size,1).ok \
+			and not executor.record(framebuffer,Color.BLACK,gradient,bindings.render_entries(),foreign_target,other_targets,size,1).ok
+		var refused:Dictionary=batch.snapshot()
+		ok=ok and refused.draw_lists==0 and refused.dispatches==0 and refused.copies==0 and targets.accepts(target,size,1)
+		batch.finish()
+		other_targets.dispose()
 		# Reopening the same wrapper/cache/batch on the same device still expires the exact borrow.
 		cache.dispose()
 		ok = ok and cache.initialize(device,batch) and batch.begin(true) \
@@ -78,13 +94,24 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
-func _surface(size: Vector2i) -> Dictionary:
+class FeedbackRefusingDisplay extends Framebuffer:
+	var refuse_next:=false
+	var refusals:=0
+	func present_resident(resident:Texture2DRD,size:Vector2i)->bool:
+		if refuse_next:
+			refuse_next=false
+			refusals+=1
+			return false
+		return super.present_resident(resident,size)
+
+
+func _surface(size: Vector2i,refuse:=false) -> Dictionary:
 	var viewport := SubViewport.new()
 	viewport.size = size
 	viewport.disable_3d = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	root.add_child(viewport)
-	var display := Framebuffer.new()
+	var display:Framebuffer=FeedbackRefusingDisplay.new() if refuse else Framebuffer.new()
 	viewport.add_child(display)
 	display.size = Vector2(size)
 	return {"viewport":viewport,"display":display}
@@ -894,6 +921,435 @@ func _exercise_native_backml_odd() -> bool:
 ## fixture contains authored synthetic bytes only, no original assets.
 ## Reuse exactly the same main-device resident renderer and compare both
 ## readback and presented canvas; no CPU submission or second backend.
+## Independent direct sum, intentionally unlike the GPU sliding window.
+## The current native byte/2 accumulation and reciprocal rounding are exact.
+func _current_gradient_reference(input:PackedByteArray,size:Vector2i,radius:int,clamped:bool)->PackedByteArray:
+	var output:=PackedByteArray()
+	var r:=mini(radius,255)
+	var count:=2*r+1
+	@warning_ignore("integer_division")
+	var reciprocal: int=(131072+2*count)/count
+	for y in size.y:
+		for x in size.x:
+			for channel in 3:
+				var total:=0
+				for k in range(x-r,x+r+1):
+					if not clamped and (k<0 or k>=size.x):continue
+					var q:=clampi(k,0,size.x-1)
+					total+=int(input[(y*size.x+q)*4+channel])>>1
+				output.append(mini((total*reciprocal)>>16,255))
+			output.append(255)
+	return output
+
+
+func _current_gradient_op(radius:int,clamped:bool)->Dictionary:
+	return {"op":"native_rgbx_prefix_gradient","profile":"bgi16562_rgbx_horizontal","radius":radius,"clamp_edges":clamped}
+
+
+func _current_affine_op(start:Array,step_x:Array,step_y:Array,filter:String)->Dictionary:
+	return {"op":"native_rgbx_prefix_affine","profile":"bgi16562_rgbx_partition_invariant_fixed16",
+		"start":start,"step_x":step_x,"step_y":step_y,"filter":filter}
+
+
+func _current_affine_tap(input:PackedByteArray,size:Vector2i,x:int,y:int,c:int)->int:
+	return int(input[(y*size.x+x)*4+c]) if x>=0 and x<size.x and y>=0 and y<size.y else 0
+
+
+func _current_displacement_op(level:int,bilinear:bool,dual:bool)->Dictionary:
+	return {"op":"native_rgbx_prefix_displacement","profile":"bgi16562_rgbx_displacement","level":level,
+		"bilinear":bilinear,"map":0,"second":1 if dual else null}
+
+
+func _signed_word(value:int)->int:
+	return ((value+32768)&65535)-32768
+
+
+func _current_displacement_reference(input:PackedByteArray,size:Vector2i,op:Dictionary,maps:Dictionary)->PackedByteArray:
+	var first:Dictionary=maps[String(op.map.texture)]
+	var second:Dictionary={} if op.second==null else maps[String(op.second.texture)]
+	var result:=PackedByteArray()
+	var level:=int(op.level)
+	for y in size.y:
+		for x in size.x:
+			var delta:=Vector2i.ZERO
+			for lane in 2:
+				var a:int=first.rgba.decode_s16((y*int(first.width)+x)*4+lane*2)
+				if not second.is_empty():
+					var b:int=second.rgba.decode_s16((y*int(second.width)+x)*4+lane*2)
+					var q:=_signed_word((a>>1)+((_signed_word(b-a)*(level<<7))>>16))
+					delta[lane]=q<<1 if op.bilinear else _signed_word(q+4)>>3
+				elif op.bilinear:delta[lane]=a if level==256 else ((a*level)>>9)<<1
+				else:delta[lane]=(a*level+8)>>12
+			for c in 3:
+				if not op.bilinear:
+					result.append(_current_affine_tap(input,size,x+delta.x,y+delta.y,c));continue
+				var px:=x+(delta.x>>4);var py:=y+(delta.y>>4);var rx:=delta.x&15;var ry:=delta.y&15
+				var a:=_current_affine_tap(input,size,px,py,c);var b:=_current_affine_tap(input,size,px+1,py,c)
+				var d:=_current_affine_tap(input,size,px,py+1,c);var e:=_current_affine_tap(input,size,px+1,py+1,c)
+				var top:=a+((b-a)*rx>>4);var bottom:=d+((e-d)*rx>>4)
+				result.append(top+((bottom-top)*ry>>4))
+			result.append(255)
+	return result
+
+
+func _current_ripple_op(linear:bool,clip:bool)->Dictionary:
+	return {"op":"native_rgbx_prefix_ripple","profile":"bgi16562_rgbx_ripple","wave_count":32,"clip_xy":clip,
+		"filter":"bilinear_q4" if linear else "nearest","map":0,"waves":1}
+
+
+func _current_ripple_tap(input:PackedByteArray,size:Vector2i,x:int,y:int,c:int,clip:bool)->int:
+	if clip and (x<0 or x>=size.x or y<0 or y>=size.y):return 0
+	var flat:=y*size.x+x
+	return int(input[flat*4+c]) if flat>=0 and flat<size.x*size.y else 0
+
+
+func _current_ripple_reference(input:PackedByteArray,size:Vector2i,op:Dictionary,maps:Dictionary)->PackedByteArray:
+	var map:PackedByteArray=maps[String(op.map.texture)].rgba
+	var waves:PackedByteArray=maps[String(op.waves.texture)].rgba
+	var result:=PackedByteArray()
+	var clip:=bool(op.clip_xy)
+	for y in size.y:
+		for x in size.x:
+			var at:=(y*size.x+x)*8
+			var wave:=waves.decode_s16(map.decode_u16(at+4)*4)
+			var vx:=map.decode_s16(at)*wave;var vy:=map.decode_s16(at+2)*wave
+			var px:=x+(vx>>16);var py:=y+(vy>>16)
+			var rx:=(vx>>12)&15;var ry:=(vy>>12)&15
+			for c in 3:
+				if op.filter=="nearest":
+					result.append(_current_ripple_tap(input,size,px+((vx>>15)&1),py+((vy>>15)&1),c,clip));continue
+				var a:=_current_ripple_tap(input,size,px,py,c,clip);var b:=_current_ripple_tap(input,size,px+1,py,c,clip)
+				var d:=_current_ripple_tap(input,size,px,py+1,c,clip);var e:=_current_ripple_tap(input,size,px+1,py+1,c,clip)
+				var top:=a+((b-a)*rx>>4);var bottom:=d+((e-d)*rx>>4)
+				result.append(top+((bottom-top)*ry>>4))
+			result.append(255)
+	return result
+
+
+## Independent scalar direct nearest/Q4 reference on the generated prefix.
+func _current_prefix_reference(input:PackedByteArray,size:Vector2i,op:Dictionary,maps:Dictionary)->PackedByteArray:
+	if op.op=="native_rgbx_prefix_ripple":
+		return _current_ripple_reference(input,size,op,maps)
+	if op.op=="native_rgbx_prefix_displacement":
+		return _current_displacement_reference(input,size,op,maps)
+	if op.op=="native_rgbx_prefix_gradient":
+		return _current_gradient_reference(input,size,int(op.radius),bool(op.clamp_edges))
+	var result:=PackedByteArray()
+	for y in size.y:
+		for x in size.x:
+			var fx:int=int(op.start[0])+int(op.step_x[0])*x+int(op.step_y[0])*y
+			var fy:int=int(op.start[1])+int(op.step_x[1])*x+int(op.step_y[1])*y
+			for c in 3:
+				if op.filter=="nearest":
+					result.append(_current_affine_tap(input,size,(fx+32768)>>16,(fy+32768)>>16,c));continue
+				var px:=fx>>16;var py:=fy>>16;var rx:=(fx>>12)&15;var ry:=(fy>>12)&15
+				var a:=_current_affine_tap(input,size,px,py,c);var b:=_current_affine_tap(input,size,px+1,py,c)
+				var d:=_current_affine_tap(input,size,px,py+1,c);var e:=_current_affine_tap(input,size,px+1,py+1,c)
+				var top:=a+((b-a)*rx>>4);var bottom:=d+((e-d)*rx>>4)
+				result.append(top+((bottom-top)*ry>>4))
+			result.append(255)
+	return result
+
+
+func _current_gradient_overlay(input:PackedByteArray,overlay:PackedByteArray,size:Vector2i,origin:Vector2i)->PackedByteArray:
+	var output:=input.duplicate()
+	for y in 3:
+		for x in 4:
+			for lane in 4:
+				output[((origin.y+y)*size.x+origin.x+x)*4+lane]=overlay[(y*4+x)*4+lane]
+	return output
+
+
+## Test the actual ordinary retained renderer: snapshot of prior raster
+## output, current effect dispatch, subsequent raster, same scratch reuse.
+## No CPU submission, new device, or downloaded original assets.
+func _exercise_native_prefix_gradient()->bool:
+	var size:=Vector2i(12,9)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var cases:Array=[]
+	for edge in [false,true]:
+		for radius in [1,7,255,256]:cases.append({"ops":[_current_gradient_op(radius,edge)],"leading":false})
+	cases.append({"ops":[_current_gradient_op(3,false),_current_gradient_op(1,true)],"leading":false})
+	cases.append({"ops":[_current_gradient_op(7,true),_current_gradient_op(1,false)],"leading":true})
+	# Current source-derived Q16 words for ordinary 12x9 full target.
+	var translated:=_current_affine_op([-65536,0],[65536,0],[0,65536],"nearest")
+	var stretched:=_current_affine_op([196608,0],[32768,0],[0,65536],"bilinear_q4")
+	var rotated:=_current_affine_op([300534,-201265],[46340,46340],[-46340,46340],"bilinear_q4")
+	var vertical:=_current_affine_op([0,131072],[65536,0],[0,32768],"bilinear_q4")
+	var fractional:=_current_affine_op([32768,-16384],[65536,0],[0,65536],"nearest")
+	cases.append({"ops":[translated],"leading":false})
+	cases.append({"ops":[stretched],"leading":false})
+	cases.append({"ops":[rotated],"leading":false})
+	cases.append({"ops":[fractional],"leading":true})
+	cases.append({"ops":[_current_gradient_op(7,true),vertical],"leading":false})
+	cases.append({"ops":[translated,_current_gradient_op(1,false)],"leading":false})
+	# Actual same-owner shared prefix map operation, larger than the target.
+	# Exercise endpoint and intermediate raw words plus both ordering directions.
+	cases.append({"ops":[_current_displacement_op(128,false,false)],"leading":false})
+	cases.append({"ops":[_current_displacement_op(256,true,false)],"leading":false})
+	cases.append({"ops":[_current_displacement_op(17,false,true)],"leading":false})
+	cases.append({"ops":[_current_displacement_op(255,true,true)],"leading":false})
+	cases.append({"ops":[_current_displacement_op(1,false,false)],"leading":true})
+	cases.append({"ops":[_current_gradient_op(7,true),_current_displacement_op(128,true,true)],"leading":false})
+	cases.append({"ops":[_current_displacement_op(256,false,false),translated],"leading":false})
+	cases.append({"ops":[_current_displacement_op(128,true,true),_current_displacement_op(256,true,false)],"leading":false})
+	# Same-device current vector/owned-wave operation, separate native
+	# flat and XY flags and both interpolation kernels; interleave with
+	# existing gradient and signed-map target-prefix operations.
+	for clip in [false,true]:
+		for linear in [false,true]:cases.append({"ops":[_current_ripple_op(linear,clip)],"leading":false})
+	cases.append({"ops":[_current_ripple_op(true,false)],"leading":true})
+	cases.append({"ops":[_current_gradient_op(7,true),_current_ripple_op(false,true)],"leading":false})
+	cases.append({"ops":[_current_ripple_op(true,true),_current_displacement_op(128,false,true)],"leading":false})
+	cases.append({"ops":[_current_ripple_op(false,false),_current_ripple_op(true,true)],"leading":false})
+	var generation:=0
+	var good:=true
+	for row:Dictionary in cases:
+		generation+=1;fixture.generation=generation
+		var key_base:="img_%016x"%(0xa70000+generation*2)
+		var key_overlay:="img_%016x"%(0xa70001+generation*2)
+		var base:=PackedByteArray()
+		var overlay:=PackedByteArray()
+		for i in 108:
+			base.append_array(PackedByteArray([(i*53+generation*7+3)%256,(i*17+95)%256,(i*31+57)%256,255]))
+		for i in 12:
+			overlay.append_array(PackedByteArray([(i*9+79)%256,(i*63+7)%256,(i*83+19)%256,255]))
+		var commands:Array=[{"op":"clear","color":[31.0/255.0,95.0/255.0,173.0/255.0,1.0]}]
+		var leading:bool=row.leading
+		var expected:=base.duplicate()
+		var calls:=0
+		if leading:
+			expected.clear()
+			for i in 108:expected.append_array(PackedByteArray([31,95,173,255]))
+			fixture.rows.assign([{"key":key_overlay,"width":4,"height":3,"rgba":overlay}])
+		else:
+			commands.append(_legacy_draw(key_base,1,[0,0,12,9],null,256,true))
+			fixture.rows.assign([{"key":key_base,"width":12,"height":9,"rgba":base},{"key":key_overlay,"width":4,"height":3,"rgba":overlay}])
+			calls+=1
+		var overlay_id:=1 if leading else 2
+		var prefix_count:int=row.ops.size()
+		var maps:Dictionary={}
+		var map_keys:Array[String]=[]
+		var map_ids:Array[int]=[]
+		if row.ops.any(func(op:Dictionary):return op.op=="native_rgbx_prefix_displacement"):
+			for j in 2:
+				var key_map:="img_%016x"%(0xa80000+generation*2+j)
+				var raw:=PackedByteArray();raw.resize(15*11*4)
+				for k in 15*11:
+					raw.encode_s16(k*4,32767 if k%19==0 else ((k*23+generation*17+j*41)%143)-71)
+					raw.encode_s16(k*4+2,-32768 if k%31==0 else ((k*37+generation*7+j*53)%155)-77)
+				var map_row:Dictionary={"key":key_map,"width":15,"height":11,"rgba":raw}
+				map_keys.append(key_map);map_ids.append(fixture.rows.size()+1)
+				fixture.rows.append(map_row);maps[key_map]=map_row
+		var vector_key:="";var wave_key:="";var vector_id:=0;var wave_id:=0
+		if row.ops.any(func(op:Dictionary):return op.op=="native_rgbx_prefix_ripple"):
+			vector_key="img_%016x"%(0xa90000+generation*2)
+			wave_key="img_%016x"%(0xa90001+generation*2)
+			var vector:=PackedByteArray();vector.resize(size.x*size.y*8)
+			for k in size.x*size.y:
+				vector.encode_s16(k*8,32767 if k%19==0 else ((k*729+generation*987)%65536)-32768)
+				vector.encode_s16(k*8+2,-32768 if k%31==0 else ((k*861+generation*53)%65536)-32768)
+				vector.encode_u16(k*8+4,(k*11+generation)%32)
+			var wave:=PackedByteArray();wave.resize(32*4)
+			for k in 32:wave.encode_s16(k*4,-32768 if k==0 else ((k*23+generation*7)%41)-20)
+			var vector_row:Dictionary={"key":vector_key,"width":size.x*size.y*2,"height":1,"rgba":vector}
+			var wave_row:Dictionary={"key":wave_key,"width":32,"height":1,"rgba":wave}
+			vector_id=fixture.rows.size()+1;fixture.rows.append(vector_row);maps[vector_key]=vector_row
+			wave_id=fixture.rows.size()+1;fixture.rows.append(wave_row);maps[wave_key]=wave_row
+		for i in prefix_count:
+			var op:Dictionary=row.ops[i].duplicate(true)
+			if op.op=="native_rgbx_prefix_displacement":
+				var a:=int(op.map);var b:Variant=op.second
+				op["map"]={"texture":map_keys[a],"texture_id":map_ids[a],"revision":"1","format":4}
+				if b!=null:op["second"]={"texture":map_keys[int(b)],"texture_id":map_ids[int(b)],"revision":"1","format":4}
+			elif op.op=="native_rgbx_prefix_ripple":
+				op["map"]={"texture":vector_key,"texture_id":vector_id,"revision":"1"}
+				op["waves"]={"texture":wave_key,"texture_id":wave_id,"revision":"1"}
+			commands.append(op)
+			expected=_current_prefix_reference(expected,size,op,maps)
+			var origin:=Vector2i(2,1) if i==0 else Vector2i(6,4)
+			commands.append(_legacy_draw(key_overlay,overlay_id,[origin.x,origin.y,4,3],null,256,true));calls+=1
+			expected=_current_gradient_overlay(expected,overlay,size,origin)
+		var captured:=capture.capture(fixture,{},generation)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,"logical_height":size.y,
+			"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"81","commands":commands}
+		if not captured.ok or not Session._json_tree(plan,false) or not session.submit_owned(plan,captured.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		if not rendered.ok or rendered.get("capture_status")!="pending":push_error(str(rendered));good=false;break
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		if stats.get("copies",-1)!=prefix_count or stats.get("image_copies",-1)!=prefix_count \
+				or stats.get("dispatches",-1)!=prefix_count or stats.get("draw_calls",-1)!=calls:
+			push_error("Prefix gradient not actual ordered draw/copy/dispatch "+str(stats));good=false;break
+		for key:String in ["submits","syncs","readbacks"]:
+			if stats.get(key,-1)!=0:good=false
+		if not good:break
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for i in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("NATIVE_PREFIX_GPU_CASE ",row.ops," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+		if not good:break
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and generation==cases.size():
+		print("ETHORNELL_NATIVE_PREFIX_GRADIENT_GPU=PASS CASES=10 OWNED_ORDERED_SNAPSHOT EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_PREFIX_AFFINE_GPU=PASS CASES=6 SHARED_FIXED16_ORDERED_SNAPSHOT EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_PREFIX_DISPLACEMENT_GPU=PASS CASES=8 SHARED_RAW_MAPS_ORDERED_SNAPSHOT EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_PREFIX_RIPPLE_GPU=PASS CASES=8 SHARED_VECTOR_WAVE_ORDERED_SNAPSHOT EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+	return good and receipt.ok and generation==cases.size()
+
+
+## Actual main-device private feedback history through the ordinary
+## presentation session, including a real scene refusal after GPU completion.
+## The independently authored CPU bytes below are a test reference only.
+func _exercise_native_prefix_feedback()->bool:
+	var size:=Vector2i(12,9)
+	var actual:=_surface(size,true)
+	var reference:=_surface(size)
+	var display:FeedbackRefusingDisplay=actual.display
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(display,func():return Renderer.new(),capture.source())
+	var a:int=-1862270976
+	var b:int=a+1
+	var cases:Array=[
+		{"owners":[[a,"1"]],"draws":[[a,"1",128]],"change":[1,0,0,1]},
+		{"owners":[[a,"1"]],"draws":[[a,"1",0]],"change":[1,0,1,1]},
+		{"owners":[[a,"1"]],"draws":[],"change":[0,1,0,1]},
+		{"owners":[[a,"1"]],"draws":[[a,"1",256]],"change":[1,0,1,1]},
+		{"force":true,"change":[0,1,0,1]},
+		{"force":true,"wrong_retained":true},
+		{"owners":[[a,"1"],[b,"2"]],"draws":[[a,"1",27],[b,"2",64]],"change":[2,0,1,2]},
+		{"owners":[[a,"1"],[b,"2"]],"draws":[[a,"1",0],[b,"2",0]],"refuse":true},
+		{"owners":[[a,"1"],[b,"2"]],"draws":[[a,"1",255],[b,"2",256]],"change":[2,0,2,2]},
+		{"owners":[[a,"3"],[b,"2"]],"draws":[[a,"3",256],[b,"2",1]],"change":[2,0,2,2]},
+		{"owners":[[b,"2"]],"draws":[[b,"2",128]],"change":[1,0,2,1]},
+		{"owners":[[a,"3"],[b,"2"]],"draws":[],"stale":true},
+		{"owners":[[a,"4"],[b,"2"]],"draws":[[a,"4",256],[b,"2",27]],"change":[2,0,1,2]},
+		{"owners":[[a,"5"],[b,"6"]],"draws":[[a,"5",256],[b,"6",128]],"resize":true,"change":[2,0,2,2]},
+		{"owners":[],"draws":[],"change":[0,0,2,0]},
+		{"force":true,"change":[0,0,0,0]},
+	]
+	var generation:=0
+	var history:Dictionary={}
+	var prior_plan:Dictionary={}
+	var prior_rows:Array[Dictionary]=[]
+	var expected_scene:=PackedByteArray()
+	var good:=true
+	var accepted:=0
+	for row:Dictionary in cases:
+		generation+=1;fixture.generation=generation
+		var plan:Dictionary={}
+		var next:Dictionary={}
+		var expected:=PackedByteArray()
+		var force:bool=row.get("force",false)
+		var refusal:bool=row.get("refuse",false)
+		var stale:bool=row.get("stale",false)
+		var wrong_retained:bool=row.get("wrong_retained",false)
+		if force:
+			plan=prior_plan.duplicate(true)
+			plan["frame_index"]=generation;plan["sequence"]=str(generation)
+			plan["retained_scene"]=true;plan["forced"]=true
+			if wrong_retained:plan.commands[0]["color"]=[1,0,0,1]
+			fixture.rows.assign(prior_rows)
+			next=history.duplicate(true)
+			expected=expected_scene
+		else:
+			if row.get("resize",false):
+				size=Vector2i(13,10)
+				actual.viewport.size=size;reference.viewport.size=size
+				display.size=Vector2(size);reference.display.size=Vector2(size)
+			var roster:Array=[]
+			for entry:Array in row.owners:
+				roster.append({"owner":entry[0],"epoch":entry[1]})
+				var old:Dictionary=history.get(entry[0],{})
+				if old.get("epoch")==entry[1] and old.get("bytes",PackedByteArray()).size()==size.x*size.y*4:next[entry[0]]=old.duplicate(true)
+			var base:=PackedByteArray()
+			var overlay:=PackedByteArray()
+			for i in size.x*size.y:
+				base.append_array(PackedByteArray([(i*53+generation*17+3)%256,(i*17+generation*91)%256,(i*31+generation*57)%256,255]))
+			for i in 12:
+				overlay.append_array(PackedByteArray([(i*9+generation*79)%256,(i*63+generation*7)%256,(i*83+generation*19)%256,255]))
+			var key_base:="img_%016x"%(0xba0000+generation*2)
+			var key_overlay:="img_%016x"%(0xba0001+generation*2)
+			fixture.rows.assign([{"key":key_base,"width":size.x,"height":size.y,"rgba":base}])
+			if not row.draws.is_empty():fixture.rows.append({"key":key_overlay,"width":4,"height":3,"rgba":overlay})
+			var commands:Array=[{"op":"clear","color":[0,0,0,1]},_legacy_draw(key_base,1,[0,0,size.x,size.y],null,256,true)]
+			var prefix:=base.duplicate()
+			for i in row.draws.size():
+				var effect:Array=row.draws[i]
+				commands.append({"op":"native_rgbx_prefix_feedback","profile":"bgi16562_rgbx_feedback","owner":effect[0],"epoch":effect[1],"alpha":effect[2]})
+				var old:Dictionary=next.get(effect[0],{})
+				var previous:PackedByteArray=old.get("bytes",PackedByteArray())
+				if previous.is_empty():previous.resize(prefix.size())
+				var p:int=(256-int(effect[2]))>>1
+				for j in prefix.size():
+					if j%4==3:prefix[j]=255
+					else:prefix[j]=int(previous[j])+((int(prefix[j])-int(previous[j]))*p>>7)
+				next[effect[0]]={"epoch":effect[1],"bytes":prefix.duplicate()}
+				var origin:=Vector2i(2,1) if i==0 else Vector2i(6,4)
+				commands.append(_legacy_draw(key_overlay,2,[origin.x,origin.y,4,3],null,256,true))
+				prefix=_current_gradient_overlay(prefix,overlay,size,origin)
+			expected=prefix
+			plan={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,"logical_height":size.y,
+				"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"82","commands":commands,
+				"feedback_owners":roster,"retained_scene":false,"scene_sequence":str(generation),"forced":false}
+		var captured:=capture.capture(fixture,{},generation)
+		if not captured.ok or not Session._json_tree(plan,false):good=false;break
+		var old_rid:=session.displayed_rid()
+		var old_texture:Texture2D=display.texture
+		if refusal:display.refuse_next=true
+		if not session.submit_owned(plan,captured.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		if refusal or stale or wrong_retained:
+			var error:String=rendered.get("error","")
+			if rendered.ok or (refusal and ("binding could not be accepted" not in error or display.refusals!=1)) \
+					or (stale and "Stale native feedback lifetime" not in error) or (wrong_retained and "Retained native feedback scene is not the accepted image" not in error) or session.displayed_rid()!=old_rid or display.texture!=old_texture \
+					or session.take_capture(generation).get("ok",false) or rendered.has("scene_commit_stats"):
+				push_error("Native retained history refusal changed prior scene "+str(rendered));good=false;break
+			if refusal and rendered.get("submission_stats",{}).get("dispatches",-1)!=2:good=false;break
+			continue
+		if not rendered.ok or rendered.get("capture_status")!="pending":push_error(str(rendered));good=false;break
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		var effects:int=0 if force else row.draws.size()
+		if stats.get("image_copies",-1)!=(1 if force else effects) or stats.get("dispatches",-1)!=effects \
+				or stats.get("draw_calls",-1)!=(0 if force else effects+1):
+			push_error("Native feedback was not actual ordered history/copy "+str(stats));good=false;break
+		for key:String in ["submits","syncs","readbacks"]:
+			if stats.get(key,-1)!=0:good=false
+		var change:Array=row.change
+		var commit:Dictionary=rendered.get("scene_commit_stats",{})
+		if commit!={"published_versions":change[0],"discarded_versions":0,"reused_versions":change[1],"retired_versions":change[2],"retained_versions":change[3]}:
+			push_error("Native feedback history commit mismatch "+str(commit));good=false;break
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or display.surface!=null or not display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for i in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("NATIVE_PREFIX_FEEDBACK_GPU_CASE ",generation," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		if not (stage2.ok and stage3.ok):good=false;break
+		history=next;expected_scene=expected;prior_plan=plan.duplicate(true)
+		prior_rows.assign(fixture.rows)
+		accepted+=1
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and accepted==13 and display.refusals==1:
+		print("ETHORNELL_NATIVE_PREFIX_FEEDBACK_GPU=PASS CASES=13 SCENE_REJECTION_AND_STALE_REFUSED OWNER_EPOCH_HIDDEN_RESIZE_FORCE EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+	return good and receipt.ok and accepted==13 and display.refusals==1
+
+
 func _exercise_native_rain_current() -> bool:
 	var value:Variant=JSON.parse_string(FileAccess.get_file_as_string("res://tests/ethornell/native_rain_source_fixture.json"))
 	if not value is Dictionary or value.get("schema")!="urgal.ethornell.rain.generated-native.v1" or not value.get("cases") is Array:return false
@@ -1182,6 +1638,8 @@ func _run() -> void:
 	if not await _exercise_native_rain_current(): quit(1); return
 	if not await _exercise_current_sprite_mask_filter(): quit(1); return
 	if not await _exercise_current_sprite_vector(): quit(1); return
+	if not await _exercise_native_prefix_gradient(): quit(1); return
+	if not await _exercise_native_prefix_feedback(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

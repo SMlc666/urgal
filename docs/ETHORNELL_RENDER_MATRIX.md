@@ -2107,3 +2107,161 @@ small full-frame independent current source cases distinguish current
 format2 from format1. Mandatory actual ordinary Vulkan and main-device
 Stage2/Stage3 remain hosted; private targets, original unused format1
 byte and real handset acceptance are not asserted.
+### Held current main-target Effector prefix operations
+
+The exact current 1.656.2 RGBX main owner is a full-target, raw-copy
+node, with a current display identity, no parent/foreign target, move,
+clip, mask, multiplier or warped quad. The ordinary presenter no longer
+precomposes its display prefix into a CPU texture. The shared resident
+renderer snapshots the actual current color/storage image on its own
+RenderingDevice immediately before an ordered target-local operation;
+subsequent raster/compute draws remain in the same batch. No separate
+renderer/device or scene CPU submission is added. Private/shifted targets,
+nonqualified format and mixed destination-reading owners are not admitted.
+
+* Mode1 horizontal 0/1: zero radius is a true no-write identity;
+  radius1..256 clamps the native kernel radius at 255, halves every sample
+  byte before accumulation and uses the native integer reciprocal/high-word
+  rule, with distinct zero-padding/clamped edges. 480 independently generated
+  raw images and 40 physical full RGBX images matched. Live radius changes
+  invalidate the actual effect stamp even when its old CPU bitmap does not.
+* Mode3 affine: signed Q16 start/steps, current native integer centre,
+  nearest rounding or two exact Q4 stages. Only worker-partition-invariant
+  geometry is admitted; a native stripe may recompute an inequivalent Q16
+  start or use its integral fast-copy branch. Generated 2,600 raw image and
+  1,300 coefficient checks, plus 40 physical normalized RGBX images, matched
+  their native reference. The full-turn integral identity is elided only
+  when actually covered. Non-invariant workers/nonlinear unknowns remain
+  explicit. Live progress changes use the exact derived coefficient stamp.
+* Mode0 displacement: the native constructor receives strength before
+  bilinear, not the reverse. Both configured allocation generations must
+  remain current even at dual endpoints, and full map dimensions must agree;
+  an invalid native pair is a storage-preserving no-write. Maps may exceed
+  the target, reading only their top-left target extent. Endpoint reduction
+  selects the real map, while an intermediate dual alias still uses the
+  two-operand signed word/Q7 arithmetic. Existing packed format4 maps and
+  shared displacement kernel are reused; only source-proven map generators
+  are admitted. 1,120 independent raw full images/96,177 pixels and 352
+  native worker-band cases matched, followed by 66 physical full RGBX
+  images/11,968 normalized bytes. Actual VM live selected-map mutation,
+  stale unselected allocation, and explicit rebinding remain distinct.
+* Mode2 ripple: exact current format6 map has the full target extent and
+  its native generation; stale binding is a no-write. The same packed
+  signed XY/unsigned phase map and independently retained private wave
+  descriptor as BackRPL feed the existing shared direct vector kernel,
+  with separate native flat-address and XY-bound flags, high-word nearest
+  rounding, and Q4 interpolation. Native constructor resets the private
+  wave offset; property256's current arguments are offset then amplitude.
+  A global wave-table redefinition alone does not refill the owned window.
+  Property255 explicitly sets the independent ripple filter, which remains
+  retained across other mode constructors; unestablished filter state is
+  not guessed. The exact current compact/extended source wave domain is
+  quarter-period0..32 (zero's native default1), unsigned amplitude0..32767,
+  attenuation shift0..15 and nonnegative block parameters. A portable
+  mathematical quarter-wave Q40 table with source-proven half-boundary
+  receipt avoids host libm rounding drift; wider wave domains remain unknown.
+  69,206,016 bounded base phase/amplitude pairs, 480 complete native wave
+  tables/223,848 words and 967 owned window cases/51,236 words matched.
+  Current axis and bounded radial map generation matched 1,280 native
+  generated maps/289,717 records. The direct vector kernel matched 880
+  independent full native frames/82,729 pixels and 60 actual physical shared
+  Vulkan full RGBX images/10,320 normalized bytes. Actual ordinary VM tests
+  include extended/compact ownership, live map/clip/filter/refill, stale
+  no-write, rebinding, and invalid wave phase/domain refusal.
+
+The combined local source-only peer-compatible VM suite passed 1,277 tests
+(19 existing ignored) and 18 ordinary embedded tests. The existing real
+C ABI ordinary fixture passed all 15 phases, retaining only the real
+source and required map/wave textures, with no extra CPU screen texture.
+The exact headless shared plan contract passed. Its existing hosted
+main-RD stage2/stage3 gate is extended with 10 horizontal, 6 affine,
+8 displacement and 8 ripple complete generated sequences; the local
+parser and separate physical Vulkan math are green, but the actual hosted
+ordinary main-RD gate and handset/title acceptance remain **not yet
+verified**. Stateful mode4 feedback, private targets, other source profiles,
+unknown generators and unproven worker/wave domains require separate work;
+no full renderer or original-title parity claim is made.
+
+
+#### Current ordinary Effector mode 4 retained feedback (held, not full capture parity)
+
+1.656.2/Compatibility-qualified ordinary full main RGBX owner only.
+The native draw at `425110` reads the existing private feedback bitmap,
+then applies source1 interpolation from that prior private source toward
+the actual preceding destination with `(256-alpha)>>1`. It copies its
+**own output at that display-chain point** back into the private bitmap,
+before later draws. Alpha 0 still updates the bitmap; alpha 256 retains
+prior RGB. The initial private bitmap is blank. Independent generated
+native controls: 2,400 successive full draws (247,620 raw pixels), 720
+disjoint horizontal worker partitions, and 240 clipped callback cases.
+The existing ordinary scheduler requires a due, dirty scene draw; the
+native active Effector refuses a partial ordinary target update. A forced
+retained present does not traverse that chain.
+
+The native frame plan now owns a bounded roster of eight native feedback
+slots with nonzero monotonically issued configuration/reset lifetimes,
+including hidden owners. Fresh qualified draw commands contain only the
+owner, exact epoch and integer alpha (no CPU target pixels). Reconfigure
+and actual main canvas reallocation reset the lifetime. Hidden/show keeps
+the same private state. Release and recreated slot cannot reuse stale
+history. The existing shared main GPU command executor uses its sealed
+transient image versions: each operation samples the previous private
+version, dispatches the existing source1 Q7 kernel against the exact
+main attachment, then makes an ordered same-format copy of that result.
+The same resident scene transaction publishes new private versions only
+after the real scene accepts its target; a refused scene discards its
+candidates. On a retained scene token, the exact accepted final image is
+copied between the existing resident targets instead of rerunning an
+effect. No CPU final frame, second device or fallback renderer.
+
+Local checks: actual authored ordinary BP/C ABI phases (128, 0, 256,
+ordered dual owners) fail on the earlier strict core and pass on this
+bounded path; 1,278 embedded unit tests plus 19 ordinary generated
+entry tests passed, and the headless strict packet/owner contract passed.
+Independent native source vs actual compiled shared Vulkan kernel:
+60 successive full normalized RGBX images / 14,080 bytes exact, carrying
+the previous *actual GPU* result to the next draw. The existing hosted
+main-device oracle also contains 13 accepted exact stage2/3 cases,
+one actual scene-binding rejection after GPU work, stale retired slot
+refusal and altered retained-token refusal. It must still execute in
+official CI; local headless compilation is not that proof.
+
+**Still explicitly unresolved:** native Graph91:05 capture can invoke
+the identical mode4 callback on only the clipped destination region and
+mutate the same retained private feedback. Source controls demonstrate
+239/240 altered following ordinary histories; therefore a capture that
+includes a visible configured feedback owner is refused before caller
+bitmap mutation until the existing GPU history and script-visible
+capture can share a genuine transaction. Priority-excluded captures
+remain supported. Private/moved/masked/window effects, global movie
+overlap, unknown profiles and unsupported canvas ownership are not
+qualified. This does not claim full native Effector or game parity.
+
+### Composed current ordinary Effector product proof
+
+This composition adds only the already individually reviewed current
+ordinary target-prefix H gradient, mode3 affine, mode0 displacement,
+mode2 ripple and mode4 feedback, with exact owner-local renderer
+operations and no second renderer. It does not include the later
+explicit script-visible Graph90 bitmap work API or unqualified private
+targets. Current Sprite Mode6/3/4 specialization remains ahead of
+generic RGBX routes; the vector tag20 is distinct from Sprite tag22,
+the current dual-source cache tag14 remains intact, and only feedback
+tag21 normalizes its owned output alpha.
+
+The exact composed core passes all 1308 generated VM unit tests and
+27 embedded ordinary tests, previous complete native bridge and packet
+contract, and all current Effector native ordinary source receipts.
+Independent actual Vulkan replay recompiled the composed shader and
+the current packet constants: 40 gradient, 40 affine, 66 displacement,
+60 ripple and 60 feedback history images (552664 exact normalized
+RGBA bytes), and all 118 prior current Sprite Mode6/3/4 independent
+800x600 reference hashes remain exact (no original game assets).
+Five further actual authored native ordinary fixture plans are admitted
+by the real GDExtension and compiled into their actual current typed
+shader constants. Independently derived whole images across all five
+modes match 9,600,000 bytes on the actual compiled isolated Vulkan
+shaders. The existing normal launcher hardware test now requires
+those five actual authored frames on its one resident main device,
+one compute effect and zero CPU submissions. That specific hosted
+main-device ordinary gate remains unexecuted locally.

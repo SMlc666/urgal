@@ -860,9 +860,30 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	return true
 
 
+# Actual ordinary native VM, the same authored BP as the C ABI
+# source receipt, through the normal launcher and shared main device.
+func _exercise_prefix_effect(launcher:UrgalLauncher,engine:UrgalEthornellEngine,reference:String)->bool:
+	var expected:=FileAccess.get_file_as_bytes(reference)
+	if expected.size()!=FRAME_BYTES:return _fail(0,"Missing independent full prefix reference")
+	engine.framebuffer.canvas_submitted.connect(_submitted)
+	launcher._process(0.016)
+	if launcher.active_engine!=engine or engine.virtual_clock_ms!=16 \
+		or int(engine.core_host.call("get_frame_index"))!=1 \
+		or not bool(engine.last_step_flags&engine.IR_DIRTY) or bool(engine.last_step_flags&engine.FRAME_DIRTY):
+		return _fail(1,"Native ordinary prefix VM or presentation receipt absent")
+	var actual:=await _resident_bytes(launcher,engine,1)
+	if actual!=expected or _cpu_frames!=0 or engine.framebuffer.surface!=null or not engine.framebuffer.texture is Texture2DRD:
+		return _fail(1,"Native prefix full resident RGBA differs or CPU fallback")
+	var stats:Dictionary=engine.get_runtime_status().resident_submission_stats
+	if stats.get("dispatches")!=1:return _fail(1,"Native prefix did not execute one real compute draw")
+	# Termination is verified by the existing normal launcher lifecycle.
+	# No extra present or input is manufactured after the measured draw.
+	return true
+
+
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan"]:
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan"]:
 		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|mode5-argb-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|rain-owned-vulkan|particle-current-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan|backml-argb-vulkan|backml-version-vulkan|mode6-native-vulkan|mode6-deform-vulkan|mode6-dual-vulkan|mode6-dual-mip-vulkan|mode6-filter-vulkan|mode6-argb-dual-vulkan|mode6-argb-dual-mip-vulkan|fixed16-filter-vulkan|fixed16-argb-filter-vulkan|plain-argb-filter-vulkan|mode1-argb-cache-vulkan|mode1-filter-vulkan|mode5-identity-vulkan|mode5-fractional-identity-vulkan|mode5-dual-filter-vulkan|mode6-dual-filter-vulkan|mode6-dual-mip-filter-vulkan|plain-current-selectors-vulkan|transformed-current-selectors-vulkan|mode6-current-selectors-vulkan|sprite-mask-current-filter-vulkan|sprite-vector-current-vulkan [independent reference directory]")
 		quit(2)
 		return
@@ -912,7 +933,7 @@ func _run() -> void:
 	if args[3]=="plain-argb-filter-vulkan": background="plain-argb-filter"
 	if args[3]=="backml-version-vulkan": background="backml-version"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan"]
+	var hardware:=args[3] in ["vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -937,7 +958,8 @@ func _run() -> void:
 			if node is AudioStreamPlayer: retirement.watch(node)
 		if engine._resident!=null: resident_ref=weakref(engine._resident)
 		await process_frame
-		ok=ok and (await _exercise_rgbx(launcher,engine,background,reference_dir) if rgbx else await _exercise(launcher,engine,hardware,reference_dir))
+		if args[3]=="prefix-effect-vulkan":ok=ok and await _exercise_prefix_effect(launcher,engine,reference_dir)
+		else:ok=ok and (await _exercise_rgbx(launcher,engine,background,reference_dir) if rgbx else await _exercise(launcher,engine,hardware,reference_dir))
 	else:
 		_reason=String(result.get("message","ordinary native boot failed"))
 	launcher.stop_game()
@@ -954,7 +976,9 @@ func _run() -> void:
 		printerr("ETHORNELL_TIMED_FIRST_DIVERGENCE=%d "%_first + _reason)
 		quit(1)
 		return
-	if background=="backgrd":
+	if args[3]=="prefix-effect-vulkan":
+		print("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA ONE_COMPUTE CPU_SUBMISSIONS=0")
+	elif background=="backgrd":
 		print("ETHORNELL_BACKGRD_NORMAL=PASS BACKEND=VULKAN VM_STEPS=29 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 UNSIGNED_Q16_EFFECTIVE_PARAMETER")
 	elif background=="backs":
 		print("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP")

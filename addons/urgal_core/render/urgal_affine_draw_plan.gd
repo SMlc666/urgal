@@ -37,6 +37,10 @@ static func _decimal(value: Variant) -> bool:
 	return value[0] != "0"
 
 
+static func _feedback_epoch(value:Variant)->bool:
+	return _decimal(value) and (value.length()<20 or value<="18446744073709551615")
+
+
 static func _content_key(value: Variant) -> bool:
 	if not value is String or value.length() != 20 or not value.begins_with("img_"): return false
 	for character: String in value.substr(4):
@@ -69,6 +73,22 @@ static func compile(raw: Dictionary, packet: _Packet, generation: int) -> Dictio
 	if packet == null or packet.native_frame_index() != generation:
 		return _fail("Affine plan and native texture packet are not the same frame")
 	var size: Vector2i = header.size
+	var raw_owners:Variant=raw.get("feedback_owners",[])
+	var roster:Dictionary={}
+	if not raw_owners is Array or raw_owners.size()>8:
+		return _fail("Invalid native feedback ownership roster")
+	for entry:Variant in raw_owners:
+		if not entry is Dictionary or entry.size()!=2 or not _int(entry.get("owner"),-1862270976,-1862270969) or not _feedback_epoch(entry.get("epoch")):
+			return _fail("Invalid native feedback owner/epoch")
+		var owner:int=int(entry.owner)
+		if roster.has(owner) or entry.epoch in roster.values():return _fail("Duplicate native feedback owner/epoch")
+		roster[owner]=entry.epoch
+	var retained:Variant=raw.get("retained_scene",false)
+	var scene_sequence:Variant=raw.get("scene_sequence",raw.sequence)
+	if not retained is bool or not _decimal(scene_sequence) or (retained and (raw.get("forced")!=true or scene_sequence==raw.sequence)) \
+			or (not retained and scene_sequence!=raw.sequence):
+		return _fail("Unowned native retained scene sequence")
+	var feedback_drawn:Dictionary={}
 	var clear: Array = []
 	var draws: Array[Dictionary] = []
 	var index := 0
@@ -79,6 +99,74 @@ static func compile(raw: Dictionary, packet: _Packet, generation: int) -> Dictio
 			if index != 0 or not _vec(command.get("color"),4,0.0,1.0):
 				return _fail("Affine plan must start with one real clear")
 			clear = command.color
+		elif command.get("op") == "native_rgbx_prefix_gradient":
+			if index == 0 or command.size()!=4 or command.get("profile")!="bgi16562_rgbx_horizontal" \
+					or not _int(command.get("radius"),1,256) or not command.get("clamp_edges") is bool:
+				return _fail("Unqualified native main prefix gradient")
+			var constants:=PackedInt32Array([size.x,size.y,int(command.radius),1 if command.clamp_edges else 0])
+			draws.append({"blend":"native_rgbx_prefix_gradient","constants":constants.to_byte_array()})
+		elif command.get("op")=="native_rgbx_prefix_affine":
+			if index==0 or command.size()!=6 or command.get("profile")!="bgi16562_rgbx_partition_invariant_fixed16" \
+					or command.get("filter") not in ["nearest","bilinear_q4"] \
+					or not _fixed16_coordinates_valid(command,size):
+				return _fail("Unqualified native main prefix affine")
+			var constants:=PackedInt32Array([0,0,size.x,size.y,0,0,0,0,
+				256,1,0,2+0x80,int(command.start[0]),int(command.start[1]),1,0,
+				int(command.step_x[0]),int(command.step_x[1]),int(command.step_y[0]),int(command.step_y[1]),
+				size.x,size.y,int(command.filter=="bilinear_q4"),19])
+			draws.append({"blend":"native_rgbx_prefix_affine","constants":constants.to_byte_array(),
+				"scissor":Rect2i(Vector2i.ZERO,size)})
+		elif command.get("op")=="native_rgbx_prefix_displacement":
+			if index==0 or command.size()!=6 or command.get("profile")!="bgi16562_rgbx_displacement" \
+					or not _int(command.get("level"),1,256) or not command.get("bilinear") is bool or not command.has("second"):
+				return _fail("Unqualified native main prefix displacement")
+			var first:Variant=command.get("map")
+			var second:Variant=command.get("second")
+			if not first is Dictionary or first.size()!=4 or (second!=null and (not second is Dictionary or second.size()!=4 or int(command.level)==256)):
+				return _fail("Malformed exact main displacement map")
+			var map:=_displacement_map_receipt(first,packet,size,true,"")
+			if not map.ok:return map
+			var other:=map
+			if second!=null:
+				other=_displacement_map_receipt(second,packet,size,true,"")
+				if not other.ok:return other
+				if map.extent!=other.extent:return _fail("Native main dual map extents differ")
+			var constants:=PackedInt32Array([0,0,size.x,size.y,0,0,0,0,
+				0,1,0,262,int(command.level),int(command.bilinear),int(second!=null),0,
+				0,0,0,0,0,0,0,19])
+			draws.append({"blend":"native_rgbx_prefix_displacement","constants":constants.to_byte_array(),
+				"scissor":Rect2i(Vector2i.ZERO,size),"map_key":map.key,"second_key":other.key})
+		elif command.get("op")=="native_rgbx_prefix_ripple":
+			if index==0 or command.size()!=7 or command.get("profile")!="bgi16562_rgbx_ripple" \
+					or not _int(command.get("wave_count"),1,65536) or not command.get("clip_xy") is bool \
+					or command.get("filter") not in ["nearest","bilinear_q4"]:
+				return _fail("Unqualified native main prefix ripple")
+			var map:Variant=command.get("map")
+			var waves:Variant=command.get("waves")
+			if not map is Dictionary or map.size()!=3 or not waves is Dictionary or waves.size()!=3:
+				return _fail("Malformed current ripple source receipts")
+			var receipt:=_vector_input_receipts(map,waves,packet,size,int(command.wave_count),"")
+			if not receipt.ok:return receipt
+			var constants:=PackedInt32Array([0,0,size.x,size.y,0,0,0,0,0,1,0,130,
+				int(command.clip_xy),int(command.wave_count),int(command.filter=="bilinear_q4"),0,
+				0,0,size.x,size.y,size.x,size.y,0,20])
+			draws.append({"blend":"native_rgbx_prefix_ripple","constants":constants.to_byte_array(),
+				"scissor":Rect2i(Vector2i.ZERO,size),"map_key":receipt.map_key,"second_key":receipt.wave_key})
+		elif command.get("op")=="native_rgbx_prefix_feedback":
+			if index==0 or command.size()!=5 or command.get("profile")!="bgi16562_rgbx_feedback" \
+					or not _int(command.get("owner"),-1862270976,-1862270969) or not _feedback_epoch(command.get("epoch")) \
+					or not _int(command.get("alpha"),0,256):
+				return _fail("Unqualified native main prefix feedback")
+			var owner:int=int(command.owner)
+			if roster.get(owner)!=command.epoch or feedback_drawn.has(owner):
+				return _fail("Native feedback owner/epoch mismatch")
+			feedback_drawn[owner]=true
+			# Existing source1 Q7 interpolation; the preceding RGBX target is
+			# the destination, and its prior private feedback is the source.
+			var constants:=PackedInt32Array([0,0,size.x,size.y,0,0,0,0,
+				int(command.alpha),1,0,0,0,0,0,0,0,0,0,0,0,0,0,21])
+			draws.append({"blend":"native_rgbx_prefix_feedback","constants":constants.to_byte_array(),
+				"scissor":Rect2i(Vector2i.ZERO,size),"feedback_owner":owner,"feedback_epoch":command.epoch})
 		else:
 			if index == 0 or command.get("op") != "texture":
 				return _fail("Unrecovered affine draw operation")
@@ -90,7 +178,67 @@ static func compile(raw: Dictionary, packet: _Packet, generation: int) -> Dictio
 		index += 1
 	if clear.is_empty() or draws.size() > _Batch.MAX_COMMANDS:
 		return _fail("Affine draw list exceeds shared batch budget")
-	return {"ok":true,"size":size,"clear":Color(clear[0],clear[1],clear[2],clear[3]),"draws":draws}
+	return {"ok":true,"size":size,"clear":Color(clear[0],clear[1],clear[2],clear[3]),"draws":draws,
+		"feedback_owners":roster,"retained_scene":retained,"scene_sequence":scene_sequence,"stream":raw.stream}
+
+
+## Shared signed Q16 arithmetic contract for ordinary source textures and
+## target-prefix affines. Reject wrap in both intermediate and final words.
+static func _fixed16_coordinates_valid(axis:Dictionary,extent:Vector2i)->bool:
+	for name in ["start","step_x","step_y"]:
+		if not _vec(axis.get(name),2,-2147483648,2147483647):return false
+		for v:Variant in axis[name]:
+			if not _int(v,-2147483648,2147483647):return false
+	for c in range(2):
+		for dx:int in [0,maxi(extent.x-1,0)]:
+			for dy:int in [0,maxi(extent.y-1,0)]:
+				var a:int=int(axis.step_x[c])*dx
+				var b:int=int(axis.step_y[c])*dy
+				var sum:int=int(axis.start[c])+a
+				var q:int=sum+b
+				for v:int in [a,b,sum,q,q+32768]:
+					if v<-2147483648 or v>2147483647:return false
+	return true
+
+
+## Native raw format4 map receipt shared by ordinary BackDST and the
+## exact current main-target prefix. Prefix may have a larger map: only
+## its actual target-sized top-left domain is read.
+static func _displacement_map_receipt(input:Variant,packet:_Packet,extent:Vector2i,larger:bool,excluded:String)->Dictionary:
+	if not input is Dictionary or not _content_key(input.get("texture")) or input.texture==excluded \
+			or not _int(input.get("texture_id"),1,4294967295) or not _decimal(input.get("revision")) \
+			or not _int(input.get("format"),4,4):
+		return _fail("Native signed displacement map descriptor malformed")
+	var desc:=packet.entry(input.texture)
+	if desc.is_empty() or desc.native_key!=input.texture:
+		return _fail("Native displacement map descriptor absent")
+	var actual:=Vector2i(int(desc.width),int(desc.height))
+	if (actual.x<extent.x or actual.y<extent.y) if larger else actual!=extent:
+		return _fail("Native displacement map extent differs")
+	return {"ok":true,"key":String(input.texture),"extent":actual}
+
+
+## Packed signed XY/phase map and private wave allocation are independent
+## native descriptors, shared by BackRPL, Sprite and current prefix ripple.
+static func _vector_input_receipts(map_source:Variant,waves:Variant,packet:_Packet,map_extent:Vector2i,wave_count:int,excluded:String)->Dictionary:
+	for input:Variant in [map_source,waves]:
+		if not input is Dictionary or not _content_key(input.get("texture")) \
+				or not _int(input.get("texture_id"),1,4294967295) or not _decimal(input.get("revision")) \
+				or input.texture==excluded:
+			return _fail("Invalid native vector input receipt")
+	if map_source.texture==waves.texture:return _fail("Native vector and wave owners alias")
+	var map_key:=String(map_source.texture);var wave_key:=String(waves.texture)
+	var map_desc:=packet.entry(map_key);var wave_desc:=packet.entry(wave_key)
+	var map_pixels:=map_extent.x*map_extent.y*2
+	var map_width:=mini(map_pixels,8192)
+	var map_height:=ceili(float(map_pixels)/map_width)
+	var wave_width:=mini(wave_count,256)
+	var wave_height:=ceili(float(wave_count)/wave_width)
+	if map_desc.is_empty() or wave_desc.is_empty() or map_desc.native_key!=map_key or wave_desc.native_key!=wave_key \
+			or Vector2i(int(map_desc.width),int(map_desc.height))!=Vector2i(map_width,map_height) \
+			or Vector2i(int(wave_desc.width),int(wave_desc.height))!=Vector2i(wave_width,wave_height):
+		return _fail("Native vector or wave allocation extent differs")
+	return {"ok":true,"map_key":map_key,"wave_key":wave_key}
 
 
 static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2i) -> Dictionary:
@@ -308,15 +456,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 				or int(axis.step_x[0])!=65536 or int(axis.step_x[1])!=0 or int(axis.step_y[0])!=0 or int(axis.step_y[1])!=65536
 				or (dst.has_area() and (int(axis.start[0])!=(dst.position.x-origin.x)*65536 or int(axis.start[1])!=(dst.position.y-origin.y)*65536))):
 			return _fail("Native plain ARGB filter must preserve exact identity crop")
-		for c in range(2):
-			for dx: int in [0, maxi(dst.size.x-1,0)]:
-				for dy: int in [0, maxi(dst.size.y-1,0)]:
-					var a: int=int(axis.step_x[c])*dx
-					var b: int=int(axis.step_y[c])*dy
-					var sum: int=int(axis.start[c])+a
-					var q: int=sum+b
-					for v: int in [a,b,sum,q,q+32768]:
-						if v<-2147483648 or v>2147483647: return _fail("Native fixed16 signed coordinate overflow")
+		if not _fixed16_coordinates_valid(axis,dst.size):return _fail("Native fixed16 signed coordinate overflow")
 	if project!=null:
 		var crop:=Rect2i(dst.position-origin,dst.size) if dst.has_area() else Rect2i(Vector2i.ZERO,extent)
 		var qualified:=_compile_perspective(command,packet,project,extent,source_origin,source_extent,crop)
@@ -402,27 +542,10 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 			if map_extent.x<size.x or map_extent.y<size.y:return _fail("Native background vector map does not cover target")
 		elif command.blend!="legacy_rgb_alpha7" or int(command.native_blend)!=1:
 			return _fail("Unqualified native Sprite vector target")
-		var map_source: Variant=vector.get("map")
-		var waves: Variant=vector.get("waves")
-		for input: Variant in [map_source,waves]:
-			if not input is Dictionary or not _content_key(input.get("texture")) \
-					or not _int(input.get("texture_id"),1,4294967295) or not _decimal(input.get("revision")) \
-					or input.texture==command.texture:
-				return _fail("Invalid native vector input receipt")
-		if map_source.texture==waves.texture:return _fail("Native vector and wave owners alias")
-		secondary_key=map_source.texture
-		coefficient_key=waves.texture
-		var map_desc:=packet.entry(secondary_key)
-		var wave_desc:=packet.entry(coefficient_key)
-		var map_pixels:=map_extent.x*map_extent.y*2
-		var map_width:=mini(map_pixels,8192)
-		var map_height:=ceili(float(map_pixels)/map_width)
-		var wave_width:=mini(int(vector.wave_count),256)
-		var wave_height:=ceili(float(vector.wave_count)/wave_width)
-		if map_desc.is_empty() or wave_desc.is_empty() or map_desc.native_key!=secondary_key or wave_desc.native_key!=coefficient_key \
-				or Vector2i(int(map_desc.width),int(map_desc.height))!=Vector2i(map_width,map_height) \
-				or Vector2i(int(wave_desc.width),int(wave_desc.height))!=Vector2i(wave_width,wave_height):
-			return _fail("Native vector or wave allocation extent differs")
+		var inputs:=_vector_input_receipts(vector.get("map"),vector.get("waves"),packet,map_extent,int(vector.wave_count),String(command.texture))
+		if not inputs.ok:return inputs
+		secondary_key=inputs.map_key
+		coefficient_key=inputs.wave_key
 		# Native origin is a clipped position within the original source
 		# rectangle, not the origin of a cropped or transformed image.
 		clipped_source=source_origin
@@ -483,12 +606,8 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		if second_map!=null and int(displacement.level)==256:
 			return _fail("Native displacement endpoints select one actual map")
 		for input:Variant in [displacement.get("map"),second_map] if second_map!=null else [displacement.get("map")]:
-			if not input is Dictionary or not _content_key(input.get("texture")) or input.texture==command.texture or not _int(input.get("texture_id"),1,4294967295) \
-					or not _decimal(input.get("revision")) or not _int(input.get("format"),4,4):
-				return _fail("Native signed displacement map descriptor malformed")
-			var desc:=packet.entry(input.texture)
-			if desc.is_empty() or desc.native_key!=input.texture or Vector2i(int(desc.width),int(desc.height))!=source_extent:
-				return _fail("Native displacement map extent differs")
+			var receipt:=_displacement_map_receipt(input,packet,source_extent,false,String(command.texture))
+			if not receipt.ok:return receipt
 		secondary_key=displacement.map.texture
 		coefficient_key=second_map.texture if second_map!=null else secondary_key
 		secondary_origin=dst.position-origin

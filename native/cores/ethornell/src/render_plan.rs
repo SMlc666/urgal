@@ -258,6 +258,44 @@ impl PlanHost {
                 RenderCommand::Clear { color } if entry.blend.is_none() => {
                     json!({"op":"clear","color":color})
                 }
+                RenderCommand::NativeRgbxPrefixGradient{radius,clamp_edges,..}
+                    if entry.blend.is_none()&&(1..=256).contains(radius)=>{
+                    json!({"op":"native_rgbx_prefix_gradient","profile":"bgi16562_rgbx_horizontal",
+                        "radius":radius,"clamp_edges":clamp_edges})
+                }
+                RenderCommand::NativeRgbxPrefixAffine{axis,..}
+                    if entry.blend.is_none()&&axis.destination==[0,0,width as i32,height as i32]&&axis.source_format==1
+                        &&!axis.direct_alpha&&axis.kind==ethornell_vm::render::NativeFixed16Kind::BackgroundCopy
+                        &&axis.row_deform.is_none()&&axis.source_mix.is_none()&&axis.color_filters.is_none()=>{
+                    json!({"op":"native_rgbx_prefix_affine","profile":"bgi16562_rgbx_partition_invariant_fixed16",
+                        "start":axis.start_q16,"step_x":axis.step_x_q16,"step_y":axis.step_y_q16,
+                        "filter":if axis.bilinear_q4{"bilinear_q4"}else{"nearest"}})
+                }
+                RenderCommand::NativeRgbxPrefixDisplacement{displacement,..} if entry.blend.is_none()&&
+                    (1..=256).contains(&displacement.level)=>{
+                    let map_entry=|id|->Result<Value,_>{
+                        let source=by_id.get(&id).ok_or(BAD)?;
+                        Ok(json!({"texture":source.frame().key(),"texture_id":source.info().id,
+                            "revision":source.info().revision.to_string(),"format":4}))
+                    };
+                    json!({"op":"native_rgbx_prefix_displacement","profile":"bgi16562_rgbx_displacement",
+                        "map":map_entry(displacement.map_texture)?,"second":displacement.second_texture.map(map_entry).transpose()?,
+                        "level":displacement.level,"bilinear":displacement.bilinear})
+                }
+                RenderCommand::NativeRgbxPrefixRipple{vector,..}=>{
+                    let map=by_id.get(&vector.map_texture).ok_or(BAD)?;
+                    let waves=by_id.get(&vector.wave_texture).ok_or(BAD)?;
+                    let bg=vector.background.ok_or(BAD)?;
+                    json!({"op":"native_rgbx_prefix_ripple","profile":"bgi16562_rgbx_ripple",
+                        "wave_count":vector.wave_count,"clip_xy":vector.clip_xy,"filter":if bg.bilinear{"bilinear_q4"}else{"nearest"},
+                        "map":{"texture":map.frame().key(),"texture_id":map.info().id,"revision":map.info().revision.to_string()},
+                        "waves":{"texture":waves.frame().key(),"texture_id":waves.info().id,"revision":waves.info().revision.to_string()}})
+                },
+                RenderCommand::NativeRgbxPrefixFeedback{owner,epoch,alpha,..}
+                    if entry.blend.is_none()&&*epoch!=0&&*alpha<=256=>{
+                    json!({"op":"native_rgbx_prefix_feedback","profile":"bgi16562_rgbx_feedback",
+                        "owner":owner,"epoch":epoch.to_string(),"alpha":alpha})
+                }
                 RenderCommand::DrawTexture {
                     texture, x,y,width,height, src_x,src_y,src_width,src_height,
                     opacity, ignore_source_alpha, rotation_degrees, destination_quad,
@@ -458,6 +496,9 @@ impl PlanHost {
             "sequence":plan.sequence().to_string(), "stream":plan.stream_id().to_string(),
             "logical_width":width, "logical_height":height, "forced":plan.forced(),
             "raster_wait":plan.raster_wait(), "commands":draws,
+            "feedback_owners":plan.feedback_owners().iter().map(|(owner,epoch)|
+                json!({"owner":owner,"epoch":epoch.to_string()})).collect::<Vec<_>>(),
+            "retained_scene":plan.retained_scene(),"scene_sequence":plan.scene_sequence().to_string(),
         }))
         .map_err(|_| BAD)?;
         if bytes.len() > MAX_RENDER_IR_BYTES {
