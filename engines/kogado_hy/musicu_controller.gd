@@ -30,7 +30,14 @@ signal note_committed(pcm_pos: int, key: String, tier: int, score_delta: int, t_
 signal natural_miss_committed(tier: int, before: Array, after: Array)
 
 var song_title: String = ""
-var notes: Array[Dictionary] = []
+# Only a successfully parsed chart establishes nondecreasing PCM order.
+# Gameplay changes judgment/key fields, never the authored PCM positions.
+# Independently supplied/changed-size arrays keep the old linear rule.
+var _sorted_chart_count := -1
+var notes: Array[Dictionary] = []:
+	set(value):
+		notes = value
+		_sorted_chart_count = -1
 var lyrics: Array[Dictionary] = []
 
 var gauge: int = GAUGE_INIT
@@ -127,6 +134,7 @@ func reset_play_state() -> void:
 
 
 func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray = PackedByteArray()) -> bool:
+	_sorted_chart_count = -1
 	notes.clear()
 	lyrics.clear()
 	song_title = ""
@@ -174,6 +182,7 @@ func load_chart_bytes(chart_bytes: PackedByteArray, meta_bytes: PackedByteArray 
 				"judgment": -1,
 			})
 	notes = chart_notes
+	_sorted_chart_count = notes.size()
 	lyrics = chart_lyrics
 	duration_pcm = max_pcm + AUDIO_UNITS_PER_SEC * 3
 	return not notes.is_empty()
@@ -384,11 +393,31 @@ func get_visible_notes(lookahead_units: int = 264600, lookbehind_units: int = 44
 	var out: Array[Dictionary] = []
 	var min_pcm := current_pcm_pos - lookbehind_units
 	var max_pcm := current_pcm_pos + lookahead_units
-	for n in notes:
-		var p := int(n["pcm_pos"])
-		if p >= min_pcm and p <= max_pcm:
-			out.append(n)
-	return out
+	if min_pcm > max_pcm:
+		return out
+	if _sorted_chart_count != notes.size():
+		for n in notes:
+			var p := int(n["pcm_pos"])
+			if p >= min_pcm and p <= max_pcm:
+				out.append(n)
+		return out
+	# No cached cursor: a seek/restart can change the clock without
+	# changing the chart. Both bounds are inclusive, with a shallow,
+	# ordered slice retaining the exact old dictionary references.
+	return notes.slice(_chart_bound(min_pcm, false), _chart_bound(max_pcm, true), 1, false)
+
+
+func _chart_bound(pcm: int, after_equal: bool) -> int:
+	var first := 0
+	var end := notes.size()
+	while first < end:
+		var mid := (first + end) / 2
+		var pos := int(notes[mid]["pcm_pos"])
+		if pos < pcm or (after_equal and pos == pcm):
+			first = mid + 1
+		else:
+			end = mid
+	return first
 
 
 static func judge_diff_units(diff_units: int) -> int:
