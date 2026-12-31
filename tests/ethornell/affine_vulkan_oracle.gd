@@ -1,4 +1,5 @@
 extends SceneTree
+const NativePerspectiveProfile := preload("res://tests/ethornell/native_perspective_profile.gd")
 
 ## Independent generated actual WGPU pixels -> same native typed-plan packet
 ## -> real Godot hardware raster -> resident readback and presented canvas.
@@ -551,11 +552,8 @@ func _exercise_native_mode6() -> bool:
 	var key:="img_000000000000c001"
 	var row_key:="img_000000000000c002"
 	var ref_key:="img_000000000000c003"
-	var profile:=FileAccess.get_file_as_bytes("res://third_party/ethornell-rs/crates/ethornell-vm/src/runtime/perspective_rcp_amd_q12.bin")
-	var table:=PackedByteArray()
-	if profile.size()!=8192:return false
-	table.resize(16384)
-	for i in 4096:table.encode_u32(i*4,0x3f000000|(profile.decode_u16(i*2)<<11))
+	var table:=NativePerspectiveProfile.load_texture()
+	if table.size()!=16384:return false
 	fixture.rows.assign([
 		{"key":key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("BdIR/5YW3n8tQ8kA5xEI/gzebh9cBrSA")},
 		{"key":row_key,"width":8,"height":4,"rgba":Marshalls.base64_to_raw("AACAPQAAAD8AAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAD/////BQAAAAAAoD8AAMA+AACAPgAAAD4AAIA+AAAAPgEAAAAEAAAAAABgPwAAgD4AACA/AAAAvgAAAD4AAIA+////fwAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")},

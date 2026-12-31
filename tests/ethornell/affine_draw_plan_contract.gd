@@ -1,4 +1,5 @@
 extends SceneTree
+const NativePerspectiveProfile := preload("res://tests/ethornell/native_perspective_profile.gd")
 const Plan := preload("res://addons/urgal_core/render/urgal_affine_draw_plan.gd")
 const Renderer := preload("res://addons/urgal_core/render/urgal_affine_rd_renderer.gd")
 const Capture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
@@ -42,10 +43,8 @@ class GeneratedPerspectiveHost extends GeneratedMaskHost:
 	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
 		if index==0:return super.get_render_ir_texture_rgba8(index)
 		if index==2:
-			var raw:=FileAccess.get_file_as_bytes("res://third_party/ethornell-rs/crates/ethornell-vm/src/runtime/perspective_rcp_amd_q12.bin")
-			assert(raw.size()==8192)
-			var table:=PackedByteArray();table.resize(16384)
-			for i in 4096:table.encode_u32(i*4,0x3f000000|(raw.decode_u16(i*2)<<11))
+			var table:=NativePerspectiveProfile.load_texture()
+			assert(table.size()==16384)
 			if malformed=="profile":table[0]=1
 			return table
 		var bytes:=PackedByteArray();bytes.resize(96)
@@ -158,7 +157,19 @@ class ParentRetiring extends Node:
 		if handed_off: session=null
 
 
+func _profile_source_contract() -> void:
+	var profile_source:=FileAccess.get_file_as_string(NativePerspectiveProfile.PATH)
+	assert(NativePerspectiveProfile.parse_source(profile_source).size()==8192)
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("\n","\r\n"))==NativePerspectiveProfile.parse_source(profile_source))
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "")).is_empty())
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "0xggg,")).is_empty())
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "0x1ffe,")).is_empty())
+	assert(NativePerspectiveProfile.parse_source(profile_source.replace("0xffe,", "0xfff,")).is_empty())
+	assert(NativePerspectiveProfile.parse_source(profile_source+"0xabc,").is_empty())
+
+
 func _initialize() -> void:
+	_profile_source_contract()
 	_batch_contract()
 	var host := GeneratedHost.new()
 	var source := Capture.new()
