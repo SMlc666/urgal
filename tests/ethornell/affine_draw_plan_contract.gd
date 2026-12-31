@@ -40,12 +40,22 @@ class GeneratedPerspectiveHost extends GeneratedMaskHost:
 	var malformed: String=""
 	var deformed:=false
 	var dual:=false
-	func get_render_ir_texture_count()->int:return 5 if dual else (4 if deformed else 3)
+	var filtered:=false
+	func get_render_ir_texture_count()->int:return 6 if filtered else (5 if dual else (4 if deformed else 3))
 	func get_render_ir_texture_key(index:int)->String:
-		return "img_eeeeeeeeeeeeeeee" if index==4 else ("img_dddddddddddddddd" if index==3 else super.get_render_ir_texture_key(index))
-	func get_render_ir_texture_width(index:int)->int:return [2,8,4096,1,2][index]
-	func get_render_ir_texture_height(index:int)->int:return [2,3,1,2,2][index]
+		return "img_ffffffffffffffff" if index==5 else ("img_eeeeeeeeeeeeeeee" if index==4 else ("img_dddddddddddddddd" if index==3 else super.get_render_ir_texture_key(index)))
+	func get_render_ir_texture_width(index:int)->int:return [2,8,4096,1,2,2][index]
+	func get_render_ir_texture_height(index:int)->int:return [2,3,1,2,2,16][index]
 	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==5:
+			var table:=PackedByteArray();table.resize(128)
+			for slot in 16:
+				table.encode_u32(slot*8,slot|((slot%5+1)<<8)|((slot*4369)<<16))
+				table.encode_u32(slot*8+4,0xa5ef17+slot)
+			if malformed=="filter_order":table.encode_u32(8,256)
+			if malformed=="filter_kind":table.encode_u32(0,6<<8)
+			if malformed=="filter_slot":table.encode_u32(0,(1<<8)|16)
+			return table
 		if index==4:return PackedByteArray([7,80,11,255,9,200,50,255,40,10,220,255,8,60,2,255])
 		if index==3:
 			var table:=PackedByteArray();table.resize(8)
@@ -850,6 +860,51 @@ func _initialize() -> void:
 	same_role.native_rgbx_perspective.source_mix={"texture":same_role.texture,"texture_id":1,"revision":"9","mix":256}
 	project_plan.commands[1]=same_role
 	assert(Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	var filter_host:=GeneratedPerspectiveHost.new();filter_host.deformed=true;filter_host.dual=true;filter_host.filtered=true
+	var filter_packet:=Capture.new().capture(filter_host,{},11)
+	assert(filter_packet.ok)
+	var filter_draw:=perspective_dual.duplicate(true)
+	filter_draw.native_rgbx_perspective["color_filters"]={"texture":"img_ffffffffffffffff","texture_id":6,"revision":"6","count":16}
+	project_plan.commands[1]=filter_draw
+	var filtered_plan:=Plan.compile(project_plan,filter_packet.packet,11)
+	assert(filtered_plan.ok and filtered_plan.draws[0].perspective.filters=="img_ffffffffffffffff")
+	assert(filtered_plan.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,1,4,1,27,16,0]))
+	for invalid:Array in [["texture","img_aaaaaaaaaaaaaaaa"],["texture","img_bbbbbbbbbbbbbbbb"],["texture","img_dddddddddddddddd"],["texture","img_eeeeeeeeeeeeeeee"],["texture","img_0123456789abcdef"],["texture","img_9999999999999999"],["count",0],["count",17],["count",15],["count",1.5]]:
+		var rejected:=filter_draw.duplicate(true)
+		rejected.native_rgbx_perspective.color_filters[invalid[0]]=invalid[1]
+		project_plan.commands[1]=rejected
+		assert(not Plan.compile(project_plan,filter_packet.packet,11).ok)
+	project_plan.commands[1]=filter_draw
+	assert(not Plan.compile(project_plan,perspective_dual_packet.packet,11).ok)
+	for bad:String in ["filter_order","filter_kind","filter_slot"]:
+		filter_host.malformed=bad
+		var malformed_filter:=Capture.new().capture(filter_host,{},11)
+		assert(malformed_filter.ok and not Plan.compile(project_plan,malformed_filter.packet,11).ok)
+	var fixed_filter:=sampled_alpha.duplicate(true)
+	fixed_filter.native_blend=1
+	fixed_filter.native_bitmap_parameter=27
+	fixed_filter.opacity=229.0/256.0
+	fixed_filter.native_rgbx_fixed16_sample.source_format=1
+	fixed_filter.native_rgbx_fixed16_sample.direct_alpha=false
+	fixed_filter.native_rgbx_fixed16_sample["color_filters"]=filter_draw.native_rgbx_perspective.color_filters
+	legacy_plan.commands[1]=fixed_filter
+	var filtered_fixed:=Plan.compile(legacy_plan,filter_packet.packet,11)
+	assert(filtered_fixed.ok and filtered_fixed.draws[0].filters=="img_ffffffffffffffff")
+	assert(filtered_fixed.draws[0].constants.to_int32_array()[22]>>8==16)
+	for invalid:Array in [["source_format",2],["direct_alpha",true],["kind","background_fixed16"]]:
+		var rejected:=fixed_filter.duplicate(true)
+		rejected.native_rgbx_fixed16_sample[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=rejected
+		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	for invalid:Array in [["texture",fixed_filter.texture],["count",17],["count",15]]:
+		var rejected:=fixed_filter.duplicate(true)
+		rejected.native_rgbx_fixed16_sample.color_filters[invalid[0]]=invalid[1]
+		legacy_plan.commands[1]=rejected
+		assert(not Plan.compile(legacy_plan,filter_packet.packet,11).ok)
+	legacy_plan.commands[1]=fixed_filter
+	assert(not Plan.compile(legacy_plan,perspective_dual_packet.packet,11).ok)
+	print("NATIVE_FIXED16_COLOR_FILTER_PLAN=PASS SHARED_FILTER_PACKET_RGB1_INTERMEDIATE_ONLY_COUNT_ALIAS_FOREIGN_NEGATIVES")
+	print("NATIVE_PERSPECTIVE_COLOR_FILTER_PLAN=PASS SIXTEEN_ORDERED_INTEGER_RECORDS_FOREIGN_ALIAS_COUNT_KIND_ORDER_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_DUAL_PLAN=PASS LIVE_RGB1_SOURCE_ROLES_ALIAS_FORMAT_MIX_AND_FOREIGN_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_DEFORM_PLAN=PASS SHARED_SIGNED_Q16_VIRTUAL_EXTENT_FOREIGN_ALIAS_MISSING_NEGATIVES")
 	print("NATIVE_PERSPECTIVE_PLAN=PASS EXACT_REFERENCE_BOUNDED_ROW_FLOATS_RAW_SOURCE_AND_INTERMEDIATE_CLIP_NEGATIVES")

@@ -56,12 +56,60 @@ void main() {
 # lerp truncates, so fixed-function floating blend cannot reproduce it.
 # For parameter 0 the two-pixel native branch copies exactly if both alphas
 # are >=254; an odd clipped row's last pixel has its own scalar copy branch.
+const _NATIVE_COLOR_FILTERS := """
+// BGI1.656.2 Sprite property11: exact ARGB in-place temporary.
+uint filter_word(sampler2D records,ivec2 at){
+    uvec4 bytes=uvec4(round(texelFetch(records,at,0)*255.0));
+    return bytes.x|(bytes.y<<8)|(bytes.z<<16)|(bytes.w<<24);
+}
+int signed16(int n){int bits=n&65535;return bits>=32768?bits-65536:bits;}
+ivec4 filter_pixel(ivec4 pixel,uint kind,uint rgba,int strength){
+    if(kind==3u && rgba==0u){
+        if(strength==0 || pixel.a==0)return pixel;
+        uint a=uint(pixel.a),dw=(256u-a)*a,total=a*256u+dw;
+        // Distinct native black fade composes source over the existing
+        // intermediate itself. Its DIV operands and products wrap u32.
+        uint sc=((a*(256u-uint(strength)))<<16)/total,dc=(dw<<16)/total;
+        return ivec4(uvec3((uvec3(pixel.rgb)*sc+uvec3(pixel.rgb)*dc)>>16)&uvec3(255),total>>8);
+    }
+    ivec4 c=ivec4((rgba>>16)&255u,(rgba>>8)&255u,rgba&255u,rgba>>24);
+    int luma=77*pixel.r+150*pixel.g+29*pixel.b;
+    int lanes=kind==5u?4:3;
+    for(int lane=0;lane<lanes;lane++){
+        int d=pixel[lane],t=c[lane],v=d;
+        if(kind==1u)v=d+(signed16(((d^t)-d)*(signed16(strength)>>1))>>7);
+        else if(kind==2u)v=d+(signed16((((luma*t)>>16)-d)*(strength>>1))>>7);
+        else if(kind==3u)v=min((d*((256-strength)&65535)&65535)+(t*strength&65535),65535)>>8;
+        else if(kind==4u)v=d+((t*strength&65535)>>8);
+        else if(kind==5u)v=d-((t*strength&65535)>>8);
+        pixel[lane]=clamp(v,0,255);
+    }
+    return pixel;
+}
+void filter_pair(inout ivec4 first,inout ivec4 second,bool paired,sampler2D records,int count){
+    for(int i=0;i<count;i++){
+        uint packed=filter_word(records,ivec2(0,i)),color=filter_word(records,ivec2(1,i));
+        uint kind=(packed>>8)&255u;
+        int strength=int(packed>>16);
+        // XOR/colorize clear a fully transparent SSE pair (or odd tail)
+        // but process both lanes of a mixed-alpha pair, preserving order.
+        if((kind==1u||kind==2u)&&first.a==0&&(!paired||second.a==0)){
+            first=ivec4(0);second=ivec4(0);
+        }else{
+            first=filter_pixel(first,kind,color,strength);
+            if(paired)second=filter_pixel(second,kind,color,strength);
+        }
+    }
+}
+"""
+
 const _LEGACY_RGB_ALPHA7 := """#version 450
 layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
 layout(set=0,binding=0) uniform sampler2D source_image;
 layout(rgba8,set=0,binding=1) uniform image2D target_image;
 layout(set=0,binding=2) uniform sampler2D secondary_image;
 layout(set=0,binding=3) uniform sampler2D coefficient_image;
+layout(set=0,binding=4) uniform sampler2D filters;
 layout(push_constant,std430) uniform Params { ivec4 dest; ivec4 src; ivec4 level; ivec4 axis; ivec4 axis_steps; ivec4 axis_bounds; } p;
 ivec4 native_q4_lerp(ivec4 a,ivec4 b,int f) {return a+(((b-a)*f)>>4);}
 ivec4 native_rgbx_source_texel(ivec2 at){
@@ -147,7 +195,7 @@ uvec4 native_rgbx_sample(ivec2 local) {
 	}
 	if(p.axis_bounds.w==0) return uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	ivec2 q=p.axis.xy+local.x*p.axis_steps.xy+local.y*p.axis_steps.zw;
-	if(p.axis_bounds.z==1) {
+	if((p.axis_bounds.z&1)==1) {
 		// Native 41BDF0/41A790: signed floor at each Q4 stage.
 		ivec2 at=q>>16;
 		ivec2 f=(q>>12)&ivec2(15);
@@ -263,6 +311,7 @@ void native_displacement(ivec2 local){
 	vec4 before=imageLoad(target_image,target);
 	imageStore(target_image,target,vec4(vec3(sampled.rgb)/255.0,before.a));
 }
+""" + _NATIVE_COLOR_FILTERS + """
 void main() {
 	ivec2 local=ivec2(gl_GlobalInvocationID.xy);
 	if(p.level.w==260){native_horizontal_filter(local);return;}
@@ -271,6 +320,17 @@ void main() {
 	if(any(greaterThanEqual(local,p.dest.zw))) return;
 	ivec2 target=p.dest.xy+local;
 	uvec4 s=native_rgbx_sample(local);
+	int filter_count=p.axis_bounds.z>>8;
+	int pair_x=local.x&~1;
+	bool paired=pair_x+1<p.dest.z;
+	uvec4 filtered_peer=uvec4(0);
+	if(filter_count>0){
+		ivec4 first=ivec4(native_rgbx_sample(ivec2(pair_x,local.y)));
+		ivec4 second=paired?ivec4(native_rgbx_sample(ivec2(pair_x+1,local.y))):ivec4(0);
+		filter_pair(first,second,paired,filters,filter_count);
+		s=uvec4((local.x&1)==0?first:second);
+		filtered_peer=uvec4((local.x&1)==0?second:first);
+	}
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
@@ -463,7 +523,7 @@ void main() {
 	bool copy_rgb=false;
 	if(coverage==256u && s.a>=254u) {
 		int peer=local.x^1;
-		copy_rgb=peer>=p.dest.z || native_rgbx_sample(ivec2(peer,local.y)).a>=254u;
+		copy_rgb=peer>=p.dest.z || (filter_count>0?filtered_peer.a:native_rgbx_sample(ivec2(peer,local.y)).a)>=254u;
 	}
 	// Original BackML 419900 fully covered ARGB p0 copies only
 	// qualifying opaque pairs/odd tail. Its mixed-alpha pair is a true
@@ -493,6 +553,7 @@ layout(set=0,binding=2) uniform sampler2D rows;
 layout(set=0,binding=3) uniform sampler2D reciprocal;
 layout(set=0,binding=4) uniform sampler2D deformation;
 layout(set=0,binding=5) uniform sampler2D secondary;
+layout(set=0,binding=6) uniform sampler2D filters;
 layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; ivec4 mix_params; } p;
 uint word(sampler2D image,ivec2 at){
     uvec4 b=uvec4(round(texelFetch(image,at,0)*255.0));
@@ -524,20 +585,8 @@ ivec4 fetch_source(ivec2 at){
     return color;
 }
 ivec4 lerp15(ivec4 a,ivec4 b,int f){return a+(((b-a)*f)>>15);}
-void main(){
-    int row=int(gl_GlobalInvocationID.x);
-    if(row>=p.target.y)return;
-    int y=row+1;
-    int left=int(word(rows,ivec2(0,y))),right=int(word(rows,ivec2(1,y)));
-    if(left>right||left>=p.target.x||right<0)return;
-    precise vec3 coord=vec3(value(2,y),value(3,y),value(4,y));
-    precise vec3 delta=vec3(value(0,0),value(1,0),value(2,0));
-    if(left<1){
-        precise vec3 row_delta=vec3(value(5,y),value(6,y),value(7,y));
-        precise vec3 rebase=row_delta*float(left);
-        coord=coord-rebase;
-    }
-    for(int x=max(left,0);x<=min(right,p.target.x-1);x++){
+""" + _NATIVE_COLOR_FILTERS + """
+ivec4 perspective_sample(vec3 coord){
         uint bits=floatBitsToUint(coord.x);
         uint exponent=(bits>>23)&255u;
         uint bucket=(bits&0x7fffffu)>>11;
@@ -552,10 +601,44 @@ void main(){
         ivec2 base=q>>16, f=(q&65535)>>1;
         ivec4 top=lerp15(fetch_source(base),fetch_source(base+ivec2(1,0)),f.x);
         ivec4 bottom=lerp15(fetch_source(base+ivec2(0,1)),fetch_source(base+ivec2(1,1)),f.x);
-        imageStore(intermediate,ivec2(x,row),vec4(clamp(lerp15(top,bottom,f.y),ivec4(0),ivec4(255)))/255.0);
+        ivec4 sampled=clamp(lerp15(top,bottom,f.y),ivec4(0),ivec4(255));
+        return sampled;
+}
+void main(){
+    int row=int(gl_GlobalInvocationID.x);
+    if(row>=p.target.y)return;
+    int y=row+1;
+    int left=int(word(rows,ivec2(0,y))),right=int(word(rows,ivec2(1,y)));
+    bool covered=left<=right&&left<p.target.x&&right>=0;
+    precise vec3 coord=vec3(value(2,y),value(3,y),value(4,y));
+    precise vec3 delta=vec3(value(0,0),value(1,0),value(2,0));
+    if(covered&&left<1){
+        precise vec3 row_delta=vec3(value(5,y),value(6,y),value(7,y));
+        precise vec3 rebase=row_delta*float(left);
+        coord=coord-rebase;
+    }
+    if(p.mix_params.z>0){
+        // Full temporary rows establish native transparent pairs/odd tails.
+        // Sample each covered coordinate sequentially, then apply all slots
+        // to the pair in registers, without any additional image pass.
+        for(int x=0;x<p.target.x;x+=2){
+            bool paired=x+1<p.target.x;
+            ivec4 first=ivec4(0),second=ivec4(0);
+            if(covered&&x>=left&&x<=right){first=perspective_sample(coord);coord=coord+delta;}
+            if(paired&&covered&&x+1>=left&&x+1<=right){second=perspective_sample(coord);coord=coord+delta;}
+            filter_pair(first,second,paired,filters,p.mix_params.z);
+            imageStore(intermediate,ivec2(x,row),vec4(first)/255.0);
+            if(paired)imageStore(intermediate,ivec2(x+1,row),vec4(second)/255.0);
+        }
+        return;
+    }
+    if(!covered)return;
+    for(int x=max(left,0);x<=min(right,p.target.x-1);x++){
+        imageStore(intermediate,ivec2(x,row),vec4(perspective_sample(coord))/255.0);
         coord=coord+delta;
     }
 }
+
 """
 
 
@@ -740,11 +823,12 @@ func _prepare_perspective(draw:Dictionary,textures:Dictionary)->Dictionary:
 	var reference:=_cache.sampled_base_uniform(3,receipt.reciprocal,textures,false)
 	var deform:=_cache.sampled_base_uniform(4,receipt.deform,textures,false)
 	var second:=_cache.sampled_base_uniform(5,receipt.secondary,textures,false)
-	if raw==null or rows==null or reference==null or deform==null or second==null:return {}
+	var filters:=_cache.sampled_base_uniform(6,receipt.filters,textures,false)
+	if raw==null or rows==null or reference==null or deform==null or second==null or filters==null:return {}
 	var target:=_transient.create_cleared(extent,Color(0,0,0,0))
 	if not target.is_valid():return {}
 	var output:=_transient.storage_uniform(1,target,extent)
-	var uniform:=_rd.uniform_set_create([raw,output,rows,reference,deform,second],_perspective_shader,0) if output!=null else RID()
+	var uniform:=_rd.uniform_set_create([raw,output,rows,reference,deform,second,filters],_perspective_shader,0) if output!=null else RID()
 	if not uniform.is_valid():
 		_transient.retire(target)
 		return {}
@@ -827,6 +911,12 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 					_retire_perspectives(prepasses)
 					return _fail("Exact RGBX coefficient source unavailable")
 				descriptors.append(coefficients)
+				var filters:RDUniform=_cache.sampled_base_uniform(4,draw.get("filters",draw.key),textures,false)
+				if filters==null:
+					_retire_unused_uniforms(prepared)
+					_retire_perspectives(prepasses)
+					return _fail("Exact RGBX color filter coefficients unavailable")
+				descriptors.append(filters)
 			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
 		if not uniform.is_valid():
 			_retire_unused_uniforms(prepared)

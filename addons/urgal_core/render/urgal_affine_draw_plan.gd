@@ -459,6 +459,18 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		# 3 mixes raw texels before affine; 4 additionally row-deforms
 		# that virtual mixed source before the affine sampler.
 		axis_bounds.w=4 if row!=null else 3
+	var color_filter_key:=String(command.texture)
+	var color_filters:Variant=axis.get("color_filters") if axis!=null else null
+	if color_filters!=null:
+		if axis.kind!="affine_fixed16" or int(axis.source_format)!=1 or axis.direct_alpha \
+				or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20]:
+			return _fail("Unqualified native fixed16 color filter source")
+		var qualified:=_compile_native_color_filters(color_filters,packet,[command.texture,secondary_key,coefficient_key])
+		if not qualified.ok:return qualified
+		color_filter_key=qualified.key
+		# Bit0 remains the native nearest/Q4 selector. The bounded
+		# number of immutable filter records contributes only above bit7.
+		axis_bounds.z|=int(qualified.count)<<8
 	if sprite:
 		if axis!=null or command.get("native_rgbx_secondary")!=null or command.sampling!="nearest" \
 				or not _content_key(sprite_mask.get("texture")) or sprite_mask.texture==command.texture \
@@ -539,6 +551,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	var draw: Dictionary={"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
 	if not perspective.is_empty():draw.perspective=perspective
+	if color_filters!=null:draw.filters=color_filter_key
 	if horizontal!=null:draw.compute_span=64
 	if mosaic!=null:
 		draw.compute_span=axis_constants.x
@@ -582,6 +595,30 @@ static func _compile_native_row_deform(row:Variant,packet:_Packet,source_extent:
 		var offset:=row_bytes.decode_s32(i)
 		if (offset>>16)<-8192 or (offset>>16)>8192:return _fail("Native row coefficient outside signed bounds")
 	return {"ok":true,"key":key,"extent":extent}
+
+
+## One strict immutable ordered filter plane for every qualified
+## transformed Sprite sampler. Never infer ownership from a color value.
+static func _compile_native_color_filters(filters:Variant,packet:_Packet,forbidden:Array)->Dictionary:
+	if not filters is Dictionary or not _content_key(filters.get("texture")) or filters.texture in forbidden \
+			or not _int(filters.get("texture_id"),1,4294967295) or not _decimal(filters.get("revision")) \
+			or not _int(filters.get("count"),1,16):
+		return _fail("Malformed native transformed color filter")
+	var count:=int(filters.count)
+	var key:=String(filters.texture)
+	var plane:=packet.entry(key)
+	if plane.is_empty() or plane.native_key!=key or int(plane.width)!=2 or int(plane.height)!=count:
+		return _fail("Native color filter allocation differs")
+	var records:=packet.copy_rgba8(key)
+	if records.size()!=count*8:return _fail("Native color filter record storage differs")
+	var prior_slot:=-1
+	for i in count:
+		var packed:=records.decode_u32(i*8)
+		var slot:=packed&255
+		var kind:=(packed>>8)&255
+		if slot<=prior_slot or slot>=16 or kind<1 or kind>5:return _fail("Native color filter slot order or kind differs")
+		prior_slot=slot
+	return {"ok":true,"key":key,"count":count}
 
 
 ## Source-qualified 1.656.2 projective intermediate. The packet carries
@@ -675,10 +712,18 @@ static func _compile_perspective(command:Dictionary,packet:_Packet,project:Varia
 		secondary_key=source_mix.key
 		mix=source_mix.mix
 		mix_enabled=true
+	var filter_key:=String(command.texture)
+	var filter_count:=0
+	if project.get("color_filters")!=null:
+		var filters:=_compile_native_color_filters(project.color_filters,packet,
+			[command.texture,row_desc.texture,reciprocal_desc.texture,deform_key,secondary_key])
+		if not filters.ok:return filters
+		filter_key=filters.key
+		filter_count=filters.count
 	return {"ok":true,"receipt":{"rows":String(row_desc.texture),"reciprocal":String(reciprocal_desc.texture),
-		"deform":deform_key,"secondary":secondary_key,"extent":extent,
+		"deform":deform_key,"secondary":secondary_key,"filters":filter_key,"extent":extent,
 		"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
-			extent.x,extent.y,int(project.source_format),virtual_width,int(mix_enabled),mix,0,0]).to_byte_array()}}
+			extent.x,extent.y,int(project.source_format),virtual_width,int(mix_enabled),mix,filter_count,0]).to_byte_array()}}
 
 
 ## Original descriptor-local inclusive clip converted to half-open geometry.

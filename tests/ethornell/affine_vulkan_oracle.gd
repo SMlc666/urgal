@@ -566,6 +566,12 @@ func _exercise_native_mode6() -> bool:
 		[[1,4,2,229]],
 		[[1,-1,1,229,27]],
 		[[1,4,2,229,128]],
+		[[2,-1,1,256]],
+		[[1,4,2,229,128]],
+		[[1,0,1,256],[2,2,1,128]],
+		[[1,-1,1,256]],
+		[[1,3,2,229,128]],
+		[[1,1,1,256]],
 	]
 	# Full exact original hardware-profile goldens, not shader readback.
 	var goldens:Array[String]=[
@@ -576,28 +582,63 @@ func _exercise_native_mode6() -> bool:
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/ODkR/zZgHf83eC//60kx/+tJMf/rSTH/60kx/+tJMf90Mhf/WHc2/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/2tlh/9nYKD/Y1aa/2NGmP/rSTH/60kx/+tJMf+JXjb/WIhl/0mDef9dTYX/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
 		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/NjUa/z1QIv9FYzH/60kx/+tJMf/rSTH/60kx/+tJMf9YMjT/WlVF/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/7J0X//aVT7/4043/+VNNf/rSTH/60kx/+tJMf9vp5b/01tE/+tJMf/TW0T/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/G9xu/xvcbv8b3G7/60kx/+tJMf/rSTH/60kx/+tJMf8b3G7/G9xu/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/wAAAP8AAAD/ABgA/wAAH/8JAAD/uTcl/7NQJf/rSTH/AQAA/wAAAP8AABb/ABwA/7tQJ/+nUD//60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/zzOwP88zsD/PM7A/zzOwP/rSTH/60kx/+tJMf88zsD/PM7A/zzOwP88zsD/60kx/+tJMf/rSTH/PM7A/zzOwP88zsD/PM7A/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf+RiEv/ULZe/1BEXv9Qtl7/60kx/+tJMf/rSTH/ULZe/xvcbv8b3G7/G9xu/+tJMf/rSTH/60kx/5GIS/9Qtl7/ULZe/1C2Xv8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8CaAj/RhBp/xogZf/RQSz/60kx/+tJMf/rSTH/cwgD/wxpNP8tCVf/0UEs/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+	]
+	var filter_rows:Array[String]=[
+		"AAEAAQE47wABAoAAzvETAAIDfwDScDAAAwT/AH/AGQAEBYEAGQTwgA==",
+		"AAEAABfvpQABAhERGO+lAAIDIiIZ76UAAwQzMxrvpQAEBUREG++lAAUBVVUc76UABgJmZh3vpQAHA3d3AAAAAAgEiIgf76UACQWZmSDvpQAKAaqqIe+lAAsCu7si76UADAPMzCPvpQANBN3dJO+lAA4F7u4l76UADwH//ybvpQA=",
+		"AAEAgBOu8AADAv//u6gRAAgEAQCZCBEADwMAAQAAAAA=",
+		"AAEAAQE47wABAoAAzvETAAIDfwDScDAAAwT/AH/AGQAEBYEAGQTwgA==",
+		"AAEAABfvpQABAhERGO+lAAIDIiIZ76UAAwQzMxrvpQAEBUREG++lAAUBVVUc76UABgJmZh3vpQAHA3d3AAAAAAgEiIgf76UACQWZmSDvpQAKAaqqIe+lAAsCu7si76UADAPMzCPvpQANBN3dJO+lAA4F7u4l76UADwH//ybvpQA=",
+		"AAN/AAAAAAA=",
 	]
 	var good:=true
 	for phase in cases.size():
 		var generation:=phase+1
 		fixture.generation=generation
-		var deformed:=phase in [3,4,6]
-		var dual:=phase>=5
+		var deformed:=phase in [3,4,6,8,11]
+		var dual:=phase in [5,6,8,11]
+		var filtered:=phase>=7
+		var fixed16:=phase>=10
+		var filter_key:=""
+		var filter_count:=0
 		if phase==3:
 			fixture.rows.append({"key":"img_000000000000c004","width":1,"height":2,
 				"rgba":Marshalls.base64_to_raw("AID+/wDA//8=")})
 		if phase==5:
 			fixture.rows.append({"key":"img_000000000000c005","width":3,"height":2,
 				"rgba":Marshalls.base64_to_raw("RsgKDQPH/PX6BxkAKVGsRngWWsjSYw3/")})
+		if filtered:
+			filter_key="img_%016x"%(0xc006+phase-7)
+			var coefficient:=Marshalls.base64_to_raw(filter_rows[phase-7])
+			filter_count=coefficient.size()>>3
+			fixture.rows.append({"key":filter_key,"width":2,"height":filter_count,"rgba":coefficient})
 		var commands:Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
 		for spec:Array in cases[phase]:
 			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,1)
-			draw["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),
-				"rows":{"texture":row_key,"texture_id":2,"revision":"1"},"reciprocal":{"texture":ref_key,"texture_id":3,"revision":"1"}}
+			var sampler:Dictionary
+			if fixed16:
+				sampler={"kind":"affine_fixed16","destination":[1,1,5,3] if phase==12 else ([3,2,4,3] if phase==11 else [0,1,4,3]),
+					"start":[-4096,0] if phase==12 else ([-32768,-32768] if phase==11 else [32768,0]),
+					"step_x":[65536,0] if phase in [11,12] else [32768,0],
+					"step_y":[0,65536] if phase in [11,12] else [0,32768],"filter":"bilinear_q4",
+					"source_format":1,"direct_alpha":false}
+				draw["native_rgbx_fixed16_sample"]=sampler
+			else:
+				sampler={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),
+					"rows":{"texture":row_key,"texture_id":2,"revision":"1"},"reciprocal":{"texture":ref_key,"texture_id":3,"revision":"1"}}
+				draw["native_rgbx_perspective"]=sampler
 			if deformed:
-				draw.native_rgbx_perspective["row_deform"]={"texture":"img_000000000000c004","texture_id":4,"revision":"1","virtual_extent":[5,2]}
+				sampler["row_deform"]={"texture":"img_000000000000c004","texture_id":4,"revision":"1","virtual_extent":[5,2]}
 			if dual:
-				draw.native_rgbx_perspective["source_mix"]={"texture":"img_000000000000c005","texture_id":5,"revision":"1","mix":int(spec[4])}
+				sampler["source_mix"]={"texture":"img_000000000000c005","texture_id":5,"revision":"1","mix":int(spec[4])}
+			if filtered:
+				sampler["color_filters"]={"texture":filter_key,"texture_id":phase-1,"revision":"1","count":filter_count}
 			commands.append(draw)
 		var expected:=Marshalls.base64_to_raw(goldens[phase])
 		var packet:=capture.capture(fixture,{},generation)
@@ -606,7 +647,7 @@ func _exercise_native_mode6() -> bool:
 		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
 		var rendered:=await _wait(session,"render",generation)
 		var stats:Dictionary=rendered.get("submission_stats",{})
-		if not rendered.ok or stats.get("dispatches",-1)!=2*(commands.size()-1) or stats.get("draw_lists",-1)!=1:good=false;break
+		if not rendered.ok or stats.get("dispatches",-1)!=(1 if fixed16 else 2)*(commands.size()-1) or stats.get("draw_lists",-1)!=1:good=false;break
 		for metric:String in ["copies","submits","syncs","readbacks"]:
 			if stats.get(metric,-1)!=0:good=false
 		var read:=await _wait(session,"capture",generation)
@@ -616,7 +657,9 @@ func _exercise_native_mode6() -> bool:
 		for j in 3:await process_frame
 		await RenderingServer.frame_post_draw
 		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
-		print("MODE6_DUAL_GPU_CASE " if dual else ("MODE6_DEFORM_GPU_CASE " if deformed else "MODE6_NATIVE_GPU_CASE "),phase-5 if dual else (phase-3 if deformed else phase)," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		var label:="FIXED16_FILTER_GPU_CASE " if fixed16 else ("MODE6_FILTER_GPU_CASE " if filtered else ("MODE6_DUAL_GPU_CASE " if dual else ("MODE6_DEFORM_GPU_CASE " if deformed else "MODE6_NATIVE_GPU_CASE ")))
+		var index:=phase-10 if fixed16 else (phase-7 if filtered else (phase-5 if dual else (phase-3 if deformed else phase)))
+		print(label,index," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
 		good=good and stage2.ok and stage3.ok
 	var closed:=session.begin_close()
 	var receipt:=await _wait(session,"close") if closed else {"ok":false}
@@ -626,6 +669,8 @@ func _exercise_native_mode6() -> bool:
 		print("ETHORNELL_NATIVE_MODE6_GPU=PASS CASES=3 AMD_Q12_ROWS_CLIPPED_ORDERED_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_MODE6_DEFORM_GPU=PASS CASES=2 SHARED_Q16_Q4_THEN_AMD_Q15 EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 		print("ETHORNELL_NATIVE_MODE6_DUAL_GPU=PASS CASES=2 LIVE_RGB1_Q8_ROW_Q4_AMD_Q15 EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_MODE6_FILTER_GPU=PASS CASES=3 FIVE_INTEGER_KINDS_SIXTEEN_SLOTS_DUAL_DEFORM_ORDERED_CLIP EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
+		print("ETHORNELL_NATIVE_FIXED16_FILTER_GPU=PASS CASES=3 RGB1_Q4_RETAINED_DUAL_ROW_POSTFILTER_FILTERED_PEER_ALPHA EXACT_STAGE2 EXACT_STAGE3 NO_CPU_FRAME")
 	return good and receipt.ok
 
 

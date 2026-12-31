@@ -327,6 +327,11 @@ impl PlanHost {
                             value["source_mix"]=json!({"texture":second.frame().key(),"texture_id":second.info().id,
                                 "revision":second.info().revision.to_string(),"mix":mix.mix});
                         }
+                        if let Some(filters)=axis.color_filters{
+                            let coefficients=by_id.get(&filters.coefficient_texture).ok_or(BAD)?;
+                            value["color_filters"]=json!({"texture":coefficients.frame().key(),"texture_id":coefficients.info().id,
+                                "revision":coefficients.info().revision.to_string(),"count":filters.count});
+                        }
                         Ok::<_,(Cow<'static,str>,i32)>(value)
                     }).transpose()?;
                     let vector=native_rgbx_vector_sample.map(|vector|{
@@ -370,10 +375,16 @@ impl PlanHost {
                             receipt["mix"]=json!(mix.mix);
                             Ok::<_,(Cow<'static,str>,i32)>(receipt)
                         }).transpose()?;
-                        Ok::<_,(Cow<'static,str>,i32)>(json!({"kind":"perspective_bgi16562_amd_q12",
+                        let mut receipt=json!({"kind":"perspective_bgi16562_amd_q12",
                             "extent":perspective.extent,"source_format":perspective.source_format,
                             "rows":entry(perspective.rows_texture)?,"reciprocal":entry(perspective.reciprocal_texture)?,
-                            "row_deform":deformation,"source_mix":source_mix}))
+                            "row_deform":deformation,"source_mix":source_mix});
+                        if let Some(filters)=perspective.color_filters{
+                            let mut descriptor=entry(filters.coefficient_texture)?;
+                            descriptor["count"]=json!(filters.count);
+                            receipt["color_filters"]=descriptor;
+                        }
+                        Ok::<_,(Cow<'static,str>,i32)>(receipt)
                     }).transpose()?;
                     json!({
                         "op":"texture","texture":tex.frame().key(),"texture_id":tex.info().id,

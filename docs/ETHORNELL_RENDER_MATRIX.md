@@ -1428,6 +1428,92 @@ the last frame is the exact base after stale retirement. The ordinary
 unqualified reciprocal profiles and other projected effect/target domains
 remain separate gaps.
 
+### Held Mode6 ordered Sprite property11 color filters
+
+Exact 1.656.2 property11 setter 42F9C0 stores sixteen ordered 12-byte
+slots with the entire color DWORD; 42FA60 dispatches 41E760 after
+projective sampling. Kinds1–5 are XOR, luma
+colorization, constant interpolation, saturating add and subtract:
+signed 16-bit low-word/power-of-two and unsigned saturating rules,
+not a float overlay. The upper WORD is the full unsigned strength;
+kind1 uses the signed strength shift, while kind2 uses an unsigned
+strength shift. Kind0 disables its slot. Each subsequent operation
+uses the preceding RGBA result. Actual 411590/4118C0 clear fully
+transparent pairs and a transparent odd tail, but process both pixels
+of a mixed pair. Kind3 color zero uses the distinct 40ECA0
+destination-dependent rational composition; after a transformed sample
+the source and destination are the same ARGB intermediate. Kind5
+411F60 subtracts the high-byte alpha coefficient as well; kind4 masks
+that byte. Independent bounded original-function arithmetic matched
+45,360/45,360 generated pixels across complete row pairs/odd tails,
+hidden RGB, all five kinds, full color and strength boundaries,
+in-place/separate and padding. No filter-independent alpha assumption.
+
+The former strict Mode6 path failed the first actual property11 update
+at tick2 with unsupported status -2. It now exposes an immutable
+2×N coefficient plane (maximum 16 slots) from the existing frame
+texture owner; the same bounded shared GPU projective dispatch applies
+the slots after source sampling, including native full-width pairs over zero-alpha padding.
+No CPU filtered Sprite allocation, second renderer, extra device or
+frame upload is introduced. Only actual script-visible Graph91 capture
+materializes the same intermediate and filters. Unqualified projection
+domains still refuse. Packet validation rejects foreign/aliased
+coefficients, malformed dimensions, count, duplicate/out-of-order slots,
+or invalid kinds before GPU recording.
+
+Actual generated ordinary BP/PE: 32 native VM ticks, 15 dirty phases
+(14 projected, final stale retirement), five kinds and multi-slot order,
+strength0/127/128/129/255/256/32768/65535, RGB1 and clipped ARGB2 source
+rebind. An identical slot setter at tick24 remains quiet; raw source
+bytes and row identity do not change with filter edits. Offscreen
+Vulkan compares every intermediate byte and all fifteen full
+800×600 RGBA images against independent native-profile hardware
+Q15 samples plus independently original-function-validated pair and alpha equations. Three additional
+small physical Vulkan controls cover every filter kind, all sixteen
+slots with RGB1 dual plus row deformation, and ordered overlapping
+clipped sources. The actual same-device Godot ordinary and
+independent Stage2/Stage3 hosted gates still must run. Other Sprite
+filter modes and offscreen target domains are not thereby qualified.
+
+### Held qualified RGB1 Mode2/Mode5 transformed color filters
+
+The native RGB1 nonidentity Mode2 and Mode5 transforms already produce a
+format2 intermediate (41C660/41BDF0/41C410 family). Under the recovered
+1.656.2 property11 post-raster path they now retain raw image roles and
+apply the same ordered color filter kernel after nearest or Q4 sampling,
+before the exact RGBX final router. For projected Mode5 both retained
+RGB1 levels may already be mixed via Q8 and virtual row coefficients
+via Q4; the filter sees only the resulting sampled pixels. The
+existing shared immutable packet validator and one GLSL scalar16
+source fragment serve both this and Mode6. Fixed16 evaluates each
+clipped pair together and final p0 copy tests the FILTERED peer alpha. No second shader semantics,
+renderer, or CPU transformed image is introduced. Script-visible
+Graph91 uses the corresponding exact materialized capture only.
+
+Actual 26 VM ticks/12 dirty phases cover nonidentity Mode2 nearest,
+rotated/clipped Mode2 Q4, raw Mode5 projection, retained odd 9×7→5×4
+RGB1 dual mip and 7×4 virtual row sample, all five filter kinds,
+strength boundaries, duplicate slot quiet, disable and stale source
+release. Former strict path failed the first property11 tick2.
+ARGB direct-alpha, identity/plain dispatch and adjacent version
+remain explicit unsupported: a changed unqualified slot must advance
+the scene stamp to its real refusal, never disappear as an idle frame.
+Full native C ABI negative controls, actual strict Godot packet and
+independent offscreen Vulkan all twelve complete RGBA images pass;
+the actual same-device ordinary Vulkan and three independent
+Stage2/Stage3 clipped controls remain required. The dedicated black
+fade control promotes alpha239 to254; the old GPU differs in19 lanes,
+with five lanes caused by stale peer alpha alone. Corrected exact
+shared physical Vulkan differs in zero lanes. Source2's distinct
+native direct LUT and other Sprite mode/selector families are not
+qualified by this source1-specific correction. Plain dispatch uses
+a separate temporary with an out-of-place first slot; RGB1→ARGB2
+format mismatch and the black fade with an uninitialized destination
+are not admitted. The actual source row proof also cross-checked
+6,763 generated ordinary reference pixel operations; revised expected
+full-frame hashes reflect the independently recovered math, not a
+tolerance relaxation.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

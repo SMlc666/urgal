@@ -327,6 +327,151 @@ def write_mode6_dual_mip_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":cases}),encoding="utf-8")
 
 
+def native_filter_row(row,kind,strength,color):
+    """Independent exact BGI1.656.2 ARGB temporary row definition."""
+    def s16(n):return (n+32768)%65536-32768
+    result=[]
+    for x,rgba in enumerate(row):
+        if kind in (1,2) and rgba[3]==0 and ((x^1)>=len(row) or row[x^1][3]==0):
+            result.append((0,0,0,0))
+            continue
+        if kind==3 and color==0:
+            a=rgba[3]
+            if not a or not strength:result.append(tuple(rgba));continue
+            w=(256-a)*a;total=a*256+w
+            sc=(a*(256-strength)*65536%2**32)//total
+            dc=(w*65536%2**32)//total
+            result.append(tuple((v*sc+v*dc)%2**32//65536%256 for v in rgba[:3])+(total//256,))
+            continue
+        out=list(rgba);grey=sum(v*w for v,w in zip(rgba,(77,150,29)))
+        color_lanes=(color>>16&255,color>>8&255,color&255,color>>24&255)
+        for lane,(d,c) in enumerate(zip(rgba,color_lanes)):
+            if lane==3 and kind!=5:continue
+            if kind==1:value=d+s16(((d^c)-d)*(s16(strength)//2))//128
+            elif kind==2:value=d+s16((grey*c//65536-d)*(strength//2))//128
+            elif kind==3:value=min((d*(256-strength))%65536+(c*strength)%65536,65535)//256
+            elif kind==4:value=d+(c*strength)%65536//256
+            elif kind==5:value=d-(c*strength)%65536//256
+            else:raise ValueError("invalid native filter kind")
+            out[lane]=min(255,max(0,value))
+        result.append(tuple(out))
+    return result
+
+
+def native_filter_image(pixels,width,filters):
+    result=list(pixels)
+    for kind,strength,color in filters:
+        for y in range(0,len(result),width):
+            result[y:y+width]=native_filter_row(result[y:y+width],kind,strength,color)
+    return result
+
+
+def write_mode6_filter_reference(directory: Path) -> None:
+    """Independent exact source-profile sampling, then ordered scalar16 filters."""
+    import base64
+    import hashlib
+    # Two authored generated source intermediates (8x8): independent actual
+    # AMD RCPPS/Newton/Q15 witness, before any filter or RGBX composition.
+    intermediates=tuple(base64.b64decode(v,validate=True) for v in ('AAAAAAAAAAAAAAAAAAAAAAAAAAATJQw2AQMBBQAAAAAAAAAAAAAAAAELAQ8VUQ1vNZMhzmarQf8vMx5SAAAAAAAMAA8FggOnHcET/1WwNv+MoFr/npB+/0RPYJwAAAAAAAAAAEKvKvZ8plD/r5Rz/yuElv8hdLj/TVtY5QAAAAAAAAAAcWdIrdmJi/+6ebD/WWnT/35Z5P+0SDT/JQkIKwAAAAAvMENkR23I/21dn/+lTWT/0Dwv9owiJJkaBgcbAAAAAAoJChuUUh7/gTcQu0cZDF4BAAABAAAAAAAAAAAAAAAAAAAAABEJAR0AAAAAAAAAAAAAAAAAAAAAAAAAAA==', 'AAAAAAAAAAAAAAAAEiULIh88FDkAAAAAAAAAAAAAAAAAAAAAAAAAAAQMAgc/mil3mJxidS8yORkAAAAAAAAAAAAAAAAAAAAAIoUVQW+pR1GDjYNzKnGxSjIkC0wAAAAAAAAAAAxtBxhHtS0+kJlqLxN+ptldYtjIukc2rU0RFS0AJgACHsASOnumT+XYioycaW7HppJTqYbCMy9hFAQFCwAAAAAoTRlMr5Vxn556rYBqX7JgxkMlQS4NChMAAAAAAAAAAAAAAABEN0AtQmu7S59PLidAGQoOAAAAAAAAAAAAAAAAAAAAAAAAAAAyIhhMTSYFZQAAAAAAAAAAAAAAAA=='))
+    ticks=[1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 26, 28, 30]
+    digests=['372b4c609bfbe0a17ba544058516dcaeadff317b9bff0b29c649c6afef43f7e9', '682270e2adf4cf820fa5f16d1dbe9f004ada79f63d7ef74649f4a813fd3d3a72', 'bca40ea56c97c521832c6448560945e87ceb9b9786288bc41243e8daea3e56b9', '69a01acc6ba889f41e371063755d8d4569c2448a5b9d7f0f2f671d7e0e812f69', '08d620985d1e768c1e49a3533a5040e9f2437b072960eef9f8dd7a8a64d93ada', 'f6617b17ea8fd8a137c4399e12eb1916fe02813c70801cc597fad69987b9b666', '6cbe13f52f69cb50b080df9442a903ecd3af75da564b14826754806055f501f2', '8cfb74db7700280645ecc87546f2b594165a2a29624106afd9b1d6d8739137a6', '5d942a7f988e71b11731362c0f0ff15bbb31b90863e6a9ecaa24d999b47abb5d', 'ed10c8ca9e3b7eadd8936d36a79a4015560f0b83dabb9fa2abc0fe2346eaa4de', 'ac3cf378446a632ef8822443876abbf98127e142946faa9884164dde38e51bf4', '6d2a526245e6e57a761a6d36b7b57f2af59a7d1c6dedd28c9c03485891d473fe', '3c4c67294a699382fad5a9c76078897bd898327e4051ab7a9ff437ff07763dc9', 'dc8e0a3046b10862b7b08b870e56f464a3e3ef2c718b758d04545a9f06a79bc3', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5']
+    updates={2:(0,1,256,0xef3801),4:(1,2,128,0x13f1ce),6:(2,3,127,0x3070d2),
+        8:(3,4,255,0x19c07f),10:(4,5,129,0x80f00419),12:(0,1,0,0x334488),
+        14:(1,2,65535,0xc9138f),16:(5,1,32768,0xa153e7),18:(2,0,256,0),
+        22:(15,3,256,0),26:(4,0,0,0)}
+    active={}
+    directory.mkdir();cases=[]
+    for phase,tick in enumerate(ticks):
+        if tick in updates:
+            slot,kind,strength,color=updates[tick]
+            active.pop(slot,None)
+            if kind:active[slot]=kind,strength,color
+        if tick==28:active.clear()
+        out=bytearray(bytes((100,80,60,255))*800*600)
+        if tick!=30:
+            intermediate=bytearray(intermediates[0 if tick<20 else 1])
+            pixels=[tuple(intermediate[at:at+4]) for at in range(0,256,4)]
+            intermediate=bytes(v for pixel in native_filter_image(pixels,8,[active[slot] for slot in sorted(active)]) for v in pixel)
+            x0,y0,w,h,coverage=(8,8,8,8,256) if tick<20 else (795,593,5,7,229)
+            for y in range(h):
+                for x in range(w):
+                    at=(y*8+x)*4;pixel=intermediate[at:at+4];alpha=pixel[3]
+                    if alpha<2:continue
+                    peer=x^1
+                    copy=coverage==256 and alpha>=254 and (peer>=w or intermediate[(y*8+peer)*4+3]>=254)
+                    k=alpha//2*coverage//256
+                    at=((y+y0)*800+x+x0)*4
+                    for lane,s in enumerate(pixel[:3]):
+                        d=out[at+lane]
+                        out[at+lane]=s if copy else d+(s-d)*k//128
+        if hashlib.sha256(out).hexdigest()!=digests[phase]:raise RuntimeError("Independent Mode6 filter pixels differ")
+        name=f"frame-{phase+1}.rgba";(directory/name).write_bytes(out);cases.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-filter-oracle.v1",
+        "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
+def write_fixed16_filter_reference(directory: Path) -> None:
+    """Authored RGB1 source, exact fixed16 geometry, filters after Q4/nearest."""
+    import hashlib
+    raw=bytes(v for i in range(63) for v in ((17*i+5)&255,(201-5*i)&255,(11*i+3)&255,255))
+    peer=bytes(v for i in range(63) for v in ((193-7*i)&255,(17+11*i)&255,(220-5*i)&255,255))
+    def reduce(image):
+        def pixel(x,y):return image[(y*9+x)*4:(y*9+x+1)*4]
+        return bytes(z for y in range(4) for x in range(5)
+            for a,b,c,d in zip(pixel(2*x,2*y),pixel(2*x,min(2*y+1,6)),pixel(min(2*x+1,8),2*y),pixel(min(2*x+1,8),min(2*y+1,6)))
+            for z in [((a+b+1)//2+(c+d+1)//2+1)//2])
+    mixed=bytes((a+b)//2 for a,b in zip(reduce(raw),reduce(peer)))
+    def lerp(a,b,k):return tuple(x+(y-x)*k//16 for x,y in zip(a,b))
+    def mip_tap(x,y):return mixed[(y*5+x)*4:(y*5+x+1)*4] if 0<=x<5 else bytes(4)
+    virtual=[]
+    for y,offset in enumerate((-65536,16384,-65536,-147456)):
+        for x in range(7):
+            left=x+(offset>>16);virtual.extend(lerp(mip_tap(left,y),mip_tap(left+1,y),(offset>>12)&15))
+    # Native authored geometric controls: exact clipped Q16 inverse
+    # raster, nearest vs signed Q4, with source1 coverage promotion.
+    nearest=(8,9,17,13,0,0,32768,0,0,32768,False,256)
+    rotated=(794,587,6,13,270094,-366979,23170,30893,-23170,30893,True,229)
+    projected=(8,6,11,10,115864,-283779,56755,32767,-32767,56755,True,256)
+    dual=(8,10,7,5,-32768,-32768,65536,0,0,65536,True,256)
+    ticks=[1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 22, 24]
+    digests=['6731472da8abdfbf0d4a10a41376fe6d2154d8deb99a6a9b831ddf7052efaa30', 'cb0a6acf526d92f120db5fa665ac5550292c9a48b7275c8739b3726f99025a8c', '08230c486b0170f944e4653648ece709dbe3522db09921032b99bc8917c88e53', '6106157ca014e365bc6ee7ffff58002c3a4de41d0ca85897de01ea279a4ee6c0', '0aeba8a0d2066c4aab0d6ec1e523bb2f488a81a623865568473c6bdbe2fca7ab', '177fd7ce8d3b47f084f85733ec22285a32f810f0f350b131a7abb3f8ff35df92', 'cca5b07cf2d495ae8b7674defeb91a26ffc587b75fe47992cca577fa6acaded5', '65359da02a40bd361fd844a1cae2ab55292d1d1c3370b7c8429589da8354c883', '00e360ef7fe17e8791cbd71ead70c1eaa5f5bf4ffa0deca55f6355ed000196c8', '1254131ef1f5c493428250fb0ed307896dea21cbb2b63c98bc60ab0125349eed', 'fb3157e93039a29fc7bb50556d57e826a93575615d82235e572b0c90c6260ecb', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5']
+    updates={2:[(0,1,256,0xef3801)],4:[(1,2,128,0x13f1ce)],6:[(2,3,127,0x3070d2)],8:[(2,3,127,0)],
+        10:[(3,4,255,0x19c07f),(4,5,129,0x80f00419)],14:[(1,2,65535,0xc9138f)],18:[(5,1,32768,0xa153e7)]}
+    active={};directory.mkdir();cases=[]
+    for phase,tick in enumerate(ticks):
+        for slot,kind,strength,color in updates.get(tick,[]):active[slot]=kind,strength,color
+        if tick==22:active.clear()
+        out=bytearray(bytes((100,80,60,255))*800*600)
+        if tick!=24:
+            dx,dy,w,h,u0,v0,ux,vx,uy,vy,q4,coverage=nearest if tick<=6 else rotated if tick<=10 else projected if tick<=14 else dual
+            src,sw,sh=(raw,9,7) if tick<16 else (virtual,7,4)
+            def tap(x,y):return (*src[(y*sw+x)*4:(y*sw+x)*4+3],255) if 0<=x<sw and 0<=y<sh else (0,0,0,0)
+            tmp=[]
+            for y in range(h):
+                for x in range(w):
+                    u,v=u0+x*ux+y*uy,v0+x*vx+y*vy
+                    if q4:
+                        i,j=u>>16,v>>16;fx,fy=(u>>12)&15,(v>>12)&15
+                        pixel=lerp(lerp(tap(i,j),tap(i+1,j),fx),lerp(tap(i,j+1),tap(i+1,j+1),fx),fy)
+                    else:pixel=tap((u+32768)>>16,(v+32768)>>16)
+                    tmp.append(pixel)
+            tmp=native_filter_image(tmp,w,[active[slot] for slot in sorted(active)])
+            for y in range(h):
+                for x in range(w):
+                    pixel=tmp[y*w+x];alpha=pixel[3]
+                    if alpha<2:continue
+                    peer_x=x^1
+                    copy=coverage==256 and alpha>=254 and (peer_x>=w or tmp[y*w+peer_x][3]>=254)
+                    k=alpha//2*coverage//256
+                    at=((dy+y)*800+dx+x)*4
+                    for lane,s in enumerate(pixel[:3]):
+                        d=out[at+lane];out[at+lane]=s if copy else d+(s-d)*k//128
+        if hashlib.sha256(out).hexdigest()!=digests[phase]:raise RuntimeError("Independent fixed16 filter pixels differ")
+        name=f"frame-{phase+1}.rgba";(directory/name).write_bytes(out);cases.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-fixed16-filter-oracle.v1",
+        "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
 def write_backml_version_reference(directory: Path) -> None:
     """Independent native 1.656.2 virtual bitmap final-router, authored source bytes."""
     directory.mkdir()
@@ -915,6 +1060,10 @@ def main() -> None:
     run([proof,"--mode6-dual-fixture",mode6_dual_game],env=env,timeout=60)
     mode6_dual_mip_game = scratch / "mode6-dual-mip-game"
     run([proof,"--mode6-dual-mip-fixture",mode6_dual_mip_game],env=env,timeout=60)
+    mode6_filter_game = scratch / "mode6-filter-game"
+    run([proof,"--mode6-filter-fixture",mode6_filter_game],env=env,timeout=60)
+    fixed16_filter_game = scratch / "fixed16-filter-game"
+    run([proof,"--fixed16-filter-fixture",fixed16_filter_game],env=env,timeout=60)
     backml_version_game = scratch / "backml-version-game"
     run([proof,"--backml-version-fixture",backml_version_game],env=env,timeout=60)
     backml_argb_game = scratch / "backml-argb-game"
@@ -1255,9 +1404,10 @@ def main() -> None:
         if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
                 or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
             raise RuntimeError("ordinary native BackS Vulkan comparison failed")
-        for kind,game_path in (("native",mode6_native_game),("deform",mode6_deform_game),("dual",mode6_dual_game),("dual-mip",mode6_dual_mip_game)):
+        for kind,game_path in (("native",mode6_native_game),("deform",mode6_deform_game),("dual",mode6_dual_game),("dual-mip",mode6_dual_mip_game),("filter",mode6_filter_game)):
             reference=scratch/("mode6-"+kind+"-reference")
             if kind=="dual-mip":write_mode6_dual_mip_reference(reference)
+            elif kind=="filter":write_mode6_filter_reference(reference)
             else:write_mode6_native_reference(reference,kind=="deform",kind=="dual")
             result=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
@@ -1267,10 +1417,21 @@ def main() -> None:
             steps,frames,suffix={"native":(28,14,"AMD_Q12_NATIVE_ROWS_SAME_STEP_MUTATION"),
                                  "deform":(26,13,"SHARED_Q16_Q4_THEN_AMD_Q15"),
                                  "dual":(24,12,"LIVE_RGB1_Q8_ROW_Q4_AMD_Q15"),
-                                 "dual-mip":(30,15,"FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL")}[kind]
+                                  "dual-mip":(30,15,"FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL"),
+                                 "filter":(32,15,"FIVE_ORDERED_INTEGER_KINDS_CLIP_RAW_SOURCE_QUIET_RELEASE")}[kind]
             marker=f"ETHORNELL_MODE6_{kind.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={steps} DIRTY_FRAMES={frames} EXACT_RGBA CPU_SUBMISSIONS=0 {suffix}"
             if marker not in result or "SCRIPT ERROR" in result or "ObjectDB instance" in result:
                 raise RuntimeError("Ethornell calibrated native Mode6 ordinary GPU matrix failed: "+kind)
+        fixed16_filter_reference=scratch/"fixed16-filter-reference"
+        write_fixed16_filter_reference(fixed16_filter_reference)
+        fixed16_filter_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+            godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+            "--script","res://tests/ethornell/timed_native_transition.gd","--",fixed16_filter_game,scratch/"fixed16-filter-save",
+            launcher_core.parent,"fixed16-filter-vulkan",fixed16_filter_reference],env=env,capture=True,timeout=120)
+        print(fixed16_filter_gpu,end="")
+        if ("ETHORNELL_FIXED16_FILTER_NORMAL=PASS BACKEND=VULKAN VM_STEPS=26 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 RGB1_NEAREST_Q4_DUAL_MIP_ROW_POSTFILTER" not in fixed16_filter_gpu
+                or "SCRIPT ERROR" in fixed16_filter_gpu or "ObjectDB instance" in fixed16_filter_gpu):
+            raise RuntimeError("Ordinary native fixed16 color filter GPU matrix failed")
         backml_version_reference=scratch/"backml-version-reference"
         write_backml_version_reference(backml_version_reference)
         backml_version_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
