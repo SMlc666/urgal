@@ -211,6 +211,17 @@ same-button and canceled-release regression. The fixture checks native signal
 order and actual authored commands in the normal player; it is not a claim
 about commercial game media, original-game parity or Android hardware.
 
+When an authored dialog returns and immediately opens another in one native
+publication, the incoming dialog inherits the popped surviving scope's weak
+focus bookmark, not the just-retired dialog's projected focus. A later close
+restores only an eligible surviving control; an explicit authored SetFocus
+still takes precedence. Detached or disabled bookmarks cannot steal keyboard
+focus. The codec-enabled `tests/test_entis_modal_focus_replacement.gd` uses
+file-backed generated forms, actual CSX modal returns and ordinary Return
+command receipts, including sequential close, same-frame sibling replacement
+and collapse of multiple modal scopes. This is product input evidence, not
+commercial-original parity.
+
 ## Authored InputFilter ownership
 
 Physical and sampled platform input belongs to the current effective
