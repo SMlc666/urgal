@@ -77,6 +77,18 @@ if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path
 fi
 cat "$font_profile_log"
 
+# Sibling forms can replace one another within one ordinary publication.
+# Check actual authored focus and physical command receipt, not modal names.
+modal_focus_log="$run/entis-modal-focus-replacement.log"
+if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_modal_focus_replacement.gd >"$modal_focus_log" 2>&1 ||
+    grep -Eiq '^ERROR:|SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$modal_focus_log" ||
+    ! grep -Fxq 'PASS entis_modal_focus_replacement: ordinary sibling/nested/root focus, explicit override and invalid bookmark controls' "$modal_focus_log"; then
+    cat "$modal_focus_log" >&2
+    exit 1
+fi
+cat "$modal_focus_log"
+
 # Generated file-backed sprites use this same codec-enabled entry point.
 # A plain passing exit without completing the restored animation is not enough.
 bitmap_log="$run/entis-loaded-bitmap-owner.log"

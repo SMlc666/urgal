@@ -177,6 +177,53 @@ def write_backdst_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":manifest}),encoding="utf-8")
 
 
+def write_mode6_native_reference(directory: Path) -> None:
+    """Independent AMD RCPPS/Newton/Q15 reference on the authored projection phases.
+
+    Sparse finite RGB differences against the uniform 100/80/60 RGBX
+    background; each record is a full destination pixel offset and exact
+    three color bytes. The whole 800x600 RGBA frame (including every quiet
+    background pixel) is reconstructed and hashed. This is a calibrated
+    1.656.2/AMD profile, not a claim that other native CPUs agree.
+    """
+    import base64
+    import hashlib
+    import struct
+    phases=[
+        (1,"aiIAAAXJA2siAAAWxA5sIgAAJ78ZbSIAADi6JG4iAABJtS9vIgAAWrA6iiUAAGurRYslAAB8plCMJQAAjaFbjSUAAJ6cZo4lAACvl3GPJQAAwJJ8qigAANGNh6soAADiiJKsKAAA84OdrSgAAAR+qK4oAAAVebOvKAAAJnS+yisAADdvycsrAABIatTMKwAAWWXfzSsAAGpg6s4rAAB7W/XPKwAAjFYA6i4AAJ1RC+suAACuTBbsLgAAv0ch7S4AANBCLO4uAADhPTfvLgAA8jhC", "0db23b57c9850de1987ae250aa15c2a6513599a00d9807d8c11730eccc2b2120"),
+        (2,"aiIAAF9VOWsiAABWYzRsIgAAUnAxbSIAAFF7Mm4iAABVhTVvIgAAXY86iiUAAGmWQoslAAB5nU2MJQAAZFE8jSUAAGxaQY4lAAB3YkmPJQAAh2lUqigAAJpuYasoAACyc3GsKAAAznWDrSgAABB3ma4oAAAWeLGvKAAAXVNKyisAAFlXW8srAABaWXHMKwAAXlmIzSsAAGdZo84rAAB0V7/PKwAAhVUJ6i4AAJpQDesuAABpTznsLgAAdU427S4AAIZLNu4uAACaRznvLgAAs0I/", "b238adf5c26da9888679d962075cfdc848a7e143c7d76c1849c42f02f815720d"),
+        (4,"iyUAAGBTOowlAABYYDWNJQAAVGwzjiUAAFR3M48lAABZgTeQJQAAVFkzqygAAGB7PKwoAAB2k0qtKAAAZFE8rigAAGxaQq8oAAB4YUqwKAAAZ1E/yysAAIVhU8wrAACpb2vNKwAAs3F9zisAABpzks8rAAAzaYvQKwAAX08/6y4AAFpTUewuAABbWGvtLgAAX1iC7i4AAGhYm+8uAAB1VYbwLgAAXUMgCzIAAIFJFAwyAABoTzkNMgAAdU43DjIAAIVLOA8yAACZRzsQMgAAckE1", "11eaae35c44e6392a2c4262c921432c59ef3a1bc4b7d7ce8c77a084997224d89"),
+        (6,"7y4AAE5HL/AuAABHdyzxLgAATU8vDTIAAEBPJg4yAAAunRwPMgAAYqw/EDIAAKSZaREyAABsZWgrNQAAX0w5LDUAAAnGBS01AABKszAuNQAAjaFbLzUAAFeNhDA1AAAZeq8xNQAAT2V1MjUAAFdFMkw4AABccTpNOAAAtpR1TjgAAN2An084AABebcpQOAAAelrkUTgAALlHUVI4AABsNi5sOwAAWUY+bTsAAGd0um47AABiYbFvOwAAok5gcDsAAKY6KnE7AABeOi2MPgAAWEY2jT4AAIpULY4+AABzPByPPgAAV0EvrUEAAF5LOA==", "b392e075d34d60f11fd2d965866ad821347554ab14539ca701238a78185a8a84"),
+        (8,"X0MHAFtYN35GBwBbXDZ/RgcAalxAnUkHAFtcN55JBwBlUz2fSQcAU2FbvEwHAF1YOL1MBwBudkS+TAcAjGFXv0wHAGFXa9xPBwBdUzjdTwcAg19R3k8HAGNVWt9PBwBtTz/8UgcAY087/VIHAF5RSP5SBwBrUDn/UgcAY087", "fea1e5e91df5081d5dd3660ee0cae0a70a832fbc703305439f910ee0d540fe3d"),
+        (10,"", "9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+        (12,"cjsAAFV7NHM7AABjYjx0OwAAcXJGkj4AAHNgZ5M+AABqZIyUPgAAWF5zskEAAIJPKLNBAAB6TTe0QQAAn0Y8", "2772b3618b95130c1ee8576014f77ab8ec3ff999c550f0f348c5d8bfd1f4a0ab"),
+        (14,"1UQAAFZIM9ZEAABIUizXRAAAXnI82EQAAFFGMfVHAABGUzD2RwAAZ5R290cAAGR5l/hHAABHQUQVSwAAU0I1FksAAJhgYhdLAAC5S0kYSwAAjTQuNU4AAF9LODZOAABaOyM3TgAAWEIx", "e1397cbd518c9a2474e68cb93209fabc67e6c49beea90229bed9bb936a969700"),
+        (16,"flQAAGNPO51XAABfUjmeVwAAX1U5n1cAAF1WOKBXAABcVjehVwAAXFQ3olcAAFxRN6NXAABcTjekVwAAXU04vFoAAF5NOL1aAABdZTi+WgAAXmw5v1oAAGBkOsBaAABiWDvBWgAAYV46wloAAGBjOsNaAABeajnEWgAAXmg5xVoAAFxNN9xdAABfTTndXQAAdWhI3l0AAHhtSt9dAABwYkXgXQAAZlQ+4V0AAGdVPuJdAABqWUDjXQAAbV5C5F0AAG1fQ+VdAABgTTn8YAAAY08//WAAAHtdUf5gAACLYVb/YAAAjWJXAGEAAHFgVQFhAABYYFUCYQAAYWBVA2EAAGhaTARhAABlUkEcZAAAX1BEHWQAAGNVUR5kAABpV1kfZAAAdFlhIGQAAGJbaCFkAABLXXAiZAAASF92I2QAAFhWUSRkAABhTz07ZwAAXUs4PGcAAGZSRD1nAABlUkU+ZwAAZVFJP2cAAGZSVUBnAABmU2RBZwAAZ1R1QmcAAGdUbENnAABmVD5EZwAAXUs4W2oAAFxINFxqAABpSSxdagAAaE44XmoAAGlPOV9qAABuTztgagAAc05BYWoAAHhOS2JqAAB8TUhjagAAd0svZGoAAF9LN35tAABjTjp/bQAAY005gG0AAGVLOIFtAABsSjiCbQAAd0k5g20AAG9HOA==", "f90e0271860ed78387c82b3ca4bef581bdca07712b1fe1b0eab2cb8640171dda"),
+        (18,"x3MAAFqwOshzAADAknzJcwAAJnS+ynMAAIxWAMtzAADyOELndgAASbUv6HYAAK+Xcel2AAAVebPqdgAAe1v163YAAOE9Nwd6AAA4uiQIegAAnpxmCXoAAAR+qAp6AABqYOoLegAA0EIsJ30AACe/GSh9AACNoVspfQAA84OdKn0AAFll3yt9AAC/RyFHgAAAFsQOSIAAAHymUEmAAADiiJJKgAAASGrUS4AAAK5MFmeDAAAFyQNogwAAa6tFaYMAANGNh2qDAAA3b8lrgwAAnVEL", "14ce105be79043516c47220ec69d4b3626d589f73c3b6f86a492c4a0422d4a77"),
+        (20,"x3MAAFiqOchzAAC6jXjJcwAAJnG4ynMAAIhTActzAADqNz/ndgAASbQv6HYAAK+Wcel2AAAVeLPqdgAAe1ry63YAAOE8Nwd6AAA4uSQIegAAnptmCXoAAAR9qAp6AABqX+oLegAA0EEsJ30AACe+GSh9AACNoFspfQAA8oKdKn0AAFlk3yt9AAC/RiFHgAAAFsQOSIAAAHymUEmAAADiiJJKgAAASGrUS4AAAK5MFmeDAAAEyAJogwAAaqpEaYMAANCMhmqDAAA2bshrgwAAnFAK", "27ee4c83a8a8329c0cbcca83dfbcef9d06e2cc50d6af70a8454398db8b289aad"),
+        (22,"x3MAAFmgOchzAACxhnHJcwAALW2qynMAAIRTB8tzAADbOj/ndgAATKgw6HYAAKaNaul2AAAec6XqdgAAeFjc63YAANI+Nwd6AAA9rCYIegAAl5JhCXoAAA93mwp6AABpXdULegAAw0ItJ30AAC6xHSh9AACIllcpfQAA4XyRKn0AAFphyyt9AAC0RyRHgAAAH7YTSIAAAHmbTUmAAADTgYdKgAAAS2bCS4AAAKVMGmeDAAAPuQhogwAAaZ9DaYMAAMOEfWqDAAA7ardrgwAAlVAP", "e212bfd58eabb2ea524bc65401e733b9c87cb3b19c4727e225a46a9b3f68274c"),
+        (24,"x3MAALcbKchzAAC3GynJcwAAtxspynMAALcbKctzAAC3GynndgAAvBsq6HYAALwbKul2AAC8GyrqdgAAvBsq63YAALwbKgd6AAC8GyoIegAAvBsqCXoAALwbKgp6AAC8GyoLegAAvBsqJ30AALwbKih9AAC8GyopfQAAvBsqKn0AALwbKit9AAC8GypHgAAAvBsqSIAAALwbKkmAAAC8GypKgAAAvBsqS4AAALwbKmeDAAC7GilogwAAuxopaYMAALsaKWqDAAC7GilrgwAAuxop", "6f514ef0dd35a47f55da8f814d5d144bf69f8489ee0567c4ce013a9331256778"),
+        (26,"", "9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5"),
+    ]
+    directory.mkdir()
+    cases=[]
+    for i,(tick,encoded,digest) in enumerate(phases):
+        pixels=bytearray(bytes((100,80,60,255))*800*600)
+        previous=-1
+        for offset,r,g,b in struct.iter_unpack("<I3B",base64.b64decode(encoded,validate=True)):
+            if not previous<offset<800*600:
+                raise RuntimeError("Independent Mode6 pixel order or extent differs")
+            pixels[offset*4:offset*4+3]=bytes((r,g,b))
+            previous=offset
+        if hashlib.sha256(pixels).hexdigest()!=digest:
+            raise RuntimeError("Independent Mode6 full reference changed")
+        name=f"frame-{i+1}.rgba"
+        (directory/name).write_bytes(pixels)
+        cases.append({"file":name,"tick":tick})
+    (directory/"manifest.json").write_text(json.dumps({"schema":"ethornell.native-mode6-native-oracle.v1",
+        "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
 def write_backml_version_reference(directory: Path) -> None:
     """Independent native 1.656.2 virtual bitmap final-router, authored source bytes."""
     directory.mkdir()
@@ -757,6 +804,8 @@ def main() -> None:
     run([proof,"--mode5-deform-fixture",deform_game],env=env,timeout=60)
     sprite_mode1_game = scratch / "sprite-mode1-game"
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
+    mode6_native_game = scratch / "mode6-native-game"
+    run([proof,"--mode6-native-fixture",mode6_native_game],env=env,timeout=60)
     backml_version_game = scratch / "backml-version-game"
     run([proof,"--backml-version-fixture",backml_version_game],env=env,timeout=60)
     backml_argb_game = scratch / "backml-argb-game"
@@ -1097,6 +1146,16 @@ def main() -> None:
         if ("ETHORNELL_BACKS_NORMAL=PASS BACKEND=VULKAN VM_STEPS=20 DIRTY_FRAMES=10 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_QUAD_ROLES_OFFSCREEN_SKIP" not in backs_gpu
                 or "SCRIPT ERROR" in backs_gpu or "ObjectDB instance" in backs_gpu):
             raise RuntimeError("ordinary native BackS Vulkan comparison failed")
+        mode6_native_reference=scratch/"mode6-native-reference"
+        write_mode6_native_reference(mode6_native_reference)
+        mode6_native_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                               godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                               "--script","res://tests/ethornell/timed_native_transition.gd","--",mode6_native_game,scratch/"mode6-native-gpu-save",
+                               launcher_core.parent,"mode6-native-vulkan",mode6_native_reference],env=env,capture=True,timeout=120)
+        print(mode6_native_gpu,end="")
+        if ("ETHORNELL_MODE6_NATIVE_NORMAL=PASS BACKEND=VULKAN VM_STEPS=28 DIRTY_FRAMES=14 EXACT_RGBA CPU_SUBMISSIONS=0 AMD_Q12_NATIVE_ROWS_SAME_STEP_MUTATION" not in mode6_native_gpu
+                or "SCRIPT ERROR" in mode6_native_gpu or "ObjectDB instance" in mode6_native_gpu):
+            raise RuntimeError("Ethornell calibrated native Mode6 ordinary GPU matrix failed")
         backml_version_reference=scratch/"backml-version-reference"
         write_backml_version_reference(backml_version_reference)
         backml_version_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",

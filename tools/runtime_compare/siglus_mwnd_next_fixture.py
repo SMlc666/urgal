@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--message-font-change|--moving-wait].
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key|--message-auto|--message-audio|--message-font-change|--moving-wait|--affine-window].
 """
 import math
 import pathlib
@@ -68,7 +68,7 @@ def pack_scene(code, names):
 
 
 
-modes = ("--message-key", "--message-auto", "--message-audio", "--message-font-change", "--moving-wait")
+modes = ("--message-key", "--message-auto", "--message-audio", "--message-font-change", "--moving-wait", "--affine-window")
 if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] not in modes:
     raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [" + "|".join(modes) + "]")
 mode = sys.argv[3] if len(sys.argv) == 4 else ""
@@ -76,6 +76,50 @@ message_key = mode in ("--message-key", "--message-auto", "--message-audio", "--
 moving_wait = mode == "--moving-wait"
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
+if mode == "--affine-window":
+    # Genuine asset-free FRONT objects. Deliberately exercise native
+    # fractional scale, negative reflection, rotation, pivot, clip,
+    # blend and nearly degenerate geometry together.
+    code = bytearray(b"\x01" + word(10))
+    code += command([49, -1, 0, 0], 0, [(10, 12)])  # GLOBAL.STAGE[0].CREATE_OBJECT
+
+    def obj(index, op, args, overload=0):
+        return command([38, 2, -1, index, op], overload, [(10, x) for x in args])
+
+    def rect(i, w, h, color, x, y, props):
+        code.extend(obj(i, 40, (0, 0, w, h, *color, 1)))  # OBJECT.CREATE_RECT
+        for prop, value in ((3, x), (4, y), (55, i * 10), *props):  # X/Y/ORDER
+            code.extend(obj(i, prop, (value,), 1))
+
+    # ROTATE_Z=17 (tenths of degrees); SCALE_X/Y=12/13 (thousandths).
+    # CENTER_X/Y=6/7, CLIP_USE and LTRB=18..22, BLEND=46.
+    rect(0, 160, 120, [8, 18, 32, 255], 0, 0, [])
+    rect(1, 35, 23, [239, 43, 57, 220], 18, 17,
+         [(17, 237), (12, 1143), (13, 753), (6, 5), (7, 7)])
+    rect(2, 32, 25, [24, 212, 68, 155], 90, 20,
+         [(17, -313), (12, -825), (13, 1350), (6, 7), (7, 4), (46, 1)])
+    rect(3, 30, 26, [26, 56, 244, 175], 121, 79,
+         [(17, 461), (12, 817), (13, 1333), (6, 9), (7, 11),
+          (18, 1), (19, 99), (20, 46), (21, 139), (22, 99)])
+    rect(4, 28, 14, [229, 191, 38, 210], 15, 79,
+         [(17, -777), (12, 1015), (13, -623), (6, 2), (7, 3), (46, 2)])
+    rect(5, 26, 16, [199, 36, 217, 190], 78, 80,
+         [(17, 900), (12, 650), (13, -1250), (46, 4)])
+    rect(6, 18, 13, [115, 218, 206, 145], -6, 110,
+         [(17, 155), (12, 1111), (13, 917)])
+    rect(7, 36, 20, [190, 103, 45, 200], 156, 8,
+         [(17, -151), (12, 838), (13, 1297), (18, 1),
+          (19, 130), (20, 0), (21, 160), (22, 33), (46, 3)])
+    rect(8, 17, 13, [205, 220, 239, 255], 57, 13,
+         [(17, 101), (12, 1), (13, 1000)])
+    rect(9, 16, 13, [250, 210, 11, 255], 65, 52, [(12, -835), (13, 625)])
+    rect(10, 22, 9, [239, 90, 11, 190], 54, 84,
+         [(17, 333), (12, -1217), (13, 1317), (6, 10), (7, 2), (46, 1)])
+    code += command([24, 1], 0, []) + b"\x16"
+    (root / "Scene.pck").write_bytes(pack_scene(code, []))
+    (root / "Gameexe.ini").write_bytes(b'#SCREEN_SIZE=160,120\r\n#START_SCENE="start",0\r\n')
+    print("Generated real native affine/clip sprite window fixture")
+    raise SystemExit(0)
 if moving_wait:
     # Same public Code operation descriptors as fixture.rs's authored
     # rect/hard wait: FRONT.OBJECT[0].CREATE_RECT then real X_EVE.SET

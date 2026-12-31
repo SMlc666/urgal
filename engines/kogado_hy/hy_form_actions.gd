@@ -130,6 +130,11 @@ func slot_picker(hit: Dictionary, repaint := false) -> String:
 				ui_sound("slot_press")
 			if not _can_target_slot(slot):
 				return "action_noop"
+			# A failed attempt belongs to the prior row selection, not a
+			# persistent slot or the next gesture (including reselect).
+			var previous := player.save_selected_slot
+			if player.app_state == AppState.SAVE_MENU and previous >= 0 and previous < player.save_slots_meta.size():
+				player.save_slots_meta[previous].erase("save_error")
 			player.save_selected_slot = slot
 			player._render_current_state()
 			return "select_slot_%d" % player.save_selected_slot
@@ -149,13 +154,24 @@ func slot_picker(hit: Dictionary, repaint := false) -> String:
 				return "action_noop"
 			ui_sound("slot_activate", "action")
 			if player.app_state == AppState.SAVE_MENU:
-				if player.save_slot(selected) == OK:
+				var error := player.save_slot(selected)
+				if error == OK:
 					player.refresh_save_slots_meta()
 					if player.sys_return_state == AppState.MAP_SELECT:
 						player.close_system_screen()
 					else:
 						player._render_current_state()
 					return "saved_slot_%d" % selected
+				# Preserve the real slot metadata and fingerprint. The same
+				# authored row already owns finite status text for Load; no
+				# separate error widget or path/OS details enter the canvas.
+				var reason := "Write failed"
+				if error == ERR_UNAVAILABLE:
+					reason = "Save blocked"
+				elif error == ERR_INVALID_DATA:
+					reason = "Invalid state"
+				player.save_slots_meta[selected]["save_error"] = reason
+				player._render_current_state()
 			elif player.load_slot(selected):
 				return "loaded_slot_%d" % selected
 			return "action_noop"

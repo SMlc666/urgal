@@ -35,6 +35,35 @@ class GeneratedMaskHost extends GeneratedHost:
 		return coeff
 
 
+class GeneratedPerspectiveHost extends GeneratedMaskHost:
+	var malformed: String=""
+	func get_render_ir_texture_width(index:int)->int:return [2,8,4096][index]
+	func get_render_ir_texture_height(index:int)->int:return [2,3,1][index]
+	func get_render_ir_texture_rgba8(index:int)->PackedByteArray:
+		if index==0:return super.get_render_ir_texture_rgba8(index)
+		if index==2:
+			var raw:=FileAccess.get_file_as_bytes("res://third_party/ethornell-rs/crates/ethornell-vm/src/runtime/perspective_rcp_amd_q12.bin")
+			assert(raw.size()==8192)
+			var table:=PackedByteArray();table.resize(16384)
+			for i in 4096:table.encode_u32(i*4,0x3f000000|(raw.decode_u16(i*2)<<11))
+			if malformed=="profile":table[0]=1
+			return table
+		var bytes:=PackedByteArray();bytes.resize(96)
+		bytes.encode_float(4,1.0)
+		for row in 2:
+			var at:=(row+1)*32
+			bytes.encode_s32(at,-1)
+			bytes.encode_s32(at+4,2)
+			bytes.encode_float(at+8,1.0)
+			bytes.encode_float(at+16,float(row))
+			bytes.encode_float(at+24,0.5 if row==1 else 1.0)
+		if malformed=="w":bytes.encode_float(40,0.0)
+		if malformed=="step":bytes.encode_u32(4,0x7f800000)
+		if malformed=="empty":bytes.encode_s32(32,2147483647);bytes.encode_s32(36,-2147483648)
+		if malformed=="bounds":bytes.encode_s32(32,-9000)
+		return bytes
+
+
 class GeneratedDisplacementHost extends GeneratedMaskHost:
 	func get_render_ir_texture_width(_index:int)->int: return 2
 	func get_render_ir_texture_height(_index:int)->int: return 2
@@ -722,6 +751,41 @@ func _initialize() -> void:
 	hidden.opacity=252.0/256.0
 	assert(Plan.compile(ml_plan,packet,11).ok,"Versioned format1 channel copy is qualified")
 	print("NATIVE_BACKML_VERSION_PLAN=PASS DISTINCT_TEMPORARY_FORMAT_DOMAIN_GEOMETRY_HIDDEN_CHANNEL_NEGATIVES")
+	var project:=legacy.duplicate(true)
+	project.rect=[-1,0,3,2]
+	project.clip=[0,0,2,2]
+	project.src=[0,0,1,1]
+	project.sampling="nearest"
+	project.native_bitmap_parameter=27
+	project.opacity=229.0/256.0
+	project["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[3,2],"source_format":2,
+		"rows":{"texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2"},
+		"reciprocal":{"texture":"img_bbbbbbbbbbbbbbbb","texture_id":3,"revision":"3"}}
+	var project_plan:=legacy_plan.duplicate(true)
+	project_plan.logical_width=2;project_plan.logical_height=2;project_plan.logical_size=[2,2]
+	project_plan.commands[1]=project
+	var project_packet:=Capture.new().capture(GeneratedPerspectiveHost.new(),{},11)
+	assert(project_packet.ok)
+	var projected:=Plan.compile(project_plan,project_packet.packet,11)
+	assert(projected.ok and projected.draws.size()==1)
+	assert(projected.draws[0].constants.to_int32_array().slice(0,8)==PackedInt32Array([0,0,2,2,1,0,0,0]))
+	assert(projected.draws[0].perspective.constants.to_int32_array()==PackedInt32Array([0,0,2,2,3,2,2,0]))
+	for invalid:Array in [["kind","generic"],["extent",[2,2]],["source_format",3],["rows",project.native_rgbx_perspective.reciprocal]]:
+		var changed:=project.duplicate(true)
+		changed.native_rgbx_perspective[invalid[0]]=invalid[1]
+		project_plan.commands[1]=changed
+		assert(not Plan.compile(project_plan,project_packet.packet,11).ok)
+	for invalid:Array in [["sampling","linear"],["native_rgbx_fixed16_sample",{}],["native_blend",2],["src",[0.1,0,1,1]]]:
+		var changed:=project.duplicate(true)
+		changed[invalid[0]]=invalid[1]
+		project_plan.commands[1]=changed
+		assert(not Plan.compile(project_plan,project_packet.packet,11).ok)
+	project_plan.commands[1]=project
+	for bad:String in ["profile","w","step","empty","bounds"]:
+		var perspective_host:=GeneratedPerspectiveHost.new();perspective_host.malformed=bad
+		var perspective_negative:=Capture.new().capture(perspective_host,{},11)
+		assert(perspective_negative.ok and not Plan.compile(project_plan,perspective_negative.packet,11).ok)
+	print("NATIVE_PERSPECTIVE_PLAN=PASS EXACT_REFERENCE_BOUNDED_ROW_FLOATS_RAW_SOURCE_AND_INTERMEDIATE_CLIP_NEGATIVES")
 	print("NATIVE_MASK_PLAN=PASS FORMAT3 OWNER COEFFICIENT_EXTENT INTEGER_CLIP NEGATIVES")
 	legacy.opacity = 0.0
 	legacy.native_bitmap_parameter=256

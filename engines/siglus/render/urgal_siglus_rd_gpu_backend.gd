@@ -1,6 +1,8 @@
 class_name UrgalSiglusRdGpuBackend
 extends RefCounted
 
+const _AffineDispatchBounds := preload("res://addons/urgal_core/render/urgal_affine_dispatch_bounds.gd")
+
 ## Real Godot 4.7 Vulkan RenderingDevice GPU execution backend for SiglusEngine
 ## Draw Plans (2D sprites, Wipe composites, 3D mesh_3d, and E-mote passes).
 ##
@@ -116,6 +118,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 """ + _GLSL_SOURCE_BINDING + """
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
+layout(push_constant, std430) uniform SpriteDispatchWindow { ivec4 window; } sprite_dispatch;
 #ifdef URGAL_IMAGE_OVERLAY
 layout(set = 0, binding = 4, rgba8) readonly uniform image2D backdrop_image;
 #else
@@ -188,8 +191,10 @@ bool affine_in_triangle(vec2 q,vec2 a,vec2 b,vec2 c,vec2 ta,vec2 tb,vec2 tc,out 
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
-	int px = int(gl_GlobalInvocationID.x);
-	int py = int(gl_GlobalInvocationID.y);
+	ivec2 local_px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(local_px, sprite_dispatch.window.zw))) return;
+	int px = local_px.x + sprite_dispatch.window.x;
+	int py = local_px.y + sprite_dispatch.window.y;
 	if (px >= fb_w || py >= fb_h) return;
 
 	int sc_l = int(p[1].x);
@@ -1478,9 +1483,18 @@ func _slot1_image_source_valid(shader: RID,pipeline: RID,source: RID,size: Vecto
 ## one dispatch-owned upload. The shared command batch retains all successful
 ## dispatch resources through the next fence; an unrecorded setup failure frees
 ## only its own temporary uploads.
-func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array) -> Dictionary:
+func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array,
+		dispatch_window := Rect2i()) -> Dictionary:
 	if fb_w <= 0 or fb_h <= 0 or not shader.is_valid() or not pipeline.is_valid():
 		return {"ok": false, "error": "Invalid compute grid or pipeline"}
+	var dispatch_size:=Vector2i(fb_w,fb_h)
+	var push_constants:=PackedByteArray()
+	if dispatch_window!=Rect2i():
+		if not dispatch_window.has_area() or not Rect2i(0,0,fb_w,fb_h).encloses(dispatch_window):
+			return {"ok":false,"error":"Invalid sprite dispatch window"}
+		dispatch_size=dispatch_window.size
+		push_constants=PackedInt32Array([dispatch_window.position.x,dispatch_window.position.y,
+			dispatch_size.x,dispatch_size.y]).to_byte_array()
 	var upload_bytes := 0
 	for i in bindings.size():
 		var binding: Variant = bindings[i]
@@ -1540,7 +1554,8 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 			var list := _rd.compute_list_begin()
 			_rd.compute_list_bind_compute_pipeline(list, pipeline)
 			_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
-			_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
+			if not push_constants.is_empty(): _rd.compute_list_set_push_constant(list,push_constants,push_constants.size())
+			_rd.compute_list_dispatch(list, ceili(float(dispatch_size.x)/8.0), ceili(float(dispatch_size.y)/8.0), 1)
 			_rd.compute_list_end()
 			var written := RID()
 			if bindings[0] is RDUniform and bindings[0].uniform_type == RenderingDevice.UNIFORM_TYPE_IMAGE:
@@ -1550,6 +1565,21 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 	for rid: RID in uploads:
 		_rd.free_rid(rid)
 	return result
+
+
+## The only offset is workgroup origin; framebuffer and binding extents
+## remain the full logical target. Never narrow beyond proven shader coverage.
+static func _sprite_dispatch_window(fb_w:int, fb_h:int, params:PackedFloat32Array) -> Rect2i:
+	var full:=Rect2i(0,0,fb_w,fb_h)
+	if params.size()!=52 or params[0]!=float(fb_w) or params[1]!=float(fb_h):return full
+	for i in range(4,8):
+		if not is_finite(params[i]) or params[i]!=floorf(params[i]) or params[i]<0.0 \
+			or params[i]>float(fb_w if i%2==0 else fb_h):return full
+	var scissor:=Rect2i(int(params[4]),int(params[5]),int(params[6]-params[4]),int(params[7]-params[5]))
+	if not scissor.has_area():return full
+	if params[43]>0.5:
+		return _AffineDispatchBounds.quad(params.slice(44,52),scissor)
+	return _AffineDispatchBounds.rectangle(params.slice(8,12),scissor)
 
 
 func dispatch_sprite_2d(
@@ -1566,6 +1596,7 @@ func dispatch_sprite_2d(
 		return {"ok": false, "error": "RD backend not initialized"}
 	if params_f32.size() != 52:
 		return {"ok": false, "error": "Invalid sprite_2d parameter length"}
+	var window := _sprite_dispatch_window(fb_w,fb_h,params_f32)
 	var overlay := int(params_f32[32]) == 5
 	if overlay and (not overlay_backdrop.is_valid() or overlay_backdrop == target_rid):
 		return {"ok": false, "error": "Overlay requires a separate pre-group backdrop"}
@@ -1586,13 +1617,13 @@ func dispatch_sprite_2d(
 			backdrop = _image_targets.storage_uniform(4,overlay_backdrop,size)
 			if backdrop == null: return {"ok": false, "error": "Invalid typed Overlay backdrop"}
 		return _dispatch_compute(variant.shader, variant.pipeline, fb_w, fb_h, [
-			target, source, _ensure_tex_rid(mask_key,textures), params_f32.to_byte_array(), backdrop])
+			target, source, _ensure_tex_rid(mask_key,textures), params_f32.to_byte_array(), backdrop], window)
 	if _strict_direct_graph or not _sprite_pipeline.is_valid():
 		return {"ok":false,"error":"Strict direct graph requires an owned sprite image"}
 	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 		overlay_backdrop if overlay else _dummy_rid,
-	])
+	], window)
 
 
 func dispatch_wipe_composite(

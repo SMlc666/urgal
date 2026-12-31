@@ -537,6 +537,78 @@ func _exercise_legacy_rgbx() -> bool:
 ## The genuine odd destination tail is observable only in a target
 ## with an odd width, not merely an odd source rectangle on the old 64² matrix.
 ## Same main-device session/executor, no additional renderer.
+## Independent AMD SSE coefficient control: global first-span step
+## differs from each row's negative-left rebase step. Exercise both
+## source formats, two opposite clipping edges, and ordered overlap
+## using the same main-device transient image and presentation owner.
+func _exercise_native_mode6() -> bool:
+	var size:=Vector2i(7,5)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var key:="img_000000000000c001"
+	var row_key:="img_000000000000c002"
+	var ref_key:="img_000000000000c003"
+	var profile:=FileAccess.get_file_as_bytes("res://third_party/ethornell-rs/crates/ethornell-vm/src/runtime/perspective_rcp_amd_q12.bin")
+	var table:=PackedByteArray()
+	if profile.size()!=8192:return false
+	table.resize(16384)
+	for i in 4096:table.encode_u32(i*4,0x3f000000|(profile.decode_u16(i*2)<<11))
+	fixture.rows.assign([
+		{"key":key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("BdIR/5YW3n8tQ8kA5xEI/gzebh9cBrSA")},
+		{"key":row_key,"width":8,"height":4,"rgba":Marshalls.base64_to_raw("AACAPQAAAD8AAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAD/////BQAAAAAAoD8AAMA+AACAPgAAAD4AAIA+AAAAPgEAAAAEAAAAAABgPwAAgD4AACA/AAAAvgAAAD4AAIA+////fwAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")},
+		{"key":ref_key,"width":4096,"height":1,"rgba":table}])
+	var cases:Array=[
+		[[1,-1,1,256]],
+		[[2,4,2,229]],
+		[[1,0,1,256],[2,2,1,128]],
+	]
+	# Full exact original hardware-profile goldens, not shader readback.
+	var goldens:Array[String]=[
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/2Flkf9ZY7D/TViw/0hGsv/rSTH/60kx/+tJMf+FYi//RJtr/yuXiv9AUJ7/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/i2dN/65VW//BUFT/60kx/+tJMf/rSTH/60kx/+tJMf+kWi//tmJD/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+		"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/1Z4Xv9hZZH/V2qS/1FbqP9KSrH/1EtC/9VIQv/rSTH/hWEv/0Sba/9Ngmf/QFyV/9RSO//NSkP/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8=",
+	]
+	var good:=true
+	for phase in cases.size():
+		var generation:=phase+1
+		fixture.generation=generation
+		var commands:Array=[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]}]
+		for spec:Array in cases[phase]:
+			var draw:=_legacy_draw(key,1,[int(spec[1]),int(spec[2]),5,3],null,int(spec[3]),false,2,1)
+			draw["native_rgbx_perspective"]={"kind":"perspective_bgi16562_amd_q12","extent":[5,3],"source_format":int(spec[0]),
+				"rows":{"texture":row_key,"texture_id":2,"revision":"1"},"reciprocal":{"texture":ref_key,"texture_id":3,"revision":"1"}}
+			commands.append(draw)
+		var expected:=Marshalls.base64_to_raw(goldens[phase])
+		var packet:=capture.capture(fixture,{},generation)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,
+			"logical_height":size.y,"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"43","commands":commands}
+		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation)
+		var stats:Dictionary=rendered.get("submission_stats",{})
+		if not rendered.ok or stats.get("dispatches",-1)!=2*(commands.size()-1) or stats.get("draw_lists",-1)!=1:good=false;break
+		for metric:String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(metric,-1)!=0:good=false
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for j in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("MODE6_NATIVE_GPU_CASE ",phase," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free()
+	reference.viewport.queue_free()
+	if good and receipt.ok:
+		print("ETHORNELL_NATIVE_MODE6_GPU=PASS CASES=3 AMD_Q12_ROWS_CLIPPED_ORDERED_EXACT_STAGE2_EXACT_STAGE3_NO_CPU_FRAME")
+	return good and receipt.ok
+
+
 func _exercise_native_backml_odd() -> bool:
 	var size:=Vector2i(9,3)
 	var actual:=_surface(size)
@@ -749,6 +821,7 @@ func _run() -> void:
 	print("ETHORNELL_AFFINE_WGPU_GODOT=PASS CASES=8 STAGE2_EXACT STAGE3_EXACT NO_CPU_FRAME UNKNOWN_REFUSED SINGLE_RASTER_LIST")
 	if not await _exercise_legacy_rgbx(): quit(1); return
 	if not await _exercise_native_backml_odd(): quit(1); return
+	if not await _exercise_native_mode6(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

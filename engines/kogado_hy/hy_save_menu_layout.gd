@@ -216,7 +216,9 @@ func paint(dst: UrgalSurface, font: HyBitmapFont, save: bool, slots: Array[Dicti
 		if meta.get("exists", false):
 			left += " %02d/%02d %02d:%02d" % [meta.get("month", 0), meta.get("day", 0), meta.get("hour", 0), meta.get("minute", 0)]
 			right = String(meta.get("mtime_str", "SCR%04d" % int(meta.get("script_id", 1))))
-		if not save and not String(meta.get("reason", "")).is_empty() and (not meta.get("loadable", false) or selected != slot):
+		if save and selected == slot and not String(meta.get("save_error", "")).is_empty():
+			right = meta.save_error
+		elif not save and not String(meta.get("reason", "")).is_empty() and (not meta.get("loadable", false) or selected != slot):
 			right = meta.reason
 		tree.set_state("SaveInfo%d" % (i + 1), {"visible": true, "text": left})
 		tree.set_state("FileInfo%d" % (i + 1), {"visible": not right.is_empty(), "text": right})

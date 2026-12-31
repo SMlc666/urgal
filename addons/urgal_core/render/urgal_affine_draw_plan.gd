@@ -108,7 +108,7 @@ static func _compile_texture(command: Dictionary, packet: _Packet, size: Vector2
 		return _fail("Declared affine texture is absent from exact native packet")
 	if mode in ["legacy_rgb_alpha7","legacy_rgbx_arithmetic","legacy_rgbx_copy_interpolation","legacy_rgbx_fade","legacy_rgbx_mask_channel","legacy_rgbx_transition","legacy_rgbx_masked","legacy_rgbx_sprite_mask"]:
 		return _compile_legacy_rgb_alpha7(command, descriptor, size, packet)
-	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null:
+	if command.get("native_rgbx_fixed16_sample")!=null or command.get("native_rgbx_mask")!=null or command.get("native_rgbx_vector_sample")!=null or command.get("native_rgbx_horizontal_filter")!=null or command.get("native_rgbx_mosaic")!=null or command.get("native_rgbx_displacement")!=null or command.get("native_rgbx_perspective")!=null:
 		return _fail("Native nearest axes require the exact legacy RGBX router")
 	var quad: Variant = command.get("quad")
 	var points: Array[Vector2] = []
@@ -201,6 +201,12 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		if absf(v-roundf(v)) > 0.002: return _fail("Legacy RGBX alpha source pixels are fractional")
 	var source_origin := Vector2i(roundi(source_x),roundi(source_y))
 	var source_extent := Vector2i(roundi(source_width),roundi(source_height))
+	var project: Variant=command.get("native_rgbx_perspective")
+	var perspective: Dictionary={}
+	if project!=null:
+		var qualified:=_compile_perspective(command,packet,project,extent,source_origin,source_extent)
+		if not qualified.ok:return qualified
+		perspective=qualified.receipt
 	var axis: Variant=command.get("native_rgbx_fixed16_sample")
 	if axis!=null:
 		if not axis is Dictionary or axis.get("kind") not in ["affine_fixed16","background_fixed16","backml_fixed16","backml_direct_fixed16","backml_argb_scaled_fixed16","backml_argb_full_fixed16","backml_bgi16562_fixed16"] or not _vec(axis.get("destination"),4) \
@@ -245,7 +251,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		for pair: Array in [axis.start,axis.step_x,axis.step_y]:
 			for v: Variant in pair:
 				if not _int(v,-2147483648,2147483647): return _fail("Native fixed16 coordinate is not a signed integer")
-	elif source_extent!=extent:
+	elif source_extent!=extent and perspective.is_empty():
 		var raw_vector: Variant=command.get("native_rgbx_vector_sample")
 		if not raw_vector is Dictionary or raw_vector.get("kind")!="background_vector":
 			return _fail("Legacy RGBX alpha source and destination differ")
@@ -302,7 +308,7 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 	if mask_channel and int(command.native_blend)==0xff and int(command.native_bitmap_format)==1 and coverage==3:
 		return _fail("Native RGBX fourth-channel extraction requires source-byte provenance")
 	if not masked and not sprite_direct and not arithmetic and not copy_interpolation and not fade and not mask_channel and coverage == 0: return {"ok":true,"invisible":true}
-	var clipped_source := source_origin+dst.position-origin
+	var clipped_source := dst.position-origin if not perspective.is_empty() else source_origin+dst.position-origin
 	var axis_constants:=Vector4i.ZERO
 	var axis_steps:=Vector4i.ZERO
 	var axis_bounds:=Vector4i.ZERO
@@ -550,11 +556,88 @@ static func _compile_legacy_rgb_alpha7(command: Dictionary, descriptor: Dictiona
 		axis_constants.x,axis_constants.y,axis_constants.z,axis_constants.w,axis_steps.x,axis_steps.y,axis_steps.z,axis_steps.w,axis_bounds.x,axis_bounds.y,axis_bounds.z,axis_bounds.w])
 	var draw: Dictionary={"key":command.texture,"secondary":secondary_key,"coefficient":coefficient_key,"linear":false,"blend":command.blend,
 		"opacity":command.opacity,"scissor":dst,"constants":constants.to_byte_array()}
+	if not perspective.is_empty():draw.perspective=perspective
 	if horizontal!=null:draw.compute_span=64
 	if mosaic!=null:
 		draw.compute_span=axis_constants.x
 		draw.compute_rows=axis_constants.x
 	return {"ok":true,"draw":draw}
+
+
+## Source-qualified 1.656.2 projective intermediate. The packet carries
+## raw source pixels, a bounded 8-word row descriptor per raster row,
+## and an immutable measured reciprocal table. Validate before recording.
+static func _compile_perspective(command:Dictionary,packet:_Packet,project:Variant,
+		extent:Vector2i,source_origin:Vector2i,source_extent:Vector2i)->Dictionary:
+	if not project is Dictionary or project.get("kind")!="perspective_bgi16562_amd_q12" \
+			or command.blend!="legacy_rgb_alpha7" or int(command.native_blend) not in [0,1,0x20] \
+			or command.ignore_source_alpha or int(command.native_bitmap_format)!=2 or command.sampling!="nearest" \
+			or extent.y>8191 or extent.x*extent.y>16*1024*1024 \
+			or not _vec(project.get("extent"),2) or not _int(project.extent[0],extent.x,extent.x) \
+			or not _int(project.extent[1],extent.y,extent.y) or not _int(project.get("source_format"),1,2) \
+			or source_extent.x<1 or source_extent.y<1 or source_extent.x>8192 or source_extent.y>8192:
+		return _fail("Unqualified native perspective source or reference")
+	for field:String in ["native_rgbx_fixed16_sample","native_rgbx_vector_sample","native_rgbx_horizontal_filter",
+			"native_rgbx_mosaic","native_rgbx_displacement","native_rgbx_secondary","native_rgbx_mask"]:
+		if command.get(field)!=null:return _fail("Native perspective cannot borrow another raster operation")
+	var row_desc:Variant=project.get("rows")
+	var reciprocal_desc:Variant=project.get("reciprocal")
+	for input:Variant in [row_desc,reciprocal_desc]:
+		if not input is Dictionary or not _content_key(input.get("texture")) or input.texture==command.texture \
+				or not _int(input.get("texture_id"),1,4294967295) or not _decimal(input.get("revision")):
+			return _fail("Malformed native perspective coefficient descriptor")
+	if row_desc.texture==reciprocal_desc.texture:return _fail("Aliased native perspective coefficients")
+	var rows:=packet.entry(row_desc.texture)
+	var reciprocal:=packet.entry(reciprocal_desc.texture)
+	if rows.is_empty() or rows.native_key!=row_desc.texture or int(rows.width)!=8 or int(rows.height)!=extent.y+1 \
+			or reciprocal.is_empty() or reciprocal.native_key!=reciprocal_desc.texture or int(reciprocal.width)!=4096 or int(reciprocal.height)!=1:
+		return _fail("Native perspective exact coefficient allocation differs")
+	var table:=packet.copy_rgba8(reciprocal_desc.texture)
+	var hash:=HashingContext.new()
+	if table.size()!=16384 or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(table)!=OK:
+		return _fail("Native perspective reference storage differs")
+	if hash.finish().hex_encode()!="3f6f51774a48dd9912c71d0dbbd1a1d0a231ee873fba8ff036afc712f9d9133c":
+		return _fail("Native perspective reference profile differs")
+	var bytes:=packet.copy_rgba8(row_desc.texture)
+	if bytes.size()!=32*(extent.y+1):return _fail("Native perspective row table storage differs")
+	var increments:Array[float]=[]
+	for i in 3:
+		var step:=bytes.decode_float(i*4)
+		if not is_finite(step):return _fail("Native perspective global step is not finite")
+		increments.append(step)
+	for i in range(3,8):
+		if bytes.decode_u32(i*4)!=0:return _fail("Native perspective row header reserved fields differ")
+	for y in extent.y:
+		var at:=(y+1)*32
+		var left:=bytes.decode_s32(at)
+		var right:=bytes.decode_s32(at+4)
+		if left==2147483647 and right==-2147483648:
+			for i in range(2,8):
+				if bytes.decode_u32(at+i*4)!=0:return _fail("Malformed native empty perspective row")
+			continue
+		if left>right or left< -8192 or right>16384 or left>=extent.x or right<0:
+			return _fail("Native perspective span lies outside bounds")
+		var count:=float(mini(right,extent.x-1)-maxi(left,0)+1)
+		var minimum_w:=0.0
+		for lane in 3:
+			var value:=bytes.decode_float(at+8+lane*4)
+			var step:=bytes.decode_float(at+20+lane*4)
+			if not is_finite(value) or not is_finite(step):return _fail("Nonfinite native perspective row")
+			if left<1:
+				var product:=PackedFloat32Array([step*float(left)])[0]
+				value=PackedFloat32Array([value-product])[0]
+			var end:=value+count*increments[lane]
+			var error:=(absf(value)+count*absf(increments[lane])+1.0)*(count+1.0)*0.00000011920928955078125
+			var lo:=minf(value,end)-error
+			var hi:=maxf(value,end)+error
+			if lane==0:
+				minimum_w=lo
+				if not is_finite(lo) or lo<pow(2.0,-24.0) or hi>pow(2.0,24.0):return _fail("Native perspective reciprocal domain exceeds qualification")
+			elif not is_finite(lo) or not is_finite(hi) or maxf(absf(lo),absf(hi))/minimum_w>32000.0:
+				return _fail("Native perspective fixed coordinate exceeds qualification")
+	return {"ok":true,"receipt":{"rows":String(row_desc.texture),"reciprocal":String(reciprocal_desc.texture),
+		"extent":extent,"constants":PackedInt32Array([source_origin.x,source_origin.y,source_extent.x,source_extent.y,
+			extent.x,extent.y,int(project.source_format),0]).to_byte_array()}}
 
 
 ## Original descriptor-local inclusive clip converted to half-open geometry.

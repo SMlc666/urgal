@@ -1259,6 +1259,68 @@ profile fail-closed. Hosted acceptance requires the same 35 full
 cases, zero differing bytes, no CPU presentation, no threshold
 relaxation. Local evidence is not an actual hosted GPU or handset pass.
 
+### Held Sprite mode6 native projective intermediate (explicit AMD profile)
+
+The 1.656.2 / Compatibility 1.72 source path now carries raw retained
+RGB1 / ARGB2 source bytes (including the already qualified native selected
+mip), not a CPU-rasterized perspective sprite. The source callback uses
+binary32 vertex subtraction before widening each scanline slope division,
+then a fixed first-span horizontal recurrence, row-local negative-left
+rebasing, RCPPS plus a separately rounded Newton step, CVTPS2DQ
+round-to-nearest-even and signed Q15 interpolation. Projection weights
+are multiplied before their binary32 rounding. Thin and unbounded spans,
+unqualified format, source roles, mode, version or nonfinite coordinate
+domains refuse before any new presentation.
+
+The reciprocal reference is **AMD EPYC 9V45**, not a universal original
+CPU or title-specific heuristic. All 8,388,608 synthetic normalized
+mantissas were measured directly; the resulting 4096-entry numeric
+calibration table is losslessly represented in 8192 bytes and transported
+as validated little-endian RGBA8 words. No original executable bytes,
+user media, or GPU full-frame CPU raster are embedded. Other CPU
+reciprocal profiles and unqualified ARGB dual-cache/secondary, arbitrary
+deformation, filter and private target variants remain distinct gaps.
+The 1.656.2 version descriptor, actual source generation and role,
+extent, row/projection revision and table identity are mandatory.
+
+The shared main RenderingDevice, existing texture cache and
+frame-owned transient image table record a bounded per-scanline compute
+prepass, then the same existing exact destination-dependent RGBX
+composition. All uniforms and the transient attachment are preflighted
+before the visible clear; the prepass and final dispatch share the
+same batch. The temporary target is retired through that frame's GPU
+ownership, with no separate device, serialization or full-frame CPU
+copy. Explicit script bitmap capture alone may materialize an
+independently exact bounded image. A typed unsupported-raster receipt
+preserves the existing terminal unsupported (-2) path rather than
+misreporting format admission refusal as an I/O failure.
+
+Independent original scanline callback analysis verified 738 returned
+cases byte-exact with 62 thin non-return cases kept refused. A separate
+800-case generated projection/span digest verifies 52 degenerate,
+641 returned and 107 thin refused cases. The actual authored BP fixture
+executes 28 VM ticks / 14 dirty frames; 13 real projective receipts
+exercise both formats, all six rotation orders, selected mip, left/right
+clipping, heading rebuild, alpha-only retained geometry and in-place
+source mutation in the same interpreter step. Before refreshing Mode6
+source receipts at the actual post-VM/explicit-capture boundary, this
+mutation terminally refused at tick24. The corrected path retains the
+row geometry, uses the new actual raw bytes and preserves all prior
+12 native plans and full pixel references byte-for-byte. Source
+replacement retires the overlay and its row source at the 14th frame;
+missing/adjacent engine metadata and different compatibility values
+fail explicitly. Actual native C ABI and GDExtension typed packet/plan
+checks pass. Independent real AMD SSE instructions and actual offscreen
+software Vulkan compute agree on every byte of 13 intermediate images
+and all 13 composited full 800x600 RGBA frames; the 14th frame is the
+exact authored base after source retirement. This local physical shader
+proof is not yet ordinary Godot main-device or handset acceptance.
+The existing official normal-launch matrix must compare all 14 full-frame
+references, with exact dispatch counts and no CPU submission. The
+independent same-device Stage2/Stage3 control additionally exercises
+negative-left row-local rebase, both clipping edges and ordered overlap,
+without replacing or weakening earlier goldens.
+
 ## 5. Completion conditions
 
 The next gap is not another diagnostic wrapper: close the hosted normal

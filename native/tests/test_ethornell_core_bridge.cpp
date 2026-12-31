@@ -1039,6 +1039,61 @@ void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t com
     write(root/"config.toml",Bytes(config.begin(),config.end()));
 }
 
+// Actual authored native projected Sprite mode6 on the qualified
+// 1.656.2 reference. Every phase genuinely configures a native VM
+// object's raw source and three-axis projection coefficients.
+struct Mode6Phase{int32_t format,mode,parameter,x,y,z,anchor_x,anchor_y,pitch,heading,bank,order,distance;};
+constexpr std::array<Mode6Phase,10> MODE6_PHASES{{
+    {1,1,0,10,11,0,0,0,0,0,0,0,256},
+    {2,1,0,10,11,0,0,0,0,0,0,1,256},
+    {2,1,27,12,14,0,1,2,0,25,0,2,256},
+    {1,0,128,14,17,0,2,1,35,20,15,3,256},
+    {2,0x20,128,797,597,0,1,1,25,35,45,4,256},
+    {1,1,255,1,1,0,2,2,0,-35,-25,5,256},
+    {2,1,27,18,19,256,0,0,0,0,0,0,256}, // true native retained mip
+    {1,1,0,22,23,256,1,1,15,10,15,1,256},
+    {2,1,128,30,31,-128,1,2,10,25,-15,2,256},
+    {1,1,0,40,41,0,1,1,0,0,90,3,0},
+}};
+void mode6_native_fixture(const fs::path& root,uint16_t version=2,uint16_t compatibility=72){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(8*i)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){
+        for(auto v:args)push(v);
+        bp.insert(bp.end(),{group,op});
+    };
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});
+    call(0x90,0x11,{11,6,5,1});call(0x90,0x11,{12,6,5,2});
+    call(0x90,0x11,{13,1,1,1});call(0x90,0x11,{14,1,1,2});
+    for(int i=0;i<30;++i){
+        const uint32_t r=uint32_t(17*i+5)&255,g=uint32_t(201-5*i)&255,b=uint32_t(11*i+3)&255;
+        const uint32_t rgb=(r<<16)|(g<<8)|b,a=uint32_t(31*i+13)&255;
+        call(0x90,0x13,{13,static_cast<int32_t>(rgb)});
+        call(0x90,0x13,{14,static_cast<int32_t>((a<<24)|rgb)});
+        call(0x90,0x18,{11,i%6,i/6,13,128,0});call(0x90,0x18,{12,i%6,i/6,14,128,0});
+    }
+    call(0x90,0x50);call(0x90,0x56,{0,0,10,128,0,0});
+    call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
+    call(0x90,0x50);
+    constexpr int32_t object=std::numeric_limits<int32_t>::min()+1;
+    for(const auto& q:MODE6_PHASES){
+        call(0x90,0x5d,{object,(q.x-400)*65536,(q.y-300)*65536,q.z*65536,q.format==1?11:12,-1,0,-1,
+            q.anchor_x,q.anchor_y,q.pitch*65536,q.heading*65536,q.bank*65536,q.order,q.distance,0,0,q.mode,q.parameter,100});
+        call(0x90,0x54,{object,1});wait();
+    }
+    call(0x90,0x38,{object,0x43,20*65536,15*65536});call(0x90,0x35,{object,0});wait();
+    call(0x90,0x34,{object,27});wait(); // pure alpha, same row receipt
+    call(0x90,0x13,{11,0x00c81428});wait(); // same-step in-place pixel mutation
+    call(0x90,0x11,{11,6,5,1});wait(); // replacement generation, stale display retired
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,version,compatibility);
+}
+
 // Native non-direct BackML modes. Format1/2 use distinct 1.656.2 bitmap
 // routers, not the previous portable presentation selector family.
 struct BackmlVersionPhase{int32_t format,mode,parameter,anchor,linear;};
@@ -1435,6 +1490,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backs-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backs_fixture(root);return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--mode6-native-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));mode6_native_fixture(root);return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--backml-version-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));backml_version_fixture(root);return 0;
@@ -2587,6 +2645,74 @@ int main(int argc, char** argv) {
             }
             assert(phases==10);
             std::puts("ETHORNELL_NATIVE_BACKS=PASS TEN_ACTUAL_PHASES FULL_QUAD_ROLES_OFFSCREEN_SKIP_ALIAS_MUTATION_ALL_GENERATIONS");
+        }
+        {
+            const auto game=root/"mode6-native";mode6_native_fixture(game);
+            Session strict(api,game,root/"mode6-native-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            constexpr std::array<std::array<uint32_t,3>,13> dimensions{{
+                {6,5,1},{6,5,2},{6,7,2},{8,7,1},{8,8,2},{7,8,1},
+                {3,3,2},{4,4,1},{11,9,2},{5,6,1},{5,6,1},{5,6,1},{5,6,1}
+            }};
+            size_t phases=0;
+            Bytes previous_rows,previous_reference;
+            for(int tick=1;tick<=28;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                const bool dirty=tick==1||(tick%2==0&&tick<28);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty);
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==28));
+                if(!dirty)continue;
+                const auto phase=phases++;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool projected=phase<dimensions.size();
+                assert((json.find("\"kind\":\"perspective_bgi16562_amd_q12\"")!=std::string_view::npos)==projected);
+                assert(json.find("runtime:sprite-mode6:")==std::string_view::npos);
+                assert(view.texture_count==(projected?4u:1u));
+                size_t backgrounds=0,raw_sources=0,coefficients=0,references=0;
+                for(size_t n=0;n<view.texture_count;++n){
+                    const auto& tex=view.textures[n];
+                    if(tex.width==800&&tex.height==600){
+                        ++backgrounds;assert(tex.byte_len==800*600*4&&tex.pixels[0]==100&&tex.pixels[1]==80&&tex.pixels[2]==60&&tex.pixels[3]==255);
+                    }else if(tex.width==4096&&tex.height==1){
+                        ++references;assert(tex.byte_len==16384&&projected);
+                        const Bytes current(tex.pixels,tex.pixels+tex.byte_len);
+                        if(phase==0)previous_reference=current;else assert(previous_reference==current);
+                    }else if(tex.width==8){
+                        ++coefficients;assert(projected&&tex.height==dimensions.at(phase)[1]+1&&tex.byte_len==32*tex.height);
+                        Bytes current(tex.pixels,tex.pixels+tex.byte_len);
+                        if(phase==11||phase==12)assert(previous_rows==current); // alpha or raw pixels retain geometry
+                        if(phase==10)assert(previous_rows!=current); // heading explicitly rebuilt
+                        previous_rows=std::move(current);
+                    }else{
+                        ++raw_sources;assert(projected);
+                        const bool mip=phase==6||phase==7;
+                        assert(tex.width==(mip?3u:6u)&&tex.height==(mip?3u:5u)&&tex.byte_len==tex.width*tex.height*4);
+                        if(!mip)for(size_t i=0;i<30;++i){
+                            if(phase==12)assert(tex.pixels[4*i]==200&&tex.pixels[4*i+1]==20&&tex.pixels[4*i+2]==40);
+                            else{
+                                assert(tex.pixels[4*i]==((17*i+5)&255)&&tex.pixels[4*i+1]==((201-5*i)&255)&&tex.pixels[4*i+2]==((11*i+3)&255));
+                                if(dimensions.at(phase)[2]==2)assert(tex.pixels[4*i+3]==((31*i+13)&255));
+                            }
+                        }
+                    }
+                }
+                assert(backgrounds==1&&raw_sources==size_t(projected)&&coefficients==size_t(projected)&&references==size_t(projected));
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phases==14);
+            for(int variant=0;variant<3;++variant){
+                const auto other=root/("mode6-refuse-"+std::to_string(variant));
+                mode6_native_fixture(other,variant==1?3:2,variant==2?71:72);
+                if(variant==0)assert(fs::remove(other/"fixture.exe"));
+                Session refused(api,other,root/("mode6-refuse-save-"+std::to_string(variant)),URGAL_RENDER_MODE_RENDER_IR);
+                assert(refused.create()==0);
+                UrgalStepResultV1 result{sizeof(result),0,0,0,0};
+                assert(api.step(refused.host.core_instance,16000,&result)==URGAL_CORE_ERR_UNSUPPORTED);
+                assert(std::string_view(api.last_error(refused.host.core_instance)).find("Unqualified native Sprite mode6")!=std::string_view::npos);
+                assert(!(result.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+            }
+            std::puts("ETHORNELL_NATIVE_MODE6=PASS FOURTEEN_ACTUAL_PHASES AMD_Q12_ROWS_RAW_RGB_ARGB_MIP_HEADING_ALPHA_SAME_STEP_MUTATION_RELEASE_VERSION_REFUSED");
         }
         {
             const auto game=root/"backml-version";backml_version_fixture(game);

@@ -7,6 +7,7 @@ extends RefCounted
 const _Cache := preload("res://addons/urgal_core/render/urgal_rd_texture_cache.gd")
 const _Batch := preload("res://addons/urgal_core/render/urgal_rd_command_batch.gd")
 const _Targets := preload("res://addons/urgal_core/render/urgal_rd_resident_targets.gd")
+const _Transient := preload("res://addons/urgal_core/render/urgal_rd_transient_image_targets.gd")
 
 const _PARAMS := """
 layout(push_constant, std430) uniform DrawParams {
@@ -480,6 +481,64 @@ void main() {
 }
 """
 
+## Native perspective uses sequential f32 horizontal recurrence, not an
+## affine inverse matrix. One invocation owns one disjoint raster row.
+## Use the measured instruction profile, non-contracting Newton step,
+## signed Q15 interpolation and exact virtual ARGB2 lanes.
+const _PERSPECTIVE := """#version 450
+layout(local_size_x=8,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0) uniform sampler2D source_image;
+layout(rgba8,set=0,binding=1) uniform writeonly image2D intermediate;
+layout(set=0,binding=2) uniform sampler2D rows;
+layout(set=0,binding=3) uniform sampler2D reciprocal;
+layout(push_constant,std430) uniform Params { ivec4 source; ivec4 target; } p;
+uint word(sampler2D image,ivec2 at){
+    uvec4 b=uvec4(round(texelFetch(image,at,0)*255.0));
+    return b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
+}
+float value(int x,int y){return uintBitsToFloat(word(rows,ivec2(x,y)));}
+ivec4 fetch_source(ivec2 at){
+    if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,p.source.zw)))return ivec4(0);
+    ivec4 color=ivec4(round(texelFetch(source_image,at+p.source.xy,0)*255.0));
+    if(p.target.z==1)color.a=255;
+    return color;
+}
+ivec4 lerp15(ivec4 a,ivec4 b,int f){return a+(((b-a)*f)>>15);}
+void main(){
+    int row=int(gl_GlobalInvocationID.x);
+    if(row>=p.target.y)return;
+    int y=row+1;
+    int left=int(word(rows,ivec2(0,y))),right=int(word(rows,ivec2(1,y)));
+    if(left>right||left>=p.target.x||right<0)return;
+    precise vec3 coord=vec3(value(2,y),value(3,y),value(4,y));
+    precise vec3 delta=vec3(value(0,0),value(1,0),value(2,0));
+    if(left<1){
+        precise vec3 row_delta=vec3(value(5,y),value(6,y),value(7,y));
+        precise vec3 rebase=row_delta*float(left);
+        coord=coord-rebase;
+    }
+    for(int x=max(left,0);x<=min(right,p.target.x-1);x++){
+        uint bits=floatBitsToUint(coord.x);
+        uint exponent=(bits>>23)&255u;
+        uint bucket=(bits&0x7fffffu)>>11;
+        uint mantissa=word(reciprocal,ivec2(int(bucket),0))&0x7fffffu;
+        precise float r=uintBitsToFloat(((253u-exponent)<<23)|mantissa);
+        precise float squared=r*r;
+        precise float correction=squared*coord.x;
+        precise float inverse=(r+r)-correction;
+        precise vec2 uv=inverse*coord.yz;
+        precise vec2 fixed_uv=uv*65536.0;
+        ivec2 q=ivec2(roundEven(fixed_uv));
+        ivec2 base=q>>16, f=(q&65535)>>1;
+        ivec4 top=lerp15(fetch_source(base),fetch_source(base+ivec2(1,0)),f.x);
+        ivec4 bottom=lerp15(fetch_source(base+ivec2(0,1)),fetch_source(base+ivec2(1,1)),f.x);
+        imageStore(intermediate,ivec2(x,row),vec4(clamp(lerp15(top,bottom,f.y),ivec4(0),ivec4(255)))/255.0);
+        coord=coord+delta;
+    }
+}
+"""
+
+
 var _rd: RenderingDevice
 var _cache: _Cache
 var _batch: _Batch
@@ -487,6 +546,9 @@ var _cache_epoch: RefCounted
 var _shader := RID()
 var _legacy_shader := RID()
 var _legacy_pipeline := RID()
+var _perspective_shader := RID()
+var _perspective_pipeline := RID()
+var _transient: _Transient
 var _pipelines: Dictionary = {}
 
 
@@ -510,6 +572,7 @@ func initialize(device: RenderingDevice, cache: _Cache, batch: _Batch) -> Dictio
 	_rd = device
 	_cache = cache
 	_batch = batch
+	_transient = _Transient.new(device,batch,cache)
 	var source := RDShaderSource.new()
 	source.source_vertex = _VERTEX
 	source.source_fragment = _FRAGMENT
@@ -638,22 +701,89 @@ func _initialize_legacy_pipeline() -> bool:
 	return _legacy_pipeline.is_valid()
 
 
+func _initialize_perspective_pipeline() -> bool:
+	if _perspective_pipeline.is_valid():return true
+	var source:=RDShaderSource.new()
+	source.source_compute=_PERSPECTIVE
+	var spirv:=_rd.shader_compile_spirv_from_source(source)
+	if spirv==null or not spirv.compile_error_compute.is_empty():return false
+	_perspective_shader=_rd.shader_create_from_spirv(spirv)
+	if _perspective_shader.is_valid():_perspective_pipeline=_rd.compute_pipeline_create(_perspective_shader)
+	return _perspective_pipeline.is_valid()
+
+
+func _prepare_perspective(draw:Dictionary,textures:Dictionary)->Dictionary:
+	var receipt:Dictionary=draw.perspective
+	var extent:Vector2i=receipt.extent
+	var raw:=_cache.sampled_base_uniform(0,draw.key,textures,false)
+	var rows:=_cache.sampled_base_uniform(2,receipt.rows,textures,false)
+	var reference:=_cache.sampled_base_uniform(3,receipt.reciprocal,textures,false)
+	if raw==null or rows==null or reference==null:return {}
+	var target:=_transient.create_cleared(extent,Color(0,0,0,0))
+	if not target.is_valid():return {}
+	var output:=_transient.storage_uniform(1,target,extent)
+	var uniform:=_rd.uniform_set_create([raw,output,rows,reference],_perspective_shader,0) if output!=null else RID()
+	if not uniform.is_valid():
+		_transient.retire(target)
+		return {}
+	return {"target":target,"extent":extent,"uniform":uniform,"constants":receipt.constants,"recorded":false}
+
+
+func _retire_perspectives(prepasses:Dictionary)->void:
+	for receipt:Dictionary in prepasses.values():
+		if not receipt.recorded:
+			var unused:Array[RID]=[receipt.uniform]
+			_retire_unused_uniforms(unused)
+		_transient.retire(receipt.target)
+	prepasses.clear()
+
+
+func _record_perspectives(prepasses:Dictionary)->bool:
+	for receipt:Dictionary in prepasses.values():
+		if not _batch.reserve_upload(0):return false
+		var commands:=_rd.compute_list_begin()
+		if commands<=0:return false
+		_rd.compute_list_bind_compute_pipeline(commands,_perspective_pipeline)
+		_rd.compute_list_bind_uniform_set(commands,receipt.uniform,0)
+		_rd.compute_list_set_push_constant(commands,receipt.constants,receipt.constants.size())
+		_rd.compute_list_dispatch(commands,ceili(float(receipt.extent.y)/8.0),1,1)
+		_rd.compute_list_end()
+		var uploads:Array[RID]=[]
+		_batch.recorded_dispatch(receipt.uniform,uploads,0,receipt.target)
+		receipt.recorded=true
+	return true
+
+
 ## Ordinary draws still use the one normal list. A mixed plan closes its
 ## raster segments around exact destination-dependent bitmap dispatches; RD's
 ## main graph owns the color/storage resource transitions and all leases.
 func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dictionary], textures: Dictionary) -> Dictionary:
 	var leading_clear := 1 if _is_legacy(draws[0]) else 0
-	if not _batch.reserve_draw_count(draws.size()+leading_clear) or not _initialize_legacy_pipeline():
+	var projectors:=0
+	for draw:Dictionary in draws:
+		if draw.has("perspective"):projectors+=1
+	if not _batch.reserve_draw_count(draws.size()+leading_clear+2*projectors) or not _initialize_legacy_pipeline() \
+			or (projectors>0 and not _initialize_perspective_pipeline()):
 		return _fail("Legacy RGBX alpha pipeline or command budget unavailable")
 	var format := _rd.framebuffer_get_format(framebuffer)
 	var prepared: Array[RID] = []
 	var pipelines: Array[RID] = []
+	var prepasses:Dictionary={}
 	# Preflight every uniform and pipeline, including the exact owned storage
 	# image, before recording the first clear. No partial frame is published.
 	for draw: Dictionary in draws:
 		var legacy := _is_legacy(draw)
 		var pipeline := _legacy_pipeline if legacy else _pipeline_for(format,draw.blend)
-		var source: RDUniform = _cache.sampled_base_uniform(0,draw.key,textures,false if legacy else draw.linear)
+		var source: RDUniform = null
+		if draw.has("perspective"):
+			var prepass:=_prepare_perspective(draw,textures)
+			if prepass.is_empty():
+				_retire_unused_uniforms(prepared)
+				_retire_perspectives(prepasses)
+				return _fail("Exact projective intermediate unavailable")
+			prepasses[prepared.size()]=prepass
+			source=_transient.sampled_uniform(0,prepass.target,prepass.extent,false)
+		else:source=_cache.sampled_base_uniform(0,draw.key,textures,false if legacy else draw.linear)
 		var uniform := RID()
 		if pipeline.is_valid() and source != null:
 			var descriptors: Array[RDUniform] = [source]
@@ -666,19 +796,28 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 				var second: RDUniform = _cache.sampled_base_uniform(2,draw.secondary,textures,false)
 				if second == null:
 					_retire_unused_uniforms(prepared)
+					_retire_perspectives(prepasses)
 					return _fail("Exact RGBX second source unavailable")
 				descriptors.append(second)
 				var coefficients: RDUniform = _cache.sampled_base_uniform(3,draw.get("coefficient",draw.key),textures,false)
 				if coefficients == null:
 					_retire_unused_uniforms(prepared)
+					_retire_perspectives(prepasses)
 					return _fail("Exact RGBX coefficient source unavailable")
 				descriptors.append(coefficients)
 			uniform = _rd.uniform_set_create(descriptors,_legacy_shader if legacy else _shader,0)
 		if not uniform.is_valid():
 			_retire_unused_uniforms(prepared)
+			_retire_perspectives(prepasses)
 			return _fail("Mixed affine draw source or pipeline unavailable")
 		prepared.append(uniform)
 		pipelines.append(pipeline)
+	# Record these independent source-only prepasses after all final
+	# source bindings preflight, before the first visible clear.
+	if not _record_perspectives(prepasses):
+		_retire_unused_uniforms(prepared)
+		_retire_perspectives(prepasses)
+		return _fail("Exact projective source pass was not recorded")
 	var index := 0
 	var needs_clear := true
 	while index < draws.size() or needs_clear:
@@ -688,6 +827,7 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 				PackedColorArray([clear]) if needs_clear else PackedColorArray())
 			if list <= 0:
 				_retire_unused_uniforms(prepared.slice(index))
+				_retire_perspectives(prepasses)
 				return _fail("Could not open mixed owned raster segment")
 			needs_clear = false
 			var segment_uniforms: Array[RID] = []
@@ -706,15 +846,18 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			_rd.draw_list_end()
 			if not _batch.recorded_draw_list(framebuffer,segment_uniforms,index-start):
 				_retire_unused_uniforms(prepared.slice(start))
+				_retire_perspectives(prepasses)
 				return _fail("Mixed raster segment was not retained by its owner")
 		else:
 			var draw: Dictionary = draws[index]
 			if not _batch.reserve_upload(0):
 				_retire_unused_uniforms(prepared.slice(index))
+				_retire_perspectives(prepasses)
 				return _fail("Legacy RGBX alpha dispatch budget unavailable")
 			var commands := _rd.compute_list_begin()
 			if commands <= 0:
 				_retire_unused_uniforms(prepared.slice(index))
+				_retire_perspectives(prepasses)
 				return _fail("Could not open exact legacy RGBX dispatch")
 			_rd.compute_list_bind_compute_pipeline(commands,_legacy_pipeline)
 			_rd.compute_list_bind_uniform_set(commands,prepared[index],0)
@@ -727,8 +870,8 @@ func _record_mixed(framebuffer: RID, target: RID, clear: Color, draws: Array[Dic
 			var uploads: Array[RID] = []
 			_batch.recorded_dispatch(prepared[index],uploads,0)
 			index += 1
+	_retire_perspectives(prepasses)
 	return {"ok":true}
-
 
 func dispose() -> void:
 	if not is_instance_valid(_rd) or not RenderingServer.is_on_render_thread() \
@@ -741,6 +884,12 @@ func dispose() -> void:
 	if _legacy_shader.is_valid(): _rd.free_rid(_legacy_shader)
 	_legacy_pipeline = RID()
 	_legacy_shader = RID()
+	if _perspective_pipeline.is_valid():_rd.free_rid(_perspective_pipeline)
+	if _perspective_shader.is_valid():_rd.free_rid(_perspective_shader)
+	_perspective_pipeline=RID()
+	_perspective_shader=RID()
+	if _transient!=null:_transient.dispose()
+	_transient=null
 	if _shader.is_valid(): _rd.free_rid(_shader)
 	_shader = RID()
 	_batch = null

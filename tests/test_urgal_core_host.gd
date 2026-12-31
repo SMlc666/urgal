@@ -524,7 +524,40 @@ func _test_ir_step_has_no_fallback() -> void:
 	print("[PASS] Siglus IR malformed/unexpected CPU/async refusal stops VM without fallback; existing CPU mode remains explicit")
 
 
+func _test_sprite_dispatch_windows() -> void:
+	var backend:=preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
+	var p:=PackedFloat32Array()
+	p.resize(52)
+	p[0]=64.0;p[1]=48.0;p[6]=64.0;p[7]=48.0
+	p[8]=8.25;p[9]=9.75;p[10]=4.5;p[11]=6.25
+	var full:=Rect2i(0,0,64,48)
+	assert(backend._sprite_dispatch_window(64,48,p)==Rect2i(7,8,7,9),
+		"Fractional f32 rectangle must keep every original pixel-centre candidate")
+	p[4]=9.0;p[5]=10.0;p[6]=12.0;p[7]=15.0
+	assert(backend._sprite_dispatch_window(64,48,p)==Rect2i(9,10,3,5),"Exact native scissor limits rectangle dispatch")
+	p[4]=0.0;p[5]=0.0;p[6]=64.0;p[7]=48.0;p[43]=1.0
+	var reflected:=PackedFloat32Array([20.25,12.125,10.25,12.125,10.25,18.625,20.25,18.625])
+	for i in 8:p[44+i]=reflected[i]
+	assert(backend._sprite_dispatch_window(64,48,p)==Rect2i(9,11,13,9),
+		"Reflected Q8 axis-aligned quad preserves bounded sides")
+	var rotated:=PackedFloat32Array([8.125,8.375,18.25,11.125,15.5,21.25,5.375,18.5])
+	for i in 8:p[44+i]=rotated[i]
+	var region:=backend._sprite_dispatch_window(64,48,p)
+	assert(region.has_area() and full.encloses(region) and region.size.x<64 and region.size.y<48
+		and region.encloses(Rect2i(5,8,14,14)),"Nondegenerate exact general affine bounds keep full guarded geometry")
+	p[44]=8.001953125 # Q8 half tie: GLSL round direction not guaranteed
+	assert(backend._sprite_dispatch_window(64,48,p)==full,"Ambiguous Q8 half tie retains full exact GPU coverage")
+	for i in 8:p[44+i]=float(i)
+	assert(backend._sprite_dispatch_window(64,48,p)==full,"Numerically degenerate non-axis triangle retains full exact GPU coverage")
+	for i in 8:p[44+i]=rotated[i]
+	p[44]=40000.0
+	assert(backend._sprite_dispatch_window(64,48,p)==full,"General geometry outside exact f32 proof domain retains full GPU coverage")
+	p[4]=0.25
+	assert(backend._sprite_dispatch_window(64,48,p)==full,"Unknown scissor representation cannot narrow dispatch")
+
+
 func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
+	_test_sprite_dispatch_windows()
 	var r := preload("res://tests/siglus/siglus_reference_renderer.gd").new()
 	r.register_solid_texture("bg_gray", 8, 8, Color(0.5, 0.5, 0.5, 1.0))
 	r.register_solid_texture("fg_half", 4, 4, Color(0.4, 0.2, 0.8, 1.0))

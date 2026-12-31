@@ -5,6 +5,8 @@ extends SceneTree
 const Capture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const Idle := preload("res://engines/siglus/render/urgal_siglus_idle_retention.gd")
 const SiglusEngine := preload("res://engines/siglus/siglus_engine.gd")
+const Renderer := preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
+const Backend := preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 
 class RevisionSource extends RefCounted:
 	var frame := 1
@@ -232,8 +234,93 @@ func _exercise(args: PackedStringArray) -> bool:
 		" GPU_PRESENTATION=NOT_RUN ANDROID=NOT_RUN")
 	return true
 
+## Full workgroup reference uses the same real shader/backend, not
+## software or a second renderer; both sides borrow the same exact native
+## texture packet and dispatch the unchanged packed commands in order.
+func _affine_gpu_compare(renderer:Renderer, packet:Object, plan:Dictionary, packed_draws:Array) -> bool:
+	if not renderer.apply_native_texture_packet(packet).ok:return false
+	var backend:Backend=renderer._rd_backend
+	var bytes:=PackedByteArray()
+	var clear: Array=plan.passes[0].clear_color
+	var pixel:=PackedByteArray()
+	for v:Variant in clear:pixel.append(clampi(roundi(float(v)*255.0),0,255))
+	for i in 160*120:bytes.append_array(pixel)
+	if not backend.begin_frame_batch(true):return false
+	var full:=backend.create_rt_buffer(bytes)
+	var bounded:=backend.create_rt_buffer(bytes)
+	var ok:=full.is_valid() and bounded.is_valid()
+	for packed:Dictionary in packed_draws:
+		if not ok:break
+		var tex_key:String=packed.tex_key
+		var mask_key:String=packed.mask_key
+		var textures:Dictionary=renderer._textures
+		var q:Dictionary=backend.dispatch_sprite_2d(bounded,160,120,tex_key,mask_key,textures,packed.params)
+		var f:Dictionary=backend._dispatch_compute(backend._sprite_shader,backend._sprite_pipeline,160,120,
+			[full,backend._ensure_tex_rid(tex_key,textures),backend._ensure_tex_rid(mask_key,textures),
+			(packed.params as PackedFloat32Array).to_byte_array(),backend._dummy_rid],Rect2i(0,0,160,120))
+		ok=q.ok and f.ok
+	var actual:=backend.readback_rt_buffer(bounded) if ok else PackedByteArray()
+	var expected:=backend.readback_rt_buffer(full) if ok else PackedByteArray()
+	backend.free_rt_buffer(full)
+	backend.free_rt_buffer(bounded)
+	backend.finish_frame_batch()
+	var stats:Dictionary=backend.get_batch_stats()
+	return ok and expected.size()==160*120*4 and actual==expected and actual!=bytes \
+		and stats.dispatches==2*packed_draws.size() and stats.readbacks==2 \
+		and not stats.active and stats.pending==0 and stats.deferred==0
+
+
+func _exercise_affine_window(args:PackedStringArray) -> bool:
+	var gpu:=args.has("--require-vulkan")
+	if args.size()!=(5 if gpu else 4):return false
+	_core=ClassDB.instantiate("UrgalCoreHost")
+	if not _core.load_core(args[1]) or DirAccess.make_dir_recursive_absolute(args[3])!=OK \
+			or not _core.create_instance(args[2],args[3],2,160,120):return false
+	var stream:=Capture.new()
+	var renderer:=Renderer.new()
+	if gpu and (not renderer.set_backend_mode("rd_vulkan").ok or not renderer.bind_native_texture_stream(stream.source())):
+		renderer.dispose_rd();return false
+	var old_groups:=0
+	var new_groups:=0
+	var general:=0
+	var clipped:=0
+	var ok:=true
+	for gen in range(1,4):
+		if _core.step(16,gen*16)!=3:ok=false;break
+		var raw:String=_core.acquire_render_ir_json()
+		var norm:=UrgalRenderIR.normalize_json_draw_plan(raw)
+		if not norm.ok or norm.plan.logical_size!=[160,120] or norm.plan.passes.size()!=1 \
+				or norm.plan.passes[0].commands.size()!=11:ok=false;break
+		var packet:=stream.capture(_core,{},gen)
+		if not packet.ok:ok=false;break
+		var sources:Dictionary={}
+		for name:String in packet.packet.names():sources[name]=packet.packet.entry(name)
+		var packed_draws:Array=[]
+		for cmd:Dictionary in norm.plan.passes[0].commands:
+			var packed:=Renderer._pack_sprite_2d_rd_params(160,120,cmd,int(cmd.blend_state.blend_code),cmd.get("scissor_rect"),sources)
+			if not packed.ok or packed.get("skip",false) or int(cmd.blend_state.blend_code)==5:ok=false;break
+			var p:PackedFloat32Array=packed.params
+			var window:=Backend._sprite_dispatch_window(160,120,p)
+			if not window.has_area() or not Rect2i(0,0,160,120).encloses(window):ok=false;break
+			old_groups+=20*15
+			new_groups+=ceili(float(window.size.x)/8.0)*ceili(float(window.size.y)/8.0)
+			if p[43]>0.5:
+				var a:=Vector2(p[44],p[45]);var b:=Vector2(p[46],p[47]);var c:=Vector2(p[48],p[49]);var d:=Vector2(p[50],p[51])
+				if not ((a.y==b.y and c.y==d.y and a.x==d.x and b.x==c.x) or (a.x==b.x and c.x==d.x and a.y==d.y and b.y==c.y)):general+=1
+			if p[4]>0.0 or p[5]>0.0 or p[6]<160.0 or p[7]<120.0:clipped+=1
+			packed_draws.append(packed)
+		if not ok:break
+		if gpu and not _affine_gpu_compare(renderer,packet.packet,norm.plan,packed_draws):ok=false;break
+	if gpu:renderer.dispose_rd()
+	var exact:=ok and general==27 and clipped==6 and old_groups==9900 and new_groups==1311
+	if exact:print("NATIVE_AFFINE_WINDOW=PASS ACTUAL_NATIVE_FRAMES=3 GENERAL_DRAWS=",general," CLIPPED_DRAWS=",clipped,
+		" FULL_WORKGROUPS=",old_groups," WINDOW_WORKGROUPS=",new_groups," SAME_DEVICE_FULL_RGBA=", "EXACT" if gpu else "NOT_RUN")
+	return exact
+
+
 func _initialize() -> void:
-	var ok := _exercise(OS.get_cmdline_user_args())
+	var args:=OS.get_cmdline_user_args()
+	var ok:=_exercise_affine_window(args) if not args.is_empty() and args[0]=="--affine-window" else _exercise(args)
 	if _core!=null:
 		_core.destroy_instance()
 	quit(0 if ok else 1)

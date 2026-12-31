@@ -250,6 +250,7 @@ direct_tests=(\
     tests/test_hy_native_text.gd \
     tests/test_hy_vm_resume.gd \
     tests/test_hy_portable_save.gd \
+    tests/kogado_hy/test_hy_save_refusal_view.gd \
     tests/test_hy_choice_resume.gd \
     tests/test_hy_map_result.gd \
     tests/test_hy_map_resume.gd \
@@ -358,6 +359,11 @@ run_direct_case() {
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
         echo 'Hy portable save test exited before completing.' >&2
+        return 1
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_save_refusal_view.gd ]] && \
+            { ! grep -Fxq 'HY_SAVE_REFUSAL failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
+        echo 'Hy ordinary Save refusal test did not complete.' >&2
         return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
