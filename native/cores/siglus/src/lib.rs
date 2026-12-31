@@ -2394,7 +2394,7 @@ mod tests {
     }
 
     #[test]
-    fn siglus_ir_only_global_wipes_and_flat_engines_stay_eager() {
+    fn siglus_ir_only_global_wipes_defer_and_flat_engines_stay_eager() {
         use crate::abi::*;
         use crate::engine_host::InputEvent;
         let dir = TempDir::new("siglus-lazy-wipe-control");
@@ -2429,27 +2429,75 @@ mod tests {
         }
         let mut saw_wipe = false;
         let mut returned_to_ordinary = false;
+        let mut held = None;
+        let mut seed_pair = None;
+        // Each real WipeState owns a different monotonically issued seed;
+        // basic WIPE0 ignores that visual seed. Compare all other raw IR
+        // bytes and require the actual owner's seed stays fixed through it.
+        fn basic_seed(raw: &[u8]) -> (&str, Option<u32>, &str) {
+            let text = std::str::from_utf8(raw).unwrap();
+            if let Some((prefix, rest)) = text.split_once("\"random_seed\":") {
+                let (digits, suffix) = rest.split_once(',').expect("basic WIPE seed field");
+                assert!(
+                    suffix.starts_with("\"wipe_type\":0}") && !suffix.contains("\"random_seed\":")
+                );
+                (prefix, Some(digits.parse::<u32>().unwrap()), suffix)
+            } else {
+                (text, None, "")
+            }
+        }
         for frame in 1..=14 {
             ir_only.step(16_000).unwrap();
             eager.step(16_000).unwrap();
             let ir = ir_only.render_ir_lease(frame).unwrap();
+            let eager_ir = eager.render_ir_lease(frame).unwrap();
             let command = unsafe {
                 core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
             };
+            let eager_command = unsafe {
+                core::slice::from_raw_parts(
+                    eager_ir.view.command_bytes,
+                    eager_ir.view.command_byte_len,
+                )
+            };
+            let (prefix, seed, suffix) = basic_seed(command);
+            let (eager_prefix, eager_seed, eager_suffix) = basic_seed(eager_command);
+            assert_eq!((prefix, suffix), (eager_prefix, eager_suffix));
+            if let (Some(seed), Some(eager_seed)) = (seed, eager_seed) {
+                assert_ne!(
+                    seed, eager_seed,
+                    "each independently created WIPE owns its seed"
+                );
+                assert_eq!(
+                    *seed_pair.get_or_insert((seed, eager_seed)),
+                    (seed, eager_seed)
+                );
+            } else {
+                assert_eq!(seed, eager_seed);
+            }
+            assert_eq!(ir.textures.len(), eager_ir.textures.len());
+            for (a, b) in ir.textures.iter().zip(eager_ir.textures.iter()) {
+                assert_eq!(
+                    (a.texture_id, a.width, a.height, a.stride_bytes, a.byte_len),
+                    (b.texture_id, b.width, b.height, b.stride_bytes, b.byte_len)
+                );
+                assert_eq!(
+                    unsafe { core::slice::from_raw_parts(a.pixels, a.byte_len) },
+                    unsafe { core::slice::from_raw_parts(b.pixels, b.byte_len) }
+                );
+            }
             let wiping = std::str::from_utf8(command)
                 .unwrap()
                 .contains("wipe_composite");
-            let resident = ir_only.resident_cpu_framebuffer_bytes();
+            assert_eq!(
+                ir_only.resident_cpu_framebuffer_bytes(),
+                0,
+                "IR-only frame {frame} must not execute CPU composition before an explicit lease"
+            );
             if wiping {
                 saw_wipe = true;
-                assert_eq!(
-                    resident,
-                    160 * 120 * 4,
-                    "global wipe CPU fallback was not changed"
-                );
             } else {
                 returned_to_ordinary |= saw_wipe;
-                assert_eq!(resident, 0);
             }
             let a = ir_only.framebuffer_lease(frame);
             let b = eager.framebuffer_lease(frame);
@@ -2457,11 +2505,32 @@ mod tests {
                 (a.view.width, a.view.height, a.view.byte_len),
                 (b.view.width, b.view.height, b.view.byte_len)
             );
+            let pixels = unsafe { core::slice::from_raw_parts(a.view.pixels, a.view.byte_len) };
+            assert_eq!(pixels, unsafe {
+                core::slice::from_raw_parts(b.view.pixels, b.view.byte_len)
+            });
+            assert_eq!(ir_only.resident_cpu_framebuffer_bytes(), a.view.byte_len);
+            let again = ir_only.framebuffer_lease(frame + 100);
             assert_eq!(
-                unsafe { core::slice::from_raw_parts(a.view.pixels, a.view.byte_len) },
-                unsafe { core::slice::from_raw_parts(b.view.pixels, b.view.byte_len) }
+                a.view.pixels, again.view.pixels,
+                "same frame materialized once"
             );
+            if wiping && held.is_none() {
+                held = Some((a, pixels.to_vec(), ir, command.to_vec()));
+            }
         }
+        let (old_fb, old_pixels, old_ir, old_commands) = held.expect("live authored wipe lease");
+        drop(ir_only);
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(old_fb.view.pixels, old_fb.view.byte_len) },
+            old_pixels
+        );
+        assert_eq!(
+            unsafe {
+                core::slice::from_raw_parts(old_ir.view.command_bytes, old_ir.view.command_byte_len)
+            },
+            old_commands
+        );
         assert!(
             saw_wipe && returned_to_ordinary,
             "real authored WIPE and closed ordinary successor"
