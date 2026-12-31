@@ -4778,7 +4778,8 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 			null,
 			sprite.get_root_window(),
 			host.current_command_scope(),
-			"scroll:%s:%s" % [id, axis],
+			# Same leaf names in different forms are independent tracking owners.
+			"scroll:%d:%s" % [sprite.get_instance_id(), axis],
 			sprite
 		)
 		if accepted and axis == "vert":

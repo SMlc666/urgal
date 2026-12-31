@@ -235,6 +235,15 @@ authored axes, explicit positions after shrink, zero range, expansion, unchanged
 range, real typed command consumption and retained projected thumb geometry
 using a generated ordinary Config form.
 
+Pending physical tracking updates coalesce by live scrollbar identity and
+axis within the existing window and command scope, not by the authored
+leaf name. Two forms may independently expose the same item name. The
+codec-enabled `tests/test_entis_scroll_command_owner.gd` drives both actual
+projected sliders by keyboard, checks their latest-event ordering and typed
+CSX consumption, and detaches/reattaches one form without losing the other
+owner's updates. This does not change the authored command identifier or
+notification fields, nor establish original executable behavior.
+
 ## Authored InputFilter ownership
 
 Physical and sampled platform input belongs to the current effective
