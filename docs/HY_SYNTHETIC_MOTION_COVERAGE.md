@@ -54,6 +54,19 @@ godot --headless --audio-driver Dummy --path . \
   buses. An automatic note produces a key voice without a manual score. This
   does not measure the device mix, frame rate or the original.
 
+- **Musicu visible range:** Ordinary generated short (256 rows), long (8192
+  rows) and dense equal-time charts use the actual launcher/Timer/player and
+  compare the query with the independent inclusive linear rule by row identity
+  and order. Every ordinary short/long submission is byte-equivalent at the
+  same visible prefix, including the real first note hit and pause/resume;
+  dense rows still pass through the renderer's unchanged 256-entry cap. The
+  parsed chart owns nondecreasing PCM positions, so locating both inclusive viewport
+  bounds and returning a shallow ordered slice retains no cursor or position index. Explicit
+  array replacements/changed lengths retain the prior linear rule. Local
+  `--bench` prints query and complete CPU tick medians; CI has no machine-
+  dependent speed threshold. This is not handset timing or native animation
+  phase/return evidence for #688.
+
 Use the normal clean asset-free runner to create the pinned native codec.
 Both fixture directories are generated in temporary storage; there are no
 checked-in game assets or user saves. The guarded async startup wait only
