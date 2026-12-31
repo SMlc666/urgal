@@ -729,7 +729,8 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	var native_reference:=background in ["window","mode2-nearest","mode5-raw","mode5-mip","mode5-deform","mode5-dual","mode5-argb-dual","backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors"]
 	if background in ["backmsc","backdst","backaffine","backml","backml-argb","backml-version","mode6-native","mode6-deform","mode6-dual","mode6-dual-mip","mode6-filter","mode6-argb-dual","mode6-argb-dual-mip","rain-owned","particle-current","fixed16-filter","fixed16-argb-filter","plain-argb-filter","mode1-argb-cache","mode1-filter","mode5-identity","mode5-fractional-identity","mode5-dual-filter","mode6-dual-filter","mode6-dual-mip-filter","plain-current-selectors","transformed-current-selectors"]:
 		if reference_dir.is_empty():return _fail(0,"Independent native background reference absent")
-		var expected_reference_ticks:Array[int]=dirty_ticks.duplicate()
+		var expected_reference_ticks:Array[int]=[]
+		expected_reference_ticks.assign(dirty_ticks)
 		if background in ["plain-current-selectors","transformed-current-selectors"]:expected_reference_ticks.append_array([52,54])
 		var manifest:Variant=JSON.parse_string(FileAccess.get_file_as_string(reference_dir.path_join("manifest.json")))
 		if not manifest is Dictionary or manifest.get("schema")!=("ethornell.native-backmsc-tile-oracle.v1" if background=="backmsc" else "ethornell.native-"+background+"-oracle.v1") \
