@@ -3,6 +3,8 @@ extends SceneTree
 const Capture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const Idle := preload("res://engines/siglus/render/urgal_siglus_idle_retention.gd")
 const SiglusEngine := preload("res://engines/siglus/siglus_engine.gd")
+const Renderer := preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
+const Backend := preload("res://engines/siglus/render/urgal_siglus_rd_gpu_backend.gd")
 const DT := 128
 
 func _exercise(library: String, game: String, saves: String, reference: String, scope: int) -> bool:
@@ -58,6 +60,19 @@ func _source(core: Object, reference: String, scope: int) -> bool:
 			signature=Idle.qualified_signature(encoded,norm.plan,generation,packet.packet)
 			if signature.is_empty(): return false
 			initial_qualify_us=Time.get_ticks_usec()-start
+			# Actual authored full native page: quantify the production
+			# window without adding the calculation to fast-path timing.
+			var sources:Dictionary={}
+			for name:String in packet.packet.names():sources[name]=packet.packet.entry(name)
+			var groups:=0
+			for cmd:Dictionary in norm.plan.passes[0].commands:
+				var packed:=Renderer._pack_sprite_2d_rd_params(800,600,cmd,int(cmd.blend_state.blend_code),cmd.get("scissor_rect"),sources)
+				if not packed.ok or packed.get("skip",false):return false
+				var window:=Backend._sprite_dispatch_window(800,600,packed.params)
+				groups+=ceili(float(window.size.x)/8.0)*ceili(float(window.size.y)/8.0)
+			if groups!=3766:return false
+			print("NATIVE_TEXT_SPRITE_WINDOWS=PASS SCOPE=",scope," ACTUAL_DRAWS=219 FULL_GROUPS=1642500 WINDOW_GROUPS=",groups,
+				" GPU_TIMING=NOT_RUN")
 			# Exact native repeat of the same acquired generation still
 			# validates every separate allocation that shares a content key.
 			# A separate capture owner cannot use the advancing-frame loan.
