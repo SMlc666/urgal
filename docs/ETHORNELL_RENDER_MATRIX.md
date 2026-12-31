@@ -1275,8 +1275,10 @@ domains refuse before any new presentation.
 The reciprocal reference is **AMD EPYC 9V45**, not a universal original
 CPU or title-specific heuristic. All 8,388,608 synthetic normalized
 mantissas were measured directly; the resulting 4096-entry numeric
-calibration table is losslessly represented in 8192 bytes and transported
-as validated little-endian RGBA8 words. No original executable bytes,
+calibration table is an explicit Rust source array of 4096 unsigned words
+(8192 canonical little-endian bytes, SHA-256
+`952d8fccecab68b989288fe863e00e6e4c481238bb851e6259148fd87b34dd3d`) and
+transported as validated little-endian RGBA8 words. No original executable bytes,
 user media, or GPU full-frame CPU raster are embedded. Other CPU
 reciprocal profiles and unqualified ARGB dual-cache/secondary, arbitrary
 deformation, filter and private target variants remain distinct gaps.
