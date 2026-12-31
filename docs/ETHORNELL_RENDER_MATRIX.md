@@ -444,6 +444,28 @@ Child Window/Virtual render targets, controls, text, rotation/transforms,
 effects and non-display destinations are not implied by these two
 qualified branches.
 
+The separate current BGI 1.656.2 Window own-buffer branch now selects the
+version-qualified ARGB→RGBX raw profile (global Q7 LUT top saturation and
+exact screen/overlay/hardlight intensity product), rather than the older
+portable raw alpha table. No texture or executor variant is added. Actual
+42FF80 passes option1; the 41EBE0/41E980 dispatcher advances only by complete
+rows, keeping width and pitch; 41EEC0 re-dispatches 40B6B0 with option0.
+910 generated native no-worker option0/1 and 3458 arbitrary row-stripe
+comparisons preserve all bytes including row padding. This differs from
+transformed float recurrence where a partition can change coefficients.
+
+A separate authored version resource and literal 33×21 Window owns a 5×3
+mixed-alpha source (0/1/127/254/255 and retained zero padding), exercises all
+25 raw selectors at three exact parameters, odd source/presentation clipping,
+channel extraction, raw5/C0 mask and multiplier, disabled and source1→format2
+priming. All 85 strict ordinary source/parameter receipts compile on the
+existing common resident GPU path; 75 explicit port Graph91 RGBX captures
+match the same source-defined raw operation, without asserting that this
+newer portable capture opcode existed in original1.656.2. The independent
+native full reference hashes are checked for all 85 frames before ordinary
+Vulkan comparison. Raw RGBX spare bytes, child/private target composition and
+unqualified versions retain their separate boundaries.
+
 ### Held native Sprite mode2 identity and fixed16 raster sampling
 
 Actual Sprite RTTI Draw slot+0x18 → 0x42AB40, dispatch 0x42AC07:

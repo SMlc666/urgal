@@ -403,12 +403,12 @@ void backn_fixture(const fs::path& root) {
 }
 
 struct WindowPhase {int32_t raw,p,global,x,y;bool enabled;bool opaque;int32_t mask=0,multiplier=256;};
-std::vector<WindowPhase> window_phases(){
+std::vector<WindowPhase> window_phases(bool current=false){
     std::vector<WindowPhase> result;
     for(int32_t mode:{0,1,2,3,4,5,6,7,8,9,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x40,0x41,0x80,0xc0,0xc1,0xf0,0xff}){
         result.push_back({mode,0,0,8,12,true,false});
-        result.push_back({mode,27,64,-3,20,true,false});
-        result.push_back({mode,256,0,781,590,true,false});
+        result.push_back({mode,27,64,current?-1:-3,20,true,false});
+        result.push_back({mode,256,0,current?797:781,current?598:590,true,false});
     }
     for(int32_t p:{1,2,3,4})result.push_back({0xff,p,0,6,6,true,false});
     result.push_back({5,128,32,5,4,true,false,64,128});
@@ -419,7 +419,8 @@ std::vector<WindowPhase> window_phases(){
     result.push_back({0x80,128,256,3,5,true,true});
     return result;
 }
-void window_selector_fixture(const fs::path& root){
+void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t compatibility);
+void window_selector_fixture(const fs::path& root,bool current=false){
     Bytes bp;
     const auto push=[&](int32_t value){
         if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
@@ -431,19 +432,30 @@ void window_selector_fixture(const fs::path& root){
         bp.insert(bp.end(),{group,op});
     };
     const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    if(current)call(0x80,0x60,{2,0,0}); // versioned BP must explicitly select the 800x600 display
     call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x001eb45a});
     call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
-    call(0x90,0x11,{12,40,22,2});call(0x90,0x13,{12,static_cast<int32_t>(0xc8be5018u)});
-    call(0x90,0x11,{13,40,22,1});call(0x90,0x13,{13,0x00be5018});
+    const int w=current?5:40,h=current?3:22;
+    call(0x90,0x11,{12,w,h,2});call(0x90,0x13,{12,static_cast<int32_t>(0xc8be5018u)});
+    call(0x90,0x11,{13,w,h,1});call(0x90,0x13,{13,0x00be5018});
+    if(current){
+        call(0x90,0x11,{14,1,1,2});
+        constexpr std::array<uint32_t,5> alphas{254,127,255,1,0};
+        for(int i=0;i<w*h;++i){
+            const uint32_t rgb=(uint32_t(17*i+1)<<16)|(uint32_t(200-7*i)<<8)|uint32_t(3+11*i);
+            call(0x90,0x13,{14,static_cast<int32_t>((alphas.at(static_cast<size_t>(i%5))<<24)|rgb)});
+            call(0x90,0x18,{12,i%w,i/w,14,128,0});
+        }
+    }
     constexpr int32_t window=static_cast<int32_t>(0xb0000000u);
-    call(0x90,0x80,{40,22});call(0x90,0x86,{0,0,12});
-    for(const auto& phase:window_phases()){
+    call(0x90,0x80,{current?33:w,current?21:h});call(0x90,0x86,{0,0,12});
+    for(const auto& phase:window_phases(current)){
         if(phase.opaque)call(0x90,0x86,{window,0,0,13});
         call(0x90,0x85,{window,phase.x,phase.y,phase.raw,phase.p,0,300});
         call(0x90,0x34,{window,phase.mask});call(0x90,0x39,{window,phase.multiplier});
         call(0x90,0x0c,{phase.enabled?1:0,phase.global});wait();
     }
-    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);if(current)write_bgi_version_resource(root,2,72);
 }
 
 struct Mode2NearestPhase {
@@ -2715,8 +2727,8 @@ int main(int argc, char** argv) {
     if (argc==3&&std::string_view(argv[1])=="--backn-fixture") {
         const fs::path root(argv[2]);assert(fs::create_directory(root));backn_fixture(root);return 0;
     }
-    if (argc==3&&std::string_view(argv[1])=="--window-selector-fixture"){
-        const fs::path root(argv[2]);assert(fs::create_directory(root));window_selector_fixture(root);return 0;
+    if (argc==3&&(std::string_view(argv[1])=="--window-selector-fixture"||std::string_view(argv[1])=="--window-current-selector-fixture")){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));window_selector_fixture(root,std::string_view(argv[1])=="--window-current-selector-fixture");return 0;
     }
     if (argc==3&&std::string_view(argv[1])=="--mode5-mip-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));mode5_mip_fixture(root);return 0;
@@ -3730,11 +3742,12 @@ int main(int argc, char** argv) {
             assert(phases==8);
             std::puts("ETHORNELL_NATIVE_BACKN=PASS REAL_VM_EIGHT_PHASES LITERAL_COPY STALE_INACTIVE_BLACK RGBX_FAST ARGB_Q7 NOOP_DRAW_DISABLED");
         }
-        {
-            const auto game=root/"window-selectors";window_selector_fixture(game);
-            Session strict(api,game,root/"window-selectors-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+        for(bool current:{false,true}){
+            const auto tag=current?"window-current-selectors":"window-selectors";
+            const auto game=root/tag;window_selector_fixture(game,current);
+            Session strict(api,game,root/(std::string(tag)+"-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
 
-            const auto phases=window_phases();size_t phase_index=0;
+            const auto phases=window_phases(current);size_t phase_index=0;
             for(size_t tick=1;tick<=phases.size()*2;++tick){
                 const auto step=strict.step(16000);strict.pcm(1000);
                 const bool dirty=tick==1||(tick%2==0&&tick<phases.size()*2);
@@ -3746,18 +3759,29 @@ int main(int argc, char** argv) {
                 const bool visible=p.enabled&&p.mask<256&&p.multiplier!=0;
                 UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
                 const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                if(current)assert(json.find(R"("logical_width":800)")!=std::string_view::npos&&json.find(R"("logical_height":600)")!=std::string_view::npos);
                 size_t draws=0,pos=0;while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos){++draws;++pos;}
                 if(draws!=static_cast<size_t>(visible?2:1))std::fprintf(stderr,"Window phase=%zu tick=%zu draws=%zu visible=%d\n",phase_index,tick,draws,visible);
                 assert(draws==static_cast<size_t>(visible?2:1));
                 size_t owned_sources=0;
                 for(uint32_t n=0;n<view.texture_count;++n){
                     const auto& t=view.textures[n];
-                    if(t.width==40&&t.height==22){
-                        assert(t.pixels[0]==190&&t.pixels[1]==80&&t.pixels[2]==24&&t.pixels[3]==(p.opaque?255:200));
+                    if(t.width==(current?33:40)&&t.height==(current?21:22)){
+                        if(!current||p.opaque){assert(t.pixels[0]==190&&t.pixels[1]==80&&t.pixels[2]==24&&t.pixels[3]==(p.opaque?255:200));}
+                        else{
+                            constexpr std::array<uint8_t,5> alphas{254,127,255,1,0};
+                            for(int y=0;y<21;++y)for(int x=0;x<33;++x){
+                                const int at=(y*33+x)*4;
+                                if(y<3&&x<5){const int i=y*5+x;
+                                    assert(t.pixels[at]==17*i+1&&t.pixels[at+1]==200-7*i&&t.pixels[at+2]==3+11*i&&t.pixels[at+3]==alphas.at(static_cast<size_t>(i%5)));
+                                }else{assert(t.pixels[at]==0&&t.pixels[at+1]==0&&t.pixels[at+2]==0&&t.pixels[at+3]==0);}
+                            }
+                        }
                         ++owned_sources;
                     }
                 }
                 assert(owned_sources==size_t(visible));
+                assert((json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==(visible&&current));
                 if(visible){
                     int32_t own=p.p;
                     if(p.raw==1||(p.raw>=0x20&&p.raw<=0x24))own=256-((p.multiplier*(256-p.p)*(256-p.mask))>>16);
@@ -3768,7 +3792,7 @@ int main(int argc, char** argv) {
                 api.release_render_ir(strict.host.core_instance,&view);
             }
             assert(phase_index==85);
-            std::puts("ETHORNELL_NATIVE_WINDOW=PASS REAL_VM_85_PHASES SOURCE2 EXACT_GLOBAL_MASK_MULTIPLIER RAW5_DISTINCT_C0");
+            std::puts(current?"ETHORNELL_NATIVE_WINDOW_CURRENT=PASS REAL_VM_85_PHASES SOURCE2 MIXED_ALPHA_EXACT_GLOBAL_MASK_MULTIPLIER":"ETHORNELL_NATIVE_WINDOW=PASS REAL_VM_85_PHASES SOURCE2 EXACT_GLOBAL_MASK_MULTIPLIER RAW5_DISTINCT_C0");
 
         }
         // Original CDspObjSprite mode2 identity falls into its plain raw

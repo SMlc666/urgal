@@ -1294,15 +1294,15 @@ def verify_timed_wgpu_reference(game: Path, scratch: Path, target: Path, env: di
     return output
 
 
-def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, str], debug: bool) -> Path:
+def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, str], debug: bool, current: bool=False) -> Path:
     """Exact source-format and parameter oracle; the normal GPU never supplies expected bytes."""
-    output = scratch / "window-native-reference"
+    output = scratch / ("window-current-native-reference" if current else "window-native-reference")
     receipt = run(["cargo", "test", "--locked", "--manifest-path",
                    ROOT / "third_party/ethornell-rs/Cargo.toml", "--target-dir", target,
                    "-p", "ethornell-vm", "--no-default-features", "--features", "embedded",
                    "--lib", *([] if debug else ["--release"]),
                    "authored_window_rgbx_reference_matrix", "--", "--nocapture"],
-                  env=dict(env, ETHORNELL_WINDOW_REFERENCE_DIR=str(output)), capture=True, timeout=1800)
+                  env=dict(env, **{("ETHORNELL_WINDOW_CURRENT_REFERENCE_DIR" if current else "ETHORNELL_WINDOW_REFERENCE_DIR"): str(output)}), capture=True, timeout=1800)
     print(receipt, end="")
     expected_names = {"manifest.json", *(f"frame-{i}.rgba" for i in range(1, 86))}
     if output.is_symlink() or {p.name for p in output.iterdir()} != expected_names:
@@ -1311,11 +1311,101 @@ def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, s
         raise RuntimeError("Invalid Window independent reference files")
     phases = [(raw, own, global_p, x, y, True, False, 0, 256)
               for raw in (*range(10), *range(0x20, 0x28), 0x40, 0x41, 0x80, 0xc0, 0xc1, 0xf0, 0xff)
-              for own, global_p, x, y in ((0,0,8,12),(27,64,-3,20),(256,0,781,590))]
+              for own, global_p, x, y in ((0,0,8,12),(27,64,-1 if current else -3,20),(256,0,797 if current else 781,598 if current else 590))]
     phases += [(0xff,p,0,6,6,True,False,0,256) for p in (1,2,3,4)]
     phases += [(5,128,32,5,4,True,False,64,128),(0xc0,128,32,5,4,True,False,64,128),
                (5,128,0,5,4,True,False,256,256),(5,128,0,5,4,True,False,0,0),
                (0x80,0,0,10,10,False,False,0,256),(0x80,128,256,3,5,True,True,0,256)]
+    # Independent original 40B6B0 generated complete RGBX reference hashes.
+    # Worker option1 partitions full rows only, re-dispatching option0; no
+    # resident output or source-side port snapshot participates.
+    current_sha256=(
+        '66899d8462a34921eaea09731bf782162702e6100ad1d31172916335ab9ad52d',
+        '368bf58f70fc6d7de11a4d2022a3ae5d8ff8837911d39d1bb0a187b926f58b1c',
+        '216a72ee880c909f5b07785995593aa4693d9e75fe57c54936ffdb766303762a',
+        '66899d8462a34921eaea09731bf782162702e6100ad1d31172916335ab9ad52d',
+        'c424e9b6efb6361da08ab67e8629c554faa291fb32568a65cab065de29125d0d',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'a2e0fb7b3ffb2374ae1a767425a4d773484dec37a0274d5f1b62aebda69e8593',
+        'bd973e4671018dd721d5e6e6bd13debfe08b03af5f2b67826ea6a16cb44150b8',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'eec7b2fd9f33973a61a7de93e32e1997c70c38f3f03af2d25dbcee62336948cc',
+        'a5a468aa5a7cef9d9e1e4fe2e24a3248e6a796eb2503aa10827aa82bec53b647',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '928528db08993c338e18a5f5b63bdb8ed5cf5ae7bdf96451049859c71a3dcc92',
+        '74fd781f1c027525f56a50ec0cc27231fdb24f05c62151ca3fd6fdf1ba459d4a',
+        'f8ab21cbd7dd1437df93b8b4940c168bf3b8e8828dc30d884e60f924436b354c',
+        'a18aa79652edfb2dd7a8aec8f3eb88878d0cf302cbc1a2e2fc33d80cb53d6ceb',
+        '6d48a0ef5288314b7f5431a5e7e878f5719d4fcb408be1bdaa28d6934311b8fa',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '2d102ffce65cb8e73b78f5b59e66c4df34f24a2e566053ba2b5205f334e71290',
+        '0625dd79afbb1bc8b699936d279100d18690be8bec3c54eb8525f5a16f930d63',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '84fb2a351cb13fc5df892c4d32bcbaaedcdb3409d938e30afa2dcb3009bf5738',
+        '408a3289d86e2c87c4383a306a13b07acb37ad0f1630ee77acfe111c7b164e82',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '8bb99b9a0ec93a874cfded3277876f75ca4fe9ecbc70c487df1023b040d4e8e4',
+        'df7c9f311379de594d827c093834111478907b5460e266118f7b80075c1e8340',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '5d631618abdfd41461e4ce688582a54def04f053bc2192bea09bf054b00f2804',
+        'df7c9f311379de594d827c093834111478907b5460e266118f7b80075c1e8340',
+        '66899d8462a34921eaea09731bf782162702e6100ad1d31172916335ab9ad52d',
+        'c424e9b6efb6361da08ab67e8629c554faa291fb32568a65cab065de29125d0d',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '0e8f9c02f3756e552452bf6d1cf2489653b8c7d787379133029996b1ac99c3bc',
+        '3451cc6149ec2dce0e0161abe49d2648c59ffeb8ed7a5150c03e6a978478306d',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '768a11027417c0da6f64ed63ce3948403fe42d2542dac0ad0d44568e5d4588c0',
+        '1d4dad78fbe80c96c36d5bd6a9436376cb6af7632aadf0380c4107152c661ac9',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'e9eb420e55296bf1429745ab7224950ed247d7c0acb8ec74f3d0b64320c63aa2',
+        '9c0023f742962e9eba384370982e60c7a285502b721bc3967a6166a1cd0207ca',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'ebf559b169598716e4b7b34c044b6afdc422f3e2f84bc9bdda9370030f5a8b05',
+        '597fde1e868ae35c37c87ad5dfcb777254e2498ecc394b26a859aaa8bb94c309',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'b70e0096dae355f4b540eef5625bb367dce9e4857e28ff33982512126817d47f',
+        'dab128734aae69c2847c8ddb5314118905063c7529f6294d8b69a320bc2aed63',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7698cdf2ba577e498b63cc4ae7b5a49f0a5b897fddd49e3e597c9a296d9ba503',
+        'd737ebd2597702d158c5dad27cd247d6fc6a8f784e7e68ec88f483aa4a97a8c6',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '6e72fec2c2749f266b12857d44f478bdde7badbf6faa5a8a9307f355b8a84751',
+        '2442de5ba3a26cb4839b06cf9fd0dc6bbb58ef51866c597c11e031cd70a02996',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '84cc12e94b3d56c0c0fc0cddd7d726756169b0f149aafc58b04d8c5b9a47d68d',
+        '6cbf526a0c2d9b6015c785b80055afc401cc75abd5e31a5747b4492eb3491ee0',
+        '5411be077cb25992f34e359bdececc85c7725b05ed7a37c34d1d54a517bf344e',
+        'eb3be92fec0db1ccf7487acd605aa69317fce98049e8dda9a744c3d0c3c052a0',
+        '5145a58f16fa53039e1bb055e50b150ce05a3cf2efc2dc06deef79269d8b196a',
+        '5411be077cb25992f34e359bdececc85c7725b05ed7a37c34d1d54a517bf344e',
+        'f8ab21cbd7dd1437df93b8b4940c168bf3b8e8828dc30d884e60f924436b354c',
+        'dff67fd9d70961e9ce151da0cc4a4b34c9f45a425a6cd2133b9a37f5373e6c61',
+        'bfb66e13c6edfe58a7f40aa3702d7b2bea624dd23c06cb9b8e25ed2d1b52dfe6',
+        'f8ab21cbd7dd1437df93b8b4940c168bf3b8e8828dc30d884e60f924436b354c',
+        'a18aa79652edfb2dd7a8aec8f3eb88878d0cf302cbc1a2e2fc33d80cb53d6ceb',
+        '6d48a0ef5288314b7f5431a5e7e878f5719d4fcb408be1bdaa28d6934311b8fa',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'f8ab21cbd7dd1437df93b8b4940c168bf3b8e8828dc30d884e60f924436b354c',
+        'd6956b29467e1faa1c0e15f9b9857ceb2bace88da60074e735069e5b78b4ee98',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        'aaed1ab4d4fdcbcfb10c100fa675f16036409ac3a4f7eabdc06a88ac0770c3d8',
+        '368bf58f70fc6d7de11a4d2022a3ae5d8ff8837911d39d1bb0a187b926f58b1c',
+        '216a72ee880c909f5b07785995593aa4693d9e75fe57c54936ffdb766303762a',
+        '2f85c1ab6cee4d048dbf89edce06e4a8378e3616fac7698aa52ef524f6d8350e',
+        'c0caa4fce4c808d4a678b8232695442c4019f4dfb84792e04fc5056ca3ae4075',
+        '80efaa3efd3fde2a0dee3a81d5f7eca3c0a2ce89b7161f93f871a0e2788a153c',
+        'fecc5e4130ea3cf32d7c024ac1c53dc48b963e31fb37f02ae6ee187c5af00b10',
+        '9debdc0e5630f101e662096527e6dcee8384c81d06d4a1864aa36e67027ef57e',
+        '488689289e08457b7e32219f661eab742352f027b1e5ed58e17751e345a7dfda',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '7c0e8f216916acdb91e206fff6bb08dd2ba8ccea2c50c2d934e80a7f764fd559',
+        '8932fedff81fbf776ac4f4dfc17e10bba7bd651e354e1b6908c338eae1e4cc1c',
+    )
     records = []
     for i,(raw,own,global_p,x,y,enabled,opaque,mask,multiplier) in enumerate(phases,1):
         native_own = (256 - ((multiplier*(256-own)*(256-mask)) >> 16)
@@ -1324,12 +1414,15 @@ def verify_window_native_reference(scratch: Path, target: Path, env: dict[str, s
         file = f"frame-{i}.rgba"
         if (output / file).stat().st_size != 800*600*4:
             raise RuntimeError("Window independent frame byte length differs")
+        if current and hashlib.sha256((output/file).read_bytes()).hexdigest()!=current_sha256[i-1]:
+            raise RuntimeError(f"Current Window independent original pixel reference differs at phase {i}")
         records.append(dict(mode=raw,own=own,global_p=global_p,x=x,y=y,enabled=enabled,opaque=opaque,
                             mask=mask,multiplier=multiplier,effective=256-(((256-global_p)*(256-native_own))>>8),
                             visible=enabled and mask<256 and multiplier!=0,file=file))
         records[-1]["global"]=records[-1].pop("global_p")
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    if manifest != dict(schema="ethornell.native-window-oracle.v1",reference_backend="native_bitmap_blend",
+    if manifest != dict(schema="ethornell.native-window-current-oracle.v1" if current else "ethornell.native-window-oracle.v1",
+                        reference_backend="native_bgi16562_bitmap_blend" if current else "native_bitmap_blend",
                         width=800,height=600,cases=records):
         raise RuntimeError("Window independent reference source/parameter manifest changed")
     return output
@@ -1685,6 +1778,8 @@ def main() -> None:
     run([proof,"--mode5-dual-argb-fixture",argb_dual_game],env=env,timeout=60)
     window_game = scratch / "window-game"
     run([proof, "--window-selector-fixture", window_game], env=env, timeout=60)
+    window_current_game=scratch/"window-current-game"
+    run([proof,"--window-current-selector-fixture",window_current_game],env=env,timeout=60)
     touch_game = scratch / "touch-game"
     run([proof, "--fixture", touch_game, TONE, "touch"], env=env, timeout=60)
     patch = game / "patches/blue"
@@ -2364,15 +2459,18 @@ def main() -> None:
             marker="ETHORNELL_"+mode.upper().replace("-","_")+f"_NORMAL=PASS BACKEND=VULKAN VM_STEPS={steps} DIRTY_FRAMES={frames} EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_CURRENT_RAW_NAMED_DUAL_FILTER"
             if marker not in result or "SCRIPT ERROR" in result or "ObjectDB instance" in result:
                 raise RuntimeError("Actual ordinary native ARGB dual filter failed: "+mode)
-        window_reference = verify_window_native_reference(scratch,target,env,args.debug)
-        window_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+        for current, window_fixture in [(False,window_game),(True,window_current_game)]:
+            route="window-current" if current else "window"
+            window_reference=verify_window_native_reference(scratch,target,env,args.debug,current)
+            window_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
                         godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
-                        "--script","res://tests/ethornell/timed_native_transition.gd","--",window_game,scratch/"window-gpu-save",
-                        launcher_core.parent,"window-vulkan",window_reference],env=env,capture=True,timeout=250)
-        print(window_gpu,end="")
-        if ("ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER" not in window_gpu
-                or "SCRIPT ERROR" in window_gpu or "ObjectDB instance" in window_gpu):
-            raise RuntimeError("Actual ordinary native Window matrix failed")
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",window_fixture,scratch/(route+"-gpu-save"),
+                        launcher_core.parent,route+"-vulkan",window_reference],env=env,capture=True,timeout=250)
+            print(window_gpu,end="")
+            marker=("ETHORNELL_WINDOW_CURRENT_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 CURRENT_RAW_MIXED_ALPHA_GLOBAL_MASK_MULTIPLIER" if current else
+                    "ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER")
+            if marker not in window_gpu or "SCRIPT ERROR" in window_gpu or "ObjectDB instance" in window_gpu:
+                raise RuntimeError("Actual ordinary native Window matrix failed: "+route)
         for family, background_game in background_games.items():
             background_gpu = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                                   godot,"--rendering-method","mobile","--rendering-driver","vulkan",
