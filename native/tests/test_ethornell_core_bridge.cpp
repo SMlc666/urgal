@@ -1888,6 +1888,153 @@ void prefix_gradient_fixture(const fs::path& root,int phase){
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
+void bitmap_work_fixture(const fs::path& root,bool alias,int priority_case=-1,bool stateless=false){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x00284464});
+    if(priority_case>=0){call(0x90,0x11,{11,400,600,1});call(0x90,0x13,{11,0x00dc0f6a});call(0x90,0x18,{10,400,0,11,128,0});}
+    call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    const auto owner=static_cast<int32_t>(0x91000000u);
+    // Create in reverse priority order. Actual packed native draw order
+    // is gradient50, included private feedback100, excluded feedback200.
+    if(!stateless){
+        if(priority_case>=0){call(0x91,0x60);call(0x91,0x69,{owner,128,200});}
+        call(0x91,0x60);call(0x91,0x69,{priority_case>=0?owner+1:owner,128,100});
+    }
+    const int32_t pure=stateless?owner:owner+2;
+    if(priority_case>=0){
+        if(priority_case==0){
+            call(0x90,0x11,{40,804,603,4});call(0x91,0x10,{40,2,-1,804,603});
+            call(0x91,0x60);call(0x91,0x65,{pure,40,-1,128,0,50});
+        }else if(priority_case==1){
+            call(0x91,0x60);call(0x91,0x66,{pure,1,3,50});
+        }else if(priority_case==2){
+            call(0x90,0x11,{40,800,600,6});call(0x92,0x00,{0,4,16,1,600});call(0x92,0x11,{40,0});
+            call(0x91,0x60);call(0x91,0x67,{pure,40,800,0,256,50});
+            call(0x90,0x38,{pure,255,0,0});call(0x91,0x0a,{static_cast<int32_t>(0x80111600u),0});
+        }else{
+            assert(priority_case==3);call(0x91,0x60);call(0x91,0x68,{pure,399<<16,300<<16,0,65536,65536,0,256,50});
+        }
+    }
+    call(0x80,0x5f);
+    if(stateless){
+        // Current source changes after the actual previous ordinary pure
+        // image. Prior retained read must not recompose this new source.
+        call(0x90,0x13,{10,0x005a2cc8});call(0x90,0x13,{11,0x0012147d});call(0x90,0x18,{10,400,0,11,128,0});
+    }
+    call(0x90,0x05,{alias?10:30,stateless?50:100});
+    // Release the only pure owner *before* the retained copy. The
+    // accepted native scene still has the old pure effect.
+    if(stateless)call(0x91,0x61,{pure});
+    call(0x90,0x04,{31});
+    if(!stateless){
+        call(0x91,0x61,{owner});
+        if(priority_case>=0){call(0x91,0x61,{owner+1});call(0x91,0x61,{owner+2});}
+    }
+    call(0x90,0x40,{30});call(0x90,0x4c,{1,1});call(0x80,0x5f);
+    call(0x90,0x40,{31});call(0x90,0x4c,{1,1});call(0x80,0x5f);
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
+// Plain BackN has the same actual retained-copy opcode as any native
+// prefix. Mutate the same source after the previous frame was accepted.
+void plain_retained_fixture(const fs::path& root,bool cold){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x00284464});
+    call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    if(!cold)call(0x80,0x5f);
+    call(0x90,0x13,{10,0x005a2cc8});call(0x90,0x04,{30});
+    call(0x90,0x40,{30});call(0x90,0x4c,{1,1});call(0x80,0x5f);
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
+// The current native background is a singleton. Each admitted class must
+// itself fully overwrite the new uninitialized work bitmap; no fake BackN.
+void background_work_fixture(const fs::path& root,int family,bool excluded=false,bool alias=false,bool unqualified=false,int missing_base=0){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{10,800,600,(unqualified&&family==5)?2:1});call(0x90,0x13,{10,0x00284464});
+    call(0x90,0x11,{11,400,600,1});call(0x90,0x13,{11,0x00dc0f6a});call(0x90,0x18,{10,400,0,11,128,0});
+    call(0x90,0x09,{100});
+    size_t table_at=0;
+    if(family==0)call(0x90,0x40,{10});
+    else if(family==1){
+        call(0x90,0x11,{12,800,600,1});call(0x90,0x13,{12,0x004081f0});
+        call(0x90,0x11,{13,800,600,1});call(0x90,0x13,{13,0x00a08020});
+        push(3);table_at=bp.size();bp.insert(bp.end(),{0x05,0,0});push(1);bp.insert(bp.end(),{0x90,0x44});
+    }else if(family==2)call(0x90,0x46,{10,1,3});
+    else if(family==3){
+        call(0x90,0x11,{40,800,600,4});call(0x91,0x10,{40,2,-1,800,600});
+        call(0x90,0x45,{10,40,-1,128,0});
+    }else if(family==4){
+        call(0x90,0x11,{40,800,600,6});call(0x92,0x00,{0,4,16,1,600});call(0x92,0x11,{40,0});
+        call(0x90,0x47,{10,40,800,0,256});call(0x90,0x38,{0,255,0,0});
+        call(0x91,0x0a,{static_cast<int32_t>(0x80111600u),0});
+    }else if(family==5){call(0x90,0x48,{10,0,0,800,600});call(0x90,0x32,{0,0});}
+    else if(family==6){call(0x90,0x49,{10,131072,0});call(0x90,0x32,{0,0});}
+    else if(family==7){
+        call(0x90,0x11,{12,800,600,1});call(0x90,0x13,{12,0x004081f0});
+        call(0x90,0x4a,{10,12,0,26,unqualified?1:0});
+    }else if(family==8||family==9){
+        call(0x90,0x11,{12,800,600,1});call(0x90,0x13,{12,0x004081f0});
+        if(family==8)call(0x90,0x41,{10,unqualified?0x7001:12,128});
+        else call(0x90,0x43,{0,0,10,unqualified?1:0,0,12,-1,0,128});
+    }else if(family==10){
+        for(int32_t id=12;id<=14;++id){
+            call(0x90,0x11,{id,800,600,1});
+            call(0x90,0x13,{id,id==12?0x004081f0:(id==13?0x00a08020:0x001d8042)});
+        }
+        call(0x90,0x42,{10,12,13,14,400,300});
+    }else if(family==11){
+        call(0x90,0x11,{12,800,600,2});call(0x90,0x13,{12,static_cast<int32_t>(0xffaa4422u)});
+        call(0x91,0x40,{0,0,12,0,0,0,65536,65536,0});call(0x91,0x42,{1,1});
+        call(0x91,0x46,{1,10,0,0});call(0x91,0x43,{1,0,0});
+        call(0x91,0x47,{1,0,65536,65536,0});call(0x91,0x44,{1,1});call(0x91,0x45,{1,128});
+        call(0x91,0x45,{0,128});
+    }else if(family==12){
+        call(0x91,0x40,{0,0,10,0,0,0,65536,65536,0});call(0x91,0x45,{0,128});
+    }else assert(false);
+    call(0x90,0x4c,{1,1});call(0x80,0x5f);
+    if(unqualified&&family==10)call(0x90,0x11,{14,800,600,1});
+    // Full-turn inner mismatch with p128 does not initialize the target.
+    if(unqualified&&family==11)call(0x91,0x47,{0,360*65536,65536,65536,0});
+    if(unqualified&&family==12)call(0x91,0x47,{0,0,32768,65536,0});
+    if(missing_base==1&&family==11)call(0x91,0x42,{0,0});
+    if(missing_base==2&&family==11)call(0x90,0x11,{12,800,600,2});
+    if(unqualified&&family==4)call(0x90,0x33,{0,1,0});
+    call(0x90,0x13,{10,0x005a2cc8});call(0x90,0x13,{11,0x0012147d});call(0x90,0x18,{10,400,0,11,128,0});
+    call(0x90,0x05,{alias?10:30,excluded?99:100});
+    call(0x90,0x40,{30});call(0x90,0x4c,{1,1});call(0x80,0x5f);bp.push_back(0x17);
+    if(table_at){
+        const auto relative=bp.size()-table_at;assert(relative<32768);
+        bp[table_at+1]=static_cast<uint8_t>(relative);bp[table_at+2]=static_cast<uint8_t>(relative>>8);
+        for(uint32_t id:{12u,10u,13u})for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(id>>(8*i)));
+        // The strict generated BP profile scanner also walks the data
+        // tail. Align its final zero push without modifying table bytes.
+        bp.push_back(0);
+    }
+    write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 // Current source-specific 40D1D0 cache followed by the exact raw
 // 40B6B0 non-direct selector, with clipped and same-key roles.
 constexpr std::array<std::array<int32_t,5>,27> SPRITE_MODE1_ARGB_CACHE_PHASES{{
@@ -2159,6 +2306,374 @@ static void check_prefix_gradient_contract(const UrgalCoreApiV1& api,const fs::p
     std::puts("ETHORNELL_NATIVE_PREFIX_RIPPLE_ABI=PASS FIVE_ORDINARY_BP_PHASES EXACT_VECTOR_WAVE_LAYOUT STALE_NO_WRITE NO_CPU_TARGET_TEXTURE");
 }
 
+// Source-derived generated provider verifies the C ABI and native BP
+// consumption. It is not a claim of hardware readback; that is the actual
+// Godot resident oracle's independent responsibility.
+struct BitmapWorkProof {
+    unsigned calls=0;
+    bool nonopaque=false,stateless=false;
+    int priority_case=-1;
+    uint64_t frame=0;
+    Bytes prior,redrawn;
+    static int32_t execute(void* opaque,const UrgalHostBitmapWorkRequestV1* r){
+        auto& self=*static_cast<BitmapWorkProof*>(opaque);assert(r&&r->struct_size==sizeof(*r)&&r->request_id==self.calls+1);
+        assert(r->frame_index==self.frame&&r->width==800&&r->height==600&&r->output_len==800*600*4&&r->output_rgba8);
+        if(self.calls==0){
+            assert(r->kind==URGAL_HOST_BITMAP_WORK_DRAW&&r->draw_plan&&r->draw_plan->texture_count==(self.priority_case==0?2u:(self.priority_case==2?3u:1u))&&r->draw_plan->command_count==(self.priority_case>=0&&!self.stateless?4u:3u));
+            const auto begin=r->draw_plan->textures,end=begin+r->draw_plan->texture_count;
+            const auto base=std::find_if(begin,end,[](const auto& t){return t.width==800&&t.height==600;});
+            assert(base!=end);const auto& t=*base;assert(t.byte_len==r->output_len);
+            const auto authored=self.stateless?std::array<uint8_t,4>{90,44,200,255}:std::array<uint8_t,4>{40,68,100,255};assert(std::equal(authored.begin(),authored.end(),t.pixels));
+            const std::string_view json(reinterpret_cast<const char*>(r->draw_plan->command_bytes),r->draw_plan->command_byte_len);
+            if(self.stateless){
+                assert(json.find("native_rgbx_prefix_feedback")==std::string_view::npos&&json.find("\"feedback_owners\":[]")!=std::string_view::npos);
+            }else assert(json.find("\"op\":\"native_rgbx_prefix_feedback\"")!=std::string_view::npos&&json.find("\"alpha\":128")!=std::string_view::npos);
+            self.prior.resize(t.byte_len);self.redrawn.resize(t.byte_len);
+            if(self.priority_case>=0){
+                const std::array<std::string_view,4> ops{"native_rgbx_prefix_displacement","native_rgbx_prefix_gradient","native_rgbx_prefix_ripple","native_rgbx_prefix_affine"};
+                const auto first=json.find(ops[static_cast<size_t>(self.priority_case)]),second=json.find("native_rgbx_prefix_feedback");
+                assert(first!=std::string_view::npos);
+                if(!self.stateless){
+                    assert(second>first&&json.find("native_rgbx_prefix_feedback",second+1)==std::string_view::npos);
+                    const auto command_end=json.find('}',second);
+                    assert(command_end!=std::string_view::npos&&json.find("\"owner\":-1862270975",second)<command_end);
+                    assert(json.find("\"owner\":-1862270976")!=std::string_view::npos); // roster retains excluded instance
+                }
+                const auto right=self.stateless?std::array<uint8_t,4>{18,20,125,255}:std::array<uint8_t,4>{220,15,106,255};
+                assert(std::equal(right.begin(),right.end(),t.pixels+400*4));
+                if(self.priority_case==0){
+                    const auto map=std::find_if(begin,end,[](const auto& d){return d.width==804&&d.height==603;});
+                    assert(map!=end&&map->byte_len==804*603*4&&json.find("\"level\":128")!=std::string_view::npos);
+                    const std::array<uint8_t,4> expected{32,0,240,255};for(size_t j=0;j<map->byte_len;++j)assert(map->pixels[j]==expected[j%4]);
+                }else if(self.priority_case==1){assert(json.find("\"radius\":3")!=std::string_view::npos);}
+                else if(self.priority_case==2){
+                    const auto map=std::find_if(begin,end,[](const auto& d){return d.width==8192&&d.height==118;});
+                    const auto waves=std::find_if(begin,end,[](const auto& d){return d.width==256&&d.height==13;});
+                    assert(map!=end&&waves!=end&&json.find("\"wave_count\":3200")!=std::string_view::npos);
+                    for(size_t j=0;j<800u*600u;++j){
+                        const auto p=map->pixels+j*8;const auto at=static_cast<uint16_t>((j/800)*4);
+                        assert(p[0]==255&&p[1]==127&&p[2]==0&&p[3]==0&&p[4]==static_cast<uint8_t>(at)&&p[5]==static_cast<uint8_t>(at>>8)&&p[6]==0&&p[7]==0);
+                    }
+                    constexpr std::array<int16_t,16> cycle{0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6};
+                    for(size_t j=0;j<3200;++j){const auto v=waves->pixels+j*4;const auto word=cycle[j%16];
+                        assert(v[0]==static_cast<uint8_t>(word)&&v[1]==static_cast<uint8_t>(static_cast<uint16_t>(word)>>8)&&v[2]==0&&v[3]==0);}
+                }else{assert(json.find("\"start\":[-65536,0]")!=std::string_view::npos);}
+            }
+            // Independent native integer horizontal callback reference,
+            // and two separate initial private histories. Only owner100
+            // participates in the actual priority100 redraw.
+            const int reciprocal=(131072+2*7)/7;
+            for(size_t j=0;j<t.byte_len;++j){
+                const auto calculate=[&](bool old)->int{
+                    if(j%4==3)return 255;
+                    int value=t.pixels[j];
+                    if(self.priority_case<0)return value;
+                    const int x=static_cast<int>((j/4)%800),y=static_cast<int>(j/3200);
+                    const int channel=static_cast<int>(j%4);
+                    const auto tap=[&](int px,int py,bool flat=false){
+                        if(!flat&&(px<0||px>=800||py<0||py>=600))return 0;
+                        const int at=py*800+px;
+                        if(at<0||at>=800*600)return 0;
+                        if(old){
+                            constexpr std::array<int,3> left{40,68,100},right{220,15,106};
+                            return (at%800<400?left:right)[static_cast<size_t>(channel)];
+                        }
+                        return static_cast<int>(t.pixels[static_cast<size_t>(at)*4+static_cast<size_t>(channel)]);
+                    };
+                    if(self.priority_case==0)value=tap(x+1,y-1);
+                    else if(self.priority_case==1){
+                        int sum=0;for(int q=x-3;q<=x+3;++q)sum+=tap(std::clamp(q,0,799),y)>>1;
+                        value=std::min(255,(sum*reciprocal)>>16);
+                    }else if(self.priority_case==2){
+                        constexpr std::array<int16_t,16> cycle{0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6};
+                        const int v=32767*cycle[static_cast<size_t>(y*4)%16];
+                        value=tap(x+(v>>16)+((v>>15)&1),y,true);
+                    }else value=tap(x-1,y);
+                    return value;
+                };
+                const int value=calculate(false),half=value>>1;
+                if(self.stateless){
+                    self.prior[j]=static_cast<uint8_t>(calculate(true));
+                    self.redrawn[j]=static_cast<uint8_t>(value);
+                }else{
+                    self.prior[j]=j%4==3?255:static_cast<uint8_t>(self.priority_case>=0?half>>1:half);
+                    self.redrawn[j]=j%4==3?255:static_cast<uint8_t>(half+((value-half)>>1));
+                }
+            }
+            std::copy(self.redrawn.begin(),self.redrawn.end(),r->output_rgba8);
+            if(self.nonopaque)r->output_rgba8[3]=254;
+        }else{
+            assert(self.calls==1&&r->kind==URGAL_HOST_BITMAP_WORK_RETAINED&&!r->draw_plan);
+            std::copy(self.prior.begin(),self.prior.end(),r->output_rgba8);
+        }
+        ++self.calls;
+        return URGAL_CORE_OK;
+    }
+};
+
+static void check_bitmap_work_contract(const UrgalCoreApiV1& api,const UrgalHostBitmapWorkApiV1* work,const fs::path& root){
+    assert(work&&work->enable&&work->abi_version==URGAL_HOST_BITMAP_WORK_VERSION_1);
+    for(unsigned mode=0;mode<11;++mode){
+        const auto game=root/("work-"+std::to_string(mode));
+        const int effect=mode>=3?static_cast<int>((mode-3)%4):-1;
+        const bool stateless=mode>=7;
+        bitmap_work_fixture(game,mode==1,effect,stateless);
+        Session session(api,game,root/("work-save-"+std::to_string(mode)),URGAL_RENDER_MODE_RENDER_IR);
+        assert(session.create()==0);BitmapWorkProof proof;proof.nonopaque=mode==2;proof.priority_case=effect;proof.stateless=stateless;
+        UrgalHostBitmapWorkCallbacksV1 cb{sizeof(cb),0,&proof,BitmapWorkProof::execute};
+        auto bad=cb;bad.struct_size=4;
+        assert(work->enable(session.host.core_instance,&bad)==URGAL_CORE_ERR_INVALID_ARG);
+        assert(work->enable(session.host.core_instance,&cb)==0&&work->enable(session.host.core_instance,&cb)!=0);
+        auto prior=session.step(16000);assert(prior.flags&URGAL_STEP_FLAG_IR_DIRTY);
+        proof.frame=prior.frame_index+1;
+        UrgalStepResultV1 next{sizeof(next),0,0,0,0};
+        const auto status=api.step(session.host.core_instance,16000,&next);
+        if(mode==1||mode==2){assert(status==URGAL_CORE_ERR_UNSUPPORTED&&proof.calls==mode-1);continue;}
+        if(status!=0||proof.calls!=2||!(next.flags&URGAL_STEP_FLAG_IR_DIRTY))std::fprintf(stderr,"bitmap work status=%d calls=%u flags=%u reason=%s\n",status,proof.calls,next.flags,api.last_error(session.host.core_instance));
+        assert(status==0&&proof.calls==2&&(next.flags&URGAL_STEP_FLAG_IR_DIRTY));
+        const auto expect=[&](const Bytes& bytes){
+            UrgalRenderIrViewV1 ir{};ir.struct_size=sizeof(ir);
+            assert(api.acquire_render_ir(session.host.core_instance,&ir)==0&&ir.texture_count==1);
+            const auto& t=ir.textures[0];assert(t.byte_len==bytes.size()&&std::equal(bytes.begin(),bytes.end(),t.pixels));
+            api.release_render_ir(session.host.core_instance,&ir);
+        };
+        expect(proof.redrawn);
+        assert(session.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+        expect(proof.prior);
+    }
+    std::puts("ETHORNELL_NATIVE_SCRIPT_BITMAP_ABI=PASS SYNCHRONOUS_DRAW_AND_RETAINED_DISTINCT EXACT_NEXT_OPCODE ALIAS_AND_NONOPAQUE_REFUSED");
+    std::puts("ETHORNELL_NATIVE_SCRIPT_PRIORITY_ABI=PASS REAL_PACKED_ROOT_ORDER FOUR_EFFECT_CLASSES BEFORE_FEEDBACK EXCLUDED_PRIVATE_HISTORY");
+    std::puts("ETHORNELL_NATIVE_STATELESS_BITMAP_ABI=PASS FOUR_PURE_PREFIX_CLASSES LIVE_REDRAW RELEASED_PRIOR_RETAINED NO_HISTORY");
+}
+
+struct PlainRetainedProof {
+    unsigned calls=0;
+    bool cold=false;
+    static int32_t execute(void* opaque,const UrgalHostBitmapWorkRequestV1* r){
+        auto& proof=*static_cast<PlainRetainedProof*>(opaque);
+        assert(r&&r->request_id==1&&r->frame_index==(proof.cold?1u:2u)&&r->kind==URGAL_HOST_BITMAP_WORK_RETAINED
+            &&!r->draw_plan&&r->width==800&&r->height==600&&r->output_len==800u*600u*4);
+        ++proof.calls;
+        if(proof.cold)return URGAL_CORE_ERR_UNSUPPORTED;
+        constexpr std::array<uint8_t,4> expected{40,68,100,255};
+        for(size_t j=0;j<r->output_len;++j)r->output_rgba8[j]=expected[j%4];
+        return URGAL_CORE_OK;
+    }
+};
+static void check_plain_retained_contract(const UrgalCoreApiV1& api,const UrgalHostBitmapWorkApiV1* work,const fs::path& root){
+    assert(work&&work->enable);
+    for(unsigned mode=0;mode<3;++mode){
+        const bool cold=mode==2;
+        const auto game=root/("retained-plain-"+std::to_string(mode));
+        plain_retained_fixture(game,cold);
+        Session session(api,game,root/("retained-save-"+std::to_string(mode)),URGAL_RENDER_MODE_RENDER_IR);
+        assert(session.create()==0);
+        PlainRetainedProof proof;proof.cold=cold;
+        UrgalHostBitmapWorkCallbacksV1 cb{sizeof(cb),0,&proof,PlainRetainedProof::execute};
+        if(mode!=1)assert(work->enable(session.host.core_instance,&cb)==0);
+        if(!cold)assert(session.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+        UrgalStepResultV1 step{sizeof(step),0,0,0,0};
+        const auto status=api.step(session.host.core_instance,16000,&step);
+        if(mode==0){
+            if(status!=0||proof.calls!=1){
+                std::fprintf(stderr,"plain retained actual status=%d callbacks=%u flags=%u\n",status,proof.calls,step.flags);
+                if(status==0){
+                    UrgalRenderIrViewV1 wrong{};wrong.struct_size=sizeof(wrong);
+                    if(api.acquire_render_ir(session.host.core_instance,&wrong)==0){
+                        if(wrong.texture_count&&wrong.textures[0].byte_len>=4){
+                            const auto* p=wrong.textures[0].pixels;
+                            std::fprintf(stderr,"plain retained generated observed RGBA=%u,%u,%u,%u expected=40,68,100,255\n",p[0],p[1],p[2],p[3]);
+                        }
+                        api.release_render_ir(session.host.core_instance,&wrong);
+                    }
+                }
+            }
+            assert(status==0&&proof.calls==1&&(step.flags&URGAL_STEP_FLAG_IR_DIRTY));
+            UrgalRenderIrViewV1 ir{};ir.struct_size=sizeof(ir);
+            assert(api.acquire_render_ir(session.host.core_instance,&ir)==0&&ir.texture_count==1);
+            const auto& t=ir.textures[0];assert(t.byte_len==800u*600u*4);
+            constexpr std::array<uint8_t,4> expected{40,68,100,255};
+            for(size_t j=0;j<t.byte_len;++j)assert(t.pixels[j]==expected[j%4]);
+            api.release_render_ir(session.host.core_instance,&ir);
+        }else{
+            assert(status==URGAL_CORE_ERR_UNSUPPORTED&&proof.calls==(cold?1u:0u));
+        }
+    }
+    std::puts("ETHORNELL_NATIVE_PLAIN_RETAINED_ABI=PASS SAME_SOURCE_MUTATION ACTUAL_OLD_BITMAP NO_CAPABILITY_AND_COLD_REFUSED");
+}
+
+struct BackgroundWorkProof {
+    int family=0;
+    unsigned calls=0;
+    Bytes expected;
+    static Bytes expected_pixels(int family){
+        const std::array<uint8_t,4> left{90,44,200,255},right{18,20,125,255};
+        Bytes expected(800u*600u*4);
+        for(size_t j=0;j<expected.size();++j){
+            if(j%4==3){expected[j]=255;continue;}
+            const int x=static_cast<int>((j/4)%800),y=static_cast<int>(j/3200);const size_t c=j%4;
+            const auto tap=[&](int px,int py){if(px<0||px>=800||py<0||py>=600)return 0;return static_cast<int>((px<400?left:right)[c]);};
+            int value=tap(x,y);
+            if(family==2){
+                int sum=0;for(int q=x-3;q<=x+3;++q)sum+=tap(std::clamp(q,0,799),y)>>1;
+                value=std::min(255,(sum*((131072+14)/7))>>16);
+            }else if(family==3)value=tap(x+1,y-1);
+            else if(family==4){
+                constexpr std::array<int16_t,16> cycle{0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6};
+                const int d=32767*cycle[static_cast<size_t>(y*4)%16];
+                const int at=y*800+x+(d>>16)+((d>>15)&1);
+                value=at>=0&&at<800*600?static_cast<int>((at%800<400?left:right)[c]):0;
+            }else if(family==5){
+                // Independent exact native 0x10004 stretch reciprocal:
+                // trunc((400-400*65536/65540)*65536)=1599, y=1199.
+                const int qx=1599+65532*x,qy=1199+65532*y;
+                const int xx=qx>>16,yy=qy>>16,fx=(qx>>12)&15,fy=(qy>>12)&15;
+                const int a=tap(xx,yy),b=tap(xx+1,yy),d=tap(xx,yy+1),e=tap(xx+1,yy+1);
+                const int top=a+(((b-a)*fx)>>4),bottom=d+(((e-d)*fx)>>4);
+                value=top+(((bottom-top)*fy)>>4);
+            }else if(family==6)value=tap((200*65536+32768*x+32768)>>16,(150*65536+32768*y+32768)>>16);
+            else if(family==7)value=tap((x/27)*27,(y/27)*27);
+            else if(family==8||family==9){
+                constexpr std::array<uint8_t,3> secondary{64,129,240};
+                value+=(static_cast<int>(secondary[c])-value)*64>>7;
+            }else if(family==10){
+                constexpr std::array<uint8_t,3> tr{64,129,240},bl{160,128,32},br{29,128,66};
+                value=y<300?(x<400?right[c]:tr[c]):(x<400?bl[c]:br[c]);
+            }else if(family==11||family==12)value>>=1;
+            expected[j]=static_cast<uint8_t>(value);
+        }
+        return expected;
+    }
+    static int32_t execute(void* opaque,const UrgalHostBitmapWorkRequestV1* r){
+        auto& proof=*static_cast<BackgroundWorkProof*>(opaque);assert(r&&r->request_id==1&&r->frame_index==2&&
+            r->kind==URGAL_HOST_BITMAP_WORK_DRAW&&r->draw_plan&&r->width==800&&r->height==600&&r->output_len==800u*600u*4);
+        const unsigned count=proof.family==10?4u:(proof.family==3||proof.family==8||proof.family==9||proof.family==11?2u:(proof.family==4?3u:1u));
+        const unsigned commands=proof.family==10?5u:(proof.family==8||proof.family==9||proof.family==11?3u:2u);
+        assert(r->draw_plan->command_count==commands&&r->draw_plan->texture_count==count);
+        const std::array<uint8_t,4> left{90,44,200,255},right{18,20,125,255};
+        const auto begin=r->draw_plan->textures,end=begin+r->draw_plan->texture_count;
+        const auto base=std::find_if(begin,end,[&](const auto& t){return t.width==800&&t.height==600&&t.byte_len==r->output_len&&std::equal(left.begin(),left.end(),t.pixels);});
+        assert(base!=end);
+        for(size_t j=0;j<base->byte_len;++j)assert(base->pixels[j]==(((j/4)%800<400)?left:right)[j%4]);
+        const std::string_view json(reinterpret_cast<const char*>(r->draw_plan->command_bytes),r->draw_plan->command_byte_len);
+        assert(json.find("\"feedback_owners\":[]")!=std::string_view::npos&&json.find("native_rgbx_prefix_feedback")==std::string_view::npos);
+        if(proof.family==2){
+            assert(json.find("horizontal_q16")!=std::string_view::npos&&json.find("\"level\":3")!=std::string_view::npos&&json.find("\"clamp_edges\":true")!=std::string_view::npos);
+        }else if(proof.family==3){
+            assert(json.find("\"kind\":\"displacement\"")!=std::string_view::npos&&json.find("\"level\":128")!=std::string_view::npos);
+            const auto map=std::find_if(begin,end,[&](const auto& t){return &t!=&*base;});
+            assert(map!=end&&map->width==800&&map->height==600&&map->byte_len==r->output_len);
+            const std::array<uint8_t,4> words{32,0,240,255};for(size_t j=0;j<map->byte_len;++j)assert(map->pixels[j]==words[j%4]);
+        }else if(proof.family==4){
+            assert(json.find("background_vector")!=std::string_view::npos&&json.find("\"source_translation\":[0,0]")!=std::string_view::npos
+                &&json.find("\"wave_count\":3200")!=std::string_view::npos);
+            const auto map=std::find_if(begin,end,[](const auto& d){return d.width==8192&&d.height==118;});
+            const auto waves=std::find_if(begin,end,[](const auto& d){return d.width==256&&d.height==13;});
+            assert(map!=end&&waves!=end);
+            for(size_t j=0;j<800u*600u;++j){
+                const auto q=map->pixels+j*8;const auto at=static_cast<uint16_t>((j/800)*4);
+                assert(q[0]==255&&q[1]==127&&q[2]==0&&q[3]==0&&q[4]==static_cast<uint8_t>(at)&&q[5]==static_cast<uint8_t>(at>>8)&&q[6]==0&&q[7]==0);
+            }
+            constexpr std::array<int16_t,16> cycle{0,6,11,14,16,14,11,6,0,-6,-11,-14,-16,-14,-11,-6};
+            for(size_t j=0;j<3200;++j){const auto q=waves->pixels+j*4;const auto word=cycle[j%16];
+                assert(q[0]==static_cast<uint8_t>(word)&&q[1]==static_cast<uint8_t>(static_cast<uint16_t>(word)>>8)&&q[2]==0&&q[3]==0);}
+        }else if(proof.family==5||proof.family==6){
+            assert(json.find("background_fixed16")!=std::string_view::npos&&json.find("\"destination\":[0,0,800,600]")!=std::string_view::npos);
+            if(proof.family==5)assert(json.find("\"start\":[1599,1199]")!=std::string_view::npos&&json.find("\"step_x\":[65532,0]")!=std::string_view::npos&&json.find("\"step_y\":[0,65532]")!=std::string_view::npos&&json.find("\"filter\":\"bilinear_q4\"")!=std::string_view::npos);
+            else assert(json.find("\"start\":[13107200,9830400]")!=std::string_view::npos&&json.find("\"step_x\":[32768,0]")!=std::string_view::npos&&json.find("\"step_y\":[0,32768]")!=std::string_view::npos&&json.find("\"filter\":\"nearest\"")!=std::string_view::npos);
+        }else if(proof.family==7){
+            assert(json.find("\"kind\":\"mosaic\"")!=std::string_view::npos&&json.find("\"level\":26")!=std::string_view::npos
+                &&json.find("\"average\":false")!=std::string_view::npos&&json.find("\"transparency\":0")!=std::string_view::npos);
+        }else if(proof.family==12){
+            assert(json.find("\"kind\":\"backml_fixed16\"")!=std::string_view::npos
+                &&json.find("\"native_bitmap_format\":1,\"native_bitmap_parameter\":128,\"native_blend\":192")!=std::string_view::npos
+                &&json.find("\"start\":[0,0]")!=std::string_view::npos
+                &&json.find("\"step_x\":[65536,0]")!=std::string_view::npos
+                &&json.find("\"step_y\":[0,65536]")!=std::string_view::npos);
+        }else if(proof.family==11){
+            const auto clear=std::find_if(begin,end,[](const auto& d){
+                const std::array<uint8_t,4> black{0,0,0,255};
+                return d.width==1&&d.height==1&&d.byte_len==4&&std::equal(black.begin(),black.end(),d.pixels);
+            });
+            assert(clear!=end);
+            assert(json.find("\"blend\":\"replace\"")!=std::string_view::npos
+                &&json.find("\"kind\":\"backml_direct_fixed16\"")!=std::string_view::npos
+                &&json.find("\"native_bitmap_parameter\":128")!=std::string_view::npos
+                &&json.find("\"start\":[0,0]")!=std::string_view::npos);
+        }else if(proof.family>=8){
+            const auto check_solid=[&](std::array<uint8_t,4> color){
+                const auto source=std::find_if(begin,end,[&](const auto& d){return d.width==800&&d.height==600&&std::equal(color.begin(),color.end(),d.pixels);});
+                assert(source!=end);
+                for(size_t j=0;j<source->byte_len;++j)assert(source->pixels[j]==color[j%4]);
+            };
+            check_solid({64,129,240,255});
+            if(proof.family==10){check_solid({160,128,32,255});check_solid({29,128,66,255});}
+            else {
+                const auto secondary=json.find("\"native_bitmap_format\":1,\"native_bitmap_parameter\":0,\"native_blend\":128");
+                const auto primary=json.find(proof.family==8?"\"native_bitmap_format\":1,\"native_bitmap_parameter\":128,\"native_blend\":240,":"\"native_bitmap_format\":1,\"native_bitmap_parameter\":128,\"native_blend\":1,");
+                if(secondary==std::string_view::npos||primary==std::string_view::npos||secondary>=primary)
+                    std::fprintf(stderr,"unexpected authored pair plan=%.*s\n",static_cast<int>(json.size()),json.data());
+                assert(secondary!=std::string_view::npos&&primary!=std::string_view::npos&&secondary<primary);
+            }
+        }else assert(json.find("\"blend\":\"replace\"")!=std::string_view::npos);
+        proof.expected=expected_pixels(proof.family);
+        std::copy(proof.expected.begin(),proof.expected.end(),r->output_rgba8);++proof.calls;return URGAL_CORE_OK;
+    }
+};
+static void check_background_work_case(const UrgalCoreApiV1& api,const UrgalHostBitmapWorkApiV1* work,const fs::path& root,int family,bool excluded=false,bool alias=false,bool unqualified=false,int missing_base=0){
+    const auto suffix=std::to_string(family)+(excluded?"-excluded":(alias?"-alias":(unqualified?"-unqualified":"")))+"-"+std::to_string(missing_base);
+    const auto game=root/("background-work-"+suffix);background_work_fixture(game,family,excluded,alias,unqualified,missing_base);
+    Session session(api,game,root/("background-save-"+suffix),URGAL_RENDER_MODE_RENDER_IR);
+    const auto created=session.create();if(created!=0)std::fprintf(stderr,"background fixture create=%d reason=%s\n",created,api.last_error(session.host.core_instance));
+    assert(created==0);
+    BackgroundWorkProof proof;proof.family=family;
+    UrgalHostBitmapWorkCallbacksV1 cb{sizeof(cb),0,&proof,BackgroundWorkProof::execute};
+    assert(work&&work->enable&&work->enable(session.host.core_instance,&cb)==0);
+    assert(session.step(16000).flags&URGAL_STEP_FLAG_IR_DIRTY);
+    UrgalStepResultV1 next{sizeof(next),0,0,0,0};
+    const auto status=api.step(session.host.core_instance,16000,&next);
+    if(excluded||alias||unqualified||missing_base){assert(status==URGAL_CORE_ERR_UNSUPPORTED&&proof.calls==0);return;}
+    if(status!=0||proof.calls!=1){
+        std::fprintf(stderr,"background current family=%d status=%d calls=%u flags=%u reason=%s\n",family,status,proof.calls,next.flags,api.last_error(session.host.core_instance));
+        if(status==0){
+            UrgalRenderIrViewV1 wrong{};wrong.struct_size=sizeof(wrong);
+            if(api.acquire_render_ir(session.host.core_instance,&wrong)==0){
+                if(wrong.texture_count==1){
+                    const auto expected=BackgroundWorkProof::expected_pixels(family);
+                    const auto& t=wrong.textures[0];size_t unequal=0;
+                    if(t.byte_len==expected.size())for(size_t j=0;j<expected.size();++j)unequal+=size_t(t.pixels[j]!=expected[j]);
+                    std::fprintf(stderr,"background old generated bytes=%zu unequal=%zu expected_size=%zu\n",t.byte_len,unequal,expected.size());
+                }
+                api.release_render_ir(session.host.core_instance,&wrong);
+            }
+        }
+    }
+    assert(status==0&&proof.calls==1&&(next.flags&URGAL_STEP_FLAG_IR_DIRTY));
+    UrgalRenderIrViewV1 ir{};ir.struct_size=sizeof(ir);assert(api.acquire_render_ir(session.host.core_instance,&ir)==0&&ir.texture_count==1);
+    const auto& t=ir.textures[0];assert(t.byte_len==proof.expected.size()&&std::equal(proof.expected.begin(),proof.expected.end(),t.pixels));
+    api.release_render_ir(session.host.core_instance,&ir);
+}
+static void check_background_work_contract(const UrgalCoreApiV1& api,const UrgalHostBitmapWorkApiV1* work,const fs::path& root){
+    for(int family=0;family<13;++family)check_background_work_case(api,work,root,family);
+    check_background_work_case(api,work,root,0,true);
+    check_background_work_case(api,work,root,0,false,true);
+    check_background_work_case(api,work,root,4,false,false,true);
+    check_background_work_case(api,work,root,5,false,false,true);
+    check_background_work_case(api,work,root,7,false,false,true);
+    std::puts("ETHORNELL_NATIVE_BACKGROUND_WORK_ABI=PASS FOUR_FULL_SINGLETONS EXACT_SELECTED_SOURCE NO_INITIAL_OVERWRITE_AND_ALIAS_REFUSED");
+    std::puts("ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP2_ABI=PASS RPL_STR_RTT_UNLINKED_MSC EXACT_COEFFICIENTS TRANSLATED_NODRAW_LINKED_REFUSED");
+    check_background_work_case(api,work,root,8,false,false,true);
+    check_background_work_case(api,work,root,9,false,false,true);
+    check_background_work_case(api,work,root,10,false,false,true);
+    std::puts("ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP3_ABI=PASS LIVE_RGB1_BACKB_BACKF_AND_BACKS EXACT_ROLE_COVERAGE");
+    check_background_work_case(api,work,root,11,false,false,true);
+    check_background_work_case(api,work,root,11,false,false,false,1);
+    check_background_work_case(api,work,root,11,false,false,false,2);
+    std::puts("ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP4_ABI=PASS BACKML_EXPLICIT_CURRENT_CLEAR NO_INITIAL_WRITE_STALE_ABSENT_REFUSED");
+    check_background_work_case(api,work,root,12,false,false,true);
+    std::puts("ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP5_ABI=PASS BACKML_RGB1_C0_FULL_IDENTITY PARTIAL_REFUSED");
+}
+
 int main(int argc, char** argv) {
     // Reuse the exact source-authored fixture for ordinary Godot launcher
     // acceptance, without copying an installed game or duplicating bytecode.
@@ -2345,9 +2860,25 @@ int main(int argc, char** argv) {
         assert((phase==1||phase==3||phase==5||phase==10||phase==15)&&fs::create_directory(root));
         prefix_gradient_fixture(root,phase);return 0;
     }
+    if(argc==4&&std::string_view(argv[1])=="--bitmap-background-fixture"){
+        const fs::path root(argv[2]);const auto family=std::stoi(argv[3]);assert(family>=0&&family<13&&fs::create_directory(root));background_work_fixture(root,family);return 0;
+    }
+    if(argc==4&&std::string_view(argv[1])=="--bitmap-background-contract"){
+        auto loaded=urgal::UrgalCoreLoader::instance().load(argv[2]);assert(loaded.ok());
+        Scratch scratch;check_background_work_case(*loaded.api,loaded.host_bitmap_work,scratch.path,std::stoi(argv[3]));return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--bitmap-retained-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));plain_retained_fixture(root,false);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--bitmap-work-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));bitmap_work_fixture(root,false);return 0;
+    }
+    if(argc==4&&(std::string_view(argv[1])=="--bitmap-priority-fixture"||std::string_view(argv[1])=="--bitmap-stateless-fixture")){
+        const fs::path root(argv[2]);const int mode=std::stoi(argv[3]);assert(mode>=0&&mode<=3&&fs::create_directory(root));bitmap_work_fixture(root,false,mode,std::string_view(argv[1])=="--bitmap-stateless-fixture");return 0;
+    }
     if(argc==3&&std::string_view(argv[1])=="--prefix-gradient-contract"){
         auto loaded=urgal::UrgalCoreLoader::instance().load(argv[2]);assert(loaded.ok());
-        Scratch scratch;check_prefix_gradient_contract(*loaded.api,scratch.path);return 0;
+        Scratch scratch;check_prefix_gradient_contract(*loaded.api,scratch.path);check_bitmap_work_contract(*loaded.api,loaded.host_bitmap_work,scratch.path);check_plain_retained_contract(*loaded.api,loaded.host_bitmap_work,scratch.path);check_background_work_contract(*loaded.api,loaded.host_bitmap_work,scratch.path);return 0;
     }
     assert(argc == 3);
     auto loaded = urgal::UrgalCoreLoader::instance().load(argv[1]);
@@ -2365,6 +2896,9 @@ int main(int argc, char** argv) {
     fixture(root / "a", 0x81, &tone);
     fixture(root / "b", 0x80);
     check_prefix_gradient_contract(api,root);
+    check_bitmap_work_contract(api,loaded.host_bitmap_work,root);
+    check_plain_retained_contract(api,loaded.host_bitmap_work,root);
+    check_background_work_contract(api,loaded.host_bitmap_work,root);
     {
         Session old(api, root / "a", root / "old_save");
         auto d = old.desc();

@@ -347,6 +347,41 @@ typedef struct UrgalHostInteractionApiV1 {
 typedef const UrgalHostInteractionApiV1* (*UrgalHostInteractionGetApiFn)(uint32_t version);
 
 
+/* Optional synchronous script-visible GPU bitmap operation, distinct from
+ * ordinary frame presentation and modal interaction. The callback is invoked
+ * on the creating thread inside an actual native opcode. It must not re-enter
+ * the core. Borrowed plan/source views and output buffer are valid only for
+ * this call. A successful callback returns the full exact normalized RGBX
+ * bitmap and commits any private GPU history; failure is terminal/refused.
+ */
+#define URGAL_HOST_BITMAP_WORK_EXPORT_SYMBOL "urgal_core_get_host_bitmap_work_api"
+#define URGAL_HOST_BITMAP_WORK_VERSION_1 1u
+#define URGAL_HOST_BITMAP_WORK_RETAINED 1u
+#define URGAL_HOST_BITMAP_WORK_DRAW 2u
+typedef struct UrgalHostBitmapWorkRequestV1 {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint64_t request_id;
+    uint64_t frame_index;
+    uint32_t width;
+    uint32_t height;
+    const UrgalRenderIrViewV1* draw_plan; /* null only for retained */
+    uint8_t* output_rgba8;
+    size_t output_len;
+} UrgalHostBitmapWorkRequestV1;
+typedef struct UrgalHostBitmapWorkCallbacksV1 {
+    uint32_t struct_size;
+    uint32_t reserved;
+    void* user_data;
+    int32_t (*execute)(void* user_data, const UrgalHostBitmapWorkRequestV1* request);
+} UrgalHostBitmapWorkCallbacksV1;
+typedef struct UrgalHostBitmapWorkApiV1 {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    int32_t (*enable)(UrgalCoreInstance* instance, const UrgalHostBitmapWorkCallbacksV1* callbacks);
+} UrgalHostBitmapWorkApiV1;
+typedef const UrgalHostBitmapWorkApiV1* (*UrgalHostBitmapWorkGetApiFn)(uint32_t version);
+
 /* Optional input observation, independent of rendering and frame leases.
  * State 0 means no admitted action scope, not terminal. The consumed fields
  * describe only the last successful step, not a queue or persistent history.

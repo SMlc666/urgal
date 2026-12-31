@@ -32,3 +32,14 @@ func capture(host: Object, aliases_by_hash: Dictionary, expected_frame_index := 
 		_previous = result.packet
 		_sequence += 1
 	return result
+
+
+## Same owned renderer stream, but explicit synchronous script bitmap
+## callbacks borrow their own immutable packet. They are not a replacement
+## native host or ordinary retained descriptor; always read their bytes.
+func capture_bitmap_work(source: Object,generation:int)->Dictionary:
+	if OS.get_thread_caller_id()!=_thread_id or source==null or generation<=0:
+		return {"ok":false,"error":"Foreign script bitmap texture work"}
+	var result:=_Packet._capture_complete(source,{},_source,_sequence+1,null,generation,false)
+	if result.ok:_sequence+=1
+	return result

@@ -358,6 +358,16 @@ func _initialize() -> void:
 	retained["scene_sequence"]="4";retained["forced"]=false;assert(not Plan.compile(retained,packet,11).ok)
 	feedback_plan["scene_sequence"]="4";assert(not Plan.compile(feedback_plan,packet,11).ok)
 	print("NATIVE_CURRENT_PREFIX_FEEDBACK_PLAN=PASS EXACT_ROSTER_EPOCH_RETAINED_SEQUENCE_NEGATIVES")
+	# The explicit callback gets its own immutable source receipt and cannot
+	# replace the previously bound ordinary host or its prior packet.
+	var other_host:=GeneratedHost.new()
+	assert(not source.capture(other_host,{},11).ok)
+	var work_packet:=source.capture_bitmap_work(other_host,11)
+	assert(work_packet.ok and work_packet.packet.belongs_to(source.source()))
+	var next_ordinary:=source.capture(host,{},11)
+	assert(next_ordinary.ok and next_ordinary.packet.sequence()>work_packet.packet.sequence())
+	assert(work_packet.packet.sequence()>packet.sequence())
+	print("NATIVE_SCRIPT_BITMAP_PACKET=PASS EXPLICIT_SOURCE_SAME_STREAM ORDINARY_HOST_NOT_REPLACED")
 
 	var parsed = JSON.parse_string(JSON.stringify(plan))
 	var result := Plan.compile(parsed,packet,11)

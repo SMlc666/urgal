@@ -1,5 +1,6 @@
 #include "gdext/godot_bindings.hpp"
 #include "gdext/core_host_state.hpp"
+#include "gdext/core_host_render_textures.hpp"
 #include "urgal_reader.hpp"
 
 #include <algorithm>
@@ -361,6 +362,53 @@ int64_t array_count(OwnedVariant& reply) {
         size.type() == GDEXTENSION_VARIANT_TYPE_INT ? variant_to_int64(size.data) : -1;
 }
 
+struct GodotBitmapWorkProvider final : core_host::BitmapWorkProvider {
+    OwnedVariant provider;
+    int32_t execute(const UrgalHostBitmapWorkRequestV1& request) override {
+        constexpr size_t max_bytes=64u*1024u*1024u;
+        if(request.struct_size!=sizeof(request)||request.request_id==0||!std::in_range<int64_t>(request.request_id)||
+           !std::in_range<int64_t>(request.frame_index)||request.frame_index==0||request.width==0||request.height==0||
+           request.width>8192||request.height>8192||request.output_len!=static_cast<size_t>(request.width)*request.height*4||
+           request.output_len>max_bytes||!request.output_rgba8)return URGAL_CORE_ERR_INVALID_ARG;
+        std::string commands,descriptors="[";
+        std::vector<uint8_t> payload;
+        if(request.kind==URGAL_HOST_BITMAP_WORK_DRAW){
+            auto* ir=request.draw_plan;
+            if(!ir||ir->struct_size!=sizeof(*ir)||ir->ir_version!=2||ir->generation!=request.frame_index||
+               !ir->command_bytes||ir->command_byte_len==0||ir->command_byte_len>max_bytes||
+               ir->texture_count>512||(ir->texture_count!=0&&!ir->textures))return URGAL_CORE_ERR_INVALID_ARG;
+            commands.assign(reinterpret_cast<const char*>(ir->command_bytes),ir->command_byte_len);
+            if(commands.find('\0')!=std::string::npos)return URGAL_CORE_ERR_INVALID_ARG;
+            for(uint32_t i=0;i<ir->texture_count;++i){
+                const auto& t=ir->textures[i];
+                if(t.struct_size!=sizeof(t)||t.texture_id==0||t.width==0||t.height==0||t.width>16384||t.height>16384||
+                   t.generation!=request.frame_index||t.pixel_format!=URGAL_PIXEL_FORMAT_RGBA8888||
+                   t.stride_bytes!=t.width*4u||t.byte_len!=static_cast<size_t>(t.stride_bytes)*t.height||
+                   t.byte_len>max_bytes-payload.size()||!t.pixels)return URGAL_CORE_ERR_INVALID_ARG;
+                std::vector<uint8_t> slice(t.pixels,t.pixels+t.byte_len);
+                using namespace core_host::render_textures;
+                if(i)descriptors+=",";
+                descriptors+="{\"key\":\"img_"+hex(content_hash(t.width,t.height,slice))+"\",\"width\":"+std::to_string(t.width)+
+                    ",\"height\":"+std::to_string(t.height)+",\"offset\":"+std::to_string(payload.size())+",\"bytes\":"+std::to_string(t.byte_len)+"}";
+                payload.insert(payload.end(),slice.begin(),slice.end());
+            }
+        }else if(request.kind!=URGAL_HOST_BITMAP_WORK_RETAINED||request.draw_plan)return URGAL_CORE_ERR_INVALID_ARG;
+        descriptors+="]";
+        OwnedVariant kind,id,frame,width,height,plan,rows,bytes,reply;
+        set_return_int(kind.data,request.kind);set_return_int(id.data,static_cast<int64_t>(request.request_id));
+        set_return_int(frame.data,static_cast<int64_t>(request.frame_index));set_return_int(width.data,request.width);set_return_int(height.data,request.height);
+        set_return_string(plan.data,commands);set_return_string(rows.data,descriptors);set_return_bytes(bytes.data,payload);
+        const GDExtensionConstVariantPtr args[]={kind.data,id.data,frame.data,width.data,height.data,plan.data,rows.data,bytes.data};
+        if(!provider.call_method("execute_native_bitmap_work",reply,args,8)||reply.type()!=GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY)
+            return URGAL_CORE_ERR_UNSUPPORTED;
+        auto pixels=variant_to_bytes(reply.data,request.output_len);
+        if(pixels.size()!=request.output_len)return URGAL_CORE_ERR_UNSUPPORTED;
+        for(size_t i=3;i<pixels.size();i+=4)if(pixels[i]!=255)return URGAL_CORE_ERR_UNSUPPORTED;
+        std::memcpy(request.output_rgba8,pixels.data(),pixels.size());
+        return URGAL_CORE_OK;
+    }
+};
+
 struct GodotReadProvider final : core_host::VfsReadProvider {
     OwnedVariant provider;
 
@@ -465,7 +513,7 @@ struct MethodCallSpec {
     bool is_static = false;
 };
 // Fixed storage keeps userdata pointers stable across all registrations.
-constexpr size_t kRegisteredMethodCount = 78;
+constexpr size_t kRegisteredMethodCount = 79;
 std::array<MethodCallSpec, kRegisteredMethodCount> method_specs{};
 size_t method_spec_count = 0;
 
@@ -661,6 +709,14 @@ std::unique_ptr<core_host::VfsReadProvider> make_godot_read_provider(GDExtension
         if (!predicate(object, "has_method", method)) return {};
     }
     return read_provider;
+}
+
+std::unique_ptr<core_host::BitmapWorkProvider> make_godot_bitmap_work_provider(GDExtensionConstVariantPtr value){
+    auto work=std::make_unique<GodotBitmapWorkProvider>();
+    work->provider.copy_from(value);
+    if(work->provider.type()!=GDEXTENSION_VARIANT_TYPE_OBJECT||!predicate(work->provider,"is_class","RefCounted")||
+       !predicate(work->provider,"has_method","execute_native_bitmap_work"))return {};
+    return work;
 }
 
 } // namespace urgal::gdext

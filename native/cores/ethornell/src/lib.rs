@@ -89,6 +89,7 @@ struct State {
     interactions_enabled: bool,
     message_generation: u64,
     pending_message: Option<PendingMessage>,
+    bitmap_frame_hint: std::rc::Rc<std::cell::Cell<u64>>,
     // Runtime precedes the lease, so its final store callbacks remain
     // exclusive through all VM teardown.
     _save_writer: Option<SaveWriterLease>,
@@ -362,6 +363,7 @@ unsafe extern "C" fn create(
             interactions_enabled: false,
             message_generation: 0,
             pending_message: None,
+            bitmap_frame_hint: std::rc::Rc::new(std::cell::Cell::new(0)),
             _save_writer: save_writer,
         };
         unsafe { out.write(Instance::into_raw(state, AudioQueue::new())) };
@@ -427,6 +429,11 @@ unsafe extern "C" fn step(
                 .clock_ns
                 .checked_add(dt_us * 1000)
                 .ok_or(URGAL_CORE_ERR_INTERNAL)?;
+            s.bitmap_frame_hint.set(
+                s.frame_index
+                    .checked_add(1)
+                    .ok_or(URGAL_CORE_ERR_INTERNAL)?,
+            );
             if let Err(error) = s.runtime.step(next) {
                 let code = if matches!(
                     &error,
@@ -787,6 +794,50 @@ pub extern "C" fn urgal_core_get_host_interaction_api(
 ) -> *const UrgalHostInteractionApiV1 {
     if version == URGAL_HOST_INTERACTION_VERSION_1 {
         &INTERACTION_API
+    } else {
+        core::ptr::null()
+    }
+}
+
+unsafe extern "C" fn enable_bitmap_work(
+    instance: *mut UrgalCoreInstance,
+    callbacks: *const UrgalHostBitmapWorkCallbacksV1,
+) -> i32 {
+    unsafe {
+        Instance::owner_call(instance, |s| {
+            if s.frame_index != 0
+                || callbacks.is_null()
+                || s.borrowed.is_some()
+                || s.borrowed_ir.is_some()
+            {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            if (*callbacks).struct_size as usize != size_of::<UrgalHostBitmapWorkCallbacksV1>() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let callback = *callbacks;
+            if callback.reserved != 0 || callback.execute.is_none() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let plan = s.plan_host.as_ref().ok_or(URGAL_CORE_ERR_UNSUPPORTED)?;
+            let executor = plan.bitmap_executor(s.bitmap_frame_hint.clone(), callback);
+            s.runtime
+                .enable_bitmap_work(executor)
+                .map_err(|_| URGAL_CORE_ERR_INVALID_ARG)
+        })
+    }
+}
+static BITMAP_WORK_API: UrgalHostBitmapWorkApiV1 = UrgalHostBitmapWorkApiV1 {
+    abi_version: URGAL_HOST_BITMAP_WORK_VERSION_1,
+    struct_size: size_of::<UrgalHostBitmapWorkApiV1>() as u32,
+    enable: Some(enable_bitmap_work),
+};
+#[unsafe(no_mangle)]
+pub extern "C" fn urgal_core_get_host_bitmap_work_api(
+    version: u32,
+) -> *const UrgalHostBitmapWorkApiV1 {
+    if version == URGAL_HOST_BITMAP_WORK_VERSION_1 {
+        &BITMAP_WORK_API
     } else {
         core::ptr::null()
     }

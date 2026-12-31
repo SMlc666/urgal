@@ -58,6 +58,11 @@ struct VfsReadProvider {
     }
 };
 
+struct BitmapWorkProvider {
+    virtual ~BitmapWorkProvider() = default;
+    virtual int32_t execute(const UrgalHostBitmapWorkRequestV1& request) = 0;
+};
+
 struct HostVfsFile {
     std::FILE* fp = nullptr;
     Reader::Ptr reader;
@@ -78,6 +83,8 @@ void init_host_tables(UrgalCoreHostInstance* host);
 struct UrgalCoreHostInstance {
     const UrgalCoreApiV1* api = nullptr;
     const UrgalHostInteractionApiV1* interaction_api = nullptr;
+    const UrgalHostBitmapWorkApiV1* bitmap_work_api = nullptr;
+    std::unique_ptr<core_host::BitmapWorkProvider> bitmap_work_provider;
     bool interactions_enabled = false;
     bool interaction_pending = false;
     UrgalCoreInstance* core_instance = nullptr;

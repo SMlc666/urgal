@@ -77,6 +77,7 @@ void complete_core_load(UrgalCoreHostInstance& host, const urgal::CoreLoadResult
         host.destroy_instance();
         host.api = loaded.api;
         host.interaction_api = loaded.host_interaction;
+        host.bitmap_work_api=loaded.host_bitmap_work;
     }
     host.last_error.clear();
     set_return_bool(result, true);
@@ -482,6 +483,30 @@ std::string quote_interaction_text(const char* raw, size_t len) {
     text += '"';
     return text;
 }
+int32_t host_bitmap_work_execute(void* opaque,const UrgalHostBitmapWorkRequestV1* request) noexcept{
+    auto* host=static_cast<UrgalCoreHostInstance*>(opaque);
+    if(!host||!request||!host->on_owner_thread()||host->provider_call||host->core_transition||!host->bitmap_work_provider||
+       host->frame_index==std::numeric_limits<uint64_t>::max()||request->frame_index!=host->frame_index+1)return URGAL_CORE_ERR_INVALID_ARG;
+    const ActiveFlag busy(host->provider_call);
+    try{return host->bitmap_work_provider->execute(*request);}catch(...){return URGAL_CORE_ERR_INTERNAL;}
+}
+
+void call_core_host_enable_bitmap_work(void*,GDExtensionClassInstancePtr instance,const GDExtensionConstVariantPtr* args,
+        GDExtensionInt argc,GDExtensionVariantPtr ret,GDExtensionCallError* err){
+    if(argc!=1){err->error=GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS;return;}
+    auto* host=static_cast<UrgalCoreHostInstance*>(instance);
+    if(!can_enter_core(*host)||!host->core_instance||!host->bitmap_work_api||host->frame_index!=0||host->bitmap_work_provider){
+        set_return_bool(ret,false);return;
+    }
+    auto provider=make_godot_bitmap_work_provider(args[0]);
+    if(!provider){set_return_bool(ret,false);return;}
+    host->bitmap_work_provider=std::move(provider);
+    const UrgalHostBitmapWorkCallbacksV1 callbacks{sizeof(UrgalHostBitmapWorkCallbacksV1),0,host,host_bitmap_work_execute};
+    const auto status=host->bitmap_work_api->enable(host->core_instance,&callbacks);
+    if(status!=URGAL_CORE_OK)host->bitmap_work_provider.reset();
+    set_return_bool(ret,status==URGAL_CORE_OK);
+}
+
 void call_core_host_interaction(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*,
         GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
@@ -1085,6 +1110,8 @@ void register_core_host_bindings() {
         register_method(cls, "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,
             {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "enable_host_interactions", call_core_host_enable_interactions, GDEXTENSION_VARIANT_TYPE_BOOL, {});
+        register_method(cls,"enable_host_bitmap_work",call_core_host_enable_bitmap_work,GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"provider",GDEXTENSION_VARIANT_TYPE_OBJECT}});
         register_method(cls, "host_interaction_json", call_core_host_interaction, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "respond_host_interaction", call_core_host_respond_interaction, GDEXTENSION_VARIANT_TYPE_INT,
             {{"request_id", GDEXTENSION_VARIANT_TYPE_INT}, {"generation", GDEXTENSION_VARIANT_TYPE_INT}, {"action", GDEXTENSION_VARIANT_TYPE_INT}});

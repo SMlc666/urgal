@@ -36,19 +36,20 @@ built="$target_dir/aarch64-linux-android/release/liburgal_${core}_core.so"
 test -f "$built"
 
 # Validate the new build before placing it at the inspected export path.
-# The independent message query is implemented only by Ethornell; a
-# future accidental export must remain a build failure for every core.
+# The optional interaction and explicit bitmap work capabilities are
+# implemented only by Ethornell; any accidental extra export is a failure.
 "$toolchain/llvm-nm" -D --defined-only "$built" |
   awk -v core="$core" '
     $NF=="urgal_core_get_api" { base++ }
     $NF=="urgal_core_get_host_interaction_api" && core=="ethornell" { interaction++ }
-    $NF ~ /^urgal_/ && $NF!="urgal_core_get_api" && !($NF=="urgal_core_get_host_interaction_api" && core=="ethornell") { bad=1 }
+    $NF=="urgal_core_get_host_bitmap_work_api" && core=="ethornell" { bitmap_work++ }
+    $NF ~ /^urgal_/ && $NF!="urgal_core_get_api" && !(($NF=="urgal_core_get_host_interaction_api" || $NF=="urgal_core_get_host_bitmap_work_api") && core=="ethornell") { bad=1 }
     END {
-      if (base!=1 || interaction!=(core=="ethornell" ? 1 : 0) || bad) {
+      if (base!=1 || interaction!=(core=="ethornell" ? 1 : 0) || bitmap_work!=(core=="ethornell" ? 1 : 0) || bad) {
         print "Unexpected/missing Android core C ABI exports for " core > "/dev/stderr"
         exit 1
       }
-      printf "ANDROID_NATIVE_CORE_EXPORTS=PASS core=%s base=%d host_interaction=%d\n",core,base,interaction
+      printf "ANDROID_NATIVE_CORE_EXPORTS=PASS core=%s base=%d host_interaction=%d bitmap_work=%d\n",core,base,interaction,bitmap_work
     }'
 dynamic="$("$toolchain/llvm-readelf" -d "$built")"
 if grep -Eq 'lib(c\+\+_shared|stdc\+\+|c\.so\.6|asound|pulse|jack|vulkan|X11|wayland|EGL|GL\.so)' <<<"$dynamic"; then

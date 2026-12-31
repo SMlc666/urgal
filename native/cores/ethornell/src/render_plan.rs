@@ -3,13 +3,20 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 use ethornell_vm::{
-    HostPlanTexture, HostRenderPlan, HostTexturePixels, HostTextureSink,
+    HostBitmapWork, HostBitmapWorkExecutor, HostPlanTexture, HostRenderPlan, HostTexturePixels,
+    HostTextureSink,
     core::{EthornellError, Result as VmResult},
     image::DecodedImage,
     render::{HostPlanBlend, RenderCommand, TextureHandle, TextureId},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+    sync::Arc,
+};
 use urgal_core_host::{
     abi::*,
     render::{
@@ -509,6 +516,98 @@ impl PlanHost {
             count: draws.len() as u32,
             bytes: Arc::new(bytes),
             textures,
+        })
+    }
+}
+
+struct BitmapWorkExecutor {
+    owner: PlanHost,
+    frame_hint: Rc<Cell<u64>>,
+    callback: UrgalHostBitmapWorkCallbacksV1,
+}
+
+impl PlanHost {
+    pub(super) fn bitmap_executor(
+        &self,
+        frame_hint: Rc<Cell<u64>>,
+        callback: UrgalHostBitmapWorkCallbacksV1,
+    ) -> Box<dyn HostBitmapWorkExecutor> {
+        Box::new(BitmapWorkExecutor {
+            owner: PlanHost {
+                store: self.store.clone(),
+                failed: false,
+                last_sequence: 0,
+            },
+            frame_hint,
+            callback,
+        })
+    }
+}
+
+impl HostBitmapWorkExecutor for BitmapWorkExecutor {
+    fn execute(&mut self, mut request: HostBitmapWork<'_>) -> VmResult<DecodedImage> {
+        let frame = self.frame_hint.get();
+        let [width, height] = request.size;
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0 && n <= 64 * 1024 * 1024)
+            .ok_or_else(|| vm_error("native bitmap work output budget"))?;
+        if frame == 0 || request.id == 0 {
+            return Err(vm_error("unowned native bitmap work generation"));
+        }
+        let mut out = vec![0; bytes];
+        let lease = if request.retained {
+            None
+        } else {
+            let mut sink = TextureSink(self.owner.store.clone());
+            let (plan, ids) = request.build_plan(&mut sink)?;
+            // The explicit readback plan borrows the same real texture store,
+            // but does not move the normal published scene sequence.
+            let result = self
+                .owner
+                .capture_inner(plan, frame)
+                .map_err(|(message, _)| vm_error(message))
+                .and_then(|packet| packet.acquire(frame).map_err(vm_error));
+            for id in ids {
+                sink.remove_texture(id);
+            }
+            Some(result?)
+        };
+        let wire = UrgalHostBitmapWorkRequestV1 {
+            struct_size: std::mem::size_of::<UrgalHostBitmapWorkRequestV1>() as u32,
+            kind: if request.retained {
+                URGAL_HOST_BITMAP_WORK_RETAINED
+            } else {
+                URGAL_HOST_BITMAP_WORK_DRAW
+            },
+            request_id: request.id,
+            frame_index: frame,
+            width,
+            height,
+            draw_plan: lease.as_ref().map_or(std::ptr::null(), |lease| &lease.view),
+            output_rgba8: out.as_mut_ptr(),
+            output_len: bytes,
+        };
+        let call = self
+            .callback
+            .execute
+            .ok_or_else(|| vm_error("missing native bitmap work callback"))?;
+        let status = unsafe { call(self.callback.user_data, &wire) };
+        if status != URGAL_CORE_OK {
+            return Err(EthornellError::UnsupportedFormat(
+                "native GPU script bitmap transaction was refused".into(),
+            ));
+        }
+        if out.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return Err(vm_error(
+                "native GPU script bitmap did not return normalized RGBX",
+            ));
+        }
+        Ok(DecodedImage {
+            width,
+            height,
+            rgba: out,
         })
     }
 }

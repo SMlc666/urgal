@@ -539,6 +539,39 @@ pub struct UrgalHostInteractionApiV1 {
     >,
     pub respond: Option<unsafe extern "C" fn(*mut UrgalCoreInstance, u64, u64, i32) -> i32>,
 }
+pub const URGAL_HOST_BITMAP_WORK_VERSION_1: u32 = 1;
+pub const URGAL_HOST_BITMAP_WORK_RETAINED: u32 = 1;
+pub const URGAL_HOST_BITMAP_WORK_DRAW: u32 = 2;
+#[repr(C)]
+pub struct UrgalHostBitmapWorkRequestV1 {
+    pub struct_size: u32,
+    pub kind: u32,
+    pub request_id: u64,
+    pub frame_index: u64,
+    pub width: u32,
+    pub height: u32,
+    pub draw_plan: *const UrgalRenderIrViewV1,
+    pub output_rgba8: *mut u8,
+    pub output_len: usize,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalHostBitmapWorkCallbacksV1 {
+    pub struct_size: u32,
+    pub reserved: u32,
+    pub user_data: *mut c_void,
+    pub execute:
+        Option<unsafe extern "C" fn(*mut c_void, *const UrgalHostBitmapWorkRequestV1) -> i32>,
+}
+#[repr(C)]
+pub struct UrgalHostBitmapWorkApiV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub enable: Option<
+        unsafe extern "C" fn(*mut UrgalCoreInstance, *const UrgalHostBitmapWorkCallbacksV1) -> i32,
+    >,
+}
+
 // SAFETY: `UrgalCoreApiV1` holds only immutable static C strings and function pointers.
 unsafe impl Sync for UrgalCoreApiV1 {}
 

@@ -2226,14 +2226,32 @@ one actual scene-binding rejection after GPU work, stale retired slot
 refusal and altered retained-token refusal. It must still execute in
 official CI; local headless compilation is not that proof.
 
-**Still explicitly unresolved:** native Graph91:05 capture can invoke
-the identical mode4 callback on only the clipped destination region and
-mutate the same retained private feedback. Source controls demonstrate
-239/240 altered following ordinary histories; therefore a capture that
-includes a visible configured feedback owner is refused before caller
-bitmap mutation until the existing GPU history and script-visible
-capture can share a genuine transaction. Priority-excluded captures
-remain supported. Private/moved/masked/window effects, global movie
+**Still explicitly unresolved:** exact current 1.656.2 native dispatch
+tables contain Graph90:04 (retained backbuffer copy) and Graph90:05
+(new full-current-display bitmap + priority-bounded actual manager draw),
+but Graph91:05 is **absent**. The newer portable Graph91:05 contract can
+invoke equivalent clipped mode4 math; independent callback controls
+demonstrate 239/240 altered following ordinary histories. Do not confuse
+that clipped mathematical qualification with a current native opcode.
+
+The actual current 90:05 route allocates the destination and traverses
+the native root/child display chain through the packed unsigned priority.
+Its mode4 callback modifies the same private retained feedback; an
+included owner is now explicitly refused *before* changing any bitmap
+slot. Priority-excluded portable behavior is retained. Actual 90:04
+copies the retained backbuffer and must not recompose after mode4 changes.
+Even if the object was just released, the last accepted image can still
+contain feedback; it too is refused before changing the slot. The typed
+host-render refusal is not a guest save or modal error. New tests
+demonstrate the previous strict host silently completed both real
+ordinary work-bitmap opcodes; now both return a precise unsupported
+status without attempting to write BGIError.txt. Current composed
+1,278 unit/20 ordinary generated cases pass. Neither opcode is claimed
+fully synchronized. A true explicit GPU bitmap transaction must return
+only the requested script-visible bitmap and update the exact private
+history without replacing the displayed scene. Allocation zero-init is
+not established, so a first bounded capture must have an actual full
+overwriting source before any destination-reading effect. Private/moved/masked/window effects, global movie
 overlap, unknown profiles and unsupported canvas ownership are not
 qualified. This does not claim full native Effector or game parity.
 
@@ -2265,3 +2283,353 @@ shaders. The existing normal launcher hardware test now requires
 those five actual authored frames on its one resident main device,
 one compute effect and zero CPU submissions. That specific hosted
 main-device ordinary gate remains unexecuted locally.
+### Current Graph90 work bitmap: bounded synchronous shared-render path
+
+The refusal above is now lifted for the following exact bounded current
+1.656.2 cases, and **only** when the resident host capability is negotiated:
+
+- Real Graph90:05 creates a new unaliased slot. The actual root draw order
+  must begin with a complete active format1 BackN overwrite (no clip,
+  transform, dependent child, invalid source, or partial priority), then
+  qualified full-main mode4 owners included by the actual priority. The
+  issuing opcode synchronously sends the ordinary typed immutable source
+  plan to the same renderer; its private feedback history is committed
+  only after the exact new bitmap pixels exist. The slot is installed by
+  the same native bitmap resource operation before the next BP opcode.
+- Real Graph90:04 reads exactly the last accepted resident image with
+  matching size and owner. It must not rerun the display chain or update
+  feedback. In particular, a preceding Graph90:05 in the same native
+  step may update history while the retained accepted display is still
+  unchanged.
+- No secondary device/renderer, fabricated texture, reentrant guest
+  callback or ordinary CPU presentation. The host capability is an
+  independent versioned ABI. It transfers explicit bounded source
+  snapshots with the same native texture ownership stream and consumes
+  only the requested script bitmap. The existing render-thread owner
+  uses its finalized COPY_FROM target and shared capture budget.
+  Godot 4.7's [RenderingDevice::texture_get_data implementation](https://github.com/godotengine/godot/blob/4.7-stable/servers/rendering/rendering_device.cpp)
+  validates render-thread ownership/usage and performs the required graph
+  flush/fence. Ordinary frame submission still has zero synchronous
+  readbacks/submits/syncs; the explicit opcode has different semantics
+  because the game requests a CPU-visible bitmap.
+- Unsupported target, stale owner, aliased destination, arbitrary
+  partial/linked/private/moved/masked chain, unknown profile,
+  mismatched response shape or nonopaque response fail closed. Exact
+  newer Graph91:05 remains unqualified. The existing stateless graph
+  capture path is not broadened by this work.
+
+Local generated evidence: 1,278 VM unit tests, 21 ordinary entry cases,
+native core unit test, actual C ABI with two synchronous callbacks in the
+same BP step, exact next-opcode texture bytes (both independent results),
+aliased/nonopaque refusal, strict Godot packet and actual GDExtension
+callback negotiation/admission, and prior ordinary handoff all passed.
+The ordinary native C ABI fixture independently expects authored
+RGBX (40,68,100) → retained (20,34,50) → redrawn (30,51,75).
+A new real ordinary launcher Vulkan fixture and the independent
+resident-device stage2/3 oracle verify all requested pixels, rejected
+capture rollback, preserved display and next-frame history with zero CPU
+scene submissions; both compile locally but **hardware execution is
+pending official hosted main RenderingDevice CI**. The generated
+headless reference provider validates only ABI/VM consumption, not GPU
+readback. This is not full work-bitmap or original-title acceptance.
+
+### Current root-priority bitmap: shared four-prefix source compiler
+
+The previous narrow full-BackN + feedback capture is now composed using
+the *same* ordinary source/texture compiler and typed command lowering,
+with an independent temporary source allocation scope. No secondary
+renderer, duplicate shader or new host ABI. Native Graph90:05 compares
+the actual packed unsigned root key (upper 16-bit priority plus native
+sort fields); the ordinary projected-Sprite/BackF compatibility reorder
+is **not** reused. The selected roots must have unique exact packed
+order and matching effective priority; tied, linked, private,
+multi-item or unknown root order refuses. Roots strictly beyond the
+requested priority do not execute. All retained private owner epochs,
+including excluded owners, still belong to the one shared history
+transaction. A source map or wave allocation is never confused with the
+script bitmap or retained display, and its temporary texture IDs retire
+after the immutable lease has been acquired.
+
+Scope: first actual active full format1 BackN overwrite, then only
+already source-qualified current Effector modes 0 (displacement),
+1 (gradient), 2 (ripple), 3 (fixed16 affine), and 4 (feedback), or an exact
+further full BackN; at least one included mode4 is required by this
+transaction route. Independent ordinary base and later effect descriptor
+budgets/validity checks remain the same. Other native object families,
+mismatched priority transforms, equal packed key insertion rules,
+arbitrary aliasing, windows, partial/private targets and newer-profile
+Graph91:05 remain explicitly unqualified. Stateless-only GPU prefix
+work and existing stateless retained readback also need independent
+qualification; this change must not be read as claiming those paths.
+
+Generated actual BP controls create the roots in reverse priority order:
+pure mode at 50, included feedback at 100, excluded feedback at 200.
+A cutoff at 100 followed by retained 90:04 returns two distinct exact
+800x600 RGBA textures. The prior narrow executable truthfully refused
+the mixed gradient case before the callback. The reused compiler accepts
+all four cases; independent integer reference checks all two returned
+full bitmap byte arrays per case (3,840,000 bytes total per case), exact owner and
+order, raw displacement and retained wave/table descriptors. The actual
+ordinary launcher GPU gates contain four cases with exact 3-frame image
+references and no ordinary CPU display/readback; the existing resident
+Stage2/3 oracle now verifies the excluded owner's next actual history
+against a separately calculated image after explicit capture, rejection
+and forced present. These hardware tests compile locally but await
+official hosted execution; no headless/native provider success is a GPU
+or original commercial-title pass.
+
+### Current pure-only work and retained display after release
+
+The same exact Graph90 work capability now handles a selected current
+pure Effector root even when there is no feedback owner. Actual 90:05
+compiles the qualified BackN/packed-root source chain with the ordinary
+presenter, reads only the explicit owned offscreen target and returns
+its normalized script-visible bitmap. A genuinely stateless transaction
+has no provisional/final private-history commit and never binds that
+work target to the scene. Where a previous stateful owner was actually
+released, the existing ownership roster still controls normal retirement.
+
+Actual 90:04 remembers whether the last emitted ordinary scene contained
+one of the five exact GPU prefix command families. Normal hosted stepping
+remains blocked until the prior render owner has accepted its scene;
+the retained callback validates that exact displayed target/physical
+generation. Releasing or changing a pure Effector before the opcode
+cannot turn its actual retained image into a newly recomposed CPU scene.
+An explicit retained request before any accepted display refuses rather
+than assuming a blank canvas. No ordinary synchronous readback or
+CPU display path. No additional host ABI.
+
+Actual generated BP controls for all four pure classes:
+first ordinary source contains two colors, then the script mutates the
+same bitmap allocation and performs 90:05, releases the pure owner,
+then performs 90:04. The prior generalized executable returned success
+with zero callbacks (silent CPU recomposition). The corrected native
+C ABI executes both callbacks in the same BP step, sends an empty
+feedback-owner roster with exact source/map/wave descriptors, and
+the next two script bitmap frames match the independent transformed live
+and old retained references (15,360,000 bytes total across four cases).
+The actual GDExtension gradient control also passes both callback
+packets and exact subsequent texture bytes; all ordinary mixed feedback
+callbacks are still green. Four real ordinary hosted Vulkan generated
+fixtures and a shared-device Stage2/3 stateless work/retained/cold
+refusal oracle compile locally and remain pending official execution.
+No claim of commercial-title or handset acceptance.
+
+Still unqualified: arbitrary non-prefix stateless scene 90:04 retained
+semantics, nonselected/unproven native families, linked/private/moved or
+aliased priority chains, equal packed-key manager order, alpha/fourth-byte
+domains beyond normalized RGBX, and the distinct newer Graph91:05
+capture. Existing stateless CPU path is not claimed universally exact.
+
+### Uniform current strict retained Graph90:04
+
+The actual current retained-copy entry (44A0B0) does not depend on
+whether an Effector is present. All strict current 1.656.2 resident
+Graph90:04 requests now use the one negotiated exact displayed target
+callback; the previous prefix-membership tracking is removed. No re-draw,
+history mutation, inferred static image or CPU scene synthesis. An
+unnegotiated strict host or missing accepted physical owner is an
+explicit refusal before the native script bitmap changes. Older and
+standalone/non-strict profiles remain separate.
+
+Actual authored ordinary plain BackN regression: previous image RGBX
+(40,68,100), then mutate the same source to (90,44,200) in the next BP
+step and request 90:04. Prior pure-aware build silently returns success
+with zero callbacks and the wrong visible retained pixel (90,44,200,255).
+Corrected C ABI dispatches exactly one retained callback (no draw plan),
+and all 1,920,000 next texture bytes equal the earlier accepted RGBX.
+No-capability and first-step no-accepted-owner cases are refused.
+Actual new GDExtension retained callback/texture passes, as do previous
+mixed and pure work contracts. Ordinary hosted two full RGBA frame
+fixture compiles but awaits actual main-device CI. This closes the
+current strict uniform retained route, not arbitrary Graph90:05 priority
+capture, raw alpha or newer native profiles.
+
+### Current strict prioritized work: actual full singleton background
+
+The current background manager is a native singleton: its concrete
+class-change path (43E190) destroys the previous background before
+creating the new class. The former first-BackN-only explicit capture
+qualification could therefore never represent a BackD/BackGRD/BackDST
+subscriber by placing a fake BackN behind it. Each must itself prove
+a complete first write to the newly allocated current RGBX target.
+
+Current strict Graph90:05 now follows the one negotiated GPU work path,
+independent of whether an Effector exists. This first group admits the
+active current full in-bounds format1 BackN, selected source BackD,
+source-proven BackGRD Q16 and BackDST signed map callback as the actual
+first overwrite. The shared ordinary source compiler/lowerer and exact
+packed root priority ordering are reused. Included qualified Effector
+roots can still follow. Unknown class, linked/private/multi-item roots,
+aliased slot, unknown tie/priority, clipped or partial first source, or
+no selected first overwrite refuse before writing a script bitmap. An
+excluded singleton cannot turn uninitialized native allocation into a
+fabricated black CPU composition. Older/non-strict and distinct newer
+portable capture behavior are not claimed current native equivalents.
+
+Actual generated current BP/C ABI: four full singleton classes mutate the
+same live source after prior ordinary display, then request prioritized
+90:05 and display its next captured bitmap. The older CPU capture
+silently completed with zero owned callbacks; importantly **all four
+old generated pixel arrays already matched** the independent reference
+(0 of 1,920,000 bytes unequal each), so this is verified shared ownership
+and removal of that CPU path, not a claimed visual defect in these
+specific exact cases. Corrected C ABI executes one owned callback per
+family, validates exact source/table-selected generation and actual map
+words, and all four next bitmap arrays remain exact. Actual four
+GDExtension packet admissions and next textures pass. Priority-excluded
+no-overwrite and alias cases explicitly refuse. Four real ordinary
+hosted Vulkan two-frame gates compile locally; actual main-device
+execution remains required. Further singleton classes (RPL/STR/RTT/MSC,
+paired BackF/B/etc.) are not admitted until their first-write target
+contracts are independently qualified.
+
+### Current full singleton prioritized work: additional exact group
+
+Four further current full-write backgrounds are admitted as the first
+actual singleton callback, without a fake BackN, second device, copied
+renderer or CPU image synthesis:
+
+- BackRPL: actual source format1, unshifted source descriptor covering
+  the complete current target, full vector map extent and qualified
+  retained wave/filter receipt. Translated/partial target remains refused.
+- BackSTR/BackRTT: actual source-qualified direct full-target
+  `NativeAffineBackground::Copy` RGB1 inverse mapping; source-outside
+  RGB zero is the known direct callback, not a fabricated destination
+  base. A valid format mismatch/NoDraw cannot initialize the allocated
+  bitmap and is explicitly refused.
+- BackMSC: unlinked current primary, complete source format1 and exact
+  zero destination retention. A linked/stale secondary may leave an
+  uninitialized prefix for the primary mix, so linked is not admitted
+  here. All first-target clips must actually cover every target pixel.
+
+Actual generated BP cases cover a nontrivial retained BackRPL wave/map,
+BackSTR current 0x10004 reciprocal Q16 start (1599,1199), step 65532 and
+Q4, BackRTT nearest inverse scale, BackMSC level26 top-left block27,
+each followed by live source mutation and current prioritized work.
+First-group strict executable refuses these four before callback; the
+older CPU path had already matched independent pixels in these specific
+fixtures (zero unequal of 1,920,000 each). Corrected actual C ABI uses
+one owned callback per family, validates all raw map/wave/axis/selected
+source descriptors and exact next texture. Actual translated RPL,
+valid affine NoDraw and linked MSC controls remain refused. All four
+new GDExtension source/next-texture fixtures are green; prior four
+families and previous mixed/pure/retained controls are unchanged.
+Eight current singleton families now have exact source admission
+within the stated first-write bounds. Eight actual ordinary two-frame
+hosted Vulkan fixtures compile; no main-device hardware or commercial
+title is claimed locally. Paired/multi-role BackB/F/S/ML and all
+unknown linked/private scene chains remain separately unqualified.
+
+### Current prioritized work: paired and quadrant first writes
+
+The current native background singleton can produce several roles at one
+packed native manager order. Different owners with the same packed key
+remain unqualified; duplicate owner roles are accepted only as a fully
+qualified known singleton group. Raw stable native role order is retained;
+the subsequent exact Effector group is unchanged.
+
+- BackB / unmasked BackF: both genuine live full-screen RGB1 bitmap roles,
+  secondary raw80/p0 before primary F0 (BackB) or raw1 (BackF). Both roles
+  independently pass the existing source generation, layer, exact geometry
+  and raw native_rgbx_parameter_draw qualification. No sentinel, shifted,
+  masked, clipped, stale, or format2 pair is inferred.
+- BackS: four genuine live RGB1 native quadrant roles, each independently
+  accepted by the existing native quadrant source/geometry qualifier.
+  Their intersections with the full target are disjoint and cover its entire
+  area, so the allocated target does not depend on uninitialized destination
+  data. An actual source reallocation/staleness control remains refused.
+
+Three authored ordinary source mutation/capture cases add genuine current
+BackB and BackF secondary-first p128 blending and shifted BackS coverage
+at (400,300) across all four quadrants. Prior strict group2 returns
+unsupported with zero work callbacks for all three. The new actual C ABI
+and GDExtension each validate one owned callback with exact source
+descriptors/order, and the subsequent texture equals the independently
+derived 1,920,000 bytes. Eleven background groups now have bounded
+source qualification; exact hosted main-device Vulkan fixtures are added
+but were not executed locally. No claim of complete arbitrary BackB/F/S
+or BackML, mask/source2 or native private/linked graph semantics.
+
+### Current prioritized work: explicit BackML initialization
+
+The current BackML item's synthetic black key establishes its owner,
+not automatic proof of an initial write. Admission requires exactly
+that full opaque black owner item, an active matching singleton and
+a configured enabled generation-current format2 replacing base.
+The existing native_backml_layers decision must explicitly return
+clear_base=true before any other layer compiles. In the qualified native
+format-mismatch outer full-cover branch, the actual initial clear is
+followed by the existing typed fixed16 native ordered layer lowering.
+False clear, absent/disabled base, stale generation and other base
+formats are not inferred; no invented destination base or CPU renderer
+has been added.
+
+The authored ordinary current BackML case binds a full format2 base,
+actual outer clear, and an independently generated full RGB1 layer
+with native alpha p128 and exact identity Q16 start. The previous strict
+executable's work opcode refuses (-2, zero callbacks); the current actual
+C ABI and GDExtension submit one exact owned request with the explicit
+black source and retained RGB1 layer, and the subsequent texture matches
+all 1,920,000 independently expected RGBA bytes. Full-turn inner
+mismatch/p128, disabled base and stale source are separately refused.
+All twelve native background classes now have a bounded, source-qualified
+first-write scope through the existing shared compositor. This does not
+mean arbitrary BackML base/layer, target, priority/link, private, masked
+or partial semantics are complete; hosted main-device Vulkan execution
+of the new ordinary fixtures remains required.
+
+### Current prioritized work: full RGB1 BackML replacing source
+
+Separate from the explicit format2-base clear, native current layer zero
+with a live RGB1 base and raw C0 performs a source-only Q8 fade. It
+initializes every target pixel when the actual typed first layer has
+full exact unrotated identity nearest source coverage, zero Q16 start,
+identity Q16 strides and the full source region. This is not generalized
+false-clear admission. It requires exact base generation, layer index
+zero, RGB1 format and the native BackgroundLayer C0 route; nonidentity,
+partial/absent/stale/mismatched no-write cases remain refused.
+
+One authored ordinary mutation of the live base proves the prior strict
+work refusal (-2, no callback) versus a single actual owned callback
+with exactly the source1 C0/p128 fixed16 receipt, no fabricated black
+texture, and all 1,920,000 independent expected next RGBA bytes. Real
+C ABI and GDExtension pass; nonidentity base scale refuses before work.
+Hosted actual ordinary GPU acceptance remains required.
+
+### Dependent current explicit capture composition proof
+
+The dependent capture candidate is composed separately on the exact
+ordinary Effector product candidate. The only current peer integration
+adjustment retains all three existing Sprite/Mode1 coefficient texture
+checks using the shared lowerer's explicit sink parameter; no predicate,
+source profile or shader changed. The production shared GPU executor
+source blob is identical to the independently replayed ordinary
+composition, including all 266 effect histories and 118 prior Sprite
+Mode6/3/4 comparisons.
+
+The actual frozen ordinary product core without the new optional work
+ABI was rerun on the same authored normal capture fixtures. Plain
+retained capture incorrectly used the changed live source:
+1,440,000 of 1,920,000 bytes differ from the accepted prior display.
+The feedback priority redraw used the previous half-strength state
+instead of the actual next redraw: 1,440,000 bytes differ. The current
+unmasked RGB1 BackF work path also had a distinct rounding defect:
+720,000 bytes differ from independent native role arithmetic. The
+remaining twelve of thirteen authored background work variants have
+identical old CPU pixels, but had no actual owned shared-device work
+callback, so are not misrepresented as visible old pixel failures.
+
+On the exact composed capture candidate, all thirteen background
+variants validate real owned work callbacks and exact subsequent
+generated native textures, including all twelve background classes
+within the explicit first-write bounds. The strict old-red,
+alias/nonopaque/stale/no-first-write/unknown paths retain their
+refusals. Real current VM unit 1308, embedded ordinary 29, full native
+bridge, C++ generated controls, host Rust static checks and complete
+Godot plan/actual GDExtension tests are green. Existing hosted native
+main-device tests require the full generated work/retained/priority/
+stateless/background flows with exact RGBA and no CPU final frame.
+That hosted main-device acceptance is still required; the local
+GDExtension callback controls do not claim GPU execution or original
+commercial-title parity.

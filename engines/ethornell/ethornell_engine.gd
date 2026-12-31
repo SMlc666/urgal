@@ -16,6 +16,7 @@ const _AffineRenderer := preload("res://addons/urgal_core/render/urgal_affine_rd
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const _ResidentSession := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
 const _ResidentRetirement := preload("res://addons/urgal_core/render/urgal_resident_retirement.gd")
+const _BitmapWork:=preload("res://addons/urgal_core/render/urgal_native_bitmap_work.gd")
 
 var core_host: Object
 var core_search_dirs := PackedStringArray()
@@ -235,6 +236,10 @@ func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch
 	if _render_mode == 1:
 		_texture_capture = _TextureCapture.new()
 		_resident = _ResidentSession.new(framebuffer,func(): return _AffineRenderer.new(),_texture_capture.source())
+		# Negotiated on the ordinary hosted owner before the first VM step.
+		# Old cores explicitly refuse work they cannot support.
+		if core_host.has_method("enable_host_bitmap_work"):
+			core_host.call("enable_host_bitmap_work",_BitmapWork.new(_resident,_texture_capture))
 	# First real native frame determines the actual game canvas; no guessed
 	# native size is exposed as a submitted frame.
 	_audio.configure(48000, 0.05)

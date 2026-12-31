@@ -1350,6 +1350,181 @@ func _exercise_native_prefix_feedback()->bool:
 	return good and receipt.ok and accepted==13 and display.refusals==1
 
 
+## Actual synchronous script bitmap work on the same ordinary main GPU
+## owner. The explicit redraw changes only private history, then a retained
+## copy observes the still-accepted prior display. A following forced
+## present does not rerun either callback.
+func _exercise_native_script_bitmap_work()->bool:
+	var size:=Vector2i(12,9)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	const Work=preload("res://addons/urgal_core/render/urgal_native_bitmap_work.gd")
+	var work:=Work.new(session,capture)
+	var owner:int=-1862270976
+	var excluded_owner:int=owner+1
+	var key_base:="img_0000000000b90001"
+	var key_overlay:="img_0000000000b90002"
+	var key_work:="img_0000000000b90003"
+	var base:=PackedByteArray()
+	var overlay:=PackedByteArray()
+	for i in size.x*size.y:
+		base.append_array(PackedByteArray([(i*33+19)%256,(i*23+77)%256,(i*73+55)%256,255]))
+	for i in 12:overlay.append_array(PackedByteArray([(i*31+7)%256,(i*17+239)%256,(i*13+151)%256,255]))
+	var op:Dictionary={"op":"native_rgbx_prefix_feedback","profile":"bgi16562_rgbx_feedback","owner":owner,"epoch":"1","alpha":128}
+	var op_excluded:Dictionary={"op":"native_rgbx_prefix_feedback","profile":"bgi16562_rgbx_feedback","owner":excluded_owner,"epoch":"2","alpha":128}
+	var prior:=base.duplicate()
+	for i in prior.size():
+		if i%4!=3:prior[i]=prior[i]>>1
+	var prior_excluded:=prior.duplicate()
+	for i in prior_excluded.size():
+		if i%4!=3:prior_excluded[i]=prior_excluded[i]>>1
+	var prior_scene:=_current_gradient_overlay(prior_excluded,overlay,size,Vector2i(2,1))
+	var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":1,"logical_width":size.x,"logical_height":size.y,
+		"logical_size":[size.x,size.y],"sequence":"1","stream":"83","commands":[{"op":"clear","color":[0,0,0,1]},
+			_legacy_draw(key_base,1,[0,0,size.x,size.y],null,256,true),op,op_excluded,_legacy_draw(key_overlay,2,[2,1,4,3],null,256,true)],
+		"feedback_owners":[{"owner":owner,"epoch":"1"},{"owner":excluded_owner,"epoch":"2"}],"retained_scene":false,"scene_sequence":"1","forced":false}
+	fixture.generation=1
+	fixture.rows.assign([{"key":key_base,"width":size.x,"height":size.y,"rgba":base},{"key":key_overlay,"width":4,"height":3,"rgba":overlay}])
+	var captured:=capture.capture(fixture,{},1)
+	var good:bool=captured.ok and session.submit_owned(plan,captured.packet,1,true)
+	var rendered:=await _wait(session,"render",1) if good else {"ok":false}
+	var first:=await _wait(session,"capture",1) if rendered.ok else {"ok":false}
+	good=good and first.ok and _compare(first.get("bytes",PackedByteArray()),prior_scene).ok
+	var displayed:=session.displayed_rid()
+	var wrapper:Texture2D=actual.display.texture
+	var work_base:=base.duplicate()
+	for i in work_base.size():
+		if i%4!=3:work_base[i]=(int(work_base[i])+83)%256
+	var next:=work_base.duplicate()
+	for i in next.size():
+		if i%4!=3:next[i]=int(prior[i])+((int(work_base[i])-int(prior[i]))>>1)
+	var work_plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":2,"logical_width":size.x,"logical_height":size.y,
+		"sequence":"1","stream":"83","commands":[{"op":"clear","color":[0,0,0,1]},
+			_legacy_draw(key_work,1,[0,0,size.x,size.y],null,256,true),op.duplicate(true)],
+		"feedback_owners":[{"owner":owner,"epoch":"1"},{"owner":excluded_owner,"epoch":"2"}],"retained_scene":false,"scene_sequence":"1","forced":false}
+	var rows:Array=[{"key":key_work,"width":size.x,"height":size.y,"offset":0,"bytes":work_base.size()}]
+	if good:
+		var got:=work.execute_native_bitmap_work(2,1,2,size.x,size.y,JSON.stringify(work_plan),JSON.stringify(rows),work_base)
+		good=_compare(got,next).ok and actual.display.texture==wrapper and session.displayed_rid()==displayed
+	if good:
+		# This reads the actual accepted prior image, including the later
+		# overlay that did not enter private feedback.
+		var retained:=work.execute_native_bitmap_work(1,2,2,size.x,size.y,"","[]",PackedByteArray())
+		good=_compare(retained,prior_scene).ok and actual.display.texture==wrapper
+	if good:
+		var bad:=work_plan.duplicate(true)
+		bad["feedback_owners"]=[{"owner":owner,"epoch":"3"},{"owner":excluded_owner,"epoch":"2"}] # command still claims old owner incarnation
+		good=work.execute_native_bitmap_work(2,3,2,size.x,size.y,JSON.stringify(bad),JSON.stringify(rows),work_base).is_empty()
+	if good:
+		# Genuine forced ordinary present copies the old accepted scene.
+		# Its roster must not rewind the newer explicitly updated history.
+		var forced:=plan.duplicate(true)
+		forced["frame_index"]=2;forced["sequence"]="2";forced["retained_scene"]=true;forced["forced"]=true
+		fixture.generation=2
+		captured=capture.capture(fixture,{},2)
+		good=captured.ok and session.submit_owned(forced,captured.packet,2,true)
+		rendered=await _wait(session,"render",2) if good else {"ok":false}
+		var observed:=await _wait(session,"capture",2) if rendered.ok else {"ok":false}
+		good=good and rendered.ok and rendered.get("submission_stats",{}).get("dispatches",-1)==0 and observed.ok and _compare(observed.get("bytes",PackedByteArray()),prior_scene).ok
+	if good:
+		# Next real normal redraw must consume the history produced by
+		# explicit 90:05, not the old screen or rejected capture.
+		var fresh:=work_plan.duplicate(true)
+		fresh["frame_index"]=3;fresh["sequence"]="3";fresh["scene_sequence"]="3";fresh["logical_size"]=[size.x,size.y]
+		fresh.commands.append(op_excluded.duplicate(true))
+		fixture.generation=3;fixture.rows.assign([{"key":key_work,"width":size.x,"height":size.y,"rgba":work_base}])
+		var expected:=work_base.duplicate()
+		for i in expected.size():
+			if i%4!=3:
+				var updated:=int(next[i])+((int(work_base[i])-int(next[i]))>>1)
+				# Priority-excluded owner's private bitmap has not changed
+				# during the explicit work or retained scene copy.
+				expected[i]=int(prior_excluded[i])+((updated-int(prior_excluded[i]))>>1)
+		captured=capture.capture(fixture,{},3)
+		good=captured.ok and session.submit_owned(fresh,captured.packet,3,true)
+		rendered=await _wait(session,"render",3) if good else {"ok":false}
+		var observed:=await _wait(session,"capture",3) if rendered.ok else {"ok":false}
+		good=good and observed.ok and _compare(observed.get("bytes",PackedByteArray()),expected).ok and reference.display.present_rgba8(size,expected)
+		if good:
+			for i in 3:await process_frame
+			await RenderingServer.frame_post_draw
+			good=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data()).ok
+			for stat:String in ["submits","syncs","readbacks"]:
+				good=good and rendered.get("submission_stats",{}).get(stat,-1)==0
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok:
+		print("ETHORNELL_NATIVE_SCRIPT_BITMAP_GPU=PASS EXPLICIT_REDRAW_HISTORY RETAINED_DISTINCT REJECTED_CAPTURE FORCE_PRESENT EXCLUDED_HISTORY_PRESERVED EXACT_NEXT_STAGE2_STAGE3 NO_CPU_DISPLAY")
+	return good and receipt.ok
+
+
+## Explicit current pure work has no feedback transaction or display
+## binding. A retained read is possible only after an actual ordinary
+## acceptance, and never recomposes from a newer source.
+func _exercise_native_stateless_bitmap_work()->bool:
+	var size:=Vector2i(12,9)
+	var actual:=_surface(size)
+	var reference:=_surface(size)
+	var capture:=Capture.new()
+	var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	const Work=preload("res://addons/urgal_core/render/urgal_native_bitmap_work.gd")
+	var work:=Work.new(session,capture)
+	var sources:Array[PackedByteArray]=[]
+	for generation in [1,2]:
+		var payload:=PackedByteArray()
+		for i in size.x*size.y:
+			payload.append_array(PackedByteArray([(i*33+19+generation*65)%256,(i*23+77+generation*37)%256,(i*73+55+generation*27)%256,255]))
+		sources.append(payload)
+	var first_pixels:=_current_gradient_reference(sources[0],size,3,true)
+	var second_pixels:=_current_gradient_reference(sources[1],size,3,true)
+	var good:=true
+	# No accepted resident display yet: no retained image to fabricate.
+	good=work.execute_native_bitmap_work(1,1,1,size.x,size.y,"","[]",PackedByteArray()).is_empty()
+	for g in [1,2]:
+		if not good:break
+		var key:="img_%016x"%(0xbac000+g)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":g,"logical_width":size.x,"logical_height":size.y,
+			"sequence":str(g),"stream":"84","commands":[{"op":"clear","color":[0,0,0,1]},
+				_legacy_draw(key,1,[0,0,size.x,size.y],null,256,true),_current_gradient_op(3,true)],
+			"feedback_owners":[],"retained_scene":false,"scene_sequence":str(g),"forced":false}
+		var old_rid:=session.displayed_rid()
+		var old_wrapper:Texture2D=actual.display.texture
+		var rows:Array=[{"key":key,"width":size.x,"height":size.y,"offset":0,"bytes":sources[g-1].size()}]
+		var expected:=first_pixels if g==1 else second_pixels
+		var explicit:=work.execute_native_bitmap_work(2,g*2,g,size.x,size.y,JSON.stringify(plan),JSON.stringify(rows),sources[g-1])
+		good=_compare(explicit,expected).ok and session.displayed_rid()==old_rid and actual.display.texture==old_wrapper
+		if g==2 and good:
+			var old:=work.execute_native_bitmap_work(1,5,g,size.x,size.y,"","[]",PackedByteArray())
+			good=_compare(old,first_pixels).ok and session.displayed_rid()==old_rid and actual.display.texture==old_wrapper
+		if not good:break
+		fixture.generation=g
+		fixture.rows.assign([{"key":key,"width":size.x,"height":size.y,"rgba":sources[g-1]}])
+		var captured:=capture.capture(fixture,{},g)
+		plan["logical_size"]=[size.x,size.y]
+		good=captured.ok and session.submit_owned(plan,captured.packet,g,true)
+		var rendered:=await _wait(session,"render",g) if good else {"ok":false}
+		var read:=await _wait(session,"capture",g) if rendered.ok else {"ok":false}
+		good=good and rendered.ok and not rendered.has("scene_commit_stats") and read.ok \
+			and _compare(read.get("bytes",PackedByteArray()),expected).ok and reference.display.present_rgba8(size,expected)
+		if good:
+			for stat:String in ["submits","syncs","readbacks"]:
+				good=good and rendered.get("submission_stats",{}).get(stat,-1)==0
+			for i in 3:await process_frame
+			await RenderingServer.frame_post_draw
+			good=good and _compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data()).ok
+	var closed:=session.begin_close()
+	var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok:
+		print("ETHORNELL_NATIVE_STATELESS_BITMAP_GPU=PASS NO_PRIOR_REFUSED LIVE_DRAW RETAINED_PRIOR EXACT_STAGE2_STAGE3 NO_HISTORY_NO_CPU_DISPLAY")
+	return good and receipt.ok
+
+
 func _exercise_native_rain_current() -> bool:
 	var value:Variant=JSON.parse_string(FileAccess.get_file_as_string("res://tests/ethornell/native_rain_source_fixture.json"))
 	if not value is Dictionary or value.get("schema")!="urgal.ethornell.rain.generated-native.v1" or not value.get("cases") is Array:return false
@@ -1640,6 +1815,8 @@ func _run() -> void:
 	if not await _exercise_current_sprite_vector(): quit(1); return
 	if not await _exercise_native_prefix_gradient(): quit(1); return
 	if not await _exercise_native_prefix_feedback(): quit(1); return
+	if not await _exercise_native_script_bitmap_work(): quit(1); return
+	if not await _exercise_native_stateless_bitmap_work(): quit(1); return
 	if not await _execute_native_family(native_directory,"arithmetic_matrix.json","arithmetic","native_bitmap_blend", \
 		[2,3,4,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27],[13,13,13,13,13,13,13,13,13,13,13,13,13,13]):
 		quit(1);return

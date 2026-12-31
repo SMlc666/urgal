@@ -27,6 +27,7 @@ void UrgalCoreHostInstance::destroy_instance() {
         message_boxes.clear();
     });
     if (old && api && api->destroy) api->destroy(old);
+    bitmap_work_provider.reset();
 }
 
 } // namespace urgal::gdext

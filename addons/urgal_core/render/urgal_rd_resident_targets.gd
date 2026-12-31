@@ -219,6 +219,22 @@ func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> 
 	_targets[target].observable = true
 	return true
 
+## This is the explicit game opcode's bitmap result, not an ordinary
+## presentation/readback fallback. Godot 4.7 texture_get_data is legal on
+## the actual render thread and performs its own graph flush/fence.
+func readback_script_bitmap(target:RID,size:Vector2i,generation:int)->PackedByteArray:
+	if not _owns_main_graph() or not _targets.has(target) or _storage_batch==null \
+			or _storage_batch.owns_active_frame(_rd):return PackedByteArray()
+	var entry:Dictionary=_targets[target]
+	if not entry.observable or entry.loan!=null or entry.generation!=generation or entry.size!=size:return PackedByteArray()
+	var bytes:=size.x*size.y*4
+	var ticket:=_capture_budget.reserve(bytes)
+	if ticket<=0:return PackedByteArray()
+	var result:=_rd.texture_get_data(target,0)
+	_capture_budget.complete(ticket)
+	return result if result.size()==bytes else PackedByteArray()
+
+
 ## A forced native present of the same accepted scene reuses its actual
 ## retained final image. It is not a second execution of stateful draws.
 func copy_retained(source:RID,source_generation:int,target:RID,size:Vector2i,generation:int,batch:_Batch)->bool:

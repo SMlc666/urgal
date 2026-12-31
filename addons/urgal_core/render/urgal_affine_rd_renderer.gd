@@ -24,6 +24,10 @@ var _targets := _Targets.new()
 var _accepted_scene:Dictionary={}
 var _pending_feedback_scene:Dictionary={}
 var _feedback_epoch_floor:Dictionary={}
+var _feedback_roster:Dictionary={}
+var _feedback_size:=Vector2i.ZERO
+var _feedback_stream:=""
+
 
 
 static func _fail(message: String) -> Dictionary:
@@ -80,15 +84,15 @@ func execute_resident_draw_plan(raw: Dictionary, target: RID, generation: int) -
 	var size: Vector2i = compiled.size
 	var framebuffer := _targets.framebuffer(target,size,generation)
 	if not framebuffer.is_valid(): return _fail("Affine target owner or size mismatch")
-	var stateful:bool=not compiled.feedback_owners.is_empty() or not _accepted_scene.is_empty()
+	var stateful:bool=not compiled.feedback_owners.is_empty() or not _accepted_scene.is_empty() or not _feedback_stream.is_empty()
 	var retained:bool=stateful and compiled.retained_scene
-	if stateful and not _accepted_scene.is_empty() and compiled.stream!=_accepted_scene.stream:
+	if stateful and not _feedback_stream.is_empty() and compiled.stream!=_feedback_stream:
 		return _fail("Native feedback stream owner changed")
 	if retained and (_accepted_scene.is_empty() or compiled.scene_sequence!=_accepted_scene.scene_sequence \
 			or compiled.feedback_owners!=_accepted_scene.roster or size!=_accepted_scene.size or raw.commands!=_accepted_scene.commands):
 		return _fail("Retained native feedback scene is not the accepted image")
 	if stateful and not retained:
-		var prior_roster:Dictionary=_accepted_scene.get("roster",{})
+		var prior_roster:Dictionary=_feedback_roster
 		for owner:Variant in compiled.feedback_owners:
 			var epoch:String=compiled.feedback_owners[owner]
 			var prior:String=prior_roster.get(owner,"")
@@ -97,7 +101,7 @@ func execute_resident_draw_plan(raw: Dictionary, target: RID, generation: int) -
 			# Reset/reallocation epochs are monotonic, not arbitrary strings.
 			if epoch!=prior and not floor.is_empty() and (epoch.length()<floor.length() or (epoch.length()==floor.length() and epoch<=floor)):
 				return _fail("Stale native feedback lifetime")
-			if epoch==prior and not _accepted_scene.is_empty() and size!=_accepted_scene.size:
+			if epoch==prior and _feedback_size!=Vector2i.ZERO and size!=_feedback_size:
 				return _fail("Native feedback resize lacks a fresh lifetime")
 	if not _batch.begin(true): return _fail("Affine batch already active")
 	var marked:=false
@@ -143,7 +147,7 @@ func finalize_resident_frame(target:RID,generation:int,accepted:bool)->Dictionar
 	var ok:bool=result.get("ok",false)
 	if accepted and ok:
 		_accepted_scene=pending.duplicate()
-		for owner:Variant in pending.roster:_feedback_epoch_floor[owner]=pending.roster[owner]
+		if not pending.retained:_commit_feedback_roster(pending)
 	else:
 		if not _targets.invalidate_generation(target,pending.size,generation):ok=false
 	_pending_feedback_scene={}
@@ -152,12 +156,56 @@ func finalize_resident_frame(target:RID,generation:int,accepted:bool)->Dictionar
 	return result
 
 
+func _commit_feedback_roster(pending:Dictionary)->void:
+	_feedback_roster=pending.roster.duplicate()
+	_feedback_size=pending.size
+	_feedback_stream=pending.stream
+	for owner:Variant in pending.roster:_feedback_epoch_floor[owner]=pending.roster[owner]
+
+
+## Actual synchronous script-requested offscreen RGBX bitmap. Exactly the
+## same shared renderer, image versions, batch and target owner; unlike
+## ordinary presentation, the game explicitly asks for these pixels.
+func execute_bitmap_work(raw:Dictionary,target:RID,generation:int,size:Vector2i)->PackedByteArray:
+	if not _owns() or not _pending_feedback_scene.is_empty() or raw.get("retained_scene",false):return PackedByteArray()
+	var result:=execute_resident_draw_plan(raw,target,generation)
+	if not result.ok:return PackedByteArray()
+	var stateful:bool=result.get("needs_scene_commit",false)
+	if stateful != (not _pending_feedback_scene.is_empty()):return PackedByteArray()
+	var pending:=_pending_feedback_scene
+	var pixels:=_targets.readback_script_bitmap(target,size,generation)
+	var accepted:=pixels.size()==size.x*size.y*4
+	if accepted:
+		for i in range(3,pixels.size(),4):
+			if pixels[i]!=255:accepted=false;break
+	if stateful:
+		var committed:=_executor.finalize_feedback_frame(accepted)
+		_pending_feedback_scene={}
+		accepted=accepted and committed.get("ok",false)
+	if not accepted:
+		_targets.invalidate_generation(target,size,generation)
+		return PackedByteArray()
+	# Deliberately do NOT change the accepted ordinary image or scene
+	# token. Pure work has no history transaction. Stateful work commits
+	# only its actual private versions for the next native redraw.
+	if stateful:_commit_feedback_roster(pending)
+	return pixels
+
+
+func read_retained_bitmap_work(target:RID,generation:int,size:Vector2i)->PackedByteArray:
+	if not _owns() or not _pending_feedback_scene.is_empty():return PackedByteArray()
+	return _targets.readback_script_bitmap(target,size,generation)
+
+
 func dispose_rd() -> void:
 	if not _owns(): return
 	if _batch != null: _batch.finish()
 	_accepted_scene={}
 	_pending_feedback_scene={}
 	_feedback_epoch_floor={}
+	_feedback_roster={}
+	_feedback_size=Vector2i.ZERO
+	_feedback_stream=""
 	if _executor != null:
 		_executor.dispose()
 		_executor = null

@@ -1540,6 +1540,29 @@ def main() -> None:
         raise RuntimeError("current native prefix ripple ABI marker missing")
     if "ETHORNELL_NATIVE_PREFIX_FEEDBACK_ABI=PASS FOUR_ORDINARY_BP_PHASES ALPHA_ZERO_STILL_WRITES OWNER_ROSTER NO_CPU_TARGET_TEXTURE" not in native:
         raise RuntimeError("current native prefix feedback ABI marker missing")
+    if "ETHORNELL_NATIVE_SCRIPT_BITMAP_ABI=PASS SYNCHRONOUS_DRAW_AND_RETAINED_DISTINCT EXACT_NEXT_OPCODE ALIAS_AND_NONOPAQUE_REFUSED" not in native:
+        raise RuntimeError("current synchronous native work bitmap ABI marker missing")
+    if "ETHORNELL_NATIVE_SCRIPT_PRIORITY_ABI=PASS REAL_PACKED_ROOT_ORDER FOUR_EFFECT_CLASSES BEFORE_FEEDBACK EXCLUDED_PRIVATE_HISTORY" not in native:
+        raise RuntimeError("Native exact priority work bitmap ABI failed")
+    if "ETHORNELL_NATIVE_STATELESS_BITMAP_ABI=PASS FOUR_PURE_PREFIX_CLASSES LIVE_REDRAW RELEASED_PRIOR_RETAINED NO_HISTORY" not in native:
+        raise RuntimeError("Native stateless exact bitmap ABI failed")
+    if "ETHORNELL_NATIVE_PLAIN_RETAINED_ABI=PASS SAME_SOURCE_MUTATION ACTUAL_OLD_BITMAP NO_CAPABILITY_AND_COLD_REFUSED" not in native:
+        raise RuntimeError("Native exact plain retained ABI failed")
+    if "ETHORNELL_NATIVE_BACKGROUND_WORK_ABI=PASS FOUR_FULL_SINGLETONS EXACT_SELECTED_SOURCE NO_INITIAL_OVERWRITE_AND_ALIAS_REFUSED" not in native:
+        raise RuntimeError("Native current full singleton background work ABI failed")
+    if "ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP2_ABI=PASS RPL_STR_RTT_UNLINKED_MSC EXACT_COEFFICIENTS TRANSLATED_NODRAW_LINKED_REFUSED" not in native:
+        raise RuntimeError("Native current full singleton group2 work ABI failed")
+    if "ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP3_ABI=PASS LIVE_RGB1_BACKB_BACKF_AND_BACKS EXACT_ROLE_COVERAGE" not in native:
+        raise RuntimeError("Native current full singleton group3 work ABI failed")
+    if "ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP4_ABI=PASS BACKML_EXPLICIT_CURRENT_CLEAR NO_INITIAL_WRITE_STALE_ABSENT_REFUSED" not in native:
+        raise RuntimeError("Native current full singleton group4 work ABI failed")
+    if "ETHORNELL_NATIVE_BACKGROUND_WORK_GROUP5_ABI=PASS BACKML_RGB1_C0_FULL_IDENTITY PARTIAL_REFUSED" not in native:
+        raise RuntimeError("Native current RGB1 BackML base work ABI failed")
+
+
+
+
+
     if "ETHORNELL_NATIVE_RAIN_OWNED=PASS EIGHT_ACTUAL_STAGES EXACT_RETAINED_SOURCE_MASK_STALE_REBIND_HIDDEN" not in native:
         raise RuntimeError("Ordinary retained Rain source contract not witnessed")
     if "ETHORNELL_HOST_MESSAGES=PASS FORMS=5 CASES=16 EXACT_BRANCH_AND_SAVE PAUSED_CLOCK_OWNER" not in native:
@@ -1570,6 +1593,24 @@ def main() -> None:
     run([proof,"--sprite-mode1-fixture",sprite_mode1_game],env=env,timeout=60)
     particle_current_game=scratch/"particle-current-game"
     run([proof,"--particle-current-fixture",particle_current_game],env=env,timeout=60)
+    bitmap_priority_games=[]
+    bitmap_stateless_games=[]
+    for mode in range(4):
+        path=scratch/f"bitmap-priority-{mode}-game"
+        run([proof,"--bitmap-priority-fixture",path,str(mode)],env=env,timeout=60)
+        bitmap_priority_games.append(path)
+        pure=scratch/f"bitmap-stateless-{mode}-game"
+        run([proof,"--bitmap-stateless-fixture",pure,str(mode)],env=env,timeout=60)
+        bitmap_stateless_games.append(pure)
+    bitmap_background_games=[]
+    for family in range(13):
+        path=scratch/f"bitmap-background-{family}-game"
+        run([proof,"--bitmap-background-fixture",path,str(family)],env=env,timeout=60)
+        bitmap_background_games.append(path)
+    bitmap_retained_game=scratch/"bitmap-retained-game"
+    run([proof,"--bitmap-retained-fixture",bitmap_retained_game],env=env,timeout=60)
+    bitmap_work_game=scratch/"bitmap-work-game"
+    run([proof,"--bitmap-work-fixture",bitmap_work_game],env=env,timeout=60)
     rain_owned_game=scratch/"rain-owned-game"
     run([proof,"--rain-owned-fixture",rain_owned_game],env=env,timeout=60)
 
@@ -1669,6 +1710,35 @@ def main() -> None:
                    "--script", "res://tests/ethornell/native_affine_handoff.gd",
                    "--", core, game], env=env, capture=True, timeout=30)
     print(handoff, end="")
+    bitmap_handoff=run([godot,"--headless","--audio-driver","Dummy","--path",ROOT,
+                       "--script","res://tests/ethornell/native_affine_handoff.gd","--",core,bitmap_work_game,"bitmap-work"],
+                       env=env,capture=True,timeout=30)
+    print(bitmap_handoff,end="")
+    if "ETHORNELL_NATIVE_BITMAP_WORK_GDEXT=PASS ACTUAL_CALLBACK_PACKETS EXACT_NEXT_TEXTURE GPU_NOT_RUN" not in bitmap_handoff or "SCRIPT ERROR" in bitmap_handoff:
+        raise RuntimeError("Actual native work bitmap callback admission failed")
+    stateless_handoff=run([godot,"--headless","--audio-driver","Dummy","--path",ROOT,
+                       "--script","res://tests/ethornell/native_affine_handoff.gd","--",core,bitmap_stateless_games[1],"bitmap-stateless"],
+                       env=env,capture=True,timeout=30)
+    print(stateless_handoff,end="")
+    if "ETHORNELL_NATIVE_STATELESS_BITMAP_GDEXT=PASS ACTUAL_CALLBACK_PACKETS RELEASED_PRIOR GPU_NOT_RUN" not in stateless_handoff or "SCRIPT ERROR" in stateless_handoff:
+        raise RuntimeError("Actual native stateless bitmap callback admission failed")
+    retained_handoff=run([godot,"--headless","--audio-driver","Dummy","--path",ROOT,
+                       "--script","res://tests/ethornell/native_affine_handoff.gd","--",core,bitmap_retained_game,"bitmap-retained"],
+                       env=env,capture=True,timeout=30)
+    print(retained_handoff,end="")
+    if "ETHORNELL_NATIVE_PLAIN_RETAINED_GDEXT=PASS EXACT_PRIOR_NOT_CURRENT_SOURCE GPU_NOT_RUN" not in retained_handoff or "SCRIPT ERROR" in retained_handoff:
+        raise RuntimeError("Actual native plain retained callback admission failed")
+    for family,background_game in enumerate(bitmap_background_games):
+        background_handoff=run([godot,"--headless","--audio-driver","Dummy","--path",ROOT,
+                           "--script","res://tests/ethornell/native_affine_handoff.gd","--",core,background_game,f"bitmap-background-{family}"],
+                           env=env,capture=True,timeout=30)
+        print(background_handoff,end="")
+        if f"ETHORNELL_NATIVE_BACKGROUND_WORK_GDEXT=PASS FAMILY={family} EXACT_SOURCE_PLAN_AND_NEXT_TEXTURE GPU_NOT_RUN" not in background_handoff or "SCRIPT ERROR" in background_handoff:
+            raise RuntimeError(f"Actual native background work callback admission family {family} failed")
+
+
+
+
     if ("ETHORNELL_NATIVE_AFFINE_HANDOFF=PASS ACTUAL_GDEXT_IR SAME_OWNER_GENERATION "
             "STRING_KEY_REQUIRED WRONG_GENERATION_REFUSED GPU_NOT_RUN" not in handoff
             or "SCRIPT ERROR" in handoff or "ObjectDB instance" in handoff):
@@ -2190,6 +2260,49 @@ def main() -> None:
             if ("ETHORNELL_CURRENT_PREFIX_EFFECT_NORMAL=PASS BACKEND=VULKAN FULL_RGBA TWO_COMPUTES CPU_SUBMISSIONS=0" not in prefix_gpu
                     or "SCRIPT ERROR" in prefix_gpu or "ObjectDB instance" in prefix_gpu):
                 raise RuntimeError(f"Actual ordinary native prefix effect phase {phase} failed")
+        bitmap_work_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",bitmap_work_game,scratch/"bitmap-work-gpu-save",
+                    launcher_core.parent,"bitmap-work-vulkan"],env=env,capture=True,timeout=120)
+        print(bitmap_work_gpu,end="")
+        if ("ETHORNELL_BITMAP_WORK_NORMAL=PASS BACKEND=VULKAN VM_STEPS=4 DIRTY_FRAMES=3 EXACT_RGBA CPU_SUBMISSIONS=0 SYNC_EXPLICIT_READBACK_RETAINED_DISTINCT" not in bitmap_work_gpu
+                or "SCRIPT ERROR" in bitmap_work_gpu or "ObjectDB instance" in bitmap_work_gpu):
+            raise RuntimeError("Actual ordinary native synchronous work bitmap failed")
+        for mode,priority_game in enumerate(bitmap_priority_games):
+            bitmap_priority_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",priority_game,scratch/f"bitmap-priority-{mode}-gpu-save",
+                        launcher_core.parent,f"bitmap-priority-{mode}-vulkan"],env=env,capture=True,timeout=120)
+            print(bitmap_priority_gpu,end="")
+            if (f"ETHORNELL_BITMAP_PRIORITY_NORMAL=PASS MODE={mode} BACKEND=VULKAN VM_STEPS=4 DIRTY_FRAMES=3 EXACT_RGBA CPU_SUBMISSIONS=0 NATIVE_ORDER_EXCLUDED_HISTORY" not in bitmap_priority_gpu
+                    or "SCRIPT ERROR" in bitmap_priority_gpu or "ObjectDB instance" in bitmap_priority_gpu):
+                raise RuntimeError(f"Actual ordinary native priority work bitmap mode {mode} failed")
+        for mode,pure_game in enumerate(bitmap_stateless_games):
+            stateless_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",pure_game,scratch/f"bitmap-stateless-{mode}-gpu-save",
+                        launcher_core.parent,f"bitmap-stateless-{mode}-vulkan"],env=env,capture=True,timeout=120)
+            print(stateless_gpu,end="")
+            if (f"ETHORNELL_BITMAP_STATELESS_NORMAL=PASS MODE={mode} BACKEND=VULKAN VM_STEPS=4 DIRTY_FRAMES=3 EXACT_RGBA CPU_SUBMISSIONS=0 LIVE_DRAW_RELEASED_PRIOR_NO_HISTORY" not in stateless_gpu
+                    or "SCRIPT ERROR" in stateless_gpu or "ObjectDB instance" in stateless_gpu):
+                raise RuntimeError(f"Actual ordinary native stateless work bitmap mode {mode} failed")
+        retained_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                    godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                    "--script","res://tests/ethornell/timed_native_transition.gd","--",bitmap_retained_game,scratch/"bitmap-retained-gpu-save",
+                    launcher_core.parent,"bitmap-retained-vulkan"],env=env,capture=True,timeout=120)
+        print(retained_gpu,end="")
+        if ("ETHORNELL_BITMAP_RETAINED_NORMAL=PASS BACKEND=VULKAN VM_STEPS=3 DIRTY_FRAMES=2 EXACT_RGBA CPU_SUBMISSIONS=0 PLAIN_CHANGED_SOURCE_PRIOR" not in retained_gpu
+                or "SCRIPT ERROR" in retained_gpu or "ObjectDB instance" in retained_gpu):
+            raise RuntimeError("Actual ordinary native plain retained bitmap failed")
+        for family,background_game in enumerate(bitmap_background_games):
+            current_background_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+                        godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+                        "--script","res://tests/ethornell/timed_native_transition.gd","--",background_game,scratch/f"bitmap-background-{family}-gpu-save",
+                        launcher_core.parent,f"bitmap-background-{family}-vulkan"],env=env,capture=True,timeout=120)
+            print(current_background_gpu,end="")
+            if (f"ETHORNELL_BITMAP_BACKGROUND_NORMAL=PASS FAMILY={family} BACKEND=VULKAN VM_STEPS=3 DIRTY_FRAMES=2 EXACT_RGBA CPU_SUBMISSIONS=0 FULL_SINGLETON_CURRENT_WORK" not in current_background_gpu
+                    or "SCRIPT ERROR" in current_background_gpu or "ObjectDB instance" in current_background_gpu):
+                raise RuntimeError(f"Actual ordinary native background work family {family} failed")
         rain_owned_reference=scratch/"rain-owned-reference"
         write_rain_owned_reference(rain_owned_reference)
         rain_owned_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
