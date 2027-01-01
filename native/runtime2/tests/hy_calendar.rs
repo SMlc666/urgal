@@ -1167,7 +1167,7 @@ fn sr01_vm_growth_limits_and_unsupported_ops_are_explicit() {
 
     // Named calls, absent arithmetic selectors, TEXT, and unknown values are outside this
     // pure family. Refusal is explicit, not a fake executed instruction.
-    for op in [7, 0x11, 0x12, 0x40, 0x00ff] {
+    for op in [7, 0x11, 0x12, 0x46, 0x00ff] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 5);
         emit_op(&mut body, op);
@@ -1465,4 +1465,339 @@ fn sr01_vm_arithmetic_consumes_before_pushing_at_full_stack() {
         assert!(vm.step());
         assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
     }
+}
+
+#[test]
+fn sr01_vm_calendar_dispatches_bound_valid_states_and_preserves_reset() {
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 229);
+    emit_op(&mut body, 0x6d);
+    for op in 0x6e..=0x71 {
+        emit_op(&mut body, op);
+    }
+    emit_imm(&mut body, 1, 9030);
+    emit_op(&mut body, 0x72);
+    for op in 0x73..=0x75 {
+        emit_op(&mut body, op);
+    }
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x81);
+    emit_imm(&mut body, 1, -61);
+    emit_op(&mut body, 0x82);
+    for op in [0x6e, 0x73] {
+        emit_op(&mut body, op);
+    }
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let calendar = Calendar::new(date(11, 2, 17, 15), 59999, None).unwrap();
+    let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), calendar);
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(2, 29, 17, 15), 59999, None)
+    );
+    assert_eq!(vm.run_steps(4), 4);
+    assert_eq!(vm.snapshot().stack, &[229, 2, 29, 3]); // (92+29+1)%7
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(2, 29, 17, 30), 0, None)
+    );
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(vm.snapshot().stack, &[229, 2, 29, 3, 1730, 17, 30]);
+    assert_eq!(vm.run_steps(10), 7);
+    assert_eq!(vm.snapshot().executed, 18);
+    assert_eq!(
+        vm.snapshot().stack,
+        &[229, 2, 29, 3, 1730, 17, 30, 301, 1629]
+    );
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(3, 1, 16, 29), 0, None)
+    );
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    vm.reset(0);
+    assert_eq!(vm.snapshot().executed, 0);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(3, 1, 16, 29), 0, None)
+    );
+}
+
+#[test]
+fn sr01_vm_calendar_limits_and_unqualified_states_are_explicit() {
+    for op in [
+        0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x81, 0x82,
+    ] {
+        let body = [op, 0];
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert!(!vm.step());
+        assert_eq!(vm.snapshot().stop, Some(Stop::CalendarNotBound));
+        assert_eq!(vm.snapshot().executed, 0);
+    }
+    for packed in [0, 1329, 230, -101, 100000101] {
+        let mut body = Vec::new();
+        emit_imm(&mut body, 1, packed);
+        emit_op(&mut body, 0x6d);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::with_calendar(
+            ScriptImage::parse(&raw).unwrap(),
+            Calendar::new(date(1, 1, 0, 0), 37, None).unwrap(),
+        );
+        assert!(vm.step());
+        assert!(!vm.step());
+        assert_eq!(
+            vm.snapshot().stop,
+            Some(Stop::UnsupportedCalendarDate(i64::from(packed)))
+        );
+        assert_eq!(vm.snapshot().stack, &[i64::from(packed)]);
+        assert_eq!(vm.snapshot().executed, 1);
+        assert_eq!(
+            vm.calendar().unwrap().snapshot(),
+            (date(1, 1, 0, 0), 37, None)
+        );
+    }
+    for op in [0x6e, 0x6f, 0x70, 0x71, 0x73, 0x74, 0x75] {
+        let mut body = Vec::new();
+        for i in 0..256 {
+            emit_imm(&mut body, 1, i);
+        }
+        emit_op(&mut body, op);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::with_calendar(
+            ScriptImage::parse(&raw).unwrap(),
+            Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        );
+        assert_eq!(vm.run_steps(300), 256);
+        assert_eq!(vm.snapshot().stop, Some(Stop::OperandStackLimit));
+        assert_eq!(vm.snapshot().stack.len(), 256);
+    }
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 2);
+    emit_op(&mut body, 0x81);
+    emit_imm(&mut body, 1, -20);
+    emit_op(&mut body, 0x82);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let cap = date(11, 2, 3, 4);
+    let mut vm = Vm::with_calendar(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 1, 1, 0), 500, Some(cap)).unwrap(),
+    );
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(vm.calendar().unwrap().snapshot(), (cap, 0, Some(cap)));
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 2, 2, 44), 0, Some(cap))
+    );
+}
+
+struct GeneratedTextHost {
+    reads: std::cell::Cell<usize>,
+    resolves: std::cell::Cell<usize>,
+    expected: [u8; 36],
+}
+impl text::TextHost for GeneratedTextHost {
+    fn resolve_display(&self, index: usize, raw: &[u8]) -> String {
+        self.resolves.set(self.resolves.get() + 1);
+        match index {
+            1 => {
+                assert_eq!(raw, b"AB");
+                "Long translated output".into()
+            }
+            2 => {
+                assert_eq!(raw, &[0x81, 0x40]);
+                "第二".into()
+            }
+            _ => panic!("unexpected raw index"),
+        }
+    }
+    fn has_read(&self, key: &text::ReadKey) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        key == &self.expected
+    }
+}
+fn generated_text_host() -> GeneratedTextHost {
+    let mut expected = [0x42; 36];
+    expected[32..].copy_from_slice(&((1000u32 << 16) | 1).to_le_bytes());
+    GeneratedTextHost {
+        reads: std::cell::Cell::new(0),
+        resolves: std::cell::Cell::new(0),
+        expected,
+    }
+}
+
+#[test]
+fn sr01_vm_text_bound_host_commits_once_and_consumes_separate_click() {
+    use text::{TextBarrier as B, TextSession as T};
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 10);
+    emit_op(&mut body, 0x45);
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x40);
+    emit_op(&mut body, 0x41);
+    emit_imm(&mut body, 1, -1);
+    emit_op(&mut body, 0x4a);
+    emit_op(&mut body, 0x49);
+    emit_op(&mut body, 0x42);
+    emit_imm(&mut body, 1, -1);
+    emit_op(&mut body, 0x45);
+    emit_imm(&mut body, 1, 2);
+    emit_op(&mut body, 0x40);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(
+        &[function(b"", &body, &[])],
+        &[string_record(b"AB\0ignored"), string_record(&[0x81, 0x40])],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 1, 0, 0), 0, None).unwrap(),
+        T::new(Some([0x42; 32]), false, false),
+    );
+    let host = generated_text_host();
+    for _ in 0..4 {
+        assert!(vm.step_with_text(&host));
+    }
+    let snap = vm.snapshot();
+    let pc = snap.pc;
+    assert_eq!(snap.executed, 4);
+    assert!(snap.stack.is_empty());
+    assert_eq!(vm.text().unwrap().barrier(), Some(B::Reveal(1)));
+    assert_eq!(vm.text().unwrap().message(), "Long translated output");
+    assert!(vm.text().unwrap().visible());
+    assert!(vm.text().unwrap().was_read());
+    assert_eq!(vm.calendar().unwrap().snapshot().1, 3000);
+    assert!(!vm.step_with_text(&host));
+    assert_eq!(vm.snapshot().pc, pc);
+    assert_eq!(vm.snapshot().executed, 4);
+    assert_eq!(vm.snapshot().stop, None);
+    assert!(!vm.commit_text_panel(1));
+    assert!(!vm.consume_text_click(1));
+    assert_eq!(vm.release_text_reveal(0, true), None);
+    assert_eq!(vm.release_text_reveal(1, true), Some(Some(host.expected)));
+    assert_eq!(vm.release_text_reveal(1, true), None);
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(vm.text().unwrap().message(), "Long translated output\n");
+    assert!(vm.text().unwrap().dispatch_override());
+    assert!(vm.step());
+    assert_eq!(
+        vm.text().unwrap().barrier(),
+        Some(B::Click {
+            generation: 2,
+            source_epoch: 1
+        })
+    );
+    assert!(!vm.text().unwrap().dispatch_override());
+    assert!(!vm.step());
+    assert_eq!(vm.snapshot().executed, 8);
+    assert!(!vm.consume_text_click(1));
+    assert!(vm.consume_text_click(2));
+    assert!(!vm.consume_text_click(2));
+    assert_eq!(vm.run_steps(4), 4);
+    assert_eq!(vm.text().unwrap().speed(), 10);
+    assert!(vm.step_with_text(&host));
+    assert_eq!(vm.text().unwrap().barrier(), Some(B::Reveal(3)));
+    assert_eq!(vm.text().unwrap().message(), "第二");
+    assert!(!vm.text().unwrap().was_read());
+    assert_eq!(vm.calendar().unwrap().snapshot().1, 6000);
+    assert_eq!(vm.release_text_reveal(3, false), Some(None));
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(host.reads.get(), 2);
+    assert_eq!(host.resolves.get(), 2);
+    vm.reset(0);
+    assert_eq!(vm.text().unwrap().message(), "");
+    assert!(!vm.text().unwrap().visible());
+    assert_eq!(vm.text().unwrap().speed(), 100);
+    assert_eq!(vm.calendar().unwrap().snapshot().1, 6000);
+    for _ in 0..4 {
+        assert!(vm.step_with_text(&host));
+    }
+    assert_eq!(vm.text().unwrap().barrier(), Some(B::Reveal(4)));
+    assert_eq!(vm.release_text_reveal(3, true), None);
+    assert_eq!(vm.release_text_reveal(4, true), Some(Some(host.expected)));
+}
+
+#[test]
+fn sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit() {
+    use text::{TextBarrier as B, TextSession as T};
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x40);
+    emit_imm(&mut body, 1, -1);
+    emit_op(&mut body, 0x40);
+    emit_op(&mut body, 0x40); // underflow is reserved index zero
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(
+        &[function(b"", &body, &[])],
+        &[string_record(b"AB\0ignored")],
+        &[],
+        &[],
+    );
+    let host = generated_text_host();
+    let calendar = Calendar::new(date(11, 1, 0, 0), 37, None).unwrap();
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        calendar.clone(),
+        T::new(Some([0x42; 32]), true, false),
+    );
+    assert!(vm.step());
+    assert!(vm.step_with_text(&host));
+    assert_eq!(vm.text().unwrap().barrier(), Some(B::Panel(1)));
+    assert_eq!(vm.text().unwrap().message(), "");
+    assert!(vm.text().unwrap().visible());
+    assert!(vm.text().unwrap().was_read());
+    assert_eq!(vm.calendar().unwrap().snapshot().1, 37);
+    assert_eq!(vm.release_text_reveal(1, true), None);
+    assert!(!vm.commit_text_panel(2));
+    assert!(!vm.step_with_text(&host));
+    assert!(vm.commit_text_panel(1));
+    assert!(!vm.commit_text_panel(1));
+    assert_eq!(vm.text().unwrap().barrier(), Some(B::Reveal(1)));
+    assert_eq!(vm.calendar().unwrap().snapshot().1, 337);
+    assert_eq!(vm.text().unwrap().message(), "Long translated output");
+    assert!(!vm.step());
+    assert_eq!(vm.release_text_reveal(1, true), Some(Some(host.expected)));
+    for generation in [2, 3] {
+        if generation == 2 {
+            assert!(vm.step());
+        }
+        assert!(vm.step_with_text(&host));
+        assert_eq!(vm.text().unwrap().barrier(), Some(B::Reveal(generation)));
+        assert!(!vm.text().unwrap().was_read());
+        assert_eq!(vm.release_text_reveal(generation, true), Some(None));
+        assert_eq!(vm.calendar().unwrap().snapshot().1, 337);
+    }
+    assert_eq!(host.reads.get(), 1);
+    assert_eq!(host.resolves.get(), 1);
+    assert!(vm.step());
+    let mut analysis = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        calendar.clone(),
+        T::new(None, true, false),
+    );
+    assert!(analysis.step());
+    assert!(analysis.step_with_text(&host));
+    assert_eq!(analysis.text().unwrap().barrier(), Some(B::Reveal(1)));
+    assert_eq!(analysis.calendar().unwrap().snapshot().1, 337);
+    assert_eq!(analysis.release_text_reveal(1, true), Some(None));
+    assert_eq!(host.reads.get(), 1);
+    let mut unbound = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), calendar.clone());
+    assert!(unbound.step());
+    assert!(!unbound.step_with_text(&host));
+    assert_eq!(unbound.snapshot().stop, Some(Stop::TextHostNotBound));
+    assert_eq!(unbound.snapshot().stack, &[1]);
+    assert_eq!(unbound.snapshot().executed, 1);
+    let mut no_host = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        calendar,
+        T::new(None, false, false),
+    );
+    assert!(no_host.step());
+    assert!(!no_host.step());
+    assert_eq!(no_host.snapshot().stop, Some(Stop::TextHostNotBound));
 }

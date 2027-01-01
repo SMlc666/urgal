@@ -123,18 +123,19 @@ host/script/depth cases are covered by explicit negative Rust tests, not
 counted in the parity corpus. Five storage test groups plus prior 11 pass;
 no commercial data, media, renderer or new production Godot glue.
 
-## Frame-free pure native execution
+## Host-free pure native execution
 
 `PureVm` executes the first actual pure CSX opcode family directly from an
 admitted immutable ProgramAdmission: free; scalar immediate load; global/data
-references by validated index or exact name; scalar store; jump/cjump; top-level return;
+references by validated index or exact name; scalar store; jump/cjump; named
+script calls, local reference reads, frame/block enter/leave and return;
 operate, unary and compare. Each step updates actual IP, stack, instruction
 count and return state; it is not an image inspector. It preserves the
 legacy duplicate-name reference behavior, missing-name null, signed immediate
 read, constant string resolution, stack/target admission, source underflow
 and source default selectors. Conditional jumps preserve the source's taken-only
 boolean re-push; backward jumps have no host idle side effects in this
-frame-free domain.
+host-free domain.
 
 All numeric selectors are supported for qualified null/integer/real operands,
 including signed wrapping arithmetic, division by zero type, integer/floating
@@ -158,11 +159,26 @@ use their own mutable ordered dictionary; retained name references observe
 writes, duplicates resolve to the same name, and new names are not new
 descriptor indices. A full dictionary still permits existing-name updates
 but refuses new names after consuming the RHS. Compound target values,
-frame declarations and host-mediated mutations remain outside this slice.
+frame declarations/local writes and host-mediated mutations remain outside this slice.
 
-This is deliberately a frame-free, scalar-storage interpreter: no locals,
-call/enter/leave, exceptions, host classes, constructors, mutable compound
-values or compound reference writes/aliasing have been implemented. Unsupported cases
+Script-call mode 3/5 dispatch uses the admitted function table, exact spelling
+before qualified ASCII case-fold fallback (last exact duplicate and last colliding name win, respectively).
+Compiled function entry is not implicitly executed: call records the next IP
+and transfers raw arguments; enter binds scalar/default formal values,
+preserving source ref formals as references. Named and indexed local loads
+produce references to the frame dictionary, or forward a reference formal.
+Local references retain their owner after frame exit. Inner anonymous blocks
+record previous local count; leave erases names exactly (including shadowing,
+not restoring earlier duplicates). Function return resolves the top item,
+pops the frame, restores the saved IP and pushes only a non-void result; kind1
+preserves the pre-existing eval stack. Source depth/locals/block limits and
+ordinary missing-frame/index/call-arity errors are enforced. Host-free cases
+with absent function, unsupported member/exception call, this-bearing frame,
+compound default or non-ASCII uncertain case fallback stop explicitly.
+
+No authored local declarations or direct local writes, exceptions, host
+classes, constructors, mutable compound values or compound reference
+writes/aliasing have been implemented. Unsupported cases
 stop the qualified machine explicitly. No prologue or function is implicitly
 executed. Source ordinary stack errors retain consumed operands/IP/count as
 observed; no claim is made for resuming unsupported domains.
@@ -172,13 +188,15 @@ cargo +1.101.0 test --locked --offline --all-targets
 python3 -B tests/container_oracle/run.py --execution
 ```
 
-Seven native execution integration groups cover arithmetic, unary/compare, branch
-paths, storage refs, scalar store/update/coercion, explicit refusals and source error/stack/dictionary bounds. The
+Nine native execution integration groups cover arithmetic, unary/compare, branch
+paths, storage refs, scalar store/update/coercion, frame/argument/reference
+ownership, explicit refusals and source error/stack/dictionary/block limits. The
 existing temporary tracked-source-only oracle directly invokes unchanged
 legacy `CsxVM.step` and compares each typed stack item/read reference, IP,
-instruction count, status, error, return and both ordered name dictionaries from
-3,207 generated full CSX programs (12,682 actual step receipts). Local Godot
-4.8/Rust 1.101.0 proof: 3,195 halted, eleven source errors, one deliberately
-bounded loop, all exact.
+instruction count, status, error, return, both ordered name dictionaries,
+frame IDs/ordered local indices/maps/block depths, pending arguments and
+return IP from 3,348 generated full CSX programs (13,498 actual step receipts).
+Local Godot 4.8/Rust 1.101.0 proof: 3,331 halted, sixteen source errors, one
+deliberately bounded loop, all exact.
 The corpus excludes unqualified host/compound/platform coercion domains.
 No game resources, legacy runtime glue or original parity claim.

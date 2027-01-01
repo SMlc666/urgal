@@ -1,6 +1,6 @@
-//! Frame-free pure CSX execution: an initial qualified VM opcode family.
+//! Host-free pure CSX execution: qualified scalar and script frame families.
 //! Source: csx_vm.gd::step, _apply_operate/_apply_unary/_apply_compare,
-//! _to_int/_to_float/is_truthy, scalar store and resolve_value. No host/call/constructor,
+//! _to_int/_to_float/is_truthy, scalar store and resolve_value. No host/constructor,
 //! compound alias mutation or asynchronous state is synthesized.
 
 use crate::{
@@ -8,8 +8,13 @@ use crate::{
     storage::{Fields, Value},
 };
 
+use std::{cell::RefCell, collections::BTreeMap, fmt, rc::Rc};
+
 const MAX_STACK: usize = 65_536;
 const MAX_DICTIONARY_ENTRIES: usize = 65_536;
+const MAX_CALL_DEPTH: usize = 1000;
+const MAX_BLOCK_DEPTH: usize = 4096;
+const MAX_LOCALS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
@@ -21,6 +26,62 @@ pub enum Lane {
 pub enum Item {
     Value(Value),
     Ref { lane: Lane, name: String },
+    LocalRef(LocalRef),
+}
+
+/// A source-local reference retains its dictionary after a frame leaves.
+#[derive(Clone)]
+pub struct LocalRef {
+    id: u64,
+    name: String,
+    values: Rc<RefCell<BTreeMap<String, Item>>>,
+}
+impl LocalRef {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+impl fmt::Debug for LocalRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("LocalRef")
+            .field(&self.id)
+            .field(&self.name)
+            .finish()
+    }
+}
+impl PartialEq for LocalRef {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.values, &other.values) && self.name == other.name
+    }
+}
+
+pub struct Frame {
+    pub id: u64,
+    pub name: String,
+    pub return_ip: i64,
+    pub local_order: Vec<String>,
+    pub block_locals: Vec<usize>,
+    values: Rc<RefCell<BTreeMap<String, Item>>>,
+}
+impl Frame {
+    pub fn locals(&self) -> std::cell::Ref<'_, BTreeMap<String, Item>> {
+        self.values.borrow()
+    }
+    fn add(&mut self, name: String, item: Item) {
+        self.local_order.push(name.clone());
+        self.values.borrow_mut().insert(name, item);
+    }
+    fn leave_block(&mut self) {
+        let count = self.block_locals.pop().unwrap_or(0);
+        while self.local_order.len() > count {
+            self.values
+                .borrow_mut()
+                .remove(&self.local_order.pop().unwrap());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +93,12 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
     Opcode(u8),
+    Call { mode: u8, name: String },
+    ExceptionScope,
+    MemberFrame,
+    LocalWrite,
+    CompoundFormal(u8),
+    LocalReferenceChain,
     Load { mode: u8, kind: u8 },
     CompoundValue,
     Utf16,
@@ -51,6 +118,15 @@ pub enum Error {
         actual: usize,
     },
     StoreIndexLimit,
+    LocalFrameMissing,
+    LocalIndex(i32),
+    CallStackUnderflow {
+        name: String,
+        required: usize,
+        actual: usize,
+    },
+    CallDepthLimit,
+    BlockLimit,
     StackUnderflow {
         operation: &'static str,
         required: usize,
@@ -77,6 +153,10 @@ impl From<Unsupported> for Error {
 
 pub struct PureVm<'a> {
     program: ProgramAdmission<'a>,
+    frames: Vec<Frame>,
+    pending_args: Vec<Item>,
+    pending_return_ip: i64,
+    next_frame_id: u64,
     globals: Fields,
     data: Fields,
     ip: i64,
@@ -103,6 +183,10 @@ impl<'a> PureVm<'a> {
         }
         Self {
             program,
+            frames: Vec::new(),
+            pending_args: Vec::new(),
+            pending_return_ip: -1,
+            next_frame_id: 1,
             globals,
             data,
             ip,
@@ -127,6 +211,15 @@ impl<'a> PureVm<'a> {
 
     /// Name dictionaries retain source insertion order. Indexed operands
     /// still address the immutable original descriptor list.
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+    pub fn pending_args(&self) -> &[Item] {
+        &self.pending_args
+    }
+    pub fn pending_return_ip(&self) -> i64 {
+        self.pending_return_ip
+    }
     pub fn names(&self, lane: Lane) -> &Fields {
         match lane {
             Lane::Global => &self.globals,
@@ -140,6 +233,16 @@ impl<'a> PureVm<'a> {
         let value = match item {
             Item::Value(v) => v,
             Item::Ref { lane, name } => self.names(*lane).get(name).unwrap_or(&Value::Null),
+            Item::LocalRef(reference) => {
+                return match reference.values.borrow().get(&reference.name) {
+                    None => Ok(Value::Null),
+                    Some(Item::Value(v)) => {
+                        scalar(v)?;
+                        Ok(v.clone())
+                    }
+                    Some(_) => Err(Unsupported::LocalReferenceChain),
+                };
+            }
         };
         scalar(value)?;
         Ok(value.clone())
@@ -180,11 +283,21 @@ impl<'a> PureVm<'a> {
             } // free on empty stack is a no-op
             2 => self.load()?,
             3 => self.store()?,
+            4 => self.enter()?,
+            5 => {
+                if let Some(frame) = self.frames.last_mut() {
+                    if frame.block_locals.is_empty() {
+                        self.frames.pop();
+                    } else {
+                        frame.leave_block();
+                    }
+                }
+            }
             6 => {
                 let relative = self.i32();
                 self.ip = self.target(relative, "jump")?;
                 // Backward idle-input commitment is host/frame-specific and
-                // cannot exist in this deliberately frame-free machine.
+                // cannot exist in this deliberately host-free machine.
             }
             7 => {
                 let condition = self.u8();
@@ -200,6 +313,7 @@ impl<'a> PureVm<'a> {
                     }
                 }
             }
+            8 => self.call()?,
             9 => {
                 let kind = self.u8();
                 let value = if kind != 1 && !self.stack.is_empty() {
@@ -207,8 +321,21 @@ impl<'a> PureVm<'a> {
                 } else {
                     Value::Integer(0)
                 };
-                self.returned = Some(value);
-                return Ok(Step::Halted);
+                let frame = self.frames.pop();
+                if let Some(frame) = frame {
+                    if frame.return_ip > 0 {
+                        self.ip = frame.return_ip;
+                        if kind != 1 {
+                            self.push(value);
+                        }
+                    } else {
+                        self.returned = Some(value);
+                        return Ok(Step::Halted);
+                    }
+                } else {
+                    self.returned = Some(value);
+                    return Ok(Step::Halted);
+                }
             }
             12 => {
                 let kind = self.u8();
@@ -278,6 +405,37 @@ impl<'a> PureVm<'a> {
                 };
                 self.push(value);
             }
+            1 => {
+                let index = if kind == 4 { Some(self.i32()) } else { None };
+                let named = if kind == 6 {
+                    Some(self.string()?)
+                } else {
+                    None
+                };
+                let frame = self.frames.last().ok_or(Error::LocalFrameMissing)?;
+                let name = if let Some(index) = index {
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|i| frame.local_order.get(i))
+                        .ok_or(Error::LocalIndex(index))?
+                        .clone()
+                } else if let Some(name) = named {
+                    name
+                } else {
+                    return Err(Unsupported::Load { mode, kind }.into());
+                };
+                let values = frame.values.borrow();
+                let item = match values.get(&name) {
+                    Some(item @ (Item::Ref { .. } | Item::LocalRef(_))) => item.clone(),
+                    _ => Item::LocalRef(LocalRef {
+                        id: frame.id,
+                        name,
+                        values: Rc::clone(&frame.values),
+                    }),
+                };
+                drop(values);
+                self.stack.push(item);
+            }
             3 | 4 => {
                 let lane = if mode == 3 { Lane::Global } else { Lane::Data };
                 let name = match kind {
@@ -331,6 +489,7 @@ impl<'a> PureVm<'a> {
                 names.set(name, value.clone());
                 value
             }
+            Item::LocalRef(_) => return Err(Unsupported::LocalWrite.into()),
             Item::Value(Value::String(_)) => Value::String(text(&rhs)?),
             Item::Value(Value::Integer(_)) => Value::Integer(to_int(&rhs)?),
             Item::Value(Value::Real(_)) => Value::Real(to_float(&rhs)?),
@@ -338,6 +497,118 @@ impl<'a> PureVm<'a> {
             Item::Value(_) => return Err(Unsupported::CompoundValue.into()),
         };
         *self.stack.last_mut().expect("checked stack") = Item::Value(result);
+        Ok(())
+    }
+    fn call(&mut self) -> Result<(), Error> {
+        let mode = self.u8();
+        let argc = self.i32() as usize;
+        let name = self.string()?;
+        if mode == 0 {
+            self.read::<2>();
+        }
+        if self.stack.len() < argc {
+            return Err(Error::CallStackUnderflow {
+                name,
+                required: argc,
+                actual: self.stack.len(),
+            });
+        }
+        let args = self.stack.split_off(self.stack.len() - argc);
+        if !matches!(mode, 3 | 5) {
+            return Err(Unsupported::Call { mode, name }.into());
+        }
+        // The source resolves all actual arguments before script lookup,
+        // but hands raw reference items to the formal binder.
+        for arg in &args {
+            self.resolve(arg)?;
+        }
+        let functions = self.program.code.functions();
+        let exact = functions.iter().rev().find(|f| f.name == name);
+        // Godot last exact duplicate wins, then its last lowercase dictionary
+        // entry. Only ASCII fallback is qualified; Unicode mappings can
+        // differ between Rust and the source's String.to_lower.
+        let fallback = || {
+            if name.is_ascii() && functions.iter().all(|f| f.name.is_ascii()) {
+                functions
+                    .iter()
+                    .rev()
+                    .find(|f| f.name.eq_ignore_ascii_case(&name))
+            } else {
+                None
+            }
+        };
+        let Some(function) = exact.or_else(fallback) else {
+            return Err(Unsupported::Call { mode, name }.into());
+        };
+        self.pending_return_ip = self.ip;
+        self.ip = i64::from(function.address);
+        self.pending_args = args;
+        Ok(())
+    }
+    fn enter(&mut self) -> Result<(), Error> {
+        let name = self.string()?;
+        let count = self.i32();
+        if count == -1 {
+            self.read::<5>();
+            return Err(Unsupported::ExceptionScope.into());
+        }
+        let mut formals = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let ty = self.u8();
+            if ty == 0 {
+                self.string()?;
+            }
+            formals.push((ty, self.string()?));
+        }
+        let inner = self.pending_return_ip < 0 && !self.frames.is_empty() && name.is_empty();
+        if inner {
+            let frame = self.frames.last_mut().unwrap();
+            if frame.block_locals.len() >= MAX_BLOCK_DEPTH
+                || frame.local_order.len() + formals.len() > MAX_LOCALS
+            {
+                return Err(Error::BlockLimit);
+            }
+            let locals = formals
+                .into_iter()
+                .map(|(ty, n)| Ok((n, Item::Value(default_scalar(ty)?))))
+                .collect::<Result<Vec<_>, Error>>()?;
+            frame.block_locals.push(frame.local_order.len());
+            for (n, v) in locals {
+                frame.add(n, v);
+            }
+        } else {
+            if self.frames.len() >= MAX_CALL_DEPTH {
+                return Err(Error::CallDepthLimit);
+            }
+            if !self.pending_args.is_empty() && formals.first().is_some_and(|(_, n)| n == "this") {
+                return Err(Unsupported::MemberFrame.into());
+            }
+            let mut frame = Frame {
+                id: self.next_frame_id,
+                name,
+                return_ip: self.pending_return_ip,
+                local_order: Vec::new(),
+                block_locals: Vec::new(),
+                values: Rc::new(RefCell::new(BTreeMap::new())),
+            };
+            for (i, (ty, n)) in formals.into_iter().enumerate() {
+                let item = if let Some(arg) = self.pending_args.get(i) {
+                    let value = self.resolve(arg)?;
+                    if ty == 1 && n != "this" {
+                        arg.clone()
+                    } else {
+                        Item::Value(value)
+                    }
+                } else {
+                    Item::Value(default_scalar(ty)?)
+                };
+                frame.add(n, item);
+            }
+            self.pending_return_ip = -1;
+            self.pending_args.clear();
+            self.next_frame_id += 1;
+            self.frames.push(frame);
+        }
         Ok(())
     }
     fn target(&self, relative: i32, operation: &'static str) -> Result<i64, Error> {
@@ -366,6 +637,15 @@ impl<'a> PureVm<'a> {
     }
 }
 
+fn default_scalar(ty: u8) -> Result<Value, Unsupported> {
+    Ok(match ty {
+        0 | 1 => Value::Null,
+        4 => Value::Integer(0),
+        5 => Value::Real(0.0),
+        6 => Value::String(String::new()),
+        _ => return Err(Unsupported::CompoundFormal(ty)),
+    })
+}
 fn scalar(value: &Value) -> Result<(), Unsupported> {
     match value {
         Value::Null | Value::Integer(_) | Value::Real(_) | Value::String(_) => Ok(()),

@@ -189,6 +189,11 @@ fn vm_error(error: pure_vm::Error) -> String {
         E::IpRange(ip) => format!("指令指针超出范围: 0x{ip:X}"),
         E::IpBoundary(ip) => format!("指令指针不在已验证的指令边界：0x{ip:X}"),
         E::StoreStackUnderflow { actual } => format!("store 指令栈元素不足（需要至少2个，实际 {actual}）"),
+        E::LocalFrameMissing => "无法读取栈变量，栈帧为空。".into(),
+        E::LocalIndex(i) => format!("局部变量索引超出范围：{i}"),
+        E::CallDepthLimit => "调用深度超过上限 (1000)。".into(),
+        E::BlockLimit => "函数作用域或局部变量数量超过上限。".into(),
+        E::CallStackUnderflow { name, required, actual } => format!("call {name} 指令求值栈不足（需要 {required}，实际 {actual}）。"),
         E::StoreIndexLimit => "store 数组/字段索引超过上限。".into(),
         E::StackLimit => "求值栈超过上限 (65536)。".into(),
         E::StackUnderflow {
@@ -209,8 +214,19 @@ fn vm_error(error: pure_vm::Error) -> String {
         _ => panic!("unqualified execution in corpus: {error:?}"),
     }
 }
+fn item_receipt(vm: &pure_vm::PureVm, item:&pure_vm::Item) -> String {
+    use pure_vm::{Item,Lane};
+    match item {
+        Item::Value(v)=>receipt(v),
+        Item::Ref{lane,name}=>format!("[\"ref\",\"{}\",{name:?},{}]",match lane{Lane::Global=>"global",Lane::Data=>"data"},receipt(&vm.resolve(item).unwrap())),
+        Item::LocalRef(r)=>format!("[\"localref\",{},{:?},{}]",r.id(),r.name(),receipt(&vm.resolve(item).unwrap())),
+    }
+}
+fn items(vm:&pure_vm::PureVm, items:&[pure_vm::Item])->String {
+    items.iter().map(|v|item_receipt(vm,v)).collect::<Vec<_>>().join(",")
+}
 fn execution_case(i: usize, bytes: &[u8]) {
-    use pure_vm::{Item, Lane, PureVm, Step};
+    use pure_vm::{Lane, PureVm, Step};
     let mut vm = PureVm::new(admit_program(bytes).unwrap(), 0);
     let mut steps = Vec::new();
     for _ in 0..16 {
@@ -220,29 +236,17 @@ fn execution_case(i: usize, bytes: &[u8]) {
             Ok(Step::Halted) => ("halted", String::new()),
             Err(e) => ("error", vm_error(e)),
         };
-        let stack = vm
-            .stack()
-            .iter()
-            .map(|item| match item {
-                Item::Value(v) => receipt(v),
-                Item::Ref { lane, name } => format!(
-                    "[\"ref\",\"{}\",{name:?},{}]",
-                    match lane {
-                        Lane::Global => "global",
-                        Lane::Data => "data",
-                    },
-                    receipt(&vm.resolve(item).unwrap())
-                ),
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        let stack = items(&vm,vm.stack());
+        let pending = items(&vm,vm.pending_args());
+        let frames = vm.frames().iter().map(|frame| {
+            let locals = frame.locals().iter().map(|(n,v)| format!("[{n:?},{}]",item_receipt(&vm,v))).collect::<Vec<_>>().join(",");
+            format!("[{},{:?},{},{:?},{:?},[{locals}]]",frame.id,frame.name,frame.return_ip,frame.local_order,frame.block_locals)
+        }).collect::<Vec<_>>().join(",");
         let returned = vm.returned().map(receipt).unwrap_or("null".into());
         steps.push(format!(
-            "[{status:?},{},{},[{stack}],{returned},{error:?},{},{}]",
-            vm.ip(),
-            vm.executed(),
-            ordered_fields(vm.names(Lane::Global)),
-            ordered_fields(vm.names(Lane::Data))
+            "[{status:?},{},{},[{stack}],{returned},{error:?},{},{},[{frames}],{},[{pending}]]",
+            vm.ip(),vm.executed(),ordered_fields(vm.names(Lane::Global)),
+            ordered_fields(vm.names(Lane::Data)),vm.pending_return_ip()
         ));
         if status != "running" {
             break;

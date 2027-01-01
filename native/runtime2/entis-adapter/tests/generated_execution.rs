@@ -493,3 +493,173 @@ fn scalar_store_coercion_error_order_and_dictionary_capacity() {
         }]
     );
 }
+
+fn enter(n: &str, args: &[(u8, &str)]) -> Vec<u8> {
+    let mut bytes = vec![4];
+    bytes.extend(name(n));
+    bytes.extend(dw(args.len() as u32));
+    for (ty, n) in args {
+        bytes.push(*ty);
+        if *ty == 0 {
+            bytes.extend(name("Pure"));
+        }
+        bytes.extend(name(n));
+    }
+    bytes
+}
+fn call(n: &str, argc: u32, mode: u8) -> Vec<u8> {
+    [vec![8, mode], dw(argc).to_vec(), name(n)].concat()
+}
+fn local_index(i: i32) -> Vec<u8> {
+    [vec![2, 1, 4], i.to_le_bytes().to_vec()].concat()
+}
+fn function_program(main: &[u8], functions: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut body = main.to_vec();
+    let mut table = vec![0; 8];
+    table.extend(dw(functions.len() as u32));
+    for (n, code) in functions {
+        table.extend(dw(body.len() as u32));
+        table.extend(name(n));
+        body.extend(code);
+    }
+    let mut content = section("image", &body);
+    content.extend(section("function", &table));
+    let mut bytes = program(&[5], &[]);
+    bytes.truncate(56);
+    bytes.extend(dw(content.len() as u32));
+    bytes.extend(dw(0));
+    bytes.extend(content);
+    bytes
+}
+#[test]
+fn script_call_frames_and_reference_ownership() {
+    for mode in [3, 5] {
+        let main = [call("F", 0, mode), vec![9, 0]].concat();
+        let source = function_program(
+            &main,
+            &[
+                ("F", [enter("F", &[]), integer(1), vec![9, 0]].concat()),
+                ("F", [enter("F", &[]), integer(2), vec![9, 0]].concat()),
+                ("f", [enter("f", &[]), integer(3), vec![9, 0]].concat()),
+            ],
+        );
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        for _ in 0..4 {
+            assert_eq!(vm.step(), Ok(Step::Running));
+        }
+        assert_eq!(vm.step(), Ok(Step::Halted));
+        assert_eq!(vm.returned(), Some(&Value::Integer(2)));
+    }
+    let main = [integer(7), call("FoO", 1, 3), vec![9, 0]].concat();
+    let f = [
+        enter("foo", &[(4, "arg")]),
+        local_index(0),
+        call("G", 1, 5),
+        vec![9, 0],
+    ]
+    .concat();
+    let g = [enter("G", &[(1, "alias")]), local_index(0), vec![9, 0]].concat();
+    let source = function_program(
+        &main,
+        &[
+            ("FOO", [enter("FOO", &[]), integer(99), vec![9, 0]].concat()),
+            ("foo", f),
+            ("G", g),
+        ],
+    );
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(vm.pending_return_ip(), (main.len() - 2) as i64);
+    assert_eq!(vm.pending_args(), &[Item::Value(Value::Integer(7))]);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(vm.frames().len(), 1);
+    let r = vm.stack()[0].clone();
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(vm.frames().len(), 2);
+    assert_eq!(vm.frames()[1].locals().get("alias"), Some(&r));
+    vm.step().unwrap();
+    assert_eq!(vm.stack(), &[r.clone()]);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(vm.resolve(&r), Ok(Value::Integer(7)));
+    assert!(vm.frames().is_empty());
+    assert_eq!(vm.step(), Ok(Step::Halted));
+    assert_eq!(vm.returned(), Some(&Value::Integer(7)));
+}
+
+#[test]
+fn script_frame_scopes_defaults_and_limits() {
+    let code = [
+        enter(
+            "Top",
+            &[(4, "n"), (5, "real"), (6, "string"), (1, "reference")],
+        ),
+        local_index(0),
+        enter("", &[(4, "n")]),
+        vec![5, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    assert_eq!(
+        vm.frames()[0].locals().get("n"),
+        Some(&Item::Value(Value::Integer(0)))
+    );
+    assert_eq!(
+        vm.frames()[0].locals().get("real"),
+        Some(&Item::Value(Value::Real(0.0)))
+    );
+    assert_eq!(
+        vm.frames()[0].locals().get("string"),
+        Some(&Item::Value(Value::String(String::new())))
+    );
+    assert_eq!(
+        vm.frames()[0].locals().get("reference"),
+        Some(&Item::Value(Value::Null))
+    );
+    vm.step().unwrap();
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert!(!vm.frames()[0].locals().contains_key("n"));
+    assert_eq!(vm.step(), Ok(Step::Halted));
+    assert_eq!(vm.returned(), Some(&Value::Null));
+
+    let code = [enter("F", &[]), call("F", 0, 3)].concat();
+    let source = function_program(&call("F", 0, 3), &[("F", code)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..2001 {
+        vm.step().unwrap();
+    }
+    assert_eq!(vm.frames().len(), 1000);
+    assert_eq!(vm.step(), Err(Error::CallDepthLimit));
+    assert_eq!(vm.frames().len(), 1000);
+
+    let mut code = enter("Top", &[]);
+    code.extend(enter("", &[]).repeat(4097));
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..4097 {
+        vm.step().unwrap();
+    }
+    assert_eq!(vm.step(), Err(Error::BlockLimit));
+    assert_eq!(vm.frames()[0].block_locals.len(), 4096);
+
+    let code = [
+        enter("Top", &[(4, "n")]),
+        local_index(0),
+        integer(2),
+        vec![3, 255, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..3 {
+        vm.step().unwrap();
+    }
+    assert_eq!(vm.step(), Err(Error::Unsupported(Unsupported::LocalWrite)));
+    assert_eq!(vm.step(), Err(Error::UnsupportedStopped));
+}

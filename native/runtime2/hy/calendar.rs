@@ -6,6 +6,7 @@ const MINUTE_MS: i64 = 60_000;
 const DAYS: [u8; 13] = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const MONTH_START: [i64; 13] = [0, 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
 const YEAR_DAYS: i64 = 366;
+const WEEKDAY_MONTH_OFFSETS: [i64; 12] = [61, 92, 130, 161, 191, 222, 252, 283, 314, 334, 0, 30];
 const YEAR_MINUTES: i64 = YEAR_DAYS * 1440;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,15 @@ impl Date {
             hour,
             minute,
         })
+    }
+
+    pub fn parts(self) -> (u8, u8, u8, u8) {
+        (self.month, self.day, self.hour, self.minute)
+    }
+
+    /// Opcode 0x71: the predecessor's authored month-offset weekday.
+    pub fn weekday(self) -> i64 {
+        (WEEKDAY_MONTH_OFFSETS[usize::from(self.month) - 1] + i64::from(self.day) + 1) % 7
     }
 
     fn day_index(self) -> i64 {

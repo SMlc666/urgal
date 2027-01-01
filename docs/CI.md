@@ -693,9 +693,9 @@ runner-queue dependency. It does not guarantee a particular wall time.
 
 ### Native execution and generated-player lifecycle (next increment)
 
-The existing native2 foundation admits twenty-three Hy integration tests and
+The existing native2 foundation admits twenty-seven Hy integration tests and
 four independently locked offline Entis suites (6 image, 5 container,
-5 storage, 7 execution), with exact named receipts. The exact isolated
+5 storage, 9 execution), with exact named receipts. The exact isolated
 source allowlist expands only for these reviewed VM paths. Shared player
 control and presentation paths continue to require both upstream groups.
 The generated desktop player protocol has two mandatory root unit tests;
@@ -705,3 +705,26 @@ EOF close and clean exit, wrong-ID and malformed CLOSE with nonzero exit.
 No extra protocol lines are accepted. Existing strict desktop smoke and
 offscreen GPU/Null checks remain separate, unchanged witnesses. This is
 generated-only lifecycle and VM semantics, not original-game acceptance.
+
+### Independent generated Flutter Linux bundle gate
+
+The unified public route uses typed plan version 4 and adds
+`native2_flutter` as a separate selected/required group. Reviewed exact shell
+files run native2 foundation and this group without forcing legacy or upstream
+engine checks. Shared/unknown runtime2 source and root Cargo/entry changes
+select the bundle too; isolated Hy/Entis VM and independent upstream adapter
+paths do not require the SDK. Unknown files outside these reviewed dependency
+domains and public control-plane changes conservatively run all ten groups.
+Existing runtime-only manual and Markdown scopes remain unchanged.
+
+The independent worker first admits its exact selected route and asset-free
+checkout, then installs pinned Rust and signed official Ubuntu dependencies.
+The tracked Flutter package lock is mandatory, and the official SDK archive
+SHA-256, framework commit and Dart version are verified before the actual
+locked analyzer, tests and Linux release bundle build. The strict live Xvfb
+harness runs both configured Vulkan and GL controls, real generated pixels
+and normal native input, one shell-close and one native-close lifecycle, and
+reopening/persistence. It does not claim physical GPU, mobile or actual game
+acceptance. No SDK, generated bundle or game data is committed or shared
+across runs. The final strict result requires the selected Flutter job and
+all other selected groups, never treating a skipped or missing job as pass.

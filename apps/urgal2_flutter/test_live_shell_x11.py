@@ -1,0 +1,101 @@
+"""Generated XWD parser controls, not an actual window test."""
+import os
+import signal
+import struct
+import subprocess
+import sys
+import unittest
+from live_shell_x11 import (RED, GREEN, colors_from_xwd, OwnedGroups,
+                            owned_members)
+
+
+def image(left, right, byte_order=0, bpp=32, *, masks=(0xff0000, 0xff00, 0xff)):
+    width = height = 32
+    stride = width * (bpp // 8)
+    header = [100, 7, 2, 24, width, height, 0, byte_order, 32, 0, 32,
+              bpp, stride, 4, *masks, 8, 256, 0, width, height, 0, 0, 0]
+    order = "little" if byte_order == 0 else "big"
+    def pixel(color):
+        return ((color[0] << 16) | (color[1] << 8) | color[2]).to_bytes(bpp // 8, order)
+    row = (pixel(left) * (width // 2)) + (pixel(right) * (width // 2))
+    return struct.pack(">25I", *header) + row * height
+
+
+class CaptureParser(unittest.TestCase):
+    def test_endianness_and_bpp(self):
+        for order in (0, 1):
+            for bpp in (24, 32):
+                for left, right in ((GREEN, RED), (RED, GREEN)):
+                    self.assertEqual(colors_from_xwd(image(left, right, order, bpp)), (left, right))
+
+    def test_bounds_and_format_refusal(self):
+        raw = image(GREEN, RED)
+        for corrupt in (raw[:99], raw[:-1], raw + b'0', image(GREEN, RED, masks=(0xff, 0xff00, 0xff0000))):
+            self.assertIsNone(colors_from_xwd(corrupt))
+
+    def test_nonuniform_generated_sample_refusal(self):
+        raw = bytearray(image(GREEN, RED))
+        # Center of the left 3x3 sample; no generic image matching fallback.
+        raw[100 + (16 * 32 + 8) * 4:100 + (16 * 32 + 8) * 4 + 4] = b'\0\0\0\0'
+        self.assertIsNone(colors_from_xwd(raw))
+
+
+class OwnedCleanup(unittest.TestCase):
+    def test_crashed_shell_reaps_orphan_but_not_unrelated_child(self):
+        groups = OwnedGroups()
+        unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                     start_new_session=True)
+        group = None
+        try:
+            # This owned leader exits while its own generated child is alive.
+            group = groups.spawn([sys.executable, '-c',
+                'import subprocess,sys; p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"], '
+                'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print(p.pid,flush=True)'],
+                stdout=subprocess.PIPE)
+            assert group.proc.stdout is not None
+            child_pid = int(group.proc.stdout.readline())
+            self.assertEqual(group.proc.wait(timeout=2), 0)
+            self.assertIn(child_pid, owned_members(group.session_id))
+            self.assertEqual(group.cleanup(), 1)
+            self.assertFalse(owned_members(group.session_id))
+            self.assertIsNone(unrelated.poll())
+            with self.assertRaises(ProcessLookupError):
+                os.pidfd_open(child_pid)
+        finally:
+            groups.cleanup()
+            if group is not None and group.proc.stdout is not None:
+                group.proc.stdout.close()
+            unrelated.terminate()
+            unrelated.wait(timeout=2)
+
+    def test_actual_sigterm_unwinds_owned_group(self):
+        groups = OwnedGroups()
+        group = groups.spawn([sys.executable, '-c', 'import time; time.sleep(60)'])
+        prior = signal.signal(signal.SIGTERM, groups.interrupt)
+        try:
+            with self.assertRaises(InterruptedError):
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                finally:
+                    groups.cleanup()
+            self.assertEqual(group.proc.poll(), -signal.SIGKILL)
+            self.assertFalse(owned_members(group.session_id))
+        finally:
+            signal.signal(signal.SIGTERM, prior)
+            groups.cleanup()
+
+    def test_interrupt_during_spawn_registration_still_cleans(self):
+        groups = OwnedGroups()
+        groups.spawning = True
+        groups.interrupt(signal.SIGTERM, None)
+        with self.assertRaises(InterruptedError):
+            groups.spawn([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.assertEqual(len(groups.groups), 1)
+        group = groups.groups[0]
+        groups.cleanup()
+        self.assertEqual(group.proc.poll(), -signal.SIGKILL)
+        self.assertFalse(owned_members(group.session_id))
+
+
+if __name__ == '__main__':
+    unittest.main()

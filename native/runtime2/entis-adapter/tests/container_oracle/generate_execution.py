@@ -92,5 +92,62 @@ for lane,section in [(3,g),(4,d)]:
     add(named(lane,"new")+i(7)+b"\x03\xff\x01"+named(lane,"new")+ret,section)
 for code in [b"\x03\xff"+ret,i(1)+b"\x03\xff"+ret]:
     add(code)
+# Actual named function table, enter defaults/duplicate arguments, local refs
+# and nested scope/return control. Explicitly no host or compound constructors.
+from generate import file,table
+def enter(n,*args):
+    return b"\x04"+name(n)+dw(len(args))+b"".join(bytes([ty])+(name("Pure") if ty==0 else b"")+name(key) for ty,key in args)
+def call(n,argc,mode=3): return bytes([8,mode])+dw(argc)+name(n)
+def fnprog(main,*funcs,storages=()):
+    image=main
+    entries=[]
+    for n,body in funcs:
+        entries.append((len(image),name(n)))
+        image+=body
+    return file(sec(b"image",image)+sec(b"function",table([],[],entries))+b"".join(storages))
+for mode in [3,5]:
+    for actual in [null,i(7),r(-2.75),s("桜光"),ref(3,0)]:
+        for ty in [0,1,4,5,6]:
+            for read in [ref(1,0),named(1,"arg")]:
+                cases.append(fnprog(actual+call("F",1,mode)+ret,("F",enter("F",(ty,"arg"))+read+ret),storages=(g,)))
+    for ty in [0,1,4,5,6]:
+        cases.append(fnprog(call("F",0,mode)+ret,("F",enter("F",(ty,"arg"))+ref(1,0)+ret)))
+    cases.append(fnprog(i(3)+i(7)+call("F",2,mode)+ret,("F",enter("F",(4,"arg"),(4,"arg"))+ref(1,0)+ret)))
+    cases.append(fnprog(i(3)+i(7)+call("F",2,mode)+ret,("F",enter("F",(4,"arg"))+ref(1,0)+ret)))
+    cases.append(fnprog(i(3)+call("F",1,mode)+ret,("F",enter("F",(4,"arg"),(4,"missing"))+ref(1,1)+ret)))
+    cases.append(fnprog(call("F",1,mode)+ret,("F",enter("F")+ret)))
+    cases.append(fnprog(call("F",0,mode)+ret,("F",enter("F")+ref(1,-1)+ret)))
+    cases.append(fnprog(call("F",0,mode)+ret,("F",enter("F")+named(1,"missing")+ret)))
+    cases.append(fnprog(i(11)+call("F",0,mode)+ret,("F",enter("F")+i(5)+b"\x09\x01")))
+    # Exact duplicate names overwrite; exact spelling still takes priority
+    # over a later lowercase collision.
+    cases.append(fnprog(call("F",0,mode)+ret,("F",enter("F")+i(1)+ret),("F",enter("F")+i(2)+ret),("f",enter("f")+i(3)+ret)))
+    # Exact spelling wins; ASCII fallback chooses last case collision.
+    for query in ["f","F","FoO"]:
+        cases.append(fnprog(call(query if query!="FoO" else "foO",0,mode)+ret,
+            ("F",enter("F")+i(1)+ret),("f",enter("f")+i(2)+ret),
+            ("FOO",enter("FOO")+i(3)+ret),("foo",enter("foo")+i(4)+ret)))
+# Nested local ref formal retains caller owner; scope exit erases names even
+# when duplicate names shadow an outer local. Returned scalar is resolved.
+cases.append(fnprog(i(7)+call("F",1)+ret,
+    ("F",enter("F",(4,"arg"))+ref(1,0)+call("G",1)+ret),
+    ("G",enter("G",(1,"alias"))+ref(1,0)+ret)))
+cases.append(fnprog(i(7)+call("F",1)+ret,
+    ("F",enter("F",(4,"arg"))+ref(1,0)+enter("",(4,"arg"))+b"\x05"+ret)))
+cases.append(fnprog(i(7)+call("F",1)+ret,
+    ("F",enter("F",(4,"arg"))+ref(1,0)+b"\x09\x01")))
+cases.append(fnprog(i(7)+call("F",1)+ret,
+    ("F",enter("F",(4,"arg"))+ref(1,0)+b"\x05"+ret)))
+# A by-reference global formal forwards its existing global reference;
+# assignment mutates the caller's name dictionary. By-value breaks alias.
+for ty in [1,4]:
+    body=enter("F",(ty,"arg"))+ref(1,0)
+    if ty==1: body+=i(8)+b"\x03\xff\x01"+ref(1,0)
+    body+=ret
+    cases.append(fnprog(ref(3,0)+call("F",1)+b"\x01"+ref(3,0)+ret,("F",body),storages=(g,)))
+# Direct root frame, missing local frame, source leave with no frame.
+add(enter("Top",(4,"n"))+ref(1,0)+ret)
+add(ref(1,0)+ret)
+add(b"\x05"+ret)
 Path("execution.tsv").write_text("".join(b.hex()+"\n" for b in cases))
 print("execution",len(cases))

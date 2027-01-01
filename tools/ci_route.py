@@ -16,7 +16,24 @@ SHA = re.compile(r"[0-9a-f]{40}")
 POLICY = Path(__file__).with_name("ci_route_policy.json")
 RUNTIME_FLAGS = ("run_quick_guards", "run_full_regression", "run_codec_sanitizers")
 CORE_LANES = ("siglus", "ethornell", "native_public", "native2")
-NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream")
+NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream", "flutter")
+# Reviewed standalone generated Flutter shell files. Unknown additions do not
+# silently inherit a reduced route: explicitly classify them before skipping.
+NATIVE2_FLUTTER_FILES = frozenset({
+    "apps/urgal2_flutter/.gitignore",
+    "apps/urgal2_flutter/build_linux.sh",
+    "apps/urgal2_flutter/ci_install_linux_deps.sh",
+    "apps/urgal2_flutter/ci_linux.sh",
+    "apps/urgal2_flutter/lib/library.dart",
+    "apps/urgal2_flutter/lib/main.dart",
+    "apps/urgal2_flutter/lib/session.dart",
+    "apps/urgal2_flutter/live_shell_x11.py",
+    "apps/urgal2_flutter/pubspec.lock",
+    "apps/urgal2_flutter/pubspec.yaml",
+    "apps/urgal2_flutter/test/library_test.dart",
+    "apps/urgal2_flutter/test/session_test.dart",
+    "apps/urgal2_flutter/test_live_shell_x11.py",
+})
 # Exact isolated, dependency-free P4 paths; an unclassified future file
 # must still select the shared upstream gates rather than guessing isolation.
 NATIVE2_SEMANTICS_FILES = frozenset({
@@ -25,6 +42,12 @@ NATIVE2_SEMANTICS_FILES = frozenset({
     "native/runtime2/hy/image.rs",
     "native/runtime2/hy/vm.rs",
     "native/runtime2/hy/source_oracle/arithmetic.gd",
+    "native/runtime2/hy/source_oracle/calendar.gd",
+    "native/runtime2/hy/source_oracle/calendar.rs",
+    "native/runtime2/hy/source_oracle/generate_calendar.py",
+    "native/runtime2/hy/source_oracle/generate_text.py",
+    "native/runtime2/hy/source_oracle/text.gd",
+    "native/runtime2/hy/source_oracle/text.rs",
     "native/runtime2/hy/source_oracle/generate_arithmetic.py",
     "native/runtime2/tests/hy_calendar.rs",
     "native/runtime2/entis-adapter/.gitignore",
@@ -182,7 +205,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
     # A mixed cumulative diff retains every legacy selection it had before.
     native2_paths = core["native2"]
     legacy_paths = (None if paths is None else
-                    [path for path in paths if not matches_any(path, native2_paths)])
+                    [path for path in paths if not matches_any(path, native2_paths)
+                     and path not in NATIVE2_FLUTTER_FILES])
     runtime = runtime_scope(policy, event, legacy_paths, manual)
     runtime_only = event == "workflow_dispatch" and runtime_only_dispatch
     full = paths is None or (event == "workflow_dispatch" and manual == "full-regression"
@@ -202,7 +226,7 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
             if path.startswith("engines/") and path.count("/") >= 2:
                 if path.split("/")[1] not in known_engines:
                     return True
-            return not matches_any(path, known)
+            return path not in NATIVE2_FLUTTER_FILES and not matches_any(path, known)
         full = (full or any(matches_any(path, controls) for path in non_docs)
                 or any(unknown(path) for path in non_docs))
     legacy_non_docs = [path for path in (legacy_paths or []) if not path.endswith(".md")]
@@ -221,7 +245,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                  selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
     native2_source = [path for path in non_docs if matches_any(path, native2_paths)]
     upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES]
-    semantics_only = native2_only and not upstream_source
+    flutter_source = [path for path in non_docs if path in NATIVE2_FLUTTER_FILES]
+    semantics_only = native2_only and not upstream_source and not flutter_source
     ethornell_source = [path for path in upstream_source
                          if path.startswith("native/runtime2/ethornell-adapter/")]
     siglus_source = [path for path in upstream_source if path not in ethornell_source]
@@ -231,8 +256,15 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                        "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
                        "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs"}
     shared_native = any(path not in siglus_specific for path in siglus_source)
+    # Flutter bundles the optional desktop player, not the independent upstream
+    # crates or isolated Hy/Entis semantics. Shared/unknown runtime2 inputs and
+    # root Cargo/entry changes conservatively select it.
+    flutter_shared = shared_native or any(path in {
+        "native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
+        "native/runtime2/src/main.rs",
+    } for path in native2_source)
     return {
-        "version": 3,
+        "version": 4,
         "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
                   else "quick" if event == "workflow_dispatch"
                   else "native2-semantics-only" if semantics_only else "native2-only" if native2_only
@@ -244,6 +276,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
             "siglus_upstream": full or (event != "workflow_dispatch" and bool(siglus_source)),
             "ethornell_upstream": full or (event != "workflow_dispatch" and
                                             (bool(ethornell_source) or shared_native)),
+            "flutter": full or (event != "workflow_dispatch" and
+                                (bool(flutter_source) or flutter_shared)),
         },
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
@@ -260,7 +294,7 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         "platform": set(policy["platform"]), "core": set(CORE_LANES),
     }
     if (not isinstance(plan, dict) or set(plan) != {"version", "scope", "native2_features", *schemas}
-            or plan.get("version") != 3
+            or plan.get("version") != 4
             or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "native2-only", "native2-semantics-only", "docs")):
         raise ValueError("Unknown CI route plan")
     features = plan.get("native2_features")
