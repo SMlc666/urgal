@@ -555,6 +555,24 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", wine)
         self.assertIn("steps.wine_install.outputs.cache_ready == 'true'", wine)
 
+    def test_runtime_mesa_cache_requires_fresh_plan_and_full_regression(self):
+        for event in ("pull_request", "push"):
+            plan = public_plan(self.rules, event, "main", ["tools/ci_wine32_apt.sh"])
+            self.assertEqual(plan["scope"], "full")
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        runtime = workflow.split("\n  full-regression:\n", 1)[1].split("\n  codec-sanitizers:", 1)[0]
+        self.assertIn("run: bash tools/ci_wine32_apt.sh plan runtime-mesa", runtime)
+        self.assertIn("run: bash tools/ci_wine32_apt.sh install runtime-mesa", runtime)
+        self.assertEqual(runtime.count("path: ${{ runner.temp }}/urgal-runtime-mesa-apt-restore-v1"), 2)
+        self.assertEqual(runtime.count("key: urgal-apt-noble-x64-runtime-mesa-debs-v1-${{ steps.mesa_plan.outputs.fingerprint }}"), 2)
+        self.assertIn("steps.mesa_plan.outputs.qualified == 'true'", runtime)
+        seed = runtime.split("id: mesa_publish", 1)[1]
+        self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", seed)
+        self.assertIn("steps.mesa_install.outputs.cache_ready == 'true'", seed)
+        self.assertIn("if: steps.mesa_publish.outcome == 'success'", seed)
+        self.assertLess(runtime.index("check_android_pack.py"),
+                        runtime.index("id: mesa_publish"))
+
     def test_single_and_recursive_wildcards_differ(self):
         self.assertTrue(glob_matches("tools/a.mpg", "tools/*.mpg"))
         self.assertFalse(glob_matches("tools/demo/a.mpg", "tools/*.mpg"))

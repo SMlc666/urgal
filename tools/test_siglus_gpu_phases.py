@@ -8,7 +8,9 @@ import tempfile
 import textwrap
 import unittest
 
-from ci_cargo_fresh import MAX_RECORD, artifact_counts
+from ci_cargo_fresh import (
+    FINGERPRINT_BUCKETS, MAX_RECORD, artifact_counts, fingerprint_diagnostics,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github/workflows/siglus-core-ci.yml").read_text()
@@ -123,8 +125,73 @@ class SiglusGpuPhases(unittest.TestCase):
             self.assertEqual(receipt.read_text(), "")
             self.assertIn("phase=media variant=wgpu-fixtures cache_hit=true fresh=1 rebuilt=1 ignored=0", result.stdout)
             self.assertIn("exit=19", result.stdout)
+            self.assertNotIn("CI_CARGO_FINGERPRINT", result.stdout)
             self.assertNotIn("pretend-private-path", result.stdout)
             self.assertIn("original stderr diagnostic", result.stderr)
+
+    def test_fingerprint_diagnostics_never_emit_trace_fields(self):
+        legacy = b"  0.0123s INFO prepare{detail=/bogus/private}: cargo::core::compiler::fingerprint: "
+        modern = b"  1.001s  INFO cargo::compiler::fingerprint: "
+        original = (
+            b"    Compiling one v1.0\n"
+            b"\x1b[1;31merror[E3210]\x1b[0m: actual compiler error\n"
+            b"  --> existing location\n"
+            b"   |\n"
+            b"note: existing note\n"
+        )
+        sample = (
+            legacy + b"fingerprint dirty for package/path\n"
+            + legacy + b"dirty: FeaturesChanged { old: /bogus/secret }\n"
+            + modern + b"dirty: FsStatusOutdated(StaleItem(ChangedFile { path: /bogus/secret }))\n"
+            + modern + b"dirty: FsStatusOutdated(StaleDepFingerprint { unit: hidden })\n"
+            + modern + b"dirty: FsStatusOutdated(StaleItem(MissingFile { path: /bogus/secret }))\n"
+            + modern + b"dirty: UnknownReason { path: MtimeFile }\n"
+            + modern + b"err: failed to read fingerprint for /bogus/secret\n\n"
+            + b"Caused by:\n    /bogus/continuation\nStack backtrace:\n    /bogus/stack\n"
+            + original
+            + modern + b"unrelated finite trace " + b"x" * (2 * MAX_RECORD) + b"\n"
+            + b"custom ordinary stderr " + b"y" * (2 * MAX_RECORD) + b"\n"
+        )
+        stderr = io.BytesIO()
+        counts = dict.fromkeys(FINGERPRINT_BUCKETS, 0)
+        fingerprint_diagnostics(io.BytesIO(sample), stderr, counts)
+        self.assertEqual(
+            stderr.getvalue(), original
+            + b"custom ordinary stderr " + b"y" * (2 * MAX_RECORD) + b"\n",
+        )
+        self.assertEqual(
+            {key: value for key, value in counts.items() if value},
+            {"trace": 8, "read_error": 1, "mtime": 1, "dependency": 1, "feature": 1,
+             "missing": 1, "unknown": 1, "oversize": 2},
+        )
+
+    def test_fingerprint_mode_preserves_failure_and_reuses_exact_build(self):
+        code = script("Build only the original targets required by this independent phase")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stub = root / "cargo"
+            stub.write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                [[ "$CARGO_LOG" == *cargo::compiler::fingerprint=info* ]] || exit 31
+                printf '%s\\n' '{"reason":"compiler-artifact","fresh":false}'
+                printf '%s\\n' '  0.0123s INFO cargo::compiler::fingerprint: dirty: ProfileConfigurationChanged' >&2
+                printf '%s\\n' '  0.0125s INFO cargo::compiler::fingerprint: err: /bogus/nope' >&2
+                printf '%s\\n' '' 'Caused by:' '    /bogus/private' 'error: existing real stderr' >&2
+                exit 21
+                """))
+            stub.chmod(0o755)
+            receipt = root / "siglus-gpu-phase-receipts"
+            receipt.write_text("")
+            result = run(code, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=directory,
+                         SIGLUS_GPU_PHASE="renderer", SIGLUS_CARGO_FINGERPRINT_DIAGNOSTICS="true")
+            self.assertEqual(result.returncode, 21, result.stderr)
+            self.assertEqual(receipt.read_text(), "")
+            self.assertIn("CI_CARGO_FINGERPRINT phase=renderer variant=wgpu-fixtures trace=2", result.stdout)
+            self.assertIn("profile=1", result.stdout)
+            self.assertIn("exit=21", result.stdout)
+            self.assertEqual(result.stderr, "error: existing real stderr\n")
+        self.assertIn("default: false", WORKFLOW.split("permissions:", 1)[0])
+        self.assertIn("inputs.fingerprint_diagnostics == true", WORKFLOW)
 
     def test_local_receipts_refuse_missing_duplicate_reordered_and_unknown_phase(self):
         code = script("Require every selected GPU phase test receipt")

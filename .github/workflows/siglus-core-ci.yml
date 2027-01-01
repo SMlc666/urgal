@@ -8,6 +8,11 @@ on:
         type: string
         required: true
   workflow_dispatch:
+    inputs:
+      fingerprint_diagnostics:
+        description: "Owner/main only: count Cargo fingerprint reasons without retaining trace data"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -405,6 +410,7 @@ jobs:
         env:
           SIGLUS_GPU_PHASE: ${{ matrix.phase }}
           SIGLUS_GPU_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+          SIGLUS_CARGO_FINGERPRINT_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && inputs.fingerprint_diagnostics == true && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
         run: |
           set -euo pipefail
           case "$SIGLUS_GPU_PHASE" in
