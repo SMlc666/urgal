@@ -423,7 +423,16 @@ the actual bytes, and restores the ordinary manifest. Default manual Urgal,
 Entis and local exports are unchanged. This lane does not launch Android,
 exercise SAF, or claim Siglus is playable on mobile.
 
+## Independent Siglus GPU acceptance phases
+
+The existing required `Upstream wgpu Oracle vs Godot 4.7 Renderer Diff` check waits for the renderer, production media/VFS/SAF, and ordinary frontier/message phases on separate Linux runners. The renderer builds the original WGPU-feature oracle/fixture binaries; both native consumers build the original feature-free production library and only the same WGPU-feature fixture binaries they actually use. Every previous test, timeout and exact frame criterion is unchanged. Fresh native host/Godot setup is repeated where necessary to avoid a serialized producer dependency or a shared mutable project. The ordinary Rust core job remains independent. Each phase proves its exact selected step inventory, and the aggregate requires all three same-run, exact-source successful receipts; earlier successful attempts are allowed only within the same run/source. No generated frames or test results are cached. All three phases restore the original dependency-only Rust cache prefix; one canonical main media phase can save it, without multiplying large cache keys. Signed public APT package seed is saved only after all three GPU acceptance phases pass.
+
+The build summary reports the cache action result, fresh/rebuilt Cargo artifact counts, and wall time separately for WGPU fixture binaries and the feature-free library. A restored key is not necessarily compiler reuse. Counts include Cargo compilation units (a crate may appear in more than one unit). Stderr diagnostics and the original command exit remain authoritative; the summary is never acceptance evidence. This version favors independent consumers over a serialized producer/download barrier. Measure end-to-end gate wall time, queue and cold/warm build durations before introducing shared binary artifacts or changing cache storage.
+
 ## Durable tool admissions
+
+- `tools/ci_cargo_fresh.py`: bounded Cargo compilation-unit summary; no Cargo JSON archive or untrusted field is emitted.
+- `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
 
 - `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory.
 

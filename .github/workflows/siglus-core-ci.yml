@@ -231,12 +231,16 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
             -s tools/runtime_compare -p "test_*lockstep*.py" -q
 
-  siglus-wgpu-godot-diff:
+  siglus-wgpu-phase:
     needs: route
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
-    name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
+    name: Siglus GPU acceptance (${{ matrix.phase }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [renderer, media, frontier]
     steps:
       - name: Set independent cargo target paths
         id: cargo_targets
@@ -278,6 +282,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache Rust build artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
         with:
           # Cache dependencies in both independent real build targets, not the unused default target.
@@ -285,11 +290,11 @@ jobs:
             native/cores/siglus -> ${{ steps.cargo_targets.outputs.build }}
             native/cores/siglus -> ${{ steps.cargo_targets.outputs.production }}
           # The action also sees local upstream path dependencies outside this Cargo workspace.
-          key: siglus-real-targets-v1-${{ steps.siglus_source.outputs.revision }}
+          shared-key: siglus-real-targets-v1-${{ steps.siglus_source.outputs.revision }}-siglus-wgpu-godot-diff
           env-vars: ImageOS ImageVersion
           cache-workspace-crates: 'false'
           cache-on-failure: 'false'
-          save-if: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ matrix.phase == 'media' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Verify signed package cache byte admission
         run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
@@ -307,7 +312,7 @@ jobs:
         id: apt_provision
         env:
           APT_CACHE_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
-          SEED_APT_CACHE: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
+          SEED_APT_CACHE: ${{ matrix.phase == 'renderer' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           # Download the existing oracle dependencies only from signed Ubuntu archives.
@@ -391,17 +396,42 @@ jobs:
         working-directory: apps/entis
         run: ./godot_port/tools/install_ci_godot.sh
 
+      - name: Verify independent GPU phase partition
+        run: |
+          python3 -B -m unittest discover -s tools -p test_siglus_gpu_phases.py
+          : > "$RUNNER_TEMP/siglus-gpu-phase-receipts"
+
       - name: Check formatting and Clippy with wgpu-oracle feature
+        if: matrix.phase == 'renderer'
         run: |
           cargo fmt --manifest-path native/cores/siglus/Cargo.toml -- --check
           cargo clippy --locked --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --all-targets -- -D warnings
+          printf 'clippy\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
-      - name: Build upstream wgpu oracle and a separate feature-free launcher library
+      - name: Build only the original targets required by this independent phase
+        env:
+          SIGLUS_GPU_PHASE: ${{ matrix.phase }}
+          SIGLUS_GPU_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
         run: |
-          cargo build --locked --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
-          cargo build --locked --release --manifest-path native/cores/siglus/Cargo.toml --no-default-features --lib --target-dir "$URGAL_PRODUCTION_TARGET"
+          set -euo pipefail
+          case "$SIGLUS_GPU_PHASE" in
+            renderer)
+              python3 -B tools/ci_cargo_fresh.py wgpu-fixtures -- build --locked --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_wgpu_oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
+              ;;
+            media)
+              python3 -B tools/ci_cargo_fresh.py wgpu-fixtures -- build --locked --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_fixture_gen --bin siglus_upstream_oracle
+              python3 -B tools/ci_cargo_fresh.py production-lib -- build --locked --release --manifest-path native/cores/siglus/Cargo.toml --no-default-features --lib --target-dir "$URGAL_PRODUCTION_TARGET"
+              ;;
+            frontier)
+              python3 -B tools/ci_cargo_fresh.py wgpu-fixtures -- build --locked --release --manifest-path native/cores/siglus/Cargo.toml --features wgpu-oracle --bin siglus_fixture_gen
+              python3 -B tools/ci_cargo_fresh.py production-lib -- build --locked --release --manifest-path native/cores/siglus/Cargo.toml --no-default-features --lib --target-dir "$URGAL_PRODUCTION_TARGET"
+              ;;
+            *) exit 2 ;;
+          esac
+          printf 'build\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Run upstream wgpu Oracle (Lavapipe) vs Godot 4.7 UrgalSiglusGodotRenderer diff
+        if: matrix.phase == 'renderer'
         run: |
           set -euo pipefail
           ORACLE_BIN="$CARGO_TARGET_DIR/release/siglus_wgpu_oracle"
@@ -700,8 +730,10 @@ jobs:
             "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tests/test_urgal_siglus_audio_input_loop.gd \
             -- --backend rd_vulkan
+          printf 'renderer\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Qualify generated CPU surface captures through the production launcher
+        if: matrix.phase == 'media'
         run: |
           set -euo pipefail
           RELEASE_DIR="$CARGO_TARGET_DIR/release"
@@ -879,8 +911,10 @@ jobs:
           grep -Fx '[FAIL] siglus_upstream_oracle: Frame 1: E-mote composition is not supported by this CPU oracle' "$TMP_DIR/emote_reference.log"
           test ! -e "$TMP_DIR/emote_reference/manifest.json"
           test ! -e "$TMP_DIR/emote_reference/frame_0_fb.rgba"
+          printf 'media\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Verify exact native texture provenance through the real Siglus packet consumer
+        if: matrix.phase == 'media'
         run: |
           set -euo pipefail
           TMP_DIR="$(mktemp -d)"
@@ -892,8 +926,10 @@ jobs:
             "$PWD/native/bin/linux/liburgal_siglus_core.so" "$TMP_DIR/game" siglus "$TMP_DIR/saves" \
             | tee "$TMP_DIR/texture_provenance.log"
           grep -Fx 'NATIVE_TEXTURE_PACKET_PROVENANCE=PASS ENGINE=siglus SAME_ALLOCATION_NO_REREAD EXACT_CHANGED_BYTES STALE_FOREIGN_REFUSED RESET_EPOCH EXACT_ORDERED_RECEIPT' "$TMP_DIR/texture_provenance.log"
+          printf 'provenance\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Compare generated raster files through physical and delegated VFS
+        if: matrix.phase == 'media'
         run: |
           set -euo pipefail
           TMP_DIR="$(mktemp -d)"
@@ -904,8 +940,10 @@ jobs:
           timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tests/siglus/test_vfs_raster.gd -- "$TMP_DIR" | tee "$TMP_DIR/result"
           grep -Fx 'SIGLUS_READ_PROVIDER=GENERATED_RASTER_MATCH' "$TMP_DIR/result"
+          printf 'raster\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Qualify generated SAF read-provider and native CPU witness (desktop only)
+        if: matrix.phase == 'media'
         run: |
           set -euo pipefail
           TMP_DIR="$(mktemp -d)"
@@ -934,8 +972,24 @@ jobs:
                   or reports[0].get("descriptor_close") != "pass"):
               raise SystemExit("Incomplete generated desktop SAF native witness")
           PYEOF
+          printf 'saf\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
+
+      - name: Prepare fresh production host for the independent frontier phase
+        if: matrix.phase == 'frontier'
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
+          python3 tools/prepare_entis_player.py
+          "$GODOT_BIN" --headless --path . --editor --import --quit
+          bash native/build_linux.sh
+          test ! -e native/bin/linux/liburgal_siglus_core.so
+          install -m 755 "$URGAL_PRODUCTION_TARGET/release/liburgal_siglus_core.so" native/bin/linux/
+          printf 'frontier-host\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Walk generated Siglus port waits with the production launcher
+        if: matrix.phase == 'frontier'
         run: |
           set -euo pipefail
           export URGAL_SIGLUS_EXPLORE_GODOT="${GODOT_BIN:?Godot is required}"
@@ -1005,8 +1059,10 @@ jobs:
               | tee "$TMP_DIR/pointer-$pointer_kind.log"
             grep -Fx "NATIVE_POINTER_VIEWPORT=PASS $pointer_kind" "$TMP_DIR/pointer-$pointer_kind.log"
           done
+          printf 'frontier\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
       - name: Verify generated ordinary Siglus message continuation
+        if: matrix.phase == 'frontier'
         run: |
           set -euo pipefail
           TMP_DIR="$(mktemp -d)"
@@ -1083,13 +1139,110 @@ jobs:
             "$GODOT_BIN" --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
             --script res://tests/siglus/normal_native_resident_launch.gd -- --require-vulkan --expect-motion-wait \
             "$TMP_DIR/moving-wait" "$TMP_DIR/motion-resident-saves"
+          printf 'message\n' >> "$RUNNER_TEMP/siglus-gpu-phase-receipts"
 
+      - name: Require every selected GPU phase test receipt
+        env:
+          SIGLUS_GPU_PHASE: ${{ matrix.phase }}
+        run: |
+          set -euo pipefail
+          case "$SIGLUS_GPU_PHASE" in
+            renderer) expected=(clippy build renderer) ;;
+            media) expected=(build media provenance raster saf) ;;
+            frontier) expected=(build frontier-host frontier message) ;;
+            *) exit 2 ;;
+          esac
+          printf '%s\n' "${expected[@]}" | diff -u - "$RUNNER_TEMP/siglus-gpu-phase-receipts"
+          echo "SIGLUS_GPU_PHASE=PASS $SIGLUS_GPU_PHASE"
+
+      - name: Record successful exact-source GPU phase
+        env:
+          SIGLUS_GPU_PHASE: ${{ matrix.phase }}
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/siglus-gpu-phase-complete"
+          mkdir -- "$receipt"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$SIGLUS_GPU_PHASE" > "$receipt/pass"
+      - name: Preserve required GPU phase receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: siglus-gpu-phase-${{ github.run_id }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/siglus-gpu-phase-complete/pass
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+      - name: Stage signed public APT package seed for all-phase success
+        if: success() && matrix.phase == 'renderer' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport is not acceptance evidence.
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: siglus-oracle-apt-seed-${{ github.run_id }}
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+          compression-level: 0
+
+  siglus-wgpu-godot-diff:
+    name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
+    needs: [route, siglus-wgpu-phase]
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Require success of every GPU acceptance phase
+        env:
+          PHASE_RESULT: ${{ needs.siglus-wgpu-phase.result }}
+        run: |
+          set -euo pipefail
+          test "$PHASE_RESULT" = success
+      - name: Collect required same-run GPU receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: siglus-gpu-phase-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/siglus-gpu-phase-download
+          merge-multiple: false
+      - name: Verify all three GPU phases completed on this exact source
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/siglus-gpu-phase-download"
+          # A failed-job rerun may retain an earlier successful receipt from
+          # the same exact run/source; a matrix failure is never accepted.
+          for phase in renderer media frontier; do
+            path="$root/siglus-gpu-phase-$GITHUB_RUN_ID-$phase/pass"
+            [[ -f "$path" && ! -L "$path" ]]
+            mapfile -t receipt < "$path"
+            [[ ${#receipt[@]} == 4 && "${receipt[0]}" == "$GITHUB_RUN_ID" &&
+               "${receipt[1]}" == "$GITHUB_SHA" && "${receipt[3]}" == "$phase" &&
+               "${receipt[2]}" =~ ^[1-9][0-9]*$ && ${receipt[2]} -le "$GITHUB_RUN_ATTEMPT" ]]
+          done
+          echo 'SIGLUS_GPU_ALL_PHASES=PASS'
       - name: Report publisher benchmark scope
         run: |
           echo 'SIGLUS_PUBLISHER_REPLAY=NOT_RUN (optional local renderer-only replay; see docs/SIGLUS_INTEGRATION_REVIEW.md)'
-
+      - name: Check signed-package cache only after all GPU phases pass
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: apt_seed_check
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
+          lookup-only: true
+      - name: Restore same-run signed public package seed
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_seed_check.outputs.cache-hit != 'true'
+        id: apt_seed
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: siglus-oracle-apt-seed-${{ github.run_id }}
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
       - name: Save verified public package bytes after all Siglus oracle checks
-        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_seed.outcome == 'success'
         continue-on-error: true # Never changes the actual test result.
         timeout-minutes: 3
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
