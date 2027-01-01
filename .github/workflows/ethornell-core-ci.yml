@@ -7,71 +7,6 @@ on:
         description: "Validated typed public route plan"
         type: string
         required: true
-  pull_request:
-    paths:
-      - "third_party/ethornell-rs"
-      - "native/cores/ethornell/**"
-      - "native/cores/host/**"
-      - "native/cores/build_android_core.sh"
-      - "native/CMakeLists.txt"
-      - "native/include/**"
-      - "native/src/**"
-      - "native/codecs/**"
-      - "native/tests/test_ethornell_core_bridge.cpp"
-      - "engines/ethornell/**"
-      - "engines/builtin_launcher.gd"
-      - "addons/urgal_core/**"
-      - "core/launcher/**"
-      - "scenes/urgal_main.tscn"
-      - "project.godot"
-      - "urgal.gdextension"
-      - "tests/ethornell/**"
-      - "tests/test_native_render_texture_provenance.gd"
-      - "tests/fixture_audio_retirement.gd"
-      - "tools/run_ethornell_native_ci.py"
-      - "tools/install_ci_godot_windows.ps1"
-      - "tools/prepare_entis_player.py"
-      - "apps/entis/godot_port/tools/install_ci_godot.sh"
-      - "tools/check_urgal_apk.py"
-      - ".gitmodules"
-      - "tools/checkout_engine_ci_source.sh"
-      - "tools/asset_free_ci_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh"
-      - ".github/workflows/ethornell-core-ci.yml"
-  push:
-    paths:
-      - "third_party/ethornell-rs"
-      - "native/cores/ethornell/**"
-      - "native/cores/host/**"
-      - "native/cores/build_android_core.sh"
-      - "native/CMakeLists.txt"
-      - "native/include/**"
-      - "native/src/**"
-      - "native/codecs/**"
-      - "native/tests/test_ethornell_core_bridge.cpp"
-      - "engines/ethornell/**"
-      - "engines/builtin_launcher.gd"
-      - "addons/urgal_core/**"
-      - "core/launcher/**"
-      - "scenes/urgal_main.tscn"
-      - "project.godot"
-      - "urgal.gdextension"
-      - "tests/ethornell/**"
-      - "tests/test_native_render_texture_provenance.gd"
-      - "tests/fixture_audio_retirement.gd"
-      - "tools/run_ethornell_native_ci.py"
-      - "tools/install_ci_godot_windows.ps1"
-      - "tools/prepare_entis_player.py"
-      - "apps/entis/godot_port/tools/install_ci_godot.sh"
-      - "tools/check_urgal_apk.py"
-      - ".gitmodules"
-      - "tools/checkout_engine_ci_source.sh"
-      - "tools/asset_free_ci_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh"
-      - ".github/workflows/ethornell-core-ci.yml"
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -91,7 +26,7 @@ env:
 jobs:
   route:
     name: Select reusable ethornell lane
-    if: inputs.scope_json != ''
+    if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -100,23 +35,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Admit explicit owner/main full public pilot only
+      - name: Admit selected asset-free caller
         id: select
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REPOSITORY" = SMlc666/urgal
-          test "$GITHUB_REF" = refs/heads/main
-          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
-          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
-          python3 -B tools/ci_route.py emit --lane-group ethornell --require-full
+        run: python3 -B tools/ci_route.py emit --lane-group ethornell --admit-caller
 
   embedded-core:
     needs: route
-    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Embedded host (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # Existing upstream contracts and new real native build are separate
@@ -215,7 +142,7 @@ jobs:
 
   existing-gpu-host:
     needs: route
-    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Existing embedded GPU host (Linux Vulkan)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -262,7 +189,7 @@ jobs:
 
   android-core:
     needs: route
-    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Embedded core and real linked ARM64 Android library
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -317,4 +244,4 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
           CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "embedded-core":"${{ needs.embedded-core.result }}", "existing-gpu-host":"${{ needs.existing-gpu-host.result }}", "android-core":"${{ needs.android-core.result }}"}'
-        run: python3 -B tools/ci_route.py verify-jobs --lane-group ethornell --require-full
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group ethornell --admit-caller

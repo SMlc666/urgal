@@ -7,149 +7,6 @@ on:
         description: "Validated typed public route plan"
         type: string
         required: true
-  pull_request:
-    paths:
-      - "native/cores/siglus/**"
-      - "native/cores/host/**"
-      - "native/CMakeLists.txt"
-      - "third_party/siglus_rs"
-      - ".gitmodules"
-      - "native/include/urgal_core_api.h"
-      - "native/include/urgal_core_loader.hpp"
-      - "native/include/urgal_vfs_api.h"
-      - "native/src/urgal_core_loader.cpp"
-      - "native/tests/test_siglus_rust_core_bridge.cpp"
-      - "native/tests/test_siglus_input_observation.cpp"
-      - "native/tests/mock_urgal_core.cpp"
-      - "tools/runtime_compare/drivers/siglus_native_input_probe.gd"
-      - "tools/runtime_compare/siglus_mwnd_next_fixture.py"
-      - "tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd"
-      - "tools/runtime_compare/render_lockstep_diff.py"
-      - "tools/runtime_compare/test_render_lockstep_diff.py"
-      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
-      - "tools/runtime_compare/verify_siglus_global_wipe_controls.py"
-      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
-      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
-      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
-      - "tests/test_native_render_texture_provenance.gd"
-      - "tools/runtime_compare/compare.py"
-      - "tools/runtime_compare/canvas_phase_window.py"
-      - "tools/runtime_compare/owned_explorer_pipe.py"
-      - "tools/runtime_compare/drivers/owned_explorer_wire.gd"
-      - "tools/runtime_compare/drivers/owned_canvas_window.gd"
-      - "tools/runtime_compare/drivers/owned_mixer_window.gd"
-      - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
-      - "tools/runtime_compare/drivers/siglus_native_observation.gd"
-      - "tools/runtime_compare/drivers/siglus_owned_native.gd"
-      - "tools/runtime_compare/adapters/siglus_port.py"
-      - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
-      - "tools/runtime_compare/siglus_generated_frontier.py"
-      - "tools/runtime_compare/test_siglus_generated_frontier.py"
-      - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
-      - "tools/runtime_compare/run_siglus_paired_owned.py"
-      - "tools/runtime_compare/test_siglus_paired_owned.py"
-      - "tests/fixture_audio_retirement.gd"
-      - "core/launcher/urgal_launcher.gd"
-      - "scenes/urgal_main.tscn"
-      - "engines/builtin_launcher.gd"
-      - "project.godot"
-      - "urgal.gdextension"
-      - "engines/siglus/**"
-      - "native/src/**"
-      - "native/include/urgal_local_*.hpp"
-      - "tests/siglus/**"
-      - "tools/android_saf_probe/**"
-      - "tools/run_siglus_mpeg_fixture.sh"
-      - "tools/run_siglus_omv_fixture.sh"
-      - "tools/write_generated_omv_fixture.py"
-      - "tools/checkout_siglus_ci_source.sh"
-      - "tools/checkout_engine_ci_source.sh"
-      - "tools/ci_signed_apt_cache.py"
-      - "tools/test_ci_signed_apt_cache.py"
-      - "tools/asset_free_ci_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
-      - "tools/runtime_compare/siglus_publisher_replay.py"
-      - "tools/runtime_compare/test_siglus_publisher_replay.py"
-      - "addons/urgal_core/vfs/**"
-      - "addons/urgal_core/engine/**"
-      - "addons/urgal_core/render/**"
-      - "addons/urgal_core/audio/**"
-      - "addons/urgal_core/input/**"
-      - "tests/test_urgal_siglus_audio_input_loop.gd"
-      - "tests/test_native_pointer_viewport.gd"
-      - ".github/workflows/siglus-core-ci.yml"
-  push:
-    paths:
-      - "native/cores/siglus/**"
-      - "native/cores/host/**"
-      - "native/CMakeLists.txt"
-      - "third_party/siglus_rs"
-      - ".gitmodules"
-      - "native/include/urgal_core_api.h"
-      - "native/include/urgal_core_loader.hpp"
-      - "native/include/urgal_vfs_api.h"
-      - "native/src/urgal_core_loader.cpp"
-      - "native/tests/test_siglus_rust_core_bridge.cpp"
-      - "native/tests/test_siglus_input_observation.cpp"
-      - "native/tests/mock_urgal_core.cpp"
-      - "tools/runtime_compare/drivers/siglus_native_input_probe.gd"
-      - "tools/runtime_compare/siglus_mwnd_next_fixture.py"
-      - "tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd"
-      - "tools/runtime_compare/render_lockstep_diff.py"
-      - "tools/runtime_compare/test_render_lockstep_diff.py"
-      - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
-      - "tools/runtime_compare/verify_siglus_global_wipe_controls.py"
-      - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
-      - "tools/runtime_compare/run_godot_siglus_renderer.gd"
-      - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
-      - "tests/test_native_render_texture_provenance.gd"
-      - "tools/runtime_compare/compare.py"
-      - "tools/runtime_compare/canvas_phase_window.py"
-      - "tools/runtime_compare/owned_explorer_pipe.py"
-      - "tools/runtime_compare/drivers/owned_explorer_wire.gd"
-      - "tools/runtime_compare/drivers/owned_canvas_window.gd"
-      - "tools/runtime_compare/drivers/owned_mixer_window.gd"
-      - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
-      - "tools/runtime_compare/drivers/siglus_native_observation.gd"
-      - "tools/runtime_compare/drivers/siglus_owned_native.gd"
-      - "tools/runtime_compare/adapters/siglus_port.py"
-      - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
-      - "tools/runtime_compare/siglus_generated_frontier.py"
-      - "tools/runtime_compare/test_siglus_generated_frontier.py"
-      - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
-      - "tools/runtime_compare/run_siglus_paired_owned.py"
-      - "tools/runtime_compare/test_siglus_paired_owned.py"
-      - "tests/fixture_audio_retirement.gd"
-      - "core/launcher/urgal_launcher.gd"
-      - "scenes/urgal_main.tscn"
-      - "engines/builtin_launcher.gd"
-      - "project.godot"
-      - "urgal.gdextension"
-      - "engines/siglus/**"
-      - "native/src/**"
-      - "native/include/urgal_local_*.hpp"
-      - "tests/siglus/**"
-      - "tools/android_saf_probe/**"
-      - "tools/run_siglus_mpeg_fixture.sh"
-      - "tools/run_siglus_omv_fixture.sh"
-      - "tools/write_generated_omv_fixture.py"
-      - "tools/checkout_siglus_ci_source.sh"
-      - "tools/checkout_engine_ci_source.sh"
-      - "tools/ci_signed_apt_cache.py"
-      - "tools/test_ci_signed_apt_cache.py"
-      - "tools/asset_free_ci_guard.sh"
-      - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
-      - "tools/runtime_compare/siglus_publisher_replay.py"
-      - "tools/runtime_compare/test_siglus_publisher_replay.py"
-      - "addons/urgal_core/vfs/**"
-      - "addons/urgal_core/engine/**"
-      - "addons/urgal_core/render/**"
-      - "addons/urgal_core/audio/**"
-      - "addons/urgal_core/input/**"
-      - "tests/test_urgal_siglus_audio_input_loop.gd"
-      - "tests/test_native_pointer_viewport.gd"
-      - ".github/workflows/siglus-core-ci.yml"
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -164,7 +21,7 @@ concurrency:
 jobs:
   route:
     name: Select reusable siglus lane
-    if: inputs.scope_json != ''
+    if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -173,23 +30,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Admit explicit owner/main full public pilot only
+      - name: Admit selected asset-free caller
         id: select
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REPOSITORY" = SMlc666/urgal
-          test "$GITHUB_REF" = refs/heads/main
-          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
-          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
-          python3 -B tools/ci_route.py emit --lane-group siglus --require-full
+        run: python3 -B tools/ci_route.py emit --lane-group siglus --admit-caller
 
   siglus-rust-core:
     needs: route
-    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -384,7 +233,7 @@ jobs:
 
   siglus-wgpu-godot-diff:
     needs: route
-    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1262,4 +1111,4 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
           CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "siglus-rust-core":"${{ needs.siglus-rust-core.result }}", "siglus-wgpu-godot-diff":"${{ needs.siglus-wgpu-godot-diff.result }}"}'
-        run: python3 -B tools/ci_route.py verify-jobs --lane-group siglus --require-full
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group siglus --admit-caller

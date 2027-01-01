@@ -7,9 +7,6 @@ on:
         description: "Validated typed public route plan"
         type: string
         required: true
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       probe:
@@ -60,26 +57,19 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Match changed files and verify the routing policy
         id: select
         env:
           CI_LANE: ${{ inputs.probe }}
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          OWNER: ${{ github.repository_owner }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
           if [[ -n "$CI_SCOPE_JSON" ]]; then
-            # Until the caller is the public PR/push authority, reusable
-            # execution is only admitted for the reviewed manual main pilot.
-            test "$GITHUB_EVENT_NAME" = workflow_dispatch
-            test "$GITHUB_REPOSITORY" = SMlc666/urgal
-            test "$GITHUB_REF" = refs/heads/main
-            test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
-            test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
-            python3 -B tools/ci_route.py emit --lane-group platform --require-full
+            python3 -B tools/ci_route.py emit --lane-group platform --admit-caller
           else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
             python3 -B tools/ci_route.py platform
           fi
       - name: Verify generated private Release packer and transport
@@ -284,31 +274,70 @@ jobs:
         env:
           SYNTHETIC_WIN32_ROLE_ORDER: ${{ inputs.win32_role_order || (github.event_name == 'pull_request' && 'omit-first' || 'normal-first') }}
         run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"
-      - name: Save verified public Wine dependency bytes after real fixture succeeds
+      - name: Prepare verified Wine bytes at the cache transport path
+        id: wine_publish
         if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine32-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine32-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
         continue-on-error: true # Cache transport cannot change a test result.
         timeout-minutes: 2
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: ${{ runner.temp }}/urgal-wine32-apt-seed-v1
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
           key: urgal-apt-noble-x64-wine32-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   copyarea:
     needs: route
     if: ${{ needs.route.outputs.copyarea == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify asset-free checkout and install the qualified Noble Wine revision
-        run: |
-          bash tools/asset_free_ci_guard.sh
-          sudo dpkg --add-architecture i386
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble Wine dependency plan
+        id: wine_plan
+        timeout-minutes: 3
+        run: bash tools/ci_wine32_apt.sh plan copyarea
+      - name: Restore optional signed Wine dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-copyarea-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-wine32-copyarea-debs-v1-
+            urgal-apt-noble-x64-wine32-debs-v1-
+      - name: Install real i386 Wine and isolated X11 tools from Ubuntu Noble
+        id: wine_install
+        timeout-minutes: 7
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-wine32-copyarea-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install copyarea
       - name: Verify the actual generated Wine transfer route and independently read both windows
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           umask 077
@@ -326,6 +355,28 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -DSYNTH_COPYAREA -o "$work/wine-gdi.exe" tools/hosted_synthetic/wine_gdi_fixture.c -luser32 -lgdi32
           file "$work/wine-gdi.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           timeout --foreground --kill-after=25s 90s python3 -X faulthandler -B tools/hosted_synthetic/check_wine_gdi.py --copyarea "$work"
+      - name: Prepare verified Wine bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine32-copyarea-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine32-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 2
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-copyarea-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   synthetic-input:
     needs: route
@@ -733,4 +784,4 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
           CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
-        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --require-full
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --admit-caller

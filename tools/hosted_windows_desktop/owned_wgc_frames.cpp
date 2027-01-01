@@ -13,6 +13,9 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <cstdint>
+#ifdef URGAL_WGC_GENERATED
+#include <cstdio>
+#endif
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -276,7 +279,11 @@ struct Session {
         return current();
     }
 
-    Probe next(std::int64_t lower, Sample& sample)
+    Probe next(std::int64_t lower, Sample& sample
+#ifdef URGAL_WGC_GENERATED
+        , int ordinal
+#endif
+    )
     {
         const auto before = current();
         if (before != Probe::sample) return before;
@@ -286,7 +293,29 @@ struct Session {
             const auto source = frame.SystemRelativeTime().count();
             if (!same_size(frame.ContentSize()) || !frame.Surface()) return Probe::frame;
             if (!clears(source, lower)) return Probe::source_clock;
+#ifdef URGAL_WGC_GENERATED
+            // Capture only the already-used first comparison. Do not re-read
+            // the clock, wait a future frame into validity or expose identities.
+            std::int64_t first_read{};
+            const auto capture_read = [&] {
+                const auto measured = qpc100ns();
+                if (!first_read) first_read = measured;
+                return measured;
+            };
+            const auto read = qualify_read(source, capture_read, [&] { return current(); }, [] { Sleep(0); });
+            if (read == Probe::read_clock_future) {
+                const auto delta = source - first_read; // Both positive; first_read < source.
+                if (delta <= 40'000) {
+                    std::fprintf(stderr, "WGC_GENERATED_READ_CLOCK_FUTURE frame=%d ahead_100ns=%lld\n",
+                        ordinal, static_cast<long long>(delta));
+                } else {
+                    std::fprintf(stderr, "WGC_GENERATED_READ_CLOCK_FUTURE frame=%d ahead_100ns=over_40000\n",
+                        ordinal);
+                }
+            }
+#else
             const auto read = qualify_read(source, qpc100ns, [&] { return current(); }, [] { Sleep(0); });
+#endif
             if (read != Probe::sample) return read;
             const auto after = current();
             if (after != Probe::sample) return after;
@@ -318,7 +347,11 @@ extern "C" __declspec(dllexport) int __cdecl UrgalWgcTitleFrames(const Launch* l
         int count = 0;
         while (GetTickCount64() - started < 1600) {
             Sample frame;
-            const auto status = session.next(prior, frame);
+            const auto status = session.next(prior, frame
+#ifdef URGAL_WGC_GENERATED
+                , count + 1
+#endif
+            );
             if (status == Probe::no_pair) { Sleep(8); continue; }
             if (status != Probe::sample) return int(status);
             prior = frame.source;

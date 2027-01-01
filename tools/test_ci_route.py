@@ -14,7 +14,7 @@ from unittest import mock
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
 from ci_route import (POLICY, comparison_paths, expected_groups, glob_matches,
-                      apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
+                      admit_caller, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
 class CiRoutes(unittest.TestCase):
@@ -131,7 +131,7 @@ class CiRoutes(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, bad)
 
 
-    def test_reusable_pilot_strict_groups_and_unchanged_direct_triggers(self):
+    def test_reusable_strict_groups_and_manual_only_children(self):
         root = POLICY.parents[1]
         plan = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
         for group, file in (("android", "urgal-android-apk.yml"), ("platform", "platform-probes.yml"),
@@ -143,13 +143,10 @@ class CiRoutes(unittest.TestCase):
                 workflow = (root / ".github/workflows" / file).read_text()
                 self.assertIn("  workflow_call:\n    inputs:\n      scope_json:", workflow)
                 if group != "native_public":
-                    self.assertIn("  pull_request:", workflow)
                     self.assertIn("  workflow_dispatch:", workflow)
                 else:
-                    self.assertNotIn("  pull_request:", workflow)
                     self.assertNotIn("  workflow_dispatch:", workflow)
-                if group in ("platform", "siglus", "ethornell"):
-                    self.assertIn("  push:", workflow)
+                self.assertNotRegex(workflow, r"(?m)^  (pull_request|push):")
                 summary = workflow.split("  reusable-result:\n", 1)[1]
                 expected_if = "if: always()" if group == "native_public" else "if: always() && inputs.scope_json != ''"
                 self.assertIn(expected_if, summary)
@@ -198,52 +195,33 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
         self.assertIn("Authorize optional diagnostic build", workflow)
 
-    def test_actual_runtime_pilot_gate_fails_closed(self):
+    def test_actual_runtime_callers_use_the_single_typed_plan(self):
         root = POLICY.parents[1]
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
         self.assertIn("name: Runtime CI result", workflow)
         self.assertIn("default: false", workflow.split("public_routing_pilot:", 1)[1].split("permissions:", 1)[0])
-        for group, file in (("android", "urgal-android-apk.yml"), ("platform", "platform-probes.yml"),
+        for group, name in (("android", "urgal-android-apk.yml"), ("platform", "platform-probes.yml"),
                             ("siglus", "siglus-core-ci.yml"), ("ethornell", "ethornell-core-ci.yml"),
                             ("native_public", "native-public-contract.yml")):
-            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true", workflow)
-            self.assertIn(f"uses: ./.github/workflows/{file}", workflow)
-            child = (root / ".github/workflows" / file).read_text()
-            for owner_guard in ('test "$GITHUB_EVENT_NAME" = workflow_dispatch',
-                                'test "$GITHUB_REPOSITORY" = SMlc666/urgal',
-                                'test "$GITHUB_REF" = refs/heads/main',
-                                'test "${GITHUB_ACTOR,,}" = "${OWNER,,}"',
-                                'test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"'):
-                self.assertIn(owner_guard, child)
-        block = workflow.split("      - name: Require every selected phase to pass\n", 1)[1]
-        block = block.split("\n      - uses: actions/checkout@", 1)[0]
-        check = textwrap.dedent(block.split("        run: |\n", 1)[1])
-        env = dict(os.environ, SCOPE_RESULT="success", RUN_QUICK_GUARDS="true",
-                   RUN_FULL_REGRESSION="true", RUN_CODEC_SANITIZERS="true",
-                   QUICK_GUARDS_RESULT="success", FULL_REGRESSION_RESULT="success",
-                   CODEC_SANITIZERS_RESULT="success", CODEC_ARM64_RESULT="success",
-                   BUILD_AND_TEST_RESULT="success", PUBLIC_ROUTING_PILOT="true",
-                   PILOT_SCOPE="full", PILOT_ANDROID_RESULT="success", PILOT_PLATFORM_RESULT="success",
-                   PILOT_SIGLUS_RESULT="success", PILOT_ETHORNELL_RESULT="success",
-                   PILOT_NATIVE_PUBLIC_RESULT="success")
-        self.assertEqual(subprocess.run(["bash", "-c", check], env=env, capture_output=True).returncode, 0)
-        for key in ("PILOT_ANDROID_RESULT", "PILOT_PLATFORM_RESULT", "PILOT_SIGLUS_RESULT",
-                    "PILOT_ETHORNELL_RESULT", "PILOT_NATIVE_PUBLIC_RESULT"):
-            for value in ("failure", "cancelled", "skipped", ""):
-                self.assertNotEqual(subprocess.run(["bash", "-c", check], env={**env, key:value},
-                                                  capture_output=True).returncode, 0)
-        for invalid in ({"PILOT_SCOPE": ""}, {"PUBLIC_ROUTING_PILOT": "false"},
-                        {"RUN_CODEC_SANITIZERS": "false", "CODEC_ARM64_RESULT": "skipped",
-                         "CODEC_SANITIZERS_RESULT": "skipped"}):
-            self.assertNotEqual(subprocess.run(["bash", "-c", check], env={**env, **invalid},
-                                              capture_output=True).returncode, 0)
-
+            start = f"  public-{group.replace('_', '-')}:"
+            block = re.split(
+                r"\n  \w[\w-]*:\n",workflow.split(start,1)[1],maxsplit=1)[0]
+            self.assertIn(f"if: needs.scope.outputs.run_{group}_group == 'true'", block)
+            self.assertIn(f"uses: ./.github/workflows/{name}", block)
+            self.assertIn("scope_json: ${{ needs.scope.outputs.scope_json }}", block)
+            self.assertNotIn("secrets:", block)
+            child = (root / ".github/workflows" / name).read_text()
+            self.assertIn(f"emit --lane-group {group} --admit-caller", child)
+            self.assertIn(f"verify-jobs --lane-group {group} --admit-caller", child)
+        self.assertEqual(workflow.count("uses: ./.github/workflows/"),5)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}",workflow)
+        self.assertIn("format('run-{0}', github.run_id)",workflow)
 
     def test_actual_pilot_dispatch_scope_only_owner_main_full(self):
         root = POLICY.parents[1]
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
         block = workflow.split("      - name: Select quick guards and full regression\n", 1)[1]
-        block = block.split("\n  pilot-android:", 1)[0]
+        block = block.split("\n  public-android:", 1)[0]
         check = textwrap.dedent(block.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as temp:
             event = Path(temp) / "event.json"
@@ -261,7 +239,8 @@ class CiRoutes(unittest.TestCase):
                      ({"GITHUB_ACTOR": "other"}, False, False),
                      ({"GITHUB_TRIGGERING_ACTOR": "other"}, False, False),
                      ({"GITHUB_EVENT_NAME": "pull_request"}, False, False),
-                     ({"PUBLIC_ROUTING_PILOT": "false", "REGRESSION_MODE": "quick-guards"}, True, False))
+                     ({"PUBLIC_ROUTING_PILOT": "false", "REGRESSION_MODE": "quick-guards"}, True, True),
+                     ({"PUBLIC_ROUTING_PILOT": "false"}, True, True))
             for changes, passed, plan in cases:
                 output.write_text("")
                 proc = subprocess.run(["bash", "-c", check], cwd=root / "apps/entis",
@@ -270,16 +249,25 @@ class CiRoutes(unittest.TestCase):
                 data = output.read_text()
                 self.assertEqual("scope_json=" in data, plan)
                 if plan:
-                    parsed = json.loads(data.partition("scope_json=")[2])
-                    self.assertEqual(parsed["scope"], "full")
-                    self.assertTrue(all(expected_groups(self.rules, parsed).values()))
+                    parsed = json.loads(data.splitlines()[0].partition("=")[2])
+                    groups = expected_groups(self.rules, parsed)
+                    for group, selected in groups.items():
+                        self.assertIn(f"run_{group}_group={str(selected).lower()}", data)
+                    if changes.get("PUBLIC_ROUTING_PILOT") != "false":
+                        self.assertEqual(parsed["scope"], "full")
+                        self.assertTrue(all(groups.values()))
+                    else:
+                        self.assertEqual(parsed["scope"], "quick" if changes.get("REGRESSION_MODE") else "runtime-full")
+                        self.assertEqual([group for group in groups if groups[group]], ["runtime"])
 
 
-    def test_native_public_generated_steps_match_protected_pr_until_migration(self):
+    def test_native_public_generated_steps_match_and_protected_manual_stays_separate(self):
         root = POLICY.parents[1] / ".github/workflows"
         protected = (root / "native-runtime-profile.yml").read_text()
         public = (root / "native-public-contract.yml").read_text()
         self.assertNotIn("  workflow_call:", protected)
+        self.assertNotRegex(protected, r"(?m)^  (pull_request|push):")
+        self.assertIn("  workflow_dispatch:", protected)
         for forbidden in ("secrets.", "secrets:", "hy_cache_relay:", "entis_cache_seed:",
                           "read_sealed_hy_logs:", "capture:", "PRIVATE_ASSETS"):
             self.assertNotIn(forbidden, public)
@@ -296,15 +284,15 @@ class CiRoutes(unittest.TestCase):
                          new_contract.split("    runs-on:",1)[1])
         self.assertIn("if: needs.route.outputs.selected == 'true' && needs.cache_canary_seed.result == 'success'", public)
 
-    def test_core_reusable_call_gates_full_and_preserves_independent_direct_jobs(self):
+    def test_core_reusable_call_gates_and_preserves_independent_manual_jobs(self):
         root = POLICY.parents[1]
         plan = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
         for group, file in (("siglus","siglus-core-ci.yml"), ("ethornell","ethornell-core-ci.yml"),
                             ("native_public","native-public-contract.yml")):
             workflow = (root / ".github/workflows" / file).read_text()
-            block = workflow.split("      - name: Admit explicit owner/main full public pilot only\n",1)[1]
-            script = textwrap.dedent(re.split(r"\n  [a-z][a-z_-]*:\n", block.split("        run: |\n",1)[1], maxsplit=1)[0])
-            env = dict(os.environ, CI_SCOPE_JSON=json.dumps(plan), OWNER="SMlc666",
+            block = workflow.split("      - name: Admit selected asset-free caller\n",1)[1]
+            script = block.split("        run: ",1)[1].splitlines()[0]
+            env = dict(os.environ, CI_SCOPE_JSON=json.dumps(plan), GITHUB_REPOSITORY_OWNER="SMlc666",
                        GITHUB_REPOSITORY="SMlc666/urgal", GITHUB_REF="refs/heads/main",
                        GITHUB_ACTOR="SMlc666", GITHUB_TRIGGERING_ACTOR="SMlc666",
                        GITHUB_EVENT_NAME="workflow_dispatch")
@@ -316,7 +304,12 @@ class CiRoutes(unittest.TestCase):
                          ({"GITHUB_REPOSITORY":"fork/urgal"},False),
                          ({"GITHUB_REF":"refs/heads/other"},False),
                          ({"GITHUB_EVENT_NAME":"pull_request"},False),
+                         ({"GITHUB_EVENT_NAME":"pull_request","GITHUB_REF":"refs/pull/12/merge"},True),
+                         ({"GITHUB_EVENT_NAME":"pull_request_target","GITHUB_REF":"refs/pull/12/merge"},False),
+                         ({"GITHUB_EVENT_NAME":"push","GITHUB_ACTOR":"not-owner"},True),
+                         ({"GITHUB_EVENT_NAME":"push","GITHUB_REF":"refs/heads/other"},False),
                          ({"CI_SCOPE_JSON":"{}"},False),
+                         ({"CI_SCOPE_JSON":"","GITHUB_EVENT_NAME":"push"},False),
                          ({"CI_SCOPE_JSON":json.dumps(public_plan(self.rules,"push","main",[]))},False))
                 for changes, expected in cases:
                     output.write_text("")
@@ -325,25 +318,24 @@ class CiRoutes(unittest.TestCase):
                     self.assertEqual(proc.returncode == 0, expected, (group, changes, proc.stderr))
                     self.assertEqual(f"{group}=true" in output.read_text(), expected)
             if group != "native_public":
-                self.assertIn("if: inputs.scope_json != ''", workflow)
+                self.assertIn("if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'", workflow)
                 for job in set(selected_jobs(self.rules, plan, group)) - {"route"}:
                     header = workflow.split(f"  {job}:\n",1)[1].split("    runs-on:",1)[0]
                     self.assertIn("needs: route",header)
-                    self.assertIn("inputs.scope_json == '' && needs.route.result == 'skipped'",header)
+                    self.assertIn("github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped'",header)
                     self.assertIn("needs.route.result == 'success' && needs.route.outputs.selected == 'true'",header)
 
-    def test_actual_top_pilot_typed_result_covers_every_public_group(self):
+    def test_actual_top_typed_result_covers_every_public_group(self):
         root = POLICY.parents[1]
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
-        block = workflow.split("      - name: Verify the complete typed public pilot result\n",1)[1]
-        self.assertIn("if: inputs.public_routing_pilot == true", block)
-        receiver = block.split("CI_GROUP_RESULTS_JSON: '",1)[1].split("'\n",1)[0]
+        block = workflow.split("      - name: Verify the complete typed public result\n",1)[1]
+        receiver = block.split("CI_GROUP_RESULTS_JSON: >-\n",1)[1].splitlines()[0].strip()
         expected = expected_groups(self.rules, public_plan(self.rules,"workflow_dispatch","",[],"full-regression"))
         results = json.loads(re.sub(r"\$\{\{[^}]+\}\}", "success", receiver))
         self.assertEqual(set(results), set(expected))
-        self.assertIn('"runtime":"${{ steps.runtime_outcome.outcome }}"', receiver)
+        self.assertIn("needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped'", receiver)
         for group in set(expected)-{"runtime"}:
-            self.assertIn(f'"{group}":"${{{{ needs.pilot-{group.replace("_","-")}.result }}}}"', receiver)
+            self.assertIn(f'"{group}":"${{{{ needs.public-{group.replace("_","-")}.result }}}}"', receiver)
         plan=public_plan(self.rules,"workflow_dispatch","",[],"full-regression")
         command=["python3","-B","tools/ci_route.py","verify"]
         env=dict(os.environ, CI_SCOPE_JSON=json.dumps(plan))
@@ -389,14 +381,11 @@ class CiRoutes(unittest.TestCase):
             expected_groups(self.rules, plan)
 
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
-        root = POLICY.parents[1]
-        for lane, name in (("siglus", "siglus-core-ci"), ("ethornell", "ethornell-core-ci"),
-                           ("native_public", "native-runtime-profile")):
-            source = (root / ".github/workflows" / (name + ".yml")).read_text(encoding="utf-8")
-            match = re.search(r"(?m)^  pull_request:\n    paths:\n((?:      - [^\n]+\n)+)", source)
-            self.assertIsNotNone(match, lane)
-            paths = [line.removeprefix("      - ").strip("\"'") for line in match[1].splitlines()]
-            self.assertEqual(set(paths), set(self.rules["public"]["core_paths"][lane]))
+        for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],
+                            "ethornell": ["native/cores/ethornell/**", "third_party/ethornell-rs"],
+                            "native_public": [".github/workflows/native-runtime-profile.yml",
+                                              "tools/runtime_compare/**", "native/**", "urgal.gdextension"]}.items():
+            self.assertTrue(set(paths) <= set(self.rules["public"]["core_paths"][lane]))
         for event in ("pull_request", "push"):
             siglus = public_plan(self.rules, event, "main", ["native/cores/siglus/src/lib.rs"])
             self.assertEqual(siglus["scope"], "applicable")
@@ -551,20 +540,14 @@ class CiRoutes(unittest.TestCase):
             "native/src/urgal_core_loader.cpp",
             "tools/checkout_engine_ci_source.sh",
         )
-        by_event = {}
+        filters = self.rules["public"]["core_paths"]["siglus"]
+        self.assertEqual(len(filters), len(set(filters)))
+        self.assertNotRegex(header, r"(?m)^  (pull_request|push):")
         for event in ("pull_request", "push"):
-            match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
-            self.assertIsNotNone(match, f"missing {event} path filters")
-            filters = [json.loads(line.removeprefix("      - "))
-                       for line in match.group(1).splitlines()]
-            self.assertEqual(len(filters), len(set(filters)), event)
-            by_event[event] = set(filters)
-            rule = {event: {"paths": filters}}
             for path in dependencies:
                 with self.subTest(event=event, path=path):
-                    self.assertTrue(selects(rule, event, "main", [path], "", "siglus"))
-            self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "siglus"))
-        self.assertEqual(by_event["pull_request"], by_event["push"])
+                    self.assertTrue(public_plan(self.rules, event, "main", [path])["core"]["siglus"])
+            self.assertFalse(public_plan(self.rules, event, "main", ["docs/GENERAL.md"])["core"]["siglus"])
 
     def test_ethornell_core_routes_only_public_source_contract_dependencies(self):
         workflow = POLICY.parents[1] / ".github/workflows/ethornell-core-ci.yml"
@@ -587,54 +570,67 @@ class CiRoutes(unittest.TestCase):
             "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh",
             ".github/workflows/ethornell-core-ci.yml",
         )
-        by_event = {}
+        filters = self.rules["public"]["core_paths"]["ethornell"]
+        self.assertEqual(len(filters), len(set(filters)))
+        self.assertNotRegex(header, r"(?m)^  (pull_request|push):")
         for event in ("pull_request", "push"):
-            match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
-            self.assertIsNotNone(match, event)
-            filters = [json.loads(line.removeprefix("      - "))
-                       for line in match.group(1).splitlines()]
-            self.assertEqual(len(filters), len(set(filters)), event)
-            by_event[event] = set(filters)
-            rule = {event: {"paths": filters}}
             for path in dependencies:
-                self.assertTrue(selects(rule, event, "main", [path], "", "ethornell"))
-            self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "ethornell"))
-        self.assertEqual(by_event["pull_request"], by_event["push"])
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(public_plan(self.rules, event, "main", [path])["core"]["ethornell"])
+            self.assertFalse(public_plan(self.rules, event, "main", ["docs/GENERAL.md"])["core"]["ethornell"])
 
-    def test_engine_core_ci_runs_main_push_and_pr_without_duplicate_branch_push(self):
-        # Engine-core workflow jobs need one official PR run, the merged
-        # main run, and an explicit full scratch-branch dispatch. Ordinary
-        # branch pushes otherwise duplicate the same expensive native/GPU jobs.
+    def test_engine_core_ci_uses_one_main_push_and_pr_without_duplicate_branch_push(self):
         workflows = POLICY.parents[1] / ".github/workflows"
-        core_dependencies = {
-            "siglus": "third_party/siglus_rs",
-            "ethornell": "third_party/ethornell-rs",
-        }
-        for lane, dependency in core_dependencies.items():
-            with self.subTest(engine=lane):
-                header = (workflows / f"{lane}-core-ci.yml").read_text(encoding="utf-8").split("\npermissions:", 1)[0]
-                by_event = {}
-                for event in ("pull_request", "push"):
-                    match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
-                    self.assertIsNotNone(match, f"missing {lane} {event} filters")
-                    by_event[event] = {"paths": [json.loads(line.removeprefix("      - "))
-                                                for line in match.group(1).splitlines()]}
-                self.assertEqual(by_event["pull_request"]["paths"], by_event["push"]["paths"])
-                # Explicitly inspect the declared GitHub branch filter, rather
-                # than assuming the Python comparison selector applies it.
-                self.assertRegex(header, r"(?m)^  push:\n    paths:\n(?:      - [^\n]+\n)+    branches: \[main\]\n  workflow_dispatch:$")
-                by_event["push"]["branches"] = ["main"]
-                by_event["workflow_dispatch"] = True
-                for path in (dependency, "native/cores/host/src/vfs.rs", f".github/workflows/{lane}-core-ci.yml"):
-                    self.assertTrue(selects(by_event, "push", "main", [path], "", lane))
-                    self.assertTrue(selects(by_event, "pull_request", "main", [path], "", lane))
-                    self.assertTrue(selects(by_event, "pull_request", "other-base", [path], "", lane))
-                    self.assertFalse(selects(by_event, "push", "scratch/fix", [path], "", lane))
-                self.assertFalse(selects(by_event, "push", "scratch/fix", None, "", lane))
-                self.assertTrue(selects(by_event, "push", "main", None, "", lane))
-                self.assertTrue(selects(by_event, "workflow_dispatch", "scratch/fix", [], lane, lane))
-                for event in ("push", "pull_request"):
-                    self.assertFalse(selects(by_event, event, "main", ["docs/GENERAL.md"], "", lane))
+        top = (workflows / "asset-free-runtime.yml").read_text().split("\npermissions:",1)[0]
+        self.assertRegex(top, r"(?m)^  push:\n    branches: \[main\]")
+        self.assertIn("  pull_request:",top)
+        self.assertNotRegex(top,r"(?m)^    paths:")
+        for lane, dependency in (("siglus","third_party/siglus_rs"),("ethornell","third_party/ethornell-rs")):
+            header = (workflows / f"{lane}-core-ci.yml").read_text().split("\npermissions:",1)[0]
+            self.assertNotRegex(header,r"(?m)^  (pull_request|push):")
+            self.assertIn("  workflow_dispatch:",header)
+            self.assertIn("  workflow_call:",header)
+            for event, ref in (("pull_request", "main"),("pull_request","other-base"),("push","main")):
+                for path in (dependency,"native/cores/host/src/vfs.rs",f".github/workflows/{lane}-core-ci.yml"):
+                    self.assertTrue(public_plan(self.rules,event,ref,[path])["core"][lane])
+            with self.assertRaises(ValueError):
+                admit_caller(public_plan(self.rules, "push", "main", [dependency]), {
+                    "GITHUB_EVENT_NAME":"push", "GITHUB_REPOSITORY":"SMlc666/urgal",
+                    "GITHUB_REF":"refs/heads/scratch/fix",
+                })
+
+    def test_push_routes_full_old_to_new_interval_not_last_commit_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
+            git("init","-q")
+            git("config","user.name","CI fixture")
+            git("config","user.email","fixture@example.invalid")
+            file = root / "README.md"
+            file.write_text("base\n")
+            git("add",".")
+            git("commit","-qm","base")
+            before = git("rev-parse","HEAD")
+            engine = root / "native/cores/siglus/src/lib.rs"
+            engine.parent.mkdir(parents=True)
+            engine.write_text("fn main() {}\n")
+            git("add",".")
+            git("commit","-qm","source")
+            file.write_text("docs last\n")
+            git("add",".")
+            git("commit","-qm","docs")
+            after = git("rev-parse","HEAD")
+            original = Path.cwd()
+            try:
+                os.chdir(directory)
+                paths = comparison_paths(before, after, pull_request=False)
+            finally:
+                os.chdir(original)
+            plan = public_plan(self.rules,"push","main",paths)
+            self.assertTrue(plan["core"]["siglus"])
+            self.assertTrue(plan["android"]["siglus_packaging"])
+            self.assertTrue(plan["core"]["native_public"])
 
     def test_save_source_uses_the_windows_godot_contract(self):
         self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save", "windows_entis"})
