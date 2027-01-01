@@ -178,10 +178,11 @@ fn generated_authored_visual_changes_only_after_ordinary_enter() {
     })
     .unwrap();
     let output = target(&device);
-    for t in [0, 16_000_000, 32_000_000, 48_000_000] {
+    for t in [0, 16_000_000] {
         game.session_mut().step(t).unwrap();
         assert_eq!(game.drain_events().unwrap(), 0);
         assert!(!game.saved());
+        assert!(!game.input_visual_authored());
     }
     assert!(game.ready());
     assert_eq!(game.session_mut().logical_size(), [800, 600]);
@@ -200,11 +201,19 @@ fn generated_authored_visual_changes_only_after_ordinary_enter() {
     );
     game.session_mut().input(4, 0.0, 0.0, 13, 0.0).unwrap();
     game.session_mut().input(5, 0.0, 0.0, 13, 0.0).unwrap();
-    for t in [64_000_000, 80_000_000, 96_000_000] {
-        game.session_mut().step(t).unwrap();
-        assert_eq!(game.drain_events().unwrap(), 0);
-    }
-    assert!(game.saved());
+    // Input arrives one millisecond after the initial actual retained
+    // frame. The real store and authored transition can complete before the
+    // pinned 16ms scene redraw deadline. Do not equate either with pixels.
+    game.session_mut().step(17_000_000).unwrap();
+    assert_eq!(game.drain_events().unwrap(), 0);
+    assert!(game.saved() && game.input_visual_authored());
+    let early = render_pixels(&mut game, &device, &queue, &output);
+    assert_eq!(
+        early, before,
+        "the pre-deadline encoded frame is still retained blue"
+    );
+    game.session_mut().step(33_000_000).unwrap();
+    assert_eq!(game.drain_events().unwrap(), 0);
     let after = render_pixels(&mut game, &device, &queue, &output);
     assert!(
         after
@@ -219,6 +228,12 @@ fn generated_authored_visual_changes_only_after_ordinary_enter() {
     game.session_mut().request_close().unwrap();
     assert_eq!(game.drain_events().unwrap(), 1);
     game.finish().unwrap();
+    println!(
+        "ETHORNELL_AUTHORED_DEADLINE_PASS backend={:?} retained_pixels={} due_pixels={}",
+        info.backend,
+        WIDTH * HEIGHT,
+        WIDTH * HEIGHT
+    );
     println!(
         "ETHORNELL_AUTHORED_COLOR_PASS backend={:?} pixels=153600 input_to_store=1 closed=1",
         info.backend

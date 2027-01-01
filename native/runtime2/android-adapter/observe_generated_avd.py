@@ -344,6 +344,24 @@ def count_on(mask, box=None):
     return (mask.crop(box) if box else mask).histogram()[255]
 
 
+def generated_color_diagnostic(image, extent, anchor=None):
+    """Failure-only finite numeric evidence from the owned generated screen."""
+    r, g, b = image.convert("RGB").split()
+    high = [255 if i >= 240 else 0 for i in range(256)]
+    low = [255 if i <= 15 else 0 for i in range(256)]
+    blue = ImageChops.multiply(ImageChops.multiply(r.point(low), g.point(low)), b.point(high))
+    yellow = ImageChops.multiply(ImageChops.multiply(r.point(high), g.point(high)), b.point(low))
+    result = (f"screen={image.width}x{image.height} expected={extent} "
+              f"blue_box={blue.getbbox()} blue_pixels={count_on(blue)} "
+              f"yellow_box={yellow.getbbox()} yellow_pixels={count_on(yellow)}")
+    if anchor is not None:
+        x0, y0, x1, y1 = anchor
+        if 0 <= x0 < x1 <= image.width and 0 <= y0 < y1 <= image.height:
+            result += (f" prior_blue_box={anchor} prior_blue_pixels={count_on(blue, anchor)} "
+                       f"prior_yellow_pixels={count_on(yellow, anchor)}")
+    return result
+
+
 def texture_box(image, right, extent, engine="demo"):
     """Independent generated-color witness, not a physical-GPU pixel oracle."""
     r, g, b = image.convert("RGB").split()
@@ -473,7 +491,7 @@ def failure_receipts_from_raw(text, pid):
 
 
 def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_extent, landscape, right, path, timeout=45,
-                          engine="demo", confirmed=True, unconfirmed_frame=True):
+                          engine="demo", confirmed=True, unconfirmed_frame=True, diagnostic_anchor=None):
     """Follow real native events and actual screencaps until a live target matches.
 
     Rotation can retire several transient layouts. Never freeze on the first
@@ -481,6 +499,7 @@ def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_exten
     """
     end = time.monotonic() + timeout
     latest = []
+    pixel_diagnostic = "no eligible live successor screenshot"
     while time.monotonic() < end:
         before = actual_events(adb, pid)
         require(len(before) >= cursor, "native receipt log regressed")
@@ -489,6 +508,8 @@ def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_exten
         if candidate is not None and candidate[0] > cursor:
             raw = adb.run("exec-out", "screencap", "-p", timeout=10)
             image = Image.open(BytesIO(raw))
+            if engine == "ethornell":
+                pixel_diagnostic = generated_color_diagnostic(image, candidate[1].fields[2:], diagnostic_anchor)
             after = actual_events(adb, pid)
             require(len(after) >= len(before) and after[:len(before)] == before, "native receipt log changed during screenshot")
             latest = after
@@ -500,6 +521,8 @@ def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_exten
                 return (len(after) if engine == "ethornell" else index), event, box
         time.sleep(.2)
     print(f"generated successor failure: session={session} after_epoch={after_epoch} previous_extent={previous_extent} landscape={landscape} right={right}\n{failure_receipts(latest)}", flush=True)
+    if engine == "ethornell":
+        print(f"generated direct pixel failure: {pixel_diagnostic}", flush=True)
     raise RuntimeError("no matching actual live successor texture after lifecycle change")
 
 
@@ -583,7 +606,7 @@ def run(args):
                 right_path = args.output / f"cycle-{cycle:02d}-yellow.png"
                 cursor, changed, _ = wait_pixels_successor(
                     adb, pid, tap_cursor, session, epoch - 1, None, None, True, right_path,
-                    engine="ethornell", unconfirmed_frame=False,
+                    engine="ethornell", unconfirmed_frame=False, diagnostic_anchor=box,
                 )
                 require(changed.epoch == epoch and changed.fields[2:] == extent, "actual authored input visual changed target")
             else:

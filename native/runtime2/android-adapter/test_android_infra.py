@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 from check_generated_apk import check_elf, check_jni_symbols
 from observe_generated_avd import (Event, parse_log, failure_receipts_from_raw, texture_box, validate_trace, verify_avd_name,
-                                   latest_live_present, matching_successor, ReceiptLedger, ReceiptCollector, parse_records)
+                                   latest_live_present, matching_successor, ReceiptLedger, ReceiptCollector, parse_records, generated_color_diagnostic)
 
 
 def elf(machine=183, align=16384, kind=3, ph_kind=1):
@@ -247,6 +247,21 @@ class GeneratedControls(unittest.TestCase):
             parse_log("".join(raw[:3]+raw[4:]),456)
         with self.assertRaisesRegex(RuntimeError,"store"):
             validate_trace(expected[:3]+expected[4:],2,"ethornell")
+
+    def test_actual_939_store_trace_needs_real_yellow_and_reports_bounded_pixel_evidence(self):
+        e = lambda kind, *fields: Event(kind, 1, fields)
+        actual = [e("PRESENTED",1,0,296,222), e("PRESENTED",1,0,296,222),
+                  e("READY",1,0), e("PRESENTED",1,1,296,222), e("STORED",1)]
+        anchor = (30,50,326,272)
+        blue = Image.new("RGB",(400,500),"white")
+        blue.paste("#0000ff",anchor)
+        self.assertEqual(latest_live_present(actual,1,0,None,"ethornell",True,False),(4,actual[3]))
+        self.assertIsNone(matching_successor(actual,actual,blue,1,0,None,None,True,"ethornell",True,False))
+        self.assertIn("prior_blue_pixels=65712 prior_yellow_pixels=0",generated_color_diagnostic(blue,(296,222),anchor))
+        yellow = Image.new("RGB",(400,500),"white")
+        yellow.paste("#ffff00",anchor)
+        self.assertEqual(matching_successor(actual,actual,yellow,1,0,None,None,True,"ethornell",True,False),(4,actual[3],anchor))
+        self.assertIn("prior_blue_pixels=0 prior_yellow_pixels=65712",generated_color_diagnostic(yellow,(296,222),anchor))
 
     def test_direct_authored_color_requires_full_native_target_and_actual_store(self):
         blue = Image.new("RGB", (500, 400), "#e5e5e5")

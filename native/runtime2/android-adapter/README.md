@@ -152,6 +152,17 @@ The combined APK also requires the six exact JNI symbols in each ABI, and two
 separate generated Ethornell cycles with actual upstream authored 4:3 blue/yellow
 pixels, an ordinary input edge and actual store receipt, rotation, Home/relaunch
 and clean closure. Actual blue/yellow pixels are not painted by a host overlay.
+The input/store receipt is not a visual commit. The generated colored script
+emits a distinct upstream title event after its real graph transition and
+actual store operation. The owner keeps the input pending through real
+monotonic active-clock draws for at least the pinned upstream's default 16ms
+scene interval after that marker, without changing the VM/frame scheduler.
+Any interrupted generation remains poisoned. Only then can a real queue
+present consume the store receipt; the independent external yellow screenshot
+is still required. The software GPU regression explicitly reads retained blue
+at the early 17ms tick and due yellow at the 33ms tick. This is a generated
+fixture qualification, not a general claim about arbitrary authored frame
+rates or physical-device scanout.
 Each phase starts a fresh owned app process and separate continuously read
 PID-scoped logcat stream, with process-wide receipt sequences from one.
 Current finite ring snapshots only qualify matching typed suffix fences;

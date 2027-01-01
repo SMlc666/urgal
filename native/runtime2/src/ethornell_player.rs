@@ -178,6 +178,15 @@ impl GeneratedEthornell {
             .ready())
     }
 
+    /// Authored colored transition marker, independent of GPU presentation.
+    pub fn input_visual_authored(&self) -> Result<bool> {
+        Ok(self
+            .fixture
+            .as_ref()
+            .context("closed generated Ethornell owner")?
+            .input_visual_authored())
+    }
+
     /// Inspect the actual upstream generated store, never a host flag.
     pub fn stored(&self) -> Result<bool> {
         Ok(self
@@ -202,6 +211,17 @@ impl GeneratedEthornell {
     }
 
     pub fn presented(&mut self, first: bool, adapter: &wgpu::Adapter) -> Result<()> {
+        self.presented_after_store_admission(first, adapter, true)
+    }
+
+    /// A real render can precede the authored scene's next redraw deadline;
+    /// only the caller's qualified store admission consumes that receipt.
+    pub fn presented_after_store_admission(
+        &mut self,
+        first: bool,
+        adapter: &wgpu::Adapter,
+        acknowledge_store: bool,
+    ) -> Result<()> {
         ensure!(
             self.ready()?,
             "generated frame presented before authored readiness"
@@ -213,7 +233,7 @@ impl GeneratedEthornell {
                 self.size.width, self.size.height, info.backend, info.device_type, info.name
             );
         }
-        if self.saved_receipt {
+        if acknowledge_store && self.saved_receipt {
             eprintln!("ETHORNELL_GENERATED_INPUT_STORED");
             self.saved_receipt = false;
             self.saved_reported = true;

@@ -64,6 +64,7 @@ fn archive(bp: &[u8]) -> Arc<Files> {
 }
 
 const READY_TITLE: &str = "Urgal generated ready";
+const INPUT_VISUAL_TITLE: &str = "Urgal generated input visual authored";
 
 fn push_int(bp: &mut Vec<u8>, value: i32) {
     bp.push(0x02);
@@ -103,21 +104,36 @@ fn interactive_bp(colored: bool) -> Vec<u8> {
     }
     let title_opcode = bp.len();
     bp.extend_from_slice(&[0x05, 0, 0, 0x80, 0x66]);
-    // Yield before sampling the actual Enter class, loop while zero, save
-    // real global storage on ordinary input. Color variant then changes
-    // upstream binding, not the host renderer, and idle-yields forever.
+    // Yield before sampling the actual Enter class, loop while zero. The
+    // colored fixture changes its real graph binding before storing; an
+    // independent authored marker follows both operations. The marker proves
+    // the script reached the transition, not that the GPU deadline has passed.
     bp.extend_from_slice(&[
-        0x80, 0x5f, 0x02, 0, 1, 0, 0, 0x80, 0x1c, 0x06, 0xf7, 0xff, 0x15, 1, 0x80, 0x81,
+        0x80, 0x5f, 0x02, 0, 1, 0, 0, 0x80, 0x1c, 0x06, 0xf7, 0xff, 0x15, 1,
     ]);
     if colored {
         colored_background(&mut bp, 2);
     }
+    bp.extend_from_slice(&[0x80, 0x81]); // real global storage
+    let visual_title_opcode = if colored {
+        let offset = bp.len();
+        bp.extend_from_slice(&[0x05, 0, 0, 0x80, 0x66]);
+        Some(offset)
+    } else {
+        None
+    };
     bp.extend_from_slice(&[0x80, 0x5f, 0x06, 0xfe, 0xff, 0x14]);
     // PushString displacement is signed from its actual opcode address.
     let literal = i16::try_from(bp.len() - title_opcode).expect("small generated BP");
     bp[title_opcode + 1..title_opcode + 3].copy_from_slice(&literal.to_le_bytes());
     bp.extend_from_slice(READY_TITLE.as_bytes());
     bp.push(0);
+    if let Some(opcode) = visual_title_opcode {
+        let literal = i16::try_from(bp.len() - opcode).expect("small generated BP");
+        bp[opcode + 1..opcode + 3].copy_from_slice(&literal.to_le_bytes());
+        bp.extend_from_slice(INPUT_VISUAL_TITLE.as_bytes());
+        bp.push(0);
+    }
     bp
 }
 
@@ -129,6 +145,8 @@ pub struct InteractiveFixture {
     session: EthornellSession,
     store: Arc<Saves>,
     ready: bool,
+    colored: bool,
+    input_visual_authored: bool,
 }
 impl InteractiveFixture {
     pub fn open(graphics: EthornellGraphics<'_>) -> Result<Self> {
@@ -154,6 +172,8 @@ impl InteractiveFixture {
             session,
             store,
             ready: false,
+            colored,
+            input_visual_authored: false,
         })
     }
     pub fn session_mut(&mut self) -> &mut EthornellSession {
@@ -161,6 +181,9 @@ impl InteractiveFixture {
     }
     pub fn ready(&self) -> bool {
         self.ready
+    }
+    pub fn input_visual_authored(&self) -> bool {
+        self.input_visual_authored
     }
     pub fn saved(&self) -> bool {
         self.store
@@ -178,6 +201,14 @@ impl InteractiveFixture {
             match event.kind {
                 1 => (),
                 4 if event.text == READY_TITLE && !self.ready => self.ready = true,
+                4 if event.text == INPUT_VISUAL_TITLE
+                    && self.colored
+                    && self.ready
+                    && !self.input_visual_authored
+                    && self.saved() =>
+                {
+                    self.input_visual_authored = true;
+                }
                 4 => {
                     return Err(EthornellError::Other(
                         "unexpected generated readiness title".into(),

@@ -5,10 +5,33 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, ensure};
+use std::time::Duration;
 use urgal_native_runtime::{Extent, Step, ethornell_player::GeneratedEthornell};
 
 const MAX_INPUT_FOLLOWUPS: u8 = 8;
 const MAX_START_FOLLOWUPS: u8 = 8;
+// Pinned upstream RuntimeTraceApi defaults to graph_frame_interval_ms=16.
+// The generated fixture does not override its authored cadence. Wait one
+// real active-owner interval after the authored transition is observed so
+// the pending redraw can reach the upstream retained-scene deadline.
+const GENERATED_SCENE_INTERVAL: Duration = Duration::from_millis(16);
+
+fn transition_frame_due(
+    observed: &mut Option<Duration>,
+    now: Duration,
+    authored: bool,
+    stored: bool,
+) -> Result<bool> {
+    if !authored {
+        return Ok(false);
+    }
+    ensure!(stored, "authored transition without actual generated store");
+    let first = *observed.get_or_insert(now);
+    let elapsed = now
+        .checked_sub(first)
+        .context("generated owner visual clock regressed")?;
+    Ok(elapsed >= GENERATED_SCENE_INTERVAL)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Presented {
@@ -23,6 +46,7 @@ pub struct DirectEthornell {
     poisoned: bool,
     first_presented: bool,
     input_pending: bool,
+    transition_observed: Option<Duration>,
     followups: u8,
     startup_followups: u8,
 }
@@ -38,6 +62,7 @@ pub struct DirectTarget<'a> {
 pub struct UncommittedFrame<'a> {
     owner: &'a mut DirectEthornell,
     committed: bool,
+    elapsed: Duration,
 }
 
 impl DirectEthornell {
@@ -84,6 +109,7 @@ impl DirectEthornell {
                 game.stage_enter(true)?;
                 game.stage_enter(false)?;
                 self.input_pending = true;
+                self.transition_observed = None;
                 self.followups = 0;
             } else if self.input_pending {
                 ensure!(
@@ -109,6 +135,7 @@ impl DirectEthornell {
         Ok(UncommittedFrame {
             owner: self,
             committed: false,
+            elapsed: step.elapsed,
         })
     }
 
@@ -162,12 +189,20 @@ impl UncommittedFrame<'_> {
             self.committed = true;
             return Ok(Presented::Followup);
         }
-        game.presented(!self.owner.first_presented, adapter)?;
+        let input_complete = self.owner.input_pending
+            && transition_frame_due(
+                &mut self.owner.transition_observed,
+                self.elapsed,
+                game.input_visual_authored()?,
+                stored,
+            )?;
+        game.presented_after_store_admission(!self.owner.first_presented, adapter, input_complete)?;
         self.owner.first_presented = true;
         self.owner.poisoned = false;
         self.committed = true;
-        if stored {
+        if input_complete {
             self.owner.input_pending = false;
+            self.owner.transition_observed = None;
             Ok(Presented::InputStored)
         } else if self.owner.input_pending {
             Ok(Presented::Followup)
@@ -188,8 +223,21 @@ impl Drop for UncommittedFrame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use urgal_native_runtime::Session;
+
+    #[test]
+    fn generated_store_waits_for_authored_transition_and_real_owner_deadline() -> Result<()> {
+        let mut seen = None;
+        let t = Duration::from_millis;
+        assert!(!transition_frame_due(&mut seen, t(17), false, true)?);
+        assert_eq!(seen, None);
+        assert!(transition_frame_due(&mut seen, t(17), true, false).is_err());
+        assert!(!transition_frame_due(&mut seen, t(17), true, true)?);
+        assert!(!transition_frame_due(&mut seen, t(32), true, true)?);
+        assert!(transition_frame_due(&mut seen, t(16), true, true).is_err());
+        assert!(transition_frame_due(&mut seen, t(33), true, true)?);
+        Ok(())
+    }
 
     #[test]
     fn actual_encoded_upstream_frame_abandonment_is_not_retryable() -> Result<()> {

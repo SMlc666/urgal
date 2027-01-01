@@ -123,6 +123,9 @@ def main():
         require(colored.splitlines().count(
             "ETHORNELL_AUTHORED_COLOR_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1") == 1,
             "no actual authored color/input/store/close witness")
+        require(colored.splitlines().count(
+            "ETHORNELL_AUTHORED_DEADLINE_PASS backend=Vulkan retained_pixels=76800 due_pixels=76800") == 1,
+            "no actual pre-deadline retained and due-frame GPU witness")
         require_hash(ADAPTER / "Cargo.lock", ADAPTER_LOCK_SHA)
     print(f"ETHORNELL_NATIVE2_GATE=PASS upstream={REV} official=2 direct=1", flush=True)
 
