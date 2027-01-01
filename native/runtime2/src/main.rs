@@ -3,6 +3,7 @@
 mod audio;
 mod gpu;
 mod session;
+mod target_gate;
 
 use anyhow::{Result, bail};
 
