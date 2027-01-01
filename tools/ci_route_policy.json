@@ -511,6 +511,7 @@
       "tools/run_codec_method_batch.py",
       "tools/test_run_codec_method_batch.py",
       "tools/ci_signed_apt_cache.py",
+      "tools/ci_wine32_apt.sh",
       "tools/test_ci_signed_apt_cache.py"
     ],
     "runtime_codec_case_paths": [

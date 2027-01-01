@@ -486,17 +486,44 @@ jobs:
     needs: route
     if: ${{ needs.route.outputs.rgb565 == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Plan + cache restore + install + witness + optional seed preparation/save
+    # each has its own cap (9m total); allow 1m for checkout/runner cleanup.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify asset-free checkout and install X11 fixtures
-        run: |
-          bash tools/asset_free_ci_guard.sh
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential libx11-dev xvfb xauth x11-utils
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble RGB565 dependency plan
+        id: wine_plan
+        timeout-minutes: 2
+        run: bash tools/ci_wine32_apt.sh plan rgb565
+      - name: Restore optional signed RGB565 dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 1
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          key: urgal-apt-noble-x64-rgb565-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-rgb565-debs-v1-
+      - name: Install original native RGB565 X11 build tools from Ubuntu Noble
+        id: wine_install
+        timeout-minutes: 3
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-rgb565-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install rgb565
       - name: Verify layout and complete versus unjoined generated source submissions
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
@@ -513,6 +540,28 @@ jobs:
               test "$rc" = 1
               "$1/witness" --generated-xvfb
             ' bash "$work"
+      - name: Prepare verified RGB565 bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-rgb565-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-rgb565-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public RGB565 dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          key: urgal-apt-noble-x64-rgb565-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   synthetic-pointer:
     needs: route
