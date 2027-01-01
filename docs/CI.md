@@ -56,6 +56,23 @@ Re-scanning after a compiler/editor run admits only the named build/cache
 outputs, not arbitrary game fixture filenames. Keep all original-game inputs
 out of the checkout.
 
+The existing Runtime build-and-test check now waits for five isolated jobs:
+the direct native, synthetic Python, headless, X11 and dual-backend checks,
+plus four generated Godot method shards. The 37 existing suite selectors
+remain the only list, and every method in a named class is discovered at
+runtime with its original per-case deadline. No baseline result is cached.
+Full local validation still runs all cases with at most two workers;
+`bash tools/run_urgal_asset_free_ci.sh <godot> generated-0` (through
+`generated-3`) or `direct` reproduces one phase. A clean checkout is required
+for each phase. The shard matrix fails if any selected job fails, cancels or
+does not finish; the original build-and-test check and Runtime CI result
+remain aggregate checks. The final result requires success on PR/push/full
+dispatch and only accepts a skipped build on quick-only dispatch. On a cold
+canonical-main package-cache seed,
+only the direct job may stage the signed public package bytes in a
+same-run artifact; cache publication still waits for successful completion
+of every shard, and future runs requalify each byte with the signed APT plan.
+
 For workflow edits run [actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
 over all workflow YAML files. The Python layout checks and route tests are
 not a substitute for actual Actions expression context validation.

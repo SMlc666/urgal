@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
@@ -20,6 +22,85 @@ class CiRoutes(unittest.TestCase):
             lane for lane, rule in self.rules[group].items()
             if selects(rule, event, branch, paths, manual, lane)
         }
+
+    def test_runtime_generated_shards_are_disjoint_and_all_required(self):
+        root = POLICY.parents[1]
+        script = root / "tools/run_urgal_asset_free_ci.sh"
+        def listed(shard):
+            return subprocess.check_output(
+                ["bash", str(script), "--list-generated-suites", shard],
+                text=True, cwd=root,
+            ).splitlines()
+        shards = [listed(f"generated-{i}") for i in range(4)]
+        self.assertTrue(all(shards))
+        canonical = listed("all")
+        self.assertEqual(canonical, [suite for shard in shards for suite in shard])
+        self.assertEqual(len(canonical), len(set(canonical)), "duplicate suite selector")
+        self.assertNotEqual(subprocess.run(
+            ["bash", str(script), "--list-generated-suites", "generated-4"],
+            cwd=root, capture_output=True,
+        ).returncode, 0)
+        self.assertNotEqual(subprocess.run(
+            ["bash", str(script), "/nonexistent-godot", "generated-4"],
+            cwd=root, capture_output=True,
+        ).returncode, 0)
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text(encoding="utf-8")
+        self.assertIn("phase: [direct, generated-0, generated-1, generated-2, generated-3]", workflow)
+        self.assertIn("fail-fast: false", workflow)
+        self.assertIn("needs: build-and-test-shards", workflow)
+        self.assertIn('test "$SHARDS_RESULT" = success', workflow)
+        self.assertIn("BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}", workflow)
+
+    def test_runtime_shards_require_complete_exact_same_run_receipts(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text(encoding="utf-8")
+        def script(name):
+            marker = f"      - name: {name}\n"
+            block = workflow.split(marker, 1)[1].split("\n      - name:", 1)[0]
+            return textwrap.dedent(block.split("        run: |\n", 1)[1])
+        gate = script("Require every runtime shard")
+        verify = script("Verify all five phases completed on this exact source")
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_RUN_ID="123",
+                       GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="2")
+            def ok(code, **extra):
+                return subprocess.run(["bash", "-c", code], env=dict(env, **extra),
+                                      capture_output=True).returncode == 0
+            for status in ("failure", "cancelled", "skipped", "success"):
+                self.assertEqual(ok(gate, SHARDS_RESULT=status), status == "success")
+            root = Path(directory) / "runtime-phase-receipts"
+            for phase in ("direct", "generated-0", "generated-1", "generated-2", "generated-3"):
+                receipt = root / f"runtime-phase-123-{phase}" / "pass"
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(f"123\n{'a' * 40}\n1\n{phase}\n", encoding="utf-8")
+            self.assertTrue(ok(verify), "same-run prior successful attempts are reusable")
+            valid = receipt.read_text(encoding="utf-8")
+            receipt.unlink()
+            self.assertFalse(ok(verify), "missing phase")
+            for invalid in (valid.replace("a" * 40, "b" * 40),
+                            valid.replace("\n1\n", "\n3\n"),
+                            valid.replace("generated-3", "generated-2"),
+                            valid.replace("123", "456")):
+                receipt.write_text(invalid, encoding="utf-8")
+                self.assertFalse(ok(verify))
+            receipt.write_text(valid, encoding="utf-8")
+            self.assertTrue(ok(verify))
+
+    def test_runtime_final_result_does_not_accept_unexpected_skips(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text(encoding="utf-8")
+        block = workflow.split("      - name: Require every selected phase to pass\n", 1)[1]
+        block = block.split("\n  build-and-test-shards:", 1)[0]
+        check = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        env = dict(os.environ, SCOPE_RESULT="success", RUN_QUICK_GUARDS="false",
+                   RUN_FULL_REGRESSION="false", RUN_CODEC_SANITIZERS="false",
+                   QUICK_GUARDS_RESULT="skipped", FULL_REGRESSION_RESULT="skipped",
+                   CODEC_SANITIZERS_RESULT="skipped", CODEC_ARM64_RESULT="skipped")
+        for required in ("true", "false"):
+            for result in ("failure", "cancelled", "skipped", "success"):
+                proc = subprocess.run(["bash", "-c", check],
+                    env=dict(env, BUILD_AND_TEST_REQUIRED=required, BUILD_AND_TEST_RESULT=result),
+                    capture_output=True)
+                self.assertEqual(proc.returncode == 0,
+                                 result == ("success" if required == "true" else "skipped"))
 
     def test_single_and_recursive_wildcards_differ(self):
         self.assertTrue(glob_matches("tools/a.mpg", "tools/*.mpg"))
