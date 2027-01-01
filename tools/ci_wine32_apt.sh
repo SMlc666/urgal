@@ -3,8 +3,20 @@
 # Cache transport is optional; current authenticated package metadata is not.
 set -euo pipefail
 
+[[ $# -ge 1 && $# -le 2 ]]
+profile="${2:-synthetic}"
+# The Wine input runner twice stalled while obtaining freshly signed indexes
+# through the hosted image's mirror-list transport. Use the canonical Ubuntu
+# archive plus security pockets directly for this profile only. All four
+# Noble suites/components and the archive keyring remain explicit, and the
+# same source is used for current plan, package acquisition and install.
+source_list=/etc/apt/sources.list.d/ubuntu.sources
+if [[ "$profile" == wine-input ]]; then
+  source_list="$(pwd -P)/tools/ci_wine_input.sources"
+fi
+readonly source_list
 readonly -a apt_sources=(
-  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+  -o Dir::Etc::sourcelist="$source_list"
   -o Dir::Etc::sourceparts=-
   -o Acquire::AllowInsecureRepositories=false
   -o Acquire::AllowWeakRepositories=false
@@ -14,8 +26,6 @@ readonly -a apt_sources=(
   -o Acquire::http::Timeout=20
   -o Acquire::https::Timeout=20
 )
-[[ $# -ge 1 && $# -le 2 ]]
-profile="${2:-synthetic}"
 case "$profile" in
   synthetic)
     readonly -a packages=(wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils
@@ -92,7 +102,10 @@ cleanup_work() {
 case "${1:-}" in
   plan)
     [[ -n "${GITHUB_OUTPUT:-}" ]]
-    test -s /etc/apt/sources.list.d/ubuntu.sources
+    test -s "$source_list"
+    if [[ "$profile" == wine-input ]]; then
+      echo 'WINE_INPUT_APT_SOURCE=CANONICAL_NOBLE_DIRECT' >&2
+    fi
     if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then
       bounded architecture 15 dpkg --add-architecture i386
     fi
@@ -152,6 +165,7 @@ case "${1:-}" in
     work="${WINE_APT_WORK:?missing Wine APT work directory}"
     validate_work "$work"
     trap 'cleanup_work "$work"' EXIT
+    if [[ "$profile" == wine-input ]]; then test -s "$source_list"; fi
     case "${WINE_APT_QUALIFIED:?missing Wine APT plan receipt}" in
       true)
         # A cache can miss, contain obsolete bytes or fail transport. Every
