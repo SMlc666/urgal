@@ -324,6 +324,10 @@ else:
                 commands = [json.loads(line) for line in log.read_text().splitlines()]
                 self.assertEqual(len(commands), 4)
                 for command in commands:
+                    selected_sources = (base / "tools/ci_wine_input.sources"
+                                        if self.PROFILE == "wine-input" else sources)
+                    self.assertIn(f"Dir::Etc::sourcelist={selected_sources}", command)
+                    self.assertIn("Dir::Etc::sourceparts=-", command)
                     self.assertIn("Acquire::AllowWeakRepositories=false", command)
                     self.assertIn("Acquire::AllowInsecureRepositories=false", command)
                     self.assertIn("APT::Get::AllowUnauthenticated=false", command)
@@ -455,7 +459,9 @@ else:
                     self.assertIn("Acquire::AllowInsecureRepositories=false", command)
                     self.assertIn("Acquire::AllowWeakRepositories=false", command)
                     self.assertIn("APT::Get::AllowUnauthenticated=false", command)
-                    self.assertIn(f"Dir::Etc::sourcelist={sources}", command)
+                    selected_sources = (base / "tools/ci_wine_input.sources"
+                                        if profile == "wine-input" else sources)
+                    self.assertIn(f"Dir::Etc::sourcelist={selected_sources}", command)
                     self.assertIn("Dir::Etc::sourceparts=-", command)
                     self.assertIn("-q", command)
                     self.assertNotIn("-qq", command)
@@ -501,6 +507,33 @@ class WineInputProvisioning(RuntimeMesaProfile):
     def test_wine_input_metadata_only_retries_real_apt_error(self):
         RGB565Provisioning.metadata_retry(self, "wine-input", "WINE_INPUT_APT", 70,
                                           "urgal-wine32-input")
+
+    def test_wine_input_uses_exact_canonical_signed_noble_pockets(self):
+        root = Path(__file__).resolve().parents[1]
+        sources = (root / "tools/ci_wine_input.sources").read_text()
+        stanzas = [dict(line.split(": ", 1) for line in section.splitlines()
+                        if line and not line.startswith("#"))
+                   for section in sources.strip().split("\n\n")]
+        self.assertEqual(stanzas, [
+            {"Types": "deb", "URIs": "http://archive.ubuntu.com/ubuntu/",
+             "Suites": "noble noble-updates noble-backports",
+             "Components": "main restricted universe multiverse",
+             "Signed-By": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"},
+            {"Types": "deb", "URIs": "http://security.ubuntu.com/ubuntu/",
+             "Suites": "noble-security",
+             "Components": "main restricted universe multiverse",
+             "Signed-By": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"},
+        ])
+        helper = (root / "tools/ci_wine32_apt.sh").read_text()
+        self.assertIn("WINE_INPUT_APT_SOURCE=CANONICAL_NOBLE_DIRECT", helper)
+        # No other profile's source policy is changed and no moving override
+        # is read from the job environment.
+        setup = helper.split("\nbounded() {", 1)[0]
+        command = setup + '\nprintf "%s\\n" "$source_list"'
+        for name in ("synthetic", "copyarea", "runtime-mesa", "rgb565"):
+            self.assertEqual(subprocess.check_output(["bash", "-c", command, "profile", "plan", name],
+                                                    text=True).strip(),
+                             "/etc/apt/sources.list.d/ubuntu.sources")
 
     def test_wine_input_preserves_exact_pins_packages_and_cache_ownership(self):
         root = Path(__file__).resolve().parents[1]

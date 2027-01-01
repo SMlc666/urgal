@@ -441,7 +441,8 @@ The existing direct Siglus workflow can explicitly enable `fingerprint_diagnosti
 - `tools/ci_cargo_fresh.py`: bounded Cargo compilation-unit summary; no Cargo JSON archive or untrusted field is emitted.
 - `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
 
-- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main.
+- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. The Wine-input profile uses the direct canonical Ubuntu archive and security repositories in `tools/ci_wine_input.sources` throughout metadata, plan, download and installation, with all four Noble suites/components and the archive keyring explicit. This removes the mirror-list indirection from the path that stalled, without changing the signed metadata requirement or deadline; whether it prevents a future stall is a hosted measurement, not a proven root cause. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main.
+- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration used exclusively by the Wine-input provisioning profile for authenticated metadata, exact dependency planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
@@ -693,9 +694,9 @@ runner-queue dependency. It does not guarantee a particular wall time.
 
 ### Native execution and generated-player lifecycle (next increment)
 
-The existing native2 foundation admits twenty-three Hy integration tests and
+The existing native2 foundation admits twenty-seven Hy integration tests and
 four independently locked offline Entis suites (6 image, 5 container,
-5 storage, 7 execution), with exact named receipts. The exact isolated
+5 storage, 9 execution), with exact named receipts. The exact isolated
 source allowlist expands only for these reviewed VM paths. Shared player
 control and presentation paths continue to require both upstream groups.
 The generated desktop player protocol has two mandatory root unit tests;
@@ -705,3 +706,26 @@ EOF close and clean exit, wrong-ID and malformed CLOSE with nonzero exit.
 No extra protocol lines are accepted. Existing strict desktop smoke and
 offscreen GPU/Null checks remain separate, unchanged witnesses. This is
 generated-only lifecycle and VM semantics, not original-game acceptance.
+
+### Independent generated Flutter Linux bundle gate
+
+The unified public route uses typed plan version 4 and adds
+`native2_flutter` as a separate selected/required group. Reviewed exact shell
+files run native2 foundation and this group without forcing legacy or upstream
+engine checks. Shared/unknown runtime2 source and root Cargo/entry changes
+select the bundle too; isolated Hy/Entis VM and independent upstream adapter
+paths do not require the SDK. Unknown files outside these reviewed dependency
+domains and public control-plane changes conservatively run all ten groups.
+Existing runtime-only manual and Markdown scopes remain unchanged.
+
+The independent worker first admits its exact selected route and asset-free
+checkout, then installs pinned Rust and signed official Ubuntu dependencies.
+The tracked Flutter package lock is mandatory, and the official SDK archive
+SHA-256, framework commit and Dart version are verified before the actual
+locked analyzer, tests and Linux release bundle build. The strict live Xvfb
+harness runs both configured Vulkan and GL controls, real generated pixels
+and normal native input, one shell-close and one native-close lifecycle, and
+reopening/persistence. It does not claim physical GPU, mobile or actual game
+acceptance. No SDK, generated bundle or game data is committed or shared
+across runs. The final strict result requires the selected Flutter job and
+all other selected groups, never treating a skipped or missing job as pass.

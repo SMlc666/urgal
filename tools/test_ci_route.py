@@ -13,7 +13,7 @@ from unittest import mock
 
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
-from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, comparison_paths, expected_groups, glob_matches,
+from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, NATIVE2_FLUTTER_FILES, comparison_paths, expected_groups, glob_matches,
                       admit_caller, admit_runtime_phase, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
@@ -457,7 +457,7 @@ class CiRoutes(unittest.TestCase):
                 self.assertEqual(plan["scope"], "native2-only")
                 groups = expected_groups(self.rules, plan)
                 self.assertEqual({name for name, enabled in groups.items() if enabled},
-                                 {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
+                                 {"native2", "native2_siglus_upstream", "native2_ethornell_upstream", "native2_flutter"})
                 actual = {name: "success" if enabled else "skipped" for name, enabled in groups.items()}
                 validate_group_results(self.rules, plan, actual)
                 for status in ("failure", "skipped", "cancelled", ""):
@@ -657,7 +657,7 @@ class CiRoutes(unittest.TestCase):
                 "descriptor_errors_and_physical_section_precedence",
                 "unresolved_placeholders_tail_and_bounded_depth"):
             self.assertIn(receipt, lane)
-        self.assertIn("23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"', lane)
         for receipt in ("sr01_vm_relative_call_preserves_stack_and_live_return_register",
@@ -673,12 +673,18 @@ class CiRoutes(unittest.TestCase):
                         "source_error_order_and_explicit_unsupported_stop",
                         "sr01_vm_arithmetic_matches_signed_source_vectors",
                         "sr01_vm_arithmetic_consumes_before_pushing_at_full_stack",
+                        "sr01_vm_calendar_dispatches_bound_valid_states_and_preserves_reset",
+                        "sr01_vm_calendar_limits_and_unqualified_states_are_explicit",
+                        "sr01_vm_text_bound_host_commits_once_and_consumes_separate_click",
+                        "sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit",
                         "scalar_store_mutates_named_references_without_reindexing",
-                        "scalar_store_coercion_error_order_and_dictionary_capacity"):
+                         "scalar_store_coercion_error_order_and_dictionary_capacity",
+                        "script_call_frames_and_reference_ownership",
+                        "script_frame_scopes_defaults_and_limits"):
             self.assertIn(receipt, lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"', lane)
-        self.assertIn("7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertNotIn("tests/container_oracle/run.py", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
@@ -718,7 +724,7 @@ class CiRoutes(unittest.TestCase):
             plan = public_plan(self.rules, "pull_request", "main", [path])
             selected = expected_groups(self.rules, plan)
             self.assertEqual({g for g, v in selected.items() if v},
-                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
+                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream", "native2_flutter"})
             actual = {g: "success" if v else "skipped" for g, v in selected.items()}
             validate_group_results(self.rules, plan, actual)
             for status in ("failure", "cancelled", "skipped"):
@@ -747,12 +753,12 @@ class CiRoutes(unittest.TestCase):
         for path in ("native/runtime2/src/player_protocol.rs", "native/runtime2/spikes/window-player-x11.py"):
             plan = public_plan(self.rules, "pull_request", "main", [path])
             self.assertEqual({g for g, selected in expected_groups(self.rules, plan).items() if selected},
-                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
+                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream", "native2_flutter"})
 
     def test_native2_engine_jobs_preserve_exact_witness_commands(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
         sig = workflow.split("  public-native2-siglus-upstream:\n",1)[1].split("  public-native2-ethornell-upstream:\n",1)[0]
-        eth = workflow.split("  public-native2-ethornell-upstream:\n",1)[1].split("  quick-guards:\n",1)[0]
+        eth = workflow.split("  public-native2-ethornell-upstream:\n",1)[1].split("  public-native2-flutter:\n",1)[0]
         for lane, group in ((sig, "native2_siglus_upstream"), (eth, "native2_ethornell_upstream")):
             self.assertIn("needs: scope", lane)
             self.assertIn(f"needs.scope.outputs.run_{group}_group == 'true'", lane)
@@ -781,7 +787,95 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("fonts-noto-cjk fontconfig", eth)
         self.assertIn("python3 -B ethornell-adapter/ci_gate.py", eth)
         self.assertIn("ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1", eth)
-        self.assertIn("public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream]", workflow)
+        self.assertIn("public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream, public-native2-flutter]", workflow)
+
+    def test_native2_flutter_exact_isolation_and_strict_parallel_result(self):
+        root = POLICY.parents[1]
+        reviewed = set(NATIVE2_FLUTTER_FILES)
+        self.assertEqual(reviewed, {
+            str(path.relative_to(root)) for path in (root / "apps/urgal2_flutter").rglob("*")
+            if path.is_file() and not path.name.endswith(".md") and "build" not in path.parts
+        })
+        for event in ("pull_request", "push"):
+            for path in sorted(reviewed):
+                plan = public_plan(self.rules, event, "main", [path])
+                self.assertEqual(plan["scope"], "native2-only")
+                flags = expected_groups(self.rules, plan)
+                self.assertEqual({g for g, v in flags.items() if v}, {"native2", "native2_flutter"})
+                actual = {g: "success" if v else "skipped" for g, v in flags.items()}
+                validate_group_results(self.rules, plan, actual)
+                for state in ("failure", "cancelled", "skipped", ""):
+                    with self.assertRaises(ValueError):
+                        validate_group_results(self.rules, plan, {**actual, "native2_flutter": state})
+                with self.assertRaises(ValueError):
+                    validate_group_results(self.rules, plan, {k: v for k, v in actual.items() if k != "native2_flutter"})
+            for path in ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
+                         "native/runtime2/src/main.rs", "native/runtime2/src/gpu.rs",
+                         "native/runtime2/src/session.rs", "native/runtime2/src/window.rs",
+                         "native/runtime2/src/player_protocol.rs", "native/runtime2/new_unknown.rs"):
+                self.assertTrue(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_flutter"])
+            for path in ("native/runtime2/hy/calendar.rs", "native/runtime2/entis-adapter/src/storage.rs",
+                         "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/src/siglus_direct.rs",
+                         "native/cores/siglus/src/lib.rs"):
+                self.assertFalse(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_flutter"])
+            for path in ("apps/urgal2_flutter/new_unknown.dart", "tools/ci_route.py", ".github/workflows/asset-free-runtime.yml", "unknown.file"):
+                plan = public_plan(self.rules, event, "main", [path])
+                self.assertEqual(plan["scope"], "full")
+                self.assertEqual(len(expected_groups(self.rules, plan)), 10)
+                self.assertTrue(all(expected_groups(self.rules, plan).values()))
+            legacy = "native/cores/siglus/src/lib.rs"
+            prior = public_plan(self.rules, event, "main", [legacy])
+            mixed = public_plan(self.rules, event, "main", [legacy, *reviewed])
+            self.assertEqual({k:v for k,v in mixed.items() if k != "native2_features"},
+                             {k:v for k,v in prior.items() if k != "native2_features"})
+            self.assertTrue(expected_groups(self.rules, mixed)["native2_flutter"])
+        for mode in ("quick-guards", "full-regression"):
+            manual = public_plan(self.rules, "workflow_dispatch", "", [], mode, runtime_only_dispatch=True)
+            self.assertFalse(expected_groups(self.rules, manual)["native2_flutter"])
+        docs = public_plan(self.rules, "pull_request", "main", ["apps/urgal2_flutter/README.md"])
+        self.assertFalse(any(expected_groups(self.rules, docs).values()))
+        selected = public_plan(self.rules, "pull_request", "main", ["apps/urgal2_flutter/pubspec.lock"])
+        for bad in (False, "true", None):
+            malformed = copy.deepcopy(selected)
+            malformed["native2_features"]["flutter"] = bad
+            with self.assertRaises(ValueError):
+                expected_groups(self.rules, malformed)
+        malformed = copy.deepcopy(selected)
+        malformed["version"] = 3
+        with self.assertRaises(ValueError):
+            expected_groups(self.rules, malformed)
+
+    def test_native2_flutter_gate_keeps_actual_locked_bundle_and_live_receipts(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2-flutter:\n", 1)[1].split("  quick-guards:\n", 1)[0]
+        self.assertIn("needs: scope", lane)
+        self.assertIn("needs.scope.outputs.run_native2_flutter_group == 'true'", lane)
+        self.assertLess(lane.index("Admit selected independent Flutter route before tools"),
+                        lane.index("Install exact Rust"))
+        self.assertIn("expected_groups(policy, plan)['native2_flutter']", lane)
+        self.assertIn("bash tools/asset_free_ci_guard.sh", lane)
+        self.assertIn("toolchain: 1.101.0", lane)
+        self.assertIn("bash apps/urgal2_flutter/ci_install_linux_deps.sh", lane)
+        self.assertIn("bash apps/urgal2_flutter/ci_linux.sh", lane)
+        self.assertNotIn("continue-on-error", lane)
+        self.assertNotIn("secrets.", lane)
+        self.assertIn('"native2_flutter":"${{ needs.public-native2-flutter.result }}"', workflow)
+        shell = root / "apps/urgal2_flutter"
+        install = (shell / "ci_install_linux_deps.sh").read_text()
+        build = (shell / "build_linux.sh").read_text()
+        actual = (shell / "ci_linux.sh").read_text()
+        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb"):
+            self.assertIn(marker, install)
+        for marker in ("git -C", "pubspec.lock", "--enforce-lockfile", "flutter analyze --no-pub",
+                       "flutter test --no-pub", "flutter build linux --release --no-pub",
+                       "--locked --release --features desktop-window"):
+            self.assertIn(marker, build)
+        self.assertIn("42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468", actual)
+        self.assertIn("sha256sum -c --strict", actual)
+        self.assertIn("for backend in vulkan gl", actual)
+        self.assertIn("xvfb-run -a", actual)
+        self.assertIn("starts=2 input_flips=2 shell_close=1 native_close=1 reopened_count=2", actual)
 
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
         for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],
