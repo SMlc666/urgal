@@ -5,6 +5,7 @@
 
 use crate::{
     container::{CodeAdmission, ProgramAdmission, ProgramError, admit_descriptors, utf16},
+    host_scene::{HostObject, HostScene, SceneError},
     storage::{
         self, DataDescriptor, Descriptor, Fields, HashKey, InitScope, Named, RuntimeArray,
         RuntimeHash, RuntimeObject, StorageDescriptors, UnsupportedClass, Value,
@@ -12,6 +13,7 @@ use crate::{
 };
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
@@ -42,11 +44,24 @@ pub enum Lane {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Value(Value),
-    Ref { lane: Lane, name: String },
+    Ref {
+        lane: Lane,
+        name: String,
+    },
     LocalRef(LocalRef),
-    ArrayRef { owner: RuntimeArray, index: i64 },
-    HashRef { owner: RuntimeHash, key: HashKey },
-    ObjectRef { owner: RuntimeObject, key: HashKey },
+    ArrayRef {
+        owner: RuntimeArray,
+        index: i64,
+        key: HashKey,
+    },
+    HashRef {
+        owner: RuntimeHash,
+        key: HashKey,
+    },
+    ObjectRef {
+        owner: RuntimeObject,
+        key: HashKey,
+    },
     NullRef(HashKey),
 }
 
@@ -141,15 +156,24 @@ pub enum Unsupported {
     Opcode(u8),
     Call { mode: u8, name: String },
     MemberFrame,
-    FunctionLookupCase(String),
     New { mode: u8, kind: u8 },
     CompoundFormal(u8),
     LocalReferenceChain,
     ArrayKey,
+    MethodIndex,
+    MethodEquality,
+    MethodHashKey,
+    StringMethodBounds,
+    StringMethodLimit,
+    UsageMatcherLimit,
+    GeometryArgument,
+    ObjectNumericDepth,
+    VectorOperationLimit,
     ArrayCycle,
     HashCycle,
     ObjectCycle,
     ObjectClass(String),
+    HostScene(SceneError),
     ElementKey,
     Load { mode: u8, kind: u8 },
     CompoundValue,
@@ -173,6 +197,16 @@ pub enum Error {
     },
     StoreIndexLimit,
     ArrayConcatLimit,
+    ArrayMethodLimit,
+    StringMethodWriteLimit(String),
+    IntegerMethodWriteLimit(String),
+    IntegerShiftArguments(String),
+    IntegerBitRange {
+        method: String,
+        bit: i64,
+    },
+    StringFunctionMissing(String),
+    NullMemberMissing(String),
     LocalFrameMissing,
     NewLocalFrameMissing(String),
     LocalLimit,
@@ -287,6 +321,49 @@ struct SyncScope {
     nested_effects: bool,
 }
 
+/// The authored UpdateWindow calls request presentation work on the host.
+/// This receipt is a request only: it is not proof of a presented frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedrawRequest {
+    pub revision: i64,
+}
+
+/// Explicit native window-update capability. The caller owns the actual
+/// presentation callback and must not claim a frame was drawn merely
+/// because a request arrived. Shutdown suppresses further requests.
+pub struct WindowUpdates {
+    revision: i64,
+    shutdown: bool,
+    on_redraw: Box<dyn FnMut(RedrawRequest)>,
+}
+impl WindowUpdates {
+    pub fn new(on_redraw: impl FnMut(RedrawRequest) + 'static) -> Self {
+        Self {
+            revision: 0,
+            shutdown: false,
+            on_redraw: Box::new(on_redraw),
+        }
+    }
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown
+    }
+    /// Retire redraw ingress. This does not simulate other host teardown.
+    pub fn shutdown(&mut self) {
+        self.shutdown = true;
+    }
+    fn update(&mut self) {
+        if !self.shutdown {
+            self.revision = self.revision.wrapping_add(1);
+            (self.on_redraw)(RedrawRequest {
+                revision: self.revision,
+            });
+        }
+    }
+}
+
 pub struct PureVm<'a> {
     code: CodeAdmission<'a>,
     global_slots: Vec<Named<Value>>,
@@ -306,6 +383,8 @@ pub struct PureVm<'a> {
     sync_ticks: u64,
     sync_scopes: Vec<SyncScope>,
     completed_entry_name: String,
+    window_updates: Option<WindowUpdates>,
+    host_scene: Option<HostScene>,
 }
 
 impl<'a> PureVm<'a> {
@@ -313,7 +392,22 @@ impl<'a> PureVm<'a> {
     /// preadmitted storage; no prologue or constructor is automatically
     /// dispatched. Use load_pure for actual fresh authored initialization.
     pub fn new(program: ProgramAdmission<'a>, ip: i64) -> Self {
+        Self::new_with_optional_window_updates(program, ip, None)
+    }
+    pub fn new_with_window_updates(
+        program: ProgramAdmission<'a>,
+        ip: i64,
+        updates: WindowUpdates,
+    ) -> Self {
+        Self::new_with_optional_window_updates(program, ip, Some(updates))
+    }
+    fn new_with_optional_window_updates(
+        program: ProgramAdmission<'a>,
+        ip: i64,
+        updates: Option<WindowUpdates>,
+    ) -> Self {
         let mut vm = Self::empty(program.code, ip);
+        vm.window_updates = updates;
         for entry in program.storage.globals.entries() {
             vm.append_storage(Lane::Global, entry.name.clone(), materialize(&entry.value));
         }
@@ -343,6 +437,8 @@ impl<'a> PureVm<'a> {
             sync_ticks: 0,
             sync_scopes: Vec::new(),
             completed_entry_name: String::new(),
+            window_updates: None,
+            host_scene: None,
         }
     }
 
@@ -351,8 +447,34 @@ impl<'a> PureVm<'a> {
     /// A constructor sees only already-committed indexed slots; named
     /// dictionary effects may precede a later slot's authored insertion.
     pub fn load_pure(source: &'a [u8]) -> Result<PureLoad<'a>, ProgramError> {
+        Self::load_with_capabilities(source, None, None)
+    }
+    /// Fresh source load with the caller-provided redraw capability available
+    /// before authored storage constructors execute.
+    pub fn load_with_window_updates(
+        source: &'a [u8],
+        updates: WindowUpdates,
+    ) -> Result<PureLoad<'a>, ProgramError> {
+        Self::load_with_capabilities(source, Some(updates), None)
+    }
+    /// Fresh native hosted load. Only the explicit qualified retained scene
+    /// methods are admitted, not a general host service fallback.
+    pub fn load_with_host_scene(
+        source: &'a [u8],
+        scene: HostScene,
+        updates: Option<WindowUpdates>,
+    ) -> Result<PureLoad<'a>, ProgramError> {
+        Self::load_with_capabilities(source, updates, Some(scene))
+    }
+    fn load_with_capabilities(
+        source: &'a [u8],
+        updates: Option<WindowUpdates>,
+        scene: Option<HostScene>,
+    ) -> Result<PureLoad<'a>, ProgramError> {
         let (code, descriptors) = admit_descriptors(source)?;
         let mut vm = Self::empty(code, 0);
+        vm.window_updates = updates;
+        vm.host_scene = scene;
         match vm.initialize_storage(&descriptors) {
             Ok(()) => Ok(PureLoad::Ready(vm)),
             Err(error) => {
@@ -360,6 +482,84 @@ impl<'a> PureVm<'a> {
                 Ok(PureLoad::Failed { vm, error })
             }
         }
+    }
+
+    pub fn window_updates(&self) -> Option<&WindowUpdates> {
+        self.window_updates.as_ref()
+    }
+    pub fn window_updates_mut(&mut self) -> Option<&mut WindowUpdates> {
+        self.window_updates.as_mut()
+    }
+
+    pub fn host_scene(&self) -> Option<&HostScene> {
+        self.host_scene.as_ref()
+    }
+
+    fn qualify_value(&self, value: &Value) -> Result<(), Unsupported> {
+        qualified(value)?;
+        if let Value::HostObject(object) = value
+            && !self
+                .host_scene
+                .as_ref()
+                .is_some_and(|scene| scene.owns(object))
+        {
+            return Err(Unsupported::HostScene(SceneError::ForeignOwner));
+        }
+        Ok(())
+    }
+
+    fn qualify_external(&self, values: &[Value]) -> Result<(), Unsupported> {
+        // A public entry in either a hosted or host-free VM must reject
+        // nested host handles that are not owned by that exact scene.
+        let mut pending = Vec::new();
+        let enqueue = |pending: &mut Vec<Value>, v: &Value| -> Result<(), Unsupported> {
+            self.qualify_value(v)?;
+            // Clone only cheap Rc handles, never clone a scalar string or
+            // materialize a shared DAG merely to check host ownership.
+            if matches!(
+                v,
+                Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_)
+            ) {
+                pending.push(v.clone());
+            }
+            Ok(())
+        };
+        let mut visited = HashSet::new();
+        let mut remaining = 1_048_576usize;
+        let charge = |remaining: &mut usize, n: usize| -> Result<(), Unsupported> {
+            *remaining = remaining
+                .checked_sub(n)
+                .ok_or(Unsupported::HostScene(SceneError::Limit))?;
+            Ok(())
+        };
+        charge(&mut remaining, values.len())?;
+        for value in values {
+            enqueue(&mut pending, value)?;
+        }
+        while let Some(v) = pending.pop() {
+            match v {
+                Value::RuntimeArray(a) if visited.insert((0, a.identity_key())) => {
+                    charge(&mut remaining, a.entries().len())?;
+                    for v in a.entries().iter() {
+                        enqueue(&mut pending, v)?;
+                    }
+                }
+                Value::RuntimeHash(h) if visited.insert((1, h.identity_key())) => {
+                    charge(&mut remaining, h.entries().len())?;
+                    for (_, v) in h.entries().iter() {
+                        enqueue(&mut pending, v)?;
+                    }
+                }
+                Value::RuntimeObject(o) if visited.insert((2, o.identity_key())) => {
+                    charge(&mut remaining, o.field_values().len())?;
+                    for f in o.field_values().iter() {
+                        enqueue(&mut pending, &f.value)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn append_storage(&mut self, lane: Lane, name: String, value: Value) {
@@ -456,9 +656,7 @@ impl<'a> PureVm<'a> {
         let address = self
             .lookup_function(name, true)?
             .ok_or_else(|| Error::FunctionMissing(name.into()))?;
-        for value in &args {
-            qualified(value)?;
-        }
+        self.qualify_external(&args)?;
         self.ip = i64::from(address);
         self.frames.clear();
         self.stack.clear();
@@ -469,8 +667,9 @@ impl<'a> PureVm<'a> {
         Ok(())
     }
     /// Pure synchronous named call, with source budget accounting and no
-    /// retirement of the caller continuation. A failed unsupported call
-    /// stops the qualified VM; ordinary source errors remain observable.
+    /// retirement of the caller continuation. Executed unsupported
+    /// continuations stop the qualified VM; refused lookup preflight does
+    /// not execute code. Ordinary source errors remain observable.
     pub fn call_function_sync(
         &mut self,
         name: &str,
@@ -482,6 +681,11 @@ impl<'a> PureVm<'a> {
             .lookup_function(name, true)
             .map_err(|e| SyncFailure::preflight(e.into()))?
             .ok_or_else(|| SyncFailure::preflight(Error::FunctionMissing(name.into())))?;
+        // Public preflight is complete before run_sync installs its
+        // temporary continuation. Internal constructors use direct checks.
+        self.sync_limits(args.len(), budget)?;
+        self.qualify_external(&args)
+            .map_err(|e| SyncFailure::preflight(e.into()))?;
         let result = self.run_sync(address, args, budget);
         if matches!(&result,Err(e) if matches!(e.cause, Error::Unsupported(_))) {
             self.unsupported_stopped = true;
@@ -557,7 +761,7 @@ impl<'a> PureVm<'a> {
                 return match reference.values.borrow().get(&reference.name) {
                     None => Ok(Value::Null),
                     Some(Item::Value(v)) => {
-                        qualified(v)?;
+                        self.qualify_value(v)?;
                         Ok(v.clone())
                     }
                     Some(_) => Err(Unsupported::LocalReferenceChain),
@@ -566,25 +770,25 @@ impl<'a> PureVm<'a> {
             Item::NullRef(_) => return Ok(Value::Null),
             Item::ObjectRef { owner, key } => {
                 let value = owner.get(key).unwrap_or(Value::Null);
-                qualified(&value)?;
+                self.qualify_value(&value)?;
                 return Ok(value);
             }
             Item::HashRef { owner, key } => {
                 let value = owner.get(key).unwrap_or(Value::Null);
-                qualified(&value)?;
+                self.qualify_value(&value)?;
                 return Ok(value);
             }
-            Item::ArrayRef { owner, index } => {
+            Item::ArrayRef { owner, index, .. } => {
                 let elements = owner.entries();
                 let v = usize::try_from(*index)
                     .ok()
                     .and_then(|i| elements.get(i))
                     .unwrap_or(&Value::Null);
-                qualified(v)?;
+                self.qualify_value(v)?;
                 return Ok(v.clone());
             }
         };
-        qualified(value)?;
+        self.qualify_value(value)?;
         Ok(value.clone())
     }
 
@@ -689,6 +893,7 @@ impl<'a> PureVm<'a> {
                 let key = match kind {
                     4 => HashKey::Integer(i64::from(self.i32())),
                     6 => HashKey::String(self.string()?),
+                    1..=3 => HashKey::Null,
                     _ => return Err(Unsupported::ElementKey.into()),
                 };
                 self.require(1, "element")?;
@@ -699,11 +904,7 @@ impl<'a> PureVm<'a> {
                 self.require(2, "element_indirect")?;
                 let key = self.pop_resolved()?;
                 let owner = self.pop_resolved()?;
-                let key = match key {
-                    Value::Integer(i) => HashKey::Integer(i),
-                    Value::String(s) => HashKey::String(s),
-                    _ => return Err(Unsupported::ElementKey.into()),
-                };
+                let key = scalar_key(&key)?;
                 self.element(owner, key)?;
             }
             12 => {
@@ -801,6 +1002,8 @@ impl<'a> PureVm<'a> {
                         .clone()
                 } else if let Some(name) = named {
                     name
+                } else if matches!(kind, 1..=3) {
+                    "<null>".into()
                 } else {
                     return Err(Unsupported::Load { mode, kind }.into());
                 };
@@ -833,6 +1036,7 @@ impl<'a> PureVm<'a> {
                     let key = match kind {
                         4 => HashKey::Integer(i64::from(self.i32())),
                         6 => HashKey::String(self.string()?),
+                        2 | 3 => HashKey::Null,
                         _ => return Err(Unsupported::Load { mode, kind }.into()),
                     };
                     self.stack.push(match self.current_this() {
@@ -854,6 +1058,7 @@ impl<'a> PureVm<'a> {
                         entry.name.clone()
                     }
                     6 => self.string()?,
+                    1..=3 => "<null>".into(),
                     _ => return Err(Unsupported::Load { mode, kind }.into()),
                 };
                 self.stack.push(Item::Ref { lane, name });
@@ -863,6 +1068,11 @@ impl<'a> PureVm<'a> {
         Ok(())
     }
     fn create_pure_object(&mut self, class: &str) -> Result<Value, Error> {
+        if let Some(scene) = self.host_scene.as_mut()
+            && let Some(object) = scene.create(class).map_err(Unsupported::HostScene)?
+        {
+            return Ok(Value::HostObject(object));
+        }
         let functions: BTreeSet<&str> = self
             .code
             .functions()
@@ -909,13 +1119,8 @@ impl<'a> PureVm<'a> {
     // Source call_address_sync retires only the temporary continuation. Shared
     // global/data/object effects and cumulative count survive every outcome.
     // A nested constructor inherits the tighter outer deadline.
-    fn run_sync(
-        &mut self,
-        address: u32,
-        args: Vec<Value>,
-        budget: u64,
-    ) -> Result<SyncResult, SyncFailure> {
-        if args.len() > MAX_CALL_ARGUMENTS {
+    fn sync_limits(&self, argc: usize, budget: u64) -> Result<(), SyncFailure> {
+        if argc > MAX_CALL_ARGUMENTS {
             return Err(SyncFailure::preflight(Error::SyncArguments));
         }
         if !(1..=MAX_SYNC_STEPS).contains(&budget) {
@@ -924,8 +1129,18 @@ impl<'a> PureVm<'a> {
         if self.sync_scopes.len() >= MAX_SYNC_NESTED_DEPTH {
             return Err(SyncFailure::preflight(Error::SyncDepthLimit));
         }
+        Ok(())
+    }
+    fn run_sync(
+        &mut self,
+        address: u32,
+        args: Vec<Value>,
+        budget: u64,
+    ) -> Result<SyncResult, SyncFailure> {
+        self.sync_limits(args.len(), budget)?;
         for arg in &args {
-            qualified(arg).map_err(|e| SyncFailure::preflight(e.into()))?;
+            self.qualify_value(arg)
+                .map_err(|e| SyncFailure::preflight(e.into()))?;
         }
         if self.sync_scopes.is_empty() {
             self.sync_ticks = 0;
@@ -1015,10 +1230,10 @@ impl<'a> PureVm<'a> {
             return Ok(());
         }
         if mode == 2 {
-            if let Some(owner) = self.current_this() {
-                if !owner.set_named(name, value) {
-                    return Err(Error::ObjectFieldLimit);
-                }
+            if let Some(owner) = self.current_this()
+                && !owner.set_named(name, value)
+            {
+                return Err(Error::ObjectFieldLimit);
             }
             return Ok(());
         }
@@ -1128,7 +1343,7 @@ impl<'a> PureVm<'a> {
                 locals.insert(reference.name, Item::Value(value.clone()));
                 value
             }
-            Item::ArrayRef { owner, index } => {
+            Item::ArrayRef { owner, index, .. } => {
                 let elements = owner.entries();
                 let current = usize::try_from(index)
                     .ok()
@@ -1203,6 +1418,10 @@ impl<'a> PureVm<'a> {
                     HashKey::String(s) => {
                         owner.set_named(s, value.clone());
                     }
+                    HashKey::Null => {
+                        owner.set_named("<null>".into(), value.clone());
+                    }
+                    HashKey::Real(_) => return Err(Unsupported::ElementKey.into()),
                 }
                 value
             }
@@ -1213,7 +1432,8 @@ impl<'a> PureVm<'a> {
                 Value::Null
                 | Value::RuntimeArray(_)
                 | Value::RuntimeHash(_)
-                | Value::RuntimeObject(_),
+                | Value::RuntimeObject(_)
+                | Value::HostObject(_),
             ) => rhs,
             Item::Value(_) => return Err(Unsupported::CompoundValue.into()),
         };
@@ -1224,16 +1444,100 @@ impl<'a> PureVm<'a> {
             Ok(())
         }
     }
+    // Builtin MakeUpper/MakeLower perform CsxRef.set_value directly rather
+    // than store's declaration-latch/operand coercion. Scalar replacement
+    // cannot introduce a compound ownership cycle.
+    fn write_scalar_reference(
+        &mut self,
+        reference: &Item,
+        value: Value,
+    ) -> Result<bool, Unsupported> {
+        debug_assert!(matches!(
+            value,
+            Value::Null | Value::Integer(_) | Value::Real(_) | Value::String(_)
+        ));
+        Ok(match reference {
+            Item::Value(_) => true,
+            Item::Ref { lane, name } => {
+                let names = match lane {
+                    Lane::Global => &mut self.globals,
+                    Lane::Data => &mut self.data,
+                };
+                if names.get(name).is_none() && names.entries().len() >= MAX_DICTIONARY_ENTRIES {
+                    false
+                } else {
+                    names.set(name.clone(), value);
+                    true
+                }
+            }
+            Item::LocalRef(reference) => {
+                let mut locals = reference.values.borrow_mut();
+                if matches!(locals.get(&reference.name),Some(item) if !matches!(item,Item::Value(_)))
+                {
+                    return Err(Unsupported::LocalReferenceChain);
+                }
+                if !locals.contains_key(&reference.name) && locals.len() >= MAX_DICTIONARY_ENTRIES {
+                    false
+                } else {
+                    locals.insert(reference.name.clone(), Item::Value(value));
+                    true
+                }
+            }
+            Item::ArrayRef { owner, index, .. } => {
+                if let Some(i) = usize::try_from(*index)
+                    .ok()
+                    .filter(|i| *i < owner.entries().len() || *i < MAX_DICTIONARY_ENTRIES)
+                {
+                    owner.set(i, value);
+                    true
+                } else {
+                    false
+                }
+            }
+            Item::HashRef { owner, key } => {
+                if owner.get(key).is_none() && owner.entries().len() >= MAX_DICTIONARY_ENTRIES {
+                    false
+                } else {
+                    owner.set(key.clone(), value);
+                    true
+                }
+            }
+            Item::ObjectRef { owner, key } => match key {
+                HashKey::Integer(i) => owner.set_index(*i, value),
+                HashKey::String(name) => {
+                    owner.set_named(name.clone(), value);
+                    true
+                }
+                HashKey::Null => {
+                    owner.set_named("<null>".into(), value);
+                    true
+                }
+                HashKey::Real(_) => return Err(Unsupported::ElementKey),
+            },
+            Item::NullRef(_) => false,
+        })
+    }
     fn element(&mut self, owner: Value, key: HashKey) -> Result<(), Error> {
         match owner {
             Value::RuntimeArray(owner) => {
-                let HashKey::Integer(index) = key else {
-                    return Err(Unsupported::ArrayKey.into());
+                // Source CsxRef retains the authored key, while array
+                // access uses direct int(key). Qualified conversion is pure.
+                let index = match &key {
+                    HashKey::Integer(i) => *i,
+                    HashKey::String(s) => decimal(s)?,
+                    HashKey::Real(bits) => to_int(&Value::Real(f64::from_bits(*bits)))?,
+                    HashKey::Null => return Err(Unsupported::ArrayKey.into()),
                 };
-                self.stack.push(Item::ArrayRef { owner, index });
+                self.stack.push(Item::ArrayRef { owner, index, key });
             }
             Value::RuntimeHash(owner) => self.stack.push(Item::HashRef { owner, key }),
-            Value::RuntimeObject(owner) => self.stack.push(Item::ObjectRef { owner, key }),
+            Value::RuntimeObject(owner) => {
+                if matches!(key, HashKey::Real(_)) {
+                    return Err(Unsupported::ElementKey.into());
+                }
+                self.stack.push(Item::ObjectRef { owner, key });
+            }
+            Value::Null => self.stack.push(Item::NullRef(key)),
             _ => return Err(Unsupported::CompoundValue.into()),
         }
         Ok(())
@@ -1293,6 +1597,7 @@ impl<'a> PureVm<'a> {
                     Value::RuntimeArray(_) => "Array",
                     Value::RuntimeHash(_) => "Hash",
                     Value::RuntimeObject(object) => object.class(),
+                    Value::HostObject(object) => object.class(),
                     _ => return Err(Unsupported::CompoundValue.into()),
                 };
                 self.push(Value::String(ty.into()));
@@ -1300,6 +1605,66 @@ impl<'a> PureVm<'a> {
             }
             if matches!(name.as_str(), "hitret" | "GetCursorPos" | "GetRectangle") {
                 return Err(Unsupported::Call { mode, name }.into());
+            }
+            match &resolved[0] {
+                Value::Null => {
+                    let value = null_member(&name, &resolved[1..])?;
+                    // Source null-string fallback does not write the raw
+                    // reference, even for MakeUpper or MakeLower.
+                    self.push(value);
+                    return Ok(());
+                }
+                Value::String(receiver) => {
+                    if name == "Call" {
+                        let address = self
+                            .lookup_function(receiver, true)?
+                            .ok_or_else(|| Error::StringFunctionMissing(receiver.clone()))?;
+                        // Unlike ordinary script calls, String.Call transfers
+                        // resolved values, not the raw argument references.
+                        self.transfer_call(
+                            address,
+                            resolved[1..].iter().cloned().map(Item::Value).collect(),
+                        );
+                        return Ok(());
+                    }
+                    let value = string_method(receiver, &name, &resolved[1..])?;
+                    if matches!(name.as_str(), "MakeUpper" | "MakeLower")
+                        && !self.write_scalar_reference(&args[0], value.clone())?
+                    {
+                        return Err(Error::StringMethodWriteLimit(name));
+                    }
+                    self.push(value);
+                    return Ok(());
+                }
+                Value::Integer(receiver) => {
+                    let (value, writes) = integer_method(*receiver, &name, &resolved[1..])?;
+                    if writes && !self.write_scalar_reference(&args[0], value.clone())? {
+                        return Err(Error::IntegerMethodWriteLimit(name));
+                    }
+                    self.push(value);
+                    return Ok(());
+                }
+                Value::Real(receiver) => {
+                    let value = real_method(*receiver, &name, &resolved[1..])?;
+                    self.push(value);
+                    return Ok(());
+                }
+                Value::RuntimeArray(array) => {
+                    let value = array_method(array, &name, &resolved[1..])?;
+                    self.push(value);
+                    return Ok(());
+                }
+                Value::RuntimeHash(hash) => {
+                    let value = hash_method(hash, &name, &resolved[1..])?;
+                    self.push(value);
+                    return Ok(());
+                }
+                _ => {}
+            }
+            if let Value::HostObject(receiver) = &resolved[0] {
+                let value = self.host_member(receiver, &name, &resolved[1..])?;
+                self.push(value);
+                return Ok(());
             }
             let Value::RuntimeObject(receiver) = &resolved[0] else {
                 return Err(Unsupported::Call { mode, name }.into());
@@ -1317,27 +1682,210 @@ impl<'a> PureVm<'a> {
                 name,
             });
         }
-        if mode == 5 {
-            if let Some(receiver) = self.current_this() {
-                if name == "hitret" {
-                    return Err(Unsupported::Call { mode, name }.into());
-                }
-                let full = format!("{}::{name}", receiver.class());
-                // Unlike explicit member mode2, implicit current-this
-                // dispatch checks the exact authored name only.
-                if let Some(address) = self.lookup_function(&full, false)? {
-                    let mut pending = vec![Item::Value(Value::RuntimeObject(receiver))];
-                    pending.extend(args);
-                    self.transfer_call(address, pending);
-                    return Ok(());
-                }
+        if mode == 5
+            && let Some(receiver) = self.current_this()
+        {
+            if name == "hitret" {
+                return Err(Unsupported::Call { mode, name }.into());
+            }
+            let full = format!("{}::{name}", receiver.class());
+            // Unlike explicit member mode2, implicit current-this
+            // dispatch checks the exact authored name only.
+            if let Some(address) = self.lookup_function(&full, false)? {
+                let mut pending = vec![Item::Value(Value::RuntimeObject(receiver))];
+                pending.extend(args);
+                self.transfer_call(address, pending);
+                return Ok(());
             }
         }
-        let Some(address) = self.lookup_function(&name, true)? else {
-            return Err(Unsupported::Call { mode, name }.into());
+        if let Some(address) = self.lookup_function(&name, true)? {
+            self.transfer_call(address, args);
+            return Ok(());
+        }
+        // Only the explicit pure host-dispatch source branches are admitted.
+        // Authored script functions retain precedence over these builtins.
+        let value = match name.as_str() {
+            "IsHitRect" => hit_rect(&resolved)?,
+            // The tracked source currently does not initialize RNG state.
+            "InitRandom" => Value::Integer(0),
+            "UpdateWindow" | "Window::UpdateWindow" => {
+                let Some(updates) = &mut self.window_updates else {
+                    return Err(Unsupported::Call { mode, name }.into());
+                };
+                updates.update();
+                Value::Integer(0)
+            }
+            _ => return Err(Unsupported::Call { mode, name }.into()),
         };
-        self.transfer_call(address, args);
+        self.push(value);
         Ok(())
+    }
+    fn host_member(
+        &mut self,
+        receiver: &HostObject,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        let zero = Value::Integer(0);
+        let unsupported = || Unsupported::Call {
+            mode: 2,
+            name: method.into(),
+        };
+        // The receiver/argument resolution has already verified direct
+        // host identities belong to this session.
+        match receiver {
+            HostObject::Sprite(sprite) => match method {
+                "CreateSprite" => {
+                    // The decoded source currently ignores format, but
+                    // the legacy dispatch consumes its numeric conversion.
+                    let _format = args.first().map(to_int).transpose()?.unwrap_or(0);
+                    let w = args.get(1).map(to_int).transpose()?.unwrap_or(0);
+                    let h = args.get(2).map(to_int).transpose()?.unwrap_or(0);
+                    Ok(Value::Integer(
+                        sprite.create_blank(w, h).map_err(Unsupported::HostScene)?,
+                    ))
+                }
+                "FillRect" => {
+                    let color = args.get(1).map(to_int).transpose()?.unwrap_or(0);
+                    let trans = args.get(2).map(to_int).transpose()?.unwrap_or(0);
+                    let _flags = args.get(3).map(to_int).transpose()?.unwrap_or(0);
+                    if !sprite.has_bitmap() {
+                        return Ok(zero);
+                    }
+                    let rect = match args.first() {
+                        None | Some(Value::Null) => None,
+                        Some(Value::RuntimeObject(object)) => {
+                            let mut bounds = [0; 4];
+                            for (i, field) in ["left", "top", "right", "bottom"].iter().enumerate()
+                            {
+                                bounds[i] = object
+                                    .with_named(field, |v| to_int(v.unwrap_or(&Value::Null)))?;
+                            }
+                            Some(bounds)
+                        }
+                        _ => return Err(unsupported().into()),
+                    };
+                    sprite
+                        .fill_bitmap(rect, color, trans)
+                        .map_err(Unsupported::HostScene)?;
+                    Ok(zero)
+                }
+                "SetBackColor" => {
+                    let rgb = args.first().map(to_int).transpose()?.unwrap_or(0);
+                    let enabled = args.get(1).is_some_and(truthy);
+                    sprite.set_back_color(rgb, enabled);
+                    Ok(zero)
+                }
+                "MovePosition" | "SetPos" | "SetPosition" => {
+                    if args.len() >= 2 {
+                        sprite
+                            .move_position(to_int(&args[0])?, to_int(&args[1])?)
+                            .map_err(Unsupported::HostScene)?;
+                    }
+                    Ok(zero)
+                }
+                "SetVisible" => {
+                    if let Some(value) = args.first() {
+                        sprite.set_visible(to_int(value)?);
+                    }
+                    Ok(zero)
+                }
+                "IsVisible" => Ok(boolean(sprite.visible())),
+                "SetTransparency" => {
+                    if let Some(value) = args.first() {
+                        // No form/button item IDs are admitted yet. Empty
+                        // paths (including only separators) designate self;
+                        // all nonempty path components are missing.
+                        let path = args
+                            .get(1)
+                            .map(method_text)
+                            .transpose()?
+                            .unwrap_or_default();
+                        if path.split('\\').all(str::is_empty) {
+                            sprite.set_transparency(to_int(value)?);
+                        }
+                    }
+                    Ok(zero)
+                }
+                "GetTransparency" => Ok(Value::Integer(sprite.transparency())),
+                "AddSprite" => {
+                    if args.len() >= 2 {
+                        let z = to_int(&args[0])?;
+                        if let Value::HostObject(HostObject::Sprite(child)) = &args[1] {
+                            sprite.add(z, child).map_err(Unsupported::HostScene)?;
+                        }
+                    }
+                    Ok(zero)
+                }
+                "DetachSprite" => {
+                    if let Some(Value::HostObject(HostObject::Sprite(child))) = args.first() {
+                        sprite.detach(child);
+                    }
+                    Ok(zero)
+                }
+                "DetachAllSprite" => {
+                    sprite.detach_all();
+                    Ok(zero)
+                }
+                _ => Err(unsupported().into()),
+            },
+            HostObject::Window(window) => match method {
+                "CreateDisplay" => {
+                    let _mode = args.first().map(to_int).transpose()?.unwrap_or(0);
+                    let _depth = args.get(1).map(to_int).transpose()?.unwrap_or(0);
+                    let w = args.get(2).map(to_int).transpose()?.unwrap_or(800);
+                    let h = args.get(3).map(to_int).transpose()?.unwrap_or(600);
+                    Ok(Value::Integer(
+                        window
+                            .set_extent(w, h, false)
+                            .map_err(Unsupported::HostScene)?,
+                    ))
+                }
+                "ChangeDisplaySize" => {
+                    let w = args.first().map(to_int).transpose()?.unwrap_or(800);
+                    let h = args.get(1).map(to_int).transpose()?.unwrap_or(600);
+                    Ok(Value::Integer(
+                        window
+                            .set_extent(w, h, true)
+                            .map_err(Unsupported::HostScene)?,
+                    ))
+                }
+
+                "AddSprite" => {
+                    if args.len() >= 2 {
+                        let z = to_int(&args[0])?;
+                        if let Value::HostObject(HostObject::Sprite(child)) = &args[1] {
+                            window.add(z, child);
+                        }
+                    }
+                    Ok(zero)
+                }
+                "DetachSprite" => {
+                    if let Some(Value::HostObject(HostObject::Sprite(child))) = args.first() {
+                        window.detach(child);
+                    }
+                    Ok(zero)
+                }
+                "DetachAllSprite" => {
+                    window.detach_all();
+                    Ok(zero)
+                }
+                "UpdateWindow" | "Refresh" => {
+                    if !self
+                        .window_updates
+                        .as_ref()
+                        .is_some_and(WindowUpdates::is_shutdown)
+                    {
+                        self.host_scene
+                            .as_mut()
+                            .ok_or_else(unsupported)?
+                            .redraw(window);
+                    }
+                    Ok(zero)
+                }
+                _ => Err(unsupported().into()),
+            },
+        }
     }
     fn current_this(&self) -> Option<RuntimeObject> {
         self.frames.iter().rev().find_map(|f| f.this_obj.clone())
@@ -1350,13 +1898,18 @@ impl<'a> PureVm<'a> {
         if !fold {
             return Ok(None);
         }
-        if !name.is_ascii() || !functions.iter().all(|f| f.name.is_ascii()) {
-            return Err(Unsupported::FunctionLookupCase(name.into()));
-        }
+        // Godot builds a lowercase dictionary in authored table order.
+        // Its simple Unicode mapping is shared with String.MakeLower;
+        // no normalization or multi-codepoint case folding is performed.
         Ok(functions
             .iter()
             .rev()
-            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .find(|f| {
+                f.name
+                    .chars()
+                    .map(|c| simple_case(c, false))
+                    .eq(name.chars().map(|c| simple_case(c, false)))
+            })
             .map(|f| f.address))
     }
     fn transfer_call(&mut self, address: u32, args: Vec<Item>) {
@@ -1397,28 +1950,27 @@ impl<'a> PureVm<'a> {
             }
             formals.push((ty, self.string()?));
         }
-        if name == "@CATCH" {
-            if let Some(frame) = self.frames.last_mut() {
-                if frame.pending_catch.is_some() {
-                    if frame.block_locals.len() >= MAX_BLOCK_DEPTH
-                        || frame.local_order.len() + formals.len() > MAX_LOCALS
-                        || formals.len() != 2
-                    {
-                        return Err(Error::CatchInvalid);
-                    }
-                    let pending = frame.pending_catch.take().unwrap();
-                    frame.block_locals.push(frame.local_order.len());
-                    frame.add(
-                        formals[0].1.clone(),
-                        Item::Value(Value::Integer(i64::from(pending.code))),
-                    );
-                    frame.add(
-                        formals[1].1.clone(),
-                        Item::Value(Value::String(pending.message)),
-                    );
-                    return Ok(());
-                }
+        if name == "@CATCH"
+            && let Some(frame) = self.frames.last_mut()
+            && frame.pending_catch.is_some()
+        {
+            if frame.block_locals.len() >= MAX_BLOCK_DEPTH
+                || frame.local_order.len() + formals.len() > MAX_LOCALS
+                || formals.len() != 2
+            {
+                return Err(Error::CatchInvalid);
             }
+            let pending = frame.pending_catch.take().unwrap();
+            frame.block_locals.push(frame.local_order.len());
+            frame.add(
+                formals[0].1.clone(),
+                Item::Value(Value::Integer(i64::from(pending.code))),
+            );
+            frame.add(
+                formals[1].1.clone(),
+                Item::Value(Value::String(pending.message)),
+            );
+            return Ok(());
         }
         let inner = self.pending_return_ip < 0 && !self.frames.is_empty() && name.is_empty();
         if inner {
@@ -1467,7 +2019,10 @@ impl<'a> PureVm<'a> {
             for (i, (ty, n)) in formals.into_iter().enumerate() {
                 let item = if let Some(arg) = self.pending_args.get(i) {
                     let value = self.resolve(arg)?;
-                    if ty == 1 && n != "this" && !matches!(value, Value::RuntimeObject(_)) {
+                    if ty == 1
+                        && n != "this"
+                        && !matches!(value, Value::RuntimeObject(_) | Value::HostObject(_))
+                    {
                         arg.clone()
                     } else {
                         Item::Value(value)
@@ -1582,7 +2137,10 @@ fn materialize(value: &Value) -> Value {
 fn qualified(value: &Value) -> Result<(), Unsupported> {
     if matches!(
         value,
-        Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_)
+        Value::RuntimeArray(_)
+            | Value::RuntimeHash(_)
+            | Value::RuntimeObject(_)
+            | Value::HostObject(_)
     ) {
         Ok(())
     } else {
@@ -1643,7 +2201,7 @@ fn truthy(value: &Value) -> bool {
         Value::String(v) => !v.is_empty(),
         Value::RuntimeArray(a) => !a.entries().is_empty(),
         Value::RuntimeHash(h) => !h.entries().is_empty(),
-        Value::RuntimeObject(_) => true,
+        Value::RuntimeObject(_) | Value::HostObject(_) => true,
         _ => unreachable!("qualified value"),
     }
 }
@@ -1665,9 +2223,11 @@ fn decimal(value: &str) -> Result<i64, Unsupported> {
 }
 fn to_int(value: &Value) -> Result<i64, Unsupported> {
     match value {
-        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_) => {
-            Ok(0)
-        }
+        Value::Null
+        | Value::RuntimeArray(_)
+        | Value::RuntimeHash(_)
+        | Value::RuntimeObject(_)
+        | Value::HostObject(_) => Ok(0),
         Value::Integer(v) => Ok(*v),
         Value::Real(v)
             if v.is_finite() && *v >= i64::MIN as f64 && *v < 9_223_372_036_854_775_808.0 =>
@@ -1680,8 +2240,16 @@ fn to_int(value: &Value) -> Result<i64, Unsupported> {
     }
 }
 fn to_float(value: &Value) -> Result<f64, Unsupported> {
+    to_float_depth(value, 0)
+}
+fn to_float_depth(value: &Value, depth: usize) -> Result<f64, Unsupported> {
+    if depth > MAX_COMPOUND_DEPTH {
+        return Err(Unsupported::ObjectNumericDepth);
+    }
     match value {
-        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) => Ok(0.0),
+        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::HostObject(_) => {
+            Ok(0.0)
+        }
         Value::Integer(v) => Ok(*v as f64),
         Value::Real(v) => Ok(*v),
         Value::String(v) => {
@@ -1699,15 +2267,64 @@ fn to_float(value: &Value) -> Result<f64, Unsupported> {
                 f64::from(n)
             })
         }
+        Value::RuntimeObject(object) => {
+            // Source fields.has("x") has priority even if its value is null.
+            // Borrow recursively rather than cloning heap-owned scalar leaves.
+            object.with_named("x", |x| {
+                if let Some(x) = x {
+                    to_float_depth(x, depth + 1)
+                } else {
+                    object.with_named("value", |v| {
+                        if let Some(v) = v {
+                            to_float_depth(v, depth + 1)
+                        } else {
+                            Ok(0.0)
+                        }
+                    })
+                }
+            })
+        }
         _ => Err(Unsupported::CompoundValue),
     }
 }
+// Source uses Godot Variant str(real), not Rust Display. Qualify only
+// exact dyadic finite values n/256 within ±2^20 (≤15 decimal digits),
+// and source-observed nonfinite strings. No rounding approximation for
+// arbitrary f64. Normalize signed zero only for textual representation.
+fn real_text(value: f64) -> Result<String, Unsupported> {
+    if value.is_nan() {
+        return Ok("nan".into());
+    }
+    if value.is_infinite() {
+        return Ok(if value.is_sign_negative() {
+            "-inf"
+        } else {
+            "inf"
+        }
+        .into());
+    }
+    let scaled = value * 256.0;
+    if value.abs() > 1_048_576.0 || scaled.fract() != 0.0 {
+        return Err(Unsupported::RealStringFormat);
+    }
+    let n = scaled as i64;
+    let mag = n.unsigned_abs();
+    let whole = mag / 256;
+    let fraction = format!("{:08}", (mag % 256) * 390_625);
+    let fraction = fraction.trim_end_matches('0');
+    let sign = if n < 0 { "-" } else { "" };
+    Ok(format!(
+        "{sign}{whole}.{}",
+        if fraction.is_empty() { "0" } else { fraction }
+    ))
+}
+
 fn text(value: &Value) -> Result<String, Unsupported> {
     match value {
         Value::Null => Ok(String::new()),
         Value::String(v) => Ok(v.clone()),
         Value::Integer(v) => Ok(v.to_string()),
-        Value::Real(_) => Err(Unsupported::RealStringFormat),
+        Value::Real(v) => real_text(*v),
         Value::RuntimeArray(_) | Value::RuntimeHash(_) => {
             let mut out = String::new();
             compound_text(value, 0, &mut out)?;
@@ -1755,7 +2372,7 @@ fn compound_text(value: &Value, depth: usize, out: &mut String) -> Result<(), Un
         Value::Null => append_qualified(out, "<null>"),
         Value::Integer(i) => append_qualified(out, &i.to_string()),
         Value::String(s) => quoted(s, out),
-        Value::Real(_) => Err(Unsupported::RealStringFormat),
+        Value::Real(v) => append_qualified(out, &real_text(*v)?),
         Value::RuntimeArray(a) => {
             append_qualified(out, "[")?;
             for (i, v) in a.entries().iter().enumerate() {
@@ -1775,6 +2392,10 @@ fn compound_text(value: &Value, depth: usize, out: &mut String) -> Result<(), Un
                 match k {
                     HashKey::Integer(i) => append_qualified(out, &i.to_string())?,
                     HashKey::String(s) => quoted(s, out)?,
+                    HashKey::Null => append_qualified(out, "<null>")?,
+                    HashKey::Real(bits) => {
+                        append_qualified(out, &real_text(f64::from_bits(*bits))?)?
+                    }
                 }
                 append_qualified(out, ": ")?;
                 compound_text(v, depth + 1, out)?;
@@ -1802,6 +2423,7 @@ fn structural_equal(
         (Value::Real(a), Value::Real(b)) => a == b,
         (Value::String(a), Value::String(b)) => a == b,
         (Value::RuntimeObject(a), Value::RuntimeObject(b)) => a.same_owner(b),
+        (Value::HostObject(a), Value::HostObject(b)) => a == b,
         (Value::RuntimeArray(a), Value::RuntimeArray(b)) => {
             if a.same_owner(b) {
                 return Ok(true);
@@ -1839,42 +2461,859 @@ fn structural_equal(
         _ => false, // source nested Variant equality is type-strict
     })
 }
+// Builtin receiver methods use Godot's direct int(Variant) conversion,
+// not CSX _to_int (which deliberately defaults null/compound to zero).
+fn scalar_key(value: &Value) -> Result<HashKey, Unsupported> {
+    Ok(match value {
+        Value::Integer(i) => HashKey::Integer(*i),
+        Value::String(s) => HashKey::String(s.clone()),
+        Value::Real(v) => HashKey::Real(v.to_bits()),
+        Value::Null => HashKey::Null,
+        _ => return Err(Unsupported::ElementKey),
+    })
+}
+fn method_index(value: &Value) -> Result<i64, Unsupported> {
+    match value {
+        Value::Integer(_) | Value::Real(_) | Value::String(_) => to_int(value),
+        _ => Err(Unsupported::MethodIndex),
+    }
+}
+fn method_arg_index(args: &[Value], index: usize, default: i64) -> Result<i64, Unsupported> {
+    args.get(index).map(method_index).unwrap_or(Ok(default))
+}
+fn direct_variant_equality(
+    a: &Value,
+    b: &Value,
+    remaining: &mut usize,
+) -> Result<bool, Unsupported> {
+    match (a, b) {
+        (Value::Integer(x), Value::Real(y)) | (Value::Real(y), Value::Integer(x)) => {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or(Unsupported::CompoundComparisonLimit)?;
+            Ok(*x as f64 == *y)
+        }
+        (Value::Null, _) | (_, Value::Null) => {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or(Unsupported::CompoundComparisonLimit)?;
+            Ok(matches!(a, Value::Null) && matches!(b, Value::Null))
+        }
+        // Both source variants are RefCounted TYPE_OBJECT. A native host
+        // handle and an authored script instance cannot be the same owner.
+        (Value::HostObject(_), Value::RuntimeObject(_))
+        | (Value::RuntimeObject(_), Value::HostObject(_)) => {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or(Unsupported::CompoundComparisonLimit)?;
+            Ok(false)
+        }
+        (Value::Integer(_), Value::Integer(_))
+        | (Value::Real(_), Value::Real(_))
+        | (Value::String(_), Value::String(_))
+        | (Value::RuntimeArray(_), Value::RuntimeArray(_))
+        | (Value::RuntimeHash(_), Value::RuntimeHash(_))
+        | (Value::RuntimeObject(_), Value::RuntimeObject(_))
+        | (Value::HostObject(_), Value::HostObject(_)) => structural_equal(a, b, 0, remaining),
+        // Godot's direct Variant operator rejects mismatched nonnumeric,
+        // non-null types instead of using CSX compare's coercions.
+        _ => Err(Unsupported::MethodEquality),
+    }
+}
+// Source Godot String is indexed by Unicode scalar/codepoint, not UTF-8
+// bytes or grapheme clusters. Its uppercase/lowercase mapping is simple
+// one-codepoint, not Rust's full Unicode expansion. Exhaustive comparison
+// against Godot 4.8 and pinned Rust 1.101 established these only overrides.
+fn simple_case(c: char, upper: bool) -> char {
+    let cp = c as u32;
+    if upper {
+        let override_cp = match cp {
+            0x1f80..=0x1f87 | 0x1f90..=0x1f97 | 0x1fa0..=0x1fa7 => Some(cp + 8),
+            0x1fb3 => Some(0x1fbc),
+            0x1fc3 => Some(0x1fcc),
+            0x1ff3 => Some(0x1ffc),
+            _ => None,
+        };
+        if let Some(cp) = override_cp {
+            return char::from_u32(cp).expect("case scalar");
+        }
+        let mut mapped = c.to_uppercase();
+        let first = mapped.next().expect("nonempty mapping");
+        if mapped.next().is_none() { first } else { c }
+    } else {
+        if c == '\u{0130}' {
+            return 'i';
+        }
+        let mut mapped = c.to_lowercase();
+        let first = mapped.next().expect("nonempty mapping");
+        if mapped.next().is_none() { first } else { c }
+    }
+}
+fn method_text(value: &Value) -> Result<String, Unsupported> {
+    // Bare Godot str(null) is <null>; CSX concatenation text(null) is empty.
+    if matches!(value, Value::Null) {
+        Ok("<null>".into())
+    } else {
+        text(value)
+    }
+}
+fn string_index(args: &[Value], index: usize, default: i64) -> Result<i32, Unsupported> {
+    let value = method_arg_index(args, index, default)?;
+    // Source String methods narrow to signed 32-bit; extreme values can
+    // overflow internal arithmetic. Preserve ordinary indices up to the
+    // qualified text-size bound and explicitly refuse the rest.
+    if value.unsigned_abs() > MAX_COMPOUND_TEXT_BYTES as u64 {
+        return Err(Unsupported::StringMethodBounds);
+    }
+    Ok(value as i32)
+}
+// Exact supported csx_usage_matcher.gd grammar: an anchored prefix,
+// escaped/quoted literal codepoints, greedy ASCII digit captures and lazy
+// dot-star. Use an ordered bounded matcher rather than exposing arbitrary
+// regular expressions or assuming other native ECSString grammar.
+const MAX_USAGE_TOKENS: usize = 256;
+const MAX_USAGE_CHARS: usize = 65_536;
+const MAX_USAGE_WORK: usize = 100_000;
+#[derive(Clone, Copy)]
+enum UsageToken {
+    Literal(char),
+    Digits,
+    Wildcard,
+}
+fn usage_tokens(usage: &str) -> Result<Option<Vec<UsageToken>>, Unsupported> {
+    if usage.len() > 4096 {
+        return Err(Unsupported::UsageMatcherLimit);
+    }
+    let usage: Vec<char> = usage.chars().collect();
+    let mut cursor = 0;
+    let mut tokens = Vec::new();
+    const DIGITS: [char; 8] = ['(', '<', '0', '-', '9', '>', '*', ')'];
+    while cursor < usage.len() {
+        if usage[cursor..].starts_with(&DIGITS) {
+            tokens.push(UsageToken::Digits);
+            cursor += DIGITS.len();
+        } else if usage[cursor..].starts_with(&['%', 's']) {
+            tokens.push(UsageToken::Wildcard);
+            cursor += 2;
+        } else if usage[cursor] == '\\' {
+            cursor += 1;
+            if cursor >= usage.len() {
+                return Ok(None);
+            }
+            tokens.push(UsageToken::Literal(usage[cursor]));
+            cursor += 1;
+        } else if usage[cursor] == '&' {
+            let mut end = cursor + 1;
+            let mut literal = Vec::new();
+            let mut closed = false;
+            while end < usage.len() {
+                let mut letter = usage[end];
+                end += 1;
+                if letter == '&' {
+                    closed = true;
+                    break;
+                }
+                if letter == '\\' {
+                    if end >= usage.len() {
+                        break;
+                    }
+                    letter = usage[end];
+                    end += 1;
+                }
+                literal.push(UsageToken::Literal(letter));
+            }
+            if closed {
+                tokens.extend(literal);
+                cursor = end;
+            } else {
+                tokens.push(UsageToken::Literal('&'));
+                cursor += 1;
+            }
+        } else {
+            tokens.push(UsageToken::Literal(usage[cursor]));
+            cursor += 1;
+        }
+        if tokens.len() > MAX_USAGE_TOKENS {
+            return Err(Unsupported::UsageMatcherLimit);
+        }
+    }
+    Ok(Some(tokens))
+}
+fn use_match_work(work: &mut usize) -> Result<(), Unsupported> {
+    *work = work.checked_sub(1).ok_or(Unsupported::UsageMatcherLimit)?;
+    Ok(())
+}
+fn match_usage_from(
+    tokens: &[UsageToken],
+    input: &[char],
+    position: usize,
+    captures: &mut Vec<(usize, usize)>,
+    work: &mut usize,
+) -> Result<bool, Unsupported> {
+    use_match_work(work)?;
+    let Some((token, suffix)) = tokens.split_first() else {
+        return Ok(true);
+    };
+    match token {
+        UsageToken::Literal(c) => {
+            if input.get(position) == Some(c) {
+                match_usage_from(suffix, input, position + 1, captures, work)
+            } else {
+                Ok(false)
+            }
+        }
+        UsageToken::Digits => {
+            let mut end = position;
+            while input.get(end).is_some_and(|c| c.is_ascii_digit()) {
+                use_match_work(work)?;
+                end += 1;
+            }
+            // PCRE [0-9]* tries the longest available capture first.
+            for candidate in (position..=end).rev() {
+                captures.push((position, candidate));
+                if match_usage_from(suffix, input, candidate, captures, work)? {
+                    return Ok(true);
+                }
+                captures.pop();
+            }
+            Ok(false)
+        }
+        UsageToken::Wildcard => {
+            // PCRE . excludes LF by default; others (CR, NEL, U+2028)
+            // are ordinary codepoints under this exact Godot profile.
+            let mut end = position;
+            loop {
+                if match_usage_from(suffix, input, end, captures, work)? {
+                    return Ok(true);
+                }
+                if input.get(end).is_none_or(|c| *c == '\n') {
+                    return Ok(false);
+                }
+                use_match_work(work)?;
+                end += 1;
+            }
+        }
+    }
+}
+fn match_usage(input: &str, usage: &str) -> Result<Option<Vec<String>>, Unsupported> {
+    let Some(tokens) = usage_tokens(usage)? else {
+        return Ok(None);
+    };
+    let input: Vec<char> = input.chars().collect();
+    if input.len() > MAX_USAGE_CHARS {
+        return Err(Unsupported::UsageMatcherLimit);
+    }
+    let mut captures = Vec::new();
+    let mut work = MAX_USAGE_WORK;
+    if match_usage_from(&tokens, &input, 0, &mut captures, &mut work)? {
+        Ok(Some(
+            captures
+                .into_iter()
+                .map(|(start, end)| input[start..end].iter().collect())
+                .collect(),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+fn string_method(receiver: &str, method: &str, args: &[Value]) -> Result<Value, Error> {
+    if receiver.len() > MAX_COMPOUND_TEXT_BYTES {
+        return Err(Unsupported::StringMethodLimit.into());
+    }
+    let result = match method {
+        "IsMatchUsage" => {
+            let usage = args
+                .first()
+                .map(method_text)
+                .transpose()?
+                .unwrap_or_default();
+            let captures = match_usage(receiver, &usage)?;
+            if let Some(captures) = captures {
+                if let Some(Value::RuntimeArray(output)) = args.get(1) {
+                    output.clear();
+                    for capture in captures {
+                        output.push(Value::String(capture));
+                    }
+                }
+                Value::String(String::new())
+            } else {
+                Value::String("!".into())
+            }
+        }
+        "MakeUpper" | "MakeLower" => Value::String(
+            receiver
+                .chars()
+                .map(|c| simple_case(c, method == "MakeUpper"))
+                .collect(),
+        ),
+        "GetLength" => Value::Integer(receiver.chars().count() as i64),
+        "Find" => {
+            let sub = args
+                .first()
+                .map(method_text)
+                .transpose()?
+                .unwrap_or_default();
+            let position = if sub.is_empty() {
+                None
+            } else {
+                receiver.find(&sub)
+            };
+            Value::Integer(position.map_or(-1, |byte| receiver[..byte].chars().count() as i64))
+        }
+        "Replace" => {
+            let target = args
+                .first()
+                .map(method_text)
+                .transpose()?
+                .unwrap_or_default();
+            let replacement = args
+                .get(1)
+                .map(method_text)
+                .transpose()?
+                .unwrap_or_default();
+            if target.is_empty() {
+                Value::String(receiver.into())
+            } else {
+                let count = receiver.matches(&target).count();
+                let bytes = receiver
+                    .len()
+                    .checked_sub(count * target.len())
+                    .and_then(|v| v.checked_add(count.checked_mul(replacement.len())?))
+                    .ok_or(Unsupported::StringMethodLimit)?;
+                if bytes > MAX_COMPOUND_TEXT_BYTES {
+                    return Err(Unsupported::StringMethodLimit.into());
+                }
+                Value::String(receiver.replace(&target, &replacement))
+            }
+        }
+        "Middle" => {
+            let start = string_index(args, 0, 0)?;
+            let count = string_index(args, 1, -1)?;
+            let length = receiver.chars().count() as i32;
+            let text = if start < 0 || start >= length || count < -1 {
+                String::new()
+            } else {
+                if count >= 0 && start.checked_add(count).is_none() {
+                    return Err(Unsupported::StringMethodBounds.into());
+                }
+                let n = if count < 0 {
+                    length - start
+                } else {
+                    count.min(length - start)
+                };
+                receiver
+                    .chars()
+                    .skip(start as usize)
+                    .take(n as usize)
+                    .collect()
+            };
+            Value::String(text)
+        }
+        "Left" | "Right" => {
+            let count = string_index(args, 0, 0)?;
+            let length = receiver.chars().count() as i32;
+            let count = if count < 0 {
+                (length + count).max(0)
+            } else {
+                count.min(length)
+            };
+            let skip = if method == "Left" { 0 } else { length - count };
+            Value::String(
+                receiver
+                    .chars()
+                    .skip(skip as usize)
+                    .take(count as usize)
+                    .collect(),
+            )
+        }
+        "Char" => {
+            let idx = string_index(args, 0, 0)?;
+            Value::Integer(
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| receiver.chars().nth(i))
+                    .map_or(0, |c| i64::from(c as u32)),
+            )
+        }
+        _ => Value::Integer(0), // exact authored default
+    };
+    if matches!(&result,Value::String(s) if s.len()>MAX_COMPOUND_TEXT_BYTES) {
+        return Err(Unsupported::StringMethodLimit.into());
+    }
+    Ok(result)
+}
+
+// Null has an explicit source primitive fallback; do not synthesize the
+// special media/window/resource dummy paths or external file existence.
+fn null_member(method: &str, args: &[Value]) -> Result<Value, Error> {
+    Ok(match method {
+        "IsEmpty" => Value::Integer(-1),
+        "GetLength" | "Char" | "Clear" => Value::Integer(0),
+        "Find" => Value::Integer(-1),
+        "Middle" | "Left" | "Right" | "Replace" | "MakeUpper" | "MakeLower" | "Trim" => {
+            string_method("", method, args)?
+        }
+        "IsExisting" | "GetInfo" | "GetImageInfo" | "Release" | "Stop" | "IsActivation"
+        | "IsVisible" | "IsPlaying" => {
+            return Err(Unsupported::Call {
+                mode: 2,
+                name: method.into(),
+            }
+            .into());
+        }
+        _ => return Err(Error::NullMemberMissing(method.into())),
+    })
+}
+fn geometry_float(value: &Value) -> Result<f64, Unsupported> {
+    match value {
+        Value::Integer(_) | Value::Real(_) | Value::String(_) => to_float(value),
+        // IsHitRect uses direct Godot float(Variant), not CSX _to_float's
+        // null/compound default. Invalid Godot direct casts are unqualified.
+        _ => Err(Unsupported::GeometryArgument),
+    }
+}
+fn hit_rect(args: &[Value]) -> Result<Value, Unsupported> {
+    if args.len() < 3 || matches!(args[0], Value::Null) {
+        return Ok(Value::Integer(0));
+    }
+    let Value::RuntimeObject(rect) = &args[0] else {
+        return Err(Unsupported::GeometryArgument);
+    };
+    let field = |name: &str| {
+        geometry_float(
+            &rect
+                .get(&HashKey::String(name.into()))
+                .unwrap_or(Value::Null),
+        )
+    };
+    let left = field("left")?;
+    let top = field("top")?;
+    let right = field("right")?;
+    let bottom = field("bottom")?;
+    let x = geometry_float(&args[1])?;
+    // Preserve source short-circuit ordering (y is not cast unless x hits).
+    if !(x >= left && x < right) {
+        return Ok(Value::Integer(0));
+    }
+    let y = geometry_float(&args[2])?;
+    Ok(boolean(y >= top && y < bottom))
+}
+
+// Source integer methods deliberately differ from opcode shifts. ShiftLeft/
+// Right operate on signed dwords with x86 5-bit count masking; Rotate methods
+// preserve the actual legacy signed 64-bit expression (no invented u32 rotate).
+fn integer_method(value: i64, method: &str, args: &[Value]) -> Result<(Value, bool), Error> {
+    let bit_arg = || args.first().map(to_int).unwrap_or(Ok(0));
+    let (result, write) = match method {
+        "ShiftLeft" | "ShiftRight" => {
+            if args.len() != 1 {
+                return Err(Error::IntegerShiftArguments(method.into()));
+            }
+            let count = (to_int(&args[0])? & 31) as u32;
+            let value = value as i32;
+            let shifted = if method == "ShiftLeft" {
+                value.wrapping_shl(count)
+            } else {
+                value >> count
+            };
+            (Value::Integer(i64::from(shifted)), true)
+        }
+        "TestBit" => {
+            let bit = bit_arg()?;
+            (
+                boolean((0..64).contains(&bit) && ((value >> bit) & 1) != 0),
+                false,
+            )
+        }
+        "SetBit" | "ResetBit" => {
+            let bit = bit_arg()?;
+            if !(0..64).contains(&bit) {
+                return Err(Error::IntegerBitRange {
+                    method: method.into(),
+                    bit,
+                });
+            }
+            let mask = 1_i64.wrapping_shl(bit as u32);
+            (
+                Value::Integer(if method == "SetBit" {
+                    value | mask
+                } else {
+                    value & !mask
+                }),
+                true,
+            )
+        }
+        "Abs" => (Value::Integer(value.wrapping_abs()), false),
+        "Char" => {
+            // Godot String.chr narrows to a codepoint-sized u32. Zero and
+            // invalid scalar values yield U+FFFD (no incidental engine log).
+            let c = char::from_u32(value as u32)
+                .filter(|c| *c != '\0')
+                .unwrap_or('\u{fffd}');
+            (Value::String(c.to_string()), false)
+        }
+        "Format" => (Value::String(value.to_string()), false),
+        "RotateLeft" | "RotateRight" => {
+            let bit = (bit_arg()? & 31) as u32;
+            let result = if method == "RotateLeft" {
+                value.wrapping_shl(bit) | (value >> (32 - bit))
+            } else {
+                (value >> bit) | value.wrapping_shl(32 - bit)
+            };
+            (Value::Integer(result), true)
+        }
+        _ => (Value::Integer(0), false), // exact source default
+    };
+    Ok((result, write))
+}
+fn real_method(value: f64, method: &str, args: &[Value]) -> Result<Value, Unsupported> {
+    Ok(match method {
+        // The tracked CI source oracle is Godot 4.7 absf: clear
+        // sign even on raw NaN while preserving signaling/payload bits.
+        // Godot 4.8 absf preserves negative NaN sign; not our core profile.
+        "Abs" => Value::Real(f64::from_bits(value.to_bits() & 0x7fff_ffff_ffff_ffff)),
+        "Sqrt" => Value::Real(if value >= 0.0 { value.sqrt() } else { 0.0 }),
+        "Sin" => Value::Real(value.sin()),
+        "Cos" => Value::Real(value.cos()),
+        "Tan" => Value::Real(value.tan()),
+        // Godot Math::asin/acos clamp their inputs, unlike direct libm.
+        "ASin" => Value::Real(value.clamp(-1.0, 1.0).asin()),
+        "ACos" => Value::Real(value.clamp(-1.0, 1.0).acos()),
+        "ATan" => Value::Real(value.atan()),
+        "Round" | "Floor" => {
+            let rounded = if method == "Round" {
+                value.round()
+            } else {
+                value.floor()
+            };
+            // Out-of-range float-to-integer source conversion differs by
+            // platform. Stay in the source-proven signed i64 domain.
+            Value::Integer(to_int(&Value::Real(rounded))?)
+        }
+        "Log" => Value::Real(if value > 0.0 { value.ln() } else { 0.0 }),
+        "Power" => Value::Real(value.powf(args.first().map(to_float).unwrap_or(Ok(1.0))?)),
+        "Pi" => Value::Real(std::f64::consts::PI),
+        _ => Value::Real(0.0), // exact source default, distinct from integer
+    })
+}
+
+fn array_method(array: &RuntimeArray, method: &str, args: &[Value]) -> Result<Value, Error> {
+    let len = array.entries().len();
+    let bound = |index: i64| usize::try_from(index).ok().filter(|i| *i < len);
+    let clamp = |index: i64| index.clamp(0, len as i64) as usize;
+    let result = match method {
+        "IsButtonChecked" => {
+            return Err(Unsupported::Call {
+                mode: 2,
+                name: method.into(),
+            }
+            .into());
+        }
+        "GetLength" => Value::Integer(len as i64),
+        "IsEmpty" => boolean(if let Some(arg) = args.first() {
+            let idx = method_index(arg)?;
+            bound(idx).is_none_or(|i| matches!(array.entries()[i], Value::Null))
+        } else {
+            len == 0
+        }),
+        "Find" => {
+            let target = args.first().unwrap_or(&Value::Null);
+            let start = clamp(method_arg_index(args, 1, 0)?);
+            let mut remaining = MAX_COMPARISON_PAIRS;
+            let mut result = -1;
+            for (idx, item) in array.entries().iter().enumerate().skip(start) {
+                if direct_variant_equality(item, target, &mut remaining)? {
+                    result = idx as i64;
+                    break;
+                }
+            }
+            Value::Integer(result)
+        }
+        "Push" => {
+            if let Some(value) = args.first() {
+                if len >= MAX_DICTIONARY_ENTRIES {
+                    return Err(Error::ArrayMethodLimit);
+                }
+                if reaches_container(value, (0, array.identity_key())) {
+                    return Err(Unsupported::ArrayCycle.into());
+                }
+                array.push(value.clone());
+            }
+            Value::Integer(0)
+        }
+        "Pop" => array.pop().unwrap_or(Value::Null),
+        "Insert" => {
+            if args.len() >= 2 {
+                if len >= MAX_DICTIONARY_ENTRIES {
+                    return Err(Error::ArrayMethodLimit);
+                }
+                let idx = clamp(method_index(&args[0])?);
+                if reaches_container(&args[1], (0, array.identity_key())) {
+                    return Err(Unsupported::ArrayCycle.into());
+                }
+                array.insert(idx, args[1].clone());
+            }
+            Value::Integer(0)
+        }
+        "Remove" | "RemoveAll" => {
+            if args.is_empty() {
+                array.clear();
+            } else if let Some(idx) = bound(method_index(&args[0])?) {
+                let count = if args.len() == 1 {
+                    1
+                } else {
+                    let count = method_index(&args[1])?;
+                    if count < 0 {
+                        len - idx
+                    } else {
+                        count.min((len - idx) as i64) as usize
+                    }
+                };
+                array.remove_range(idx, count);
+            }
+            Value::Integer(0)
+        }
+        "Swap" => {
+            if args.len() >= 2 {
+                let i = bound(method_index(&args[0])?);
+                let j = bound(method_index(&args[1])?);
+                if let (Some(i), Some(j)) = (i, j) {
+                    array.swap(i, j);
+                }
+            }
+            Value::Integer(0)
+        }
+        "Clear" => {
+            array.clear();
+            Value::Integer(0)
+        }
+        // Exact authored fallback in _dispatch_array_method.
+        _ => Value::Integer(0),
+    };
+    Ok(result)
+}
+fn hash_method(hash: &RuntimeHash, method: &str, args: &[Value]) -> Result<Value, Error> {
+    Ok(match method {
+        "GetLength" => Value::Integer(hash.entries().len() as i64),
+        "GetTagName" => {
+            let idx = method_arg_index(args, 0, -1)?;
+            let entries = hash.entries();
+            Value::String(
+                match usize::try_from(idx).ok().and_then(|i| entries.get(i)) {
+                    Some((HashKey::Integer(i), _)) => i.to_string(),
+                    Some((HashKey::String(s), _)) => s.clone(),
+                    Some((HashKey::Null, _)) => "<null>".into(),
+                    Some((HashKey::Real(bits), _)) => real_text(f64::from_bits(*bits))?,
+                    None => String::new(),
+                },
+            )
+        }
+        "IsEmpty" => boolean(hash.entries().is_empty()),
+        "Remove" => {
+            if let Some(arg) = args.first() {
+                let key = scalar_key(arg).map_err(|_| Unsupported::MethodHashKey)?;
+                hash.remove(&key);
+            }
+            Value::Integer(0)
+        }
+        "RemoveAll" | "Clear" => {
+            hash.clear();
+            Value::Integer(0)
+        }
+        // Exact authored _dispatch_hash_method fallback.
+        _ => Value::Integer(0),
+    })
+}
+
+// One cumulative vector expression budget, including new shallow collection
+// element slots and cloned heap text, not merely recursive operation nodes.
+const MAX_VECTOR_RESULT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_VECTOR_RESULT_ELEMENTS: usize = 1_048_576;
+struct VectorBudget {
+    nodes: usize,
+    bytes: usize,
+    elements: usize,
+}
+impl VectorBudget {
+    fn new() -> Self {
+        Self {
+            nodes: 65_536,
+            bytes: MAX_VECTOR_RESULT_BYTES,
+            elements: MAX_VECTOR_RESULT_ELEMENTS,
+        }
+    }
+    fn node(&mut self, depth: usize) -> Result<(), Unsupported> {
+        if depth > MAX_COMPOUND_DEPTH {
+            return Err(Unsupported::VectorOperationLimit);
+        }
+        self.nodes = self
+            .nodes
+            .checked_sub(1)
+            .ok_or(Unsupported::VectorOperationLimit)?;
+        Ok(())
+    }
+    fn allocate(&mut self, bytes: usize, elements: usize) -> Result<(), Unsupported> {
+        self.bytes = self
+            .bytes
+            .checked_sub(bytes)
+            .ok_or(Unsupported::VectorOperationLimit)?;
+        self.elements = self
+            .elements
+            .checked_sub(elements)
+            .ok_or(Unsupported::VectorOperationLimit)?;
+        Ok(())
+    }
+    fn clone_leaf(&mut self, value: &Value) -> Result<(), Unsupported> {
+        // Runtime containers are shared Rc owners, not recursively cloned.
+        if let Value::String(s) = value {
+            self.allocate(s.len(), 0)?;
+        }
+        Ok(())
+    }
+    fn text_concat(&mut self, a: &Value, b: &Value) -> Result<(), Unsupported> {
+        let upper = |v: &Value| -> Result<usize, Unsupported> {
+            Ok(match v {
+                Value::Null => 0,
+                Value::String(s) => s.len(),
+                Value::Integer(_) => 32,
+                Value::RuntimeArray(_) | Value::RuntimeHash(_) => MAX_COMPOUND_TEXT_BYTES,
+                Value::Real(_) => 32,
+                _ => return Err(Unsupported::CompoundValue),
+            })
+        };
+        // Reserve conservatively for the two formatting temporaries and
+        // result buffer growth before invoking any allocating text path.
+        let bytes = upper(a)?
+            .checked_add(upper(b)?)
+            .and_then(|n| n.checked_mul(6))
+            .ok_or(Unsupported::VectorOperationLimit)?;
+        self.allocate(bytes, 0)
+    }
+}
 // Legacy array Add reports an ordinary error but returns a fresh empty
 // array, which the caller pushes/stores before step observes last_error.
+fn array_add(
+    left: &RuntimeArray,
+    b: Cow<'_, Value>,
+    concat_limit: &mut bool,
+    mut budget: Option<&mut VectorBudget>,
+) -> Result<Value, Unsupported> {
+    let left = left.entries();
+    let right_count = match b.as_ref() {
+        Value::RuntimeArray(right) => right.entries().len(),
+        _ => 1,
+    };
+    let count = left.len().saturating_add(right_count);
+    // Source cap is checked first. Even a failed array leaf yields the
+    // ordinary empty-result/error, not an invented allocation refusal.
+    if count > MAX_DICTIONARY_ENTRIES {
+        *concat_limit = true;
+        if let Some(budget) = budget {
+            budget.allocate(64, 0)?;
+        }
+        return Ok(Value::RuntimeArray(RuntimeArray::new(Vec::new())));
+    }
+    if let Some(budget) = budget.as_mut() {
+        let bytes = count
+            .checked_mul(std::mem::size_of::<Value>())
+            .and_then(|n| n.checked_add(64))
+            .ok_or(Unsupported::VectorOperationLimit)?;
+        budget.allocate(bytes, count)?;
+        for value in left.iter() {
+            budget.clone_leaf(value)?;
+        }
+        if let Value::RuntimeArray(right) = b.as_ref() {
+            for value in right.entries().iter() {
+                budget.clone_leaf(value)?;
+            }
+        } else if let Cow::Borrowed(value) = &b {
+            budget.clone_leaf(value)?;
+        }
+    }
+    let mut result = Vec::with_capacity(count);
+    result.extend(left.iter().cloned());
+    if let Value::RuntimeArray(right) = b.as_ref() {
+        result.extend(right.entries().iter().cloned());
+    } else {
+        result.push(b.into_owned());
+    }
+    Ok(Value::RuntimeArray(RuntimeArray::new(result)))
+}
 fn operation(op: u8, a: Value, b: Value, concat_limit: &mut bool) -> Result<Value, Unsupported> {
     qualified(&a)?;
     qualified(&b)?;
+    if matches!(op, 0..=3) && matches!(&a,Value::RuntimeObject(o) if o.class()=="Vector2D") {
+        return operation_depth(op, &a, &b, concat_limit, 0, &mut VectorBudget::new());
+    }
+    if op == 0
+        && let Value::RuntimeArray(left) = &a
+    {
+        return array_add(left, Cow::Owned(b), concat_limit, None);
+    }
+    operate(op, &a, &b)
+}
+fn operation_depth(
+    op: u8,
+    a: &Value,
+    b: &Value,
+    concat_limit: &mut bool,
+    depth: usize,
+    budget: &mut VectorBudget,
+) -> Result<Value, Unsupported> {
+    budget.node(depth)?;
+    qualified(a)?;
+    qualified(b)?;
+    if matches!(op, 0..=3)
+        && let Value::RuntimeObject(left) = a
+        && left.class() == "Vector2D"
+    {
+        // Budget the fresh instance and two named fields before allocating.
+        budget.allocate(2048 + 2 * std::mem::size_of::<Value>(), 2)?;
+        let result = RuntimeObject::new("Vector2D");
+        for field in ["x", "y"] {
+            let value = left.with_named(field, |lhs| {
+                let lhs = lhs.unwrap_or(&Value::Null);
+                if let Value::RuntimeObject(right) = b
+                    && right.class() == "Vector2D"
+                {
+                    return right.with_named(field, |rhs| {
+                        operation_depth(
+                            op,
+                            lhs,
+                            rhs.unwrap_or(&Value::Null),
+                            concat_limit,
+                            depth + 1,
+                            budget,
+                        )
+                    });
+                }
+                operation_depth(op, lhs, b, concat_limit, depth + 1, budget)
+            })?;
+            result.set_named(field.into(), value);
+        }
+        return Ok(Value::RuntimeObject(result));
+    }
     if op == 0 {
-        if let Value::RuntimeArray(left) = &a {
-            let left = left.entries();
-            let count = match &b {
-                Value::RuntimeArray(right) => right.entries().len(),
-                _ => 1,
-            };
-            if left.len().saturating_add(count) > MAX_DICTIONARY_ENTRIES {
-                *concat_limit = true;
-                return Ok(Value::RuntimeArray(RuntimeArray::new(Vec::new())));
-            }
-            let mut result = left.to_vec();
-            match b {
-                Value::RuntimeArray(right) => result.extend(right.entries().iter().cloned()),
-                other => result.push(other),
-            }
-            return Ok(Value::RuntimeArray(RuntimeArray::new(result)));
+        if let Value::RuntimeArray(left) = a {
+            return array_add(left, Cow::Borrowed(b), concat_limit, Some(budget));
+        }
+        if matches!(a, Value::String(_)) || matches!(b, Value::String(_)) {
+            budget.text_concat(a, b)?;
         }
     }
     operate(op, a, b)
 }
-fn operate(op: u8, a: Value, b: Value) -> Result<Value, Unsupported> {
-    qualified(&a)?;
-    qualified(&b)?;
+fn operate(op: u8, a: &Value, b: &Value) -> Result<Value, Unsupported> {
+    qualified(a)?;
+    qualified(b)?;
     use Value::{Integer as I, Real as R};
     Ok(match op {
         0 if matches!(a, Value::String(_)) || matches!(b, Value::String(_)) => {
-            Value::String(text(&a)? + &text(&b)?)
+            Value::String(text(a)? + &text(b)?)
         }
         0..=3 => {
-            if let (I(x), I(y)) = (&a, &b) {
+            if let (I(x), I(y)) = (a, b) {
                 I(match op {
                     0 => x.wrapping_add(*y),
                     1 => x.wrapping_sub(*y),
@@ -1886,21 +3325,26 @@ fn operate(op: u8, a: Value, b: Value) -> Result<Value, Unsupported> {
                     _ => unreachable!(),
                 })
             } else {
-                let x = to_float(&a)?;
-                let y = to_float(&b)?;
-                R(match op {
-                    0 => x + y,
-                    1 => x - y,
-                    2 => x * y,
-                    3 if y == 0.0 => 0.0,
-                    3 => x / y,
-                    _ => unreachable!(),
-                })
+                if op == 3 {
+                    // The source converts the denominator first and does
+                    // not convert the numerator when it is zero.
+                    let y = to_float(b)?;
+                    R(if y == 0.0 { 0.0 } else { to_float(a)? / y })
+                } else {
+                    let x = to_float(a)?;
+                    let y = to_float(b)?;
+                    R(match op {
+                        0 => x + y,
+                        1 => x - y,
+                        2 => x * y,
+                        _ => unreachable!(),
+                    })
+                }
             }
         }
         4 => {
-            let x = to_int(&a)?;
-            let y = to_int(&b)?;
+            let x = to_int(a)?;
+            let y = to_int(b)?;
             I(if y == 0 {
                 0
             } else {
@@ -1908,14 +3352,14 @@ fn operate(op: u8, a: Value, b: Value) -> Result<Value, Unsupported> {
                     .ok_or(Unsupported::SignedDivisionOverflow)?
             })
         }
-        5 => I(to_int(&a)? & to_int(&b)?),
-        6 => I(to_int(&a)? | to_int(&b)?),
-        7 => I(to_int(&a)? ^ to_int(&b)?),
-        8 => boolean(truthy(&a) && truthy(&b)),
-        9 => boolean(truthy(&a) || truthy(&b)),
+        5 => I(to_int(a)? & to_int(b)?),
+        6 => I(to_int(a)? | to_int(b)?),
+        7 => I(to_int(a)? ^ to_int(b)?),
+        8 => boolean(truthy(a) && truthy(b)),
+        9 => boolean(truthy(a) || truthy(b)),
         10 | 11 => {
-            let x = to_int(&a)?;
-            let y = to_int(&b)?;
+            let x = to_int(a)?;
+            let y = to_int(b)?;
             if !(0..64).contains(&y) {
                 return Err(Unsupported::ShiftCount(y));
             }
@@ -1969,6 +3413,7 @@ fn compare(op: u8, mut a: Value, mut b: Value) -> Result<Value, Unsupported> {
                 (I(_), R(_)) | (R(_), I(_)) => to_float(&a)? == to_float(&b)?,
                 (Value::String(x), Value::String(y)) => x == y,
                 (Value::RuntimeObject(a), Value::RuntimeObject(b)) => a.same_owner(b),
+                (Value::HostObject(a), Value::HostObject(b)) => a == b,
                 (Value::RuntimeArray(_), Value::RuntimeArray(_))
                 | (Value::RuntimeHash(_), Value::RuntimeHash(_)) => {
                     let mut remaining = MAX_COMPARISON_PAIRS;

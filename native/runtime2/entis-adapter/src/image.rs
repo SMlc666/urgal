@@ -179,7 +179,7 @@ impl Parser<'_> {
                     self.const_refs.push(index as u32);
                 }
             }
-            ..0 => self.error = Some(InstructionError::StringMarker),
+            count if count < 0 => self.error = Some(InstructionError::StringMarker),
             count if count > MAX_STRING_UNITS => self.error = Some(InstructionError::StringTooLong),
             _ => {
                 let width = count as usize * 2;

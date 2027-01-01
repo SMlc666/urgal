@@ -10,7 +10,48 @@ mod text;
 mod vm;
 use calendar::{Calendar, Date};
 use image::ScriptImage;
-use vm::{Stop, Vm};
+use vm::{
+    Stop, Vm,
+    stage::{
+        CalendarNotification, StageCommand, StageCommit, StageDisposition, StageHost,
+        StageNotification, StageState,
+    },
+};
+struct CalendarDisplay;
+impl StageHost for CalendarDisplay {
+    fn accepts(&self, _: &ScriptImage<'_>, _: &StageState, _: &StageCommand) -> bool {
+        false
+    }
+    fn notify(&self, _: &ScriptImage<'_>, _: &StageState, _: StageNotification) {
+        unreachable!()
+    }
+    fn commit(
+        &self,
+        _: &ScriptImage<'_>,
+        _: &StageState,
+        _: u64,
+        _: StageCommit,
+    ) -> StageDisposition {
+        unreachable!()
+    }
+    fn accepts_calendar(&self, _: &ScriptImage<'_>, _: &Calendar, _: CalendarNotification) -> bool {
+        true
+    }
+    fn calendar_changed(
+        &self,
+        _: &ScriptImage<'_>,
+        calendar: &Calendar,
+        command: CalendarNotification,
+    ) {
+        let (date, remainder, _) = calendar.snapshot();
+        let (m, d, h, min) = date.parts();
+        let (tag, a, b) = match command {
+            CalendarNotification::DateSet { month, day } => ("DATE_SET", month, day),
+            CalendarNotification::TimeSet { hour, minute } => ("TIME_SET", hour, minute),
+        };
+        println!("DISPLAY\t{tag}\t{a},{b}\t{m},{d},{h},{min},{remainder}");
+    }
+}
 
 fn parse_date(parts: &[&str]) -> Option<Date> {
     Date::new(
@@ -27,6 +68,8 @@ fn receipt(vm: &Vm<'_>) -> String {
 }
 fn main() {
     let corpus = std::fs::read_to_string(std::env::args().nth(1).expect("fixture path")).unwrap();
+    let display = std::env::args().nth(2).as_deref() == Some("--display");
+    let host = CalendarDisplay;
     let mut count = 0;
     for line in corpus.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -43,7 +86,7 @@ fn main() {
         )
         .unwrap();
         let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), calendar);
-        while vm.step() {
+        while vm.step_with_services(None, None, display.then_some(&host as &dyn StageHost), None) {
             let snap = vm.snapshot();
             let stack = snap
                 .stack

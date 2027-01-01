@@ -1,3 +1,5 @@
+#[path = "fixtures/opacity_reference.rs"]
+mod opacity_reference;
 use urgal_entis_native_adapter::{
     container::admit_program,
     pure_vm::{Error, Item, Lane, PureVm, Step, Unsupported},
@@ -275,7 +277,7 @@ fn admitted_storage_refs_conststr_and_missing_names() {
 
 #[test]
 fn source_error_order_and_explicit_unsupported_stop() {
-    let mut code = vec![2, 0, 1].repeat(65_537);
+    let mut code = [2, 0, 1].repeat(65_537);
     code.extend([9, 1]);
     let source = program(&code, &[]);
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
@@ -437,7 +439,7 @@ fn scalar_store_coercion_error_order_and_dictionary_capacity() {
     assert_eq!(vm.step(), Err(Error::StoreStackUnderflow { actual: 0 }));
     assert_eq!(vm.ip(), 2);
     assert_eq!(vm.executed(), 1);
-    // Runtime object-specific floating conversion is still unqualified.
+    // Runtime object floating conversion resolves its source x field.
     let mut globals = dw(1).to_vec();
     globals.extend(name("compound"));
     globals.extend(dw(0));
@@ -453,14 +455,12 @@ fn scalar_store_coercion_error_order_and_dictionary_capacity() {
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     vm.step().unwrap();
     vm.step().unwrap();
-    assert_eq!(
-        vm.step(),
-        Err(Error::Unsupported(Unsupported::CompoundValue))
-    );
+    assert_eq!(vm.step(), Ok(Step::Running));
     assert!(
         matches!(vm.names(Lane::Global).get("compound"),Some(Value::RuntimeObject(v)) if v.class()=="Point")
     );
-    assert_eq!(vm.step(), Err(Error::UnsupportedStopped));
+    assert_eq!(vm.step(), Ok(Step::Halted));
+    assert_eq!(vm.returned(), Some(&Value::Real(-8.0)));
 
     let mut globals = dw(65_536).to_vec();
     for n in 0..65_536 {
@@ -583,7 +583,7 @@ fn script_call_frames_and_reference_ownership() {
     assert_eq!(vm.frames().len(), 2);
     assert_eq!(vm.frames()[1].locals().get("alias"), Some(&r));
     vm.step().unwrap();
-    assert_eq!(vm.stack(), &[r.clone()]);
+    assert_eq!(vm.stack(), std::slice::from_ref(&r));
     vm.step().unwrap();
     vm.step().unwrap();
     assert_eq!(vm.resolve(&r), Ok(Value::Integer(7)));
@@ -1030,6 +1030,12 @@ fn live_array_growth_index_failures_and_explicit_cycle_stop() {
     let code = [vec![2, 0, 3], real(1.0), vec![11, 9, 0]].concat();
     let source = program(&code, &[]);
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Null));
+    // Compound dictionary keys still require separate source identity/hash semantics.
+    let code = [vec![2, 0, 3], vec![2, 0, 2], vec![11, 9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     vm.step().unwrap();
     vm.step().unwrap();
     assert_eq!(vm.step(), Err(Error::Unsupported(Unsupported::ElementKey)));
@@ -1219,9 +1225,21 @@ fn live_hash_capacity_mixed_alias_and_cycle_refusals() {
     let code = [immediate_array(), key_element("1"), vec![9, 0]].concat();
     let source = program(&code, &[]);
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Null));
+    let code = [immediate_array(), vec![2, 0, 1], vec![11, 9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
     vm.step().unwrap();
     assert_eq!(vm.step(), Err(Error::Unsupported(Unsupported::ArrayKey)));
     let code = [vec![2, 0, 3], real(1.0), vec![11, 9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Null));
+    // Compound dictionary keys still require separate source identity/hash semantics.
+    let code = [vec![2, 0, 3], vec![2, 0, 2], vec![11, 9, 0]].concat();
     let source = program(&code, &[]);
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     vm.step().unwrap();
@@ -1340,13 +1358,13 @@ fn compound_numeric_defaults_truthiness_and_explicit_comparison_boundary() {
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     run_existing(&mut vm, 8);
     assert_eq!(vm.returned(), Some(&Value::Integer(0)));
-    // Compound real stringification remains outside the verified domain.
+    // Arbitrary non-dyadic compound real stringification remains outside the verified domain.
     // Left array Add appends strings; force the compound into a textual
     // right operand instead.
     let code = [
         string("x"),
         immediate_array(),
-        real(1.0),
+        real(0.1),
         vec![12, 0, 12, 0, 9, 0],
     ]
     .concat();
@@ -2425,4 +2443,2087 @@ fn pure_startup_first_prologue_failure_and_sync_budget() {
     assert!(vm.names(Lane::Global).get("nested").is_none());
     vm.start_entry("main", vec![]).unwrap();
     assert_eq!(vm.step(), Ok(Step::Halted));
+}
+
+#[test]
+fn pure_array_builtin_mutation_alias_and_retained_reference() {
+    let arr = descriptor_array(&[descriptor_int(1), descriptor_int(2), descriptor_int(3)]);
+    let globals = global_pair(arr, descriptor_array(&[]));
+    // Retain an index reference across insertion and verify it follows the
+    // live owner/index, not a stale element copy.
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    let code = [
+        g(),
+        element(1),
+        g(),
+        integer(-7),
+        integer(8),
+        call("Insert", 3, 2),
+        vec![1, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    let a = array(
+        vm.names(Lane::Global)
+            .entries()
+            .first()
+            .map(|x| &x.value)
+            .unwrap(),
+    );
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(1)));
+    assert_eq!(a.snapshot(), [8, 1, 2, 3].map(Value::Integer));
+    let code = [
+        g(),
+        integer(1),
+        integer(-1),
+        call("RemoveAll", 3, 2),
+        vec![1],
+        g(),
+        call("Pop", 1, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(1)));
+    assert!(
+        array(&vm.names(Lane::Global).entries()[0].value)
+            .snapshot()
+            .is_empty()
+    );
+    let code = [g(), g(), call("Push", 2, 2), vec![9, 0]].concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(vm.step(), Err(Error::Unsupported(Unsupported::ArrayCycle)));
+    let full = global_pair(
+        descriptor_array(&vec![descriptor_int(0); 65_536]),
+        descriptor_array(&[]),
+    );
+    for method in ["Push", "Insert"] {
+        let code = if method == "Push" {
+            [g(), integer(7), call(method, 2, 2), vec![9, 0]].concat()
+        } else {
+            [g(), integer(0), integer(7), call(method, 3, 2), vec![9, 0]].concat()
+        };
+        let source = program(&code, &[section("global", &full)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        for _ in 0..if method == "Push" { 2 } else { 3 } {
+            vm.step().unwrap();
+        }
+        assert_eq!(vm.step(), Err(Error::ArrayMethodLimit));
+        assert!(vm.stack().is_empty());
+        assert_eq!(
+            array(&vm.names(Lane::Global).entries()[0].value)
+                .snapshot()
+                .len(),
+            65_536
+        );
+    }
+}
+#[test]
+fn pure_collection_builtin_find_and_typed_hash_order() {
+    let globals = global_pair(
+        descriptor_array(&[descriptor_int(1), descriptor_real(2.0), dw(1).to_vec()]),
+        dw(3).to_vec(),
+    );
+    let a = || vec![2, 3, 4, 0, 0, 0, 0];
+    let h = || vec![2, 3, 4, 1, 0, 0, 0];
+    let code = [a(), integer(2), call("Find", 2, 2), vec![9, 0]].concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(1)));
+    let code = [a(), string("1"), call("Find", 2, 2), vec![9, 0]].concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::MethodEquality))
+    );
+    let code = [
+        h(),
+        element(1),
+        integer(7),
+        vec![3, 255, 1],
+        h(),
+        key_element("1"),
+        integer(8),
+        vec![3, 255, 1],
+        h(),
+        integer(1),
+        call("Remove", 2, 2),
+        vec![1],
+        h(),
+        integer(0),
+        call("GetTagName", 2, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 24);
+    assert_eq!(vm.returned(), Some(&Value::String("1".into())));
+    let hash = match &vm.names(Lane::Global).entries()[1].value {
+        Value::RuntimeHash(h) => h,
+        _ => panic!(),
+    };
+    assert_eq!(
+        hash.snapshot(),
+        vec![(
+            urgal_entis_native_adapter::storage::HashKey::String("1".into()),
+            Value::Integer(8)
+        )]
+    );
+}
+
+#[test]
+fn pure_string_builtin_unicode_codepoint_and_case_semantics() {
+    let text = "A桜😀e\u{301}Z";
+    for (method, args, expected) in [
+        ("GetLength", vec![], Value::Integer(6)),
+        ("Find", vec![string("😀")], Value::Integer(2)),
+        ("Find", vec![string("")], Value::Integer(-1)),
+        (
+            "Replace",
+            vec![string("桜"), string("X")],
+            Value::String("AX😀e\u{301}Z".into()),
+        ),
+        (
+            "Middle",
+            vec![integer(2), integer(2)],
+            Value::String("😀e".into()),
+        ),
+        (
+            "Middle",
+            vec![integer(-1), integer(2)],
+            Value::String("".into()),
+        ),
+        ("Left", vec![integer(-2)], Value::String("A桜😀e".into())),
+        (
+            "Right",
+            vec![integer(-2)],
+            Value::String("😀e\u{301}Z".into()),
+        ),
+        ("Char", vec![integer(2)], Value::Integer(128512)),
+        ("Char", vec![integer(7)], Value::Integer(0)),
+    ] {
+        let argc = args.len() as u32 + 1;
+        let code = [
+            string(text),
+            args.concat(),
+            call(method, argc, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&expected), "{method}");
+    }
+    for (method, expected) in [
+        ("MakeUpper", "ßẞİIΣΣΣﬃKǰᾈǄＡＺ桜😀"),
+        ("MakeLower", "ßßiıσςσﬃkǰᾀǆａｚ桜😀"),
+    ] {
+        let code = [
+            string("ßẞİıΣςσﬃKǰᾀǅＡｚ桜😀"),
+            call(method, 1, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&Value::String(expected.into())));
+    }
+    let code = [
+        string("a"),
+        integer(i32::MAX),
+        call("Middle", 2, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::StringMethodBounds))
+    );
+    let code = [
+        string(&"a".repeat(1000)),
+        string("a"),
+        string(&"b".repeat(2000)),
+        call("Replace", 3, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..3 {
+        vm.step().unwrap();
+    }
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::StringMethodLimit))
+    );
+}
+#[test]
+fn pure_string_builtin_reference_case_and_resolved_call_transfer() {
+    let globals = global_pair(descriptor_string("aBc"), descriptor_int(7));
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    let code = [g(), g(), call("MakeUpper", 1, 2), vec![1, 9, 0]].concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::String("ABC".into())));
+    assert_eq!(vm.slots(Lane::Global)[0].value, Value::String("aBc".into()));
+    let code = [
+        string("F"),
+        vec![2, 3, 6],
+        name("arg"),
+        integer(7),
+        vec![3, 255, 1],
+        vec![2, 3, 6],
+        name("arg"),
+        call("Call", 2, 2),
+        vec![1, 2, 3, 6],
+        name("arg"),
+        vec![9, 0],
+    ]
+    .concat();
+    let function = [
+        enter("F", &[(1, "value")]),
+        local_index(0),
+        integer(99),
+        vec![3, 255, 9, 0],
+    ]
+    .concat();
+    let source = function_program(&code, &[("F", function)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 24);
+    assert_eq!(vm.returned(), Some(&Value::Integer(7)));
+    assert_eq!(vm.names(Lane::Global).get("arg"), Some(&Value::Integer(7)));
+    let code = [string("missing"), call("Call", 1, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::StringFunctionMissing("missing".into()))
+    );
+    assert!(vm.stack().is_empty());
+    // Source instance indexed reads may reach a duplicate placeholder name
+    // beyond 65535, but direct CsxRef writes reject that ordinal.
+    let code = [
+        enter("Top", &[]),
+        new_object("o", "Custom"),
+        local_index(0),
+        element(65535),
+        integer(7),
+        vec![3, 255, 1],
+        local_index(0),
+        key_element("__f_0"),
+        string("aBc"),
+        vec![3, 255, 1],
+        local_index(0),
+        element(65536),
+        call("MakeUpper", 1, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..14 {
+        vm.step().unwrap();
+    }
+    assert_eq!(
+        vm.step(),
+        Err(Error::StringMethodWriteLimit("MakeUpper".into()))
+    );
+    assert!(vm.stack().is_empty());
+}
+
+#[test]
+fn pure_integer_builtin_dword_shift_rotate_and_reference_mutation() {
+    let cases = [
+        ("ShiftLeft", 1, 31, Value::Integer(i64::from(i32::MIN))),
+        ("ShiftLeft", 1, -1, Value::Integer(i64::from(i32::MIN))),
+        ("ShiftRight", -1, 32, Value::Integer(-1)),
+        ("ShiftRight", i32::MIN, 31, Value::Integer(-1)),
+        ("RotateLeft", 1, 31, Value::Integer(2147483648)),
+        ("RotateRight", 1, 0, Value::Integer(4294967297)),
+        ("SetBit", 0, 63, Value::Integer(i64::MIN)),
+        ("ResetBit", -1, 63, Value::Integer(i64::MAX)),
+        ("TestBit", -1, 63, Value::Integer(-1)),
+        ("TestBit", -1, 64, Value::Integer(0)),
+    ];
+    for (method, value, bit, expected) in cases {
+        let code = [integer(value), integer(bit), call(method, 2, 2), vec![9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&expected), "{method}");
+    }
+    let globals = global_pair(descriptor_int(0x80000000), descriptor_int(7));
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    let code = [
+        g(),
+        g(),
+        integer(31),
+        call("ShiftRight", 2, 2),
+        vec![1, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(-1)));
+    assert_eq!(vm.slots(Lane::Global)[0].value, Value::Integer(0x80000000));
+    let code = [integer(1), call("ShiftLeft", 1, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::IntegerShiftArguments("ShiftLeft".into()))
+    );
+    assert!(vm.stack().is_empty());
+    let code = [integer(1), integer(-1), call("SetBit", 2, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::IntegerBitRange {
+            method: "SetBit".into(),
+            bit: -1
+        })
+    );
+    for (value, expected) in [
+        (0, "�"),
+        (65, "A"),
+        (0xd800, "�"),
+        (0x10ffff, "\u{10ffff}"),
+        (-1, "�"),
+    ] {
+        let code = [integer(value), call("Char", 1, 2), vec![9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&Value::String(expected.into())));
+    }
+}
+#[test]
+fn pure_real_builtin_math_clamp_round_and_signed_zero() {
+    let cases = [
+        ("Sqrt", -3.0, Value::Real(0.0)),
+        ("Sqrt", -0.0, Value::Real(-0.0)),
+        ("ASin", 2.0, Value::Real(std::f64::consts::FRAC_PI_2)),
+        ("ACos", -2.0, Value::Real(std::f64::consts::PI)),
+        ("Round", -2.5, Value::Integer(-3)),
+        ("Round", 2.5, Value::Integer(3)),
+        ("Floor", -1.2, Value::Integer(-2)),
+        ("Pi", 1.0, Value::Real(std::f64::consts::PI)),
+        ("Log", -1.0, Value::Real(0.0)),
+        ("Abs", -0.0, Value::Real(0.0)),
+        (
+            "Abs",
+            f64::from_bits(0xfff8000000000001),
+            Value::Real(f64::from_bits(0x7ff8000000000001)),
+        ),
+        (
+            "Abs",
+            f64::from_bits(0xfff0000000000001),
+            Value::Real(f64::from_bits(0x7ff0000000000001)),
+        ),
+        ("NoSuchPureMember", 3.0, Value::Real(0.0)),
+    ];
+    for (method, value, expected) in cases {
+        let code = [real(value), call(method, 1, 2), vec![9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        match (vm.returned().unwrap(), expected) {
+            (Value::Real(a), Value::Real(b)) => assert_eq!(a.to_bits(), b.to_bits(), "{method}"),
+            (a, b) => assert_eq!(a, &b, "{method}"),
+        }
+    }
+    let code = [real(2.0), string("3"), call("Power", 2, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Real(8.0)));
+    for value in [f64::INFINITY, f64::NAN, 9_223_372_036_854_775_808.0] {
+        let code = [real(value), call("Round", 1, 2), vec![9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        vm.step().unwrap();
+        assert_eq!(
+            vm.step(),
+            Err(Error::Unsupported(Unsupported::IntegerConversion))
+        );
+    }
+}
+
+#[test]
+fn pure_usage_matcher_ordered_capture_and_live_alias() {
+    let globals = global_pair(
+        descriptor_array(&[descriptor_string("old"), descriptor_int(7)]),
+        descriptor_int(0),
+    );
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    for (text, usage, result, expected) in [
+        (
+            "1234x",
+            "(<0-9>*)(<0-9>*)x",
+            "",
+            vec![Value::String("1234".into()), Value::String("".into())],
+        ),
+        (
+            "123a456b",
+            "%s(<0-9>*)%s(<0-9>*)b",
+            "",
+            vec![Value::String("123".into()), Value::String("456".into())],
+        ),
+        (
+            "abc\ndef",
+            "%sdef",
+            "!",
+            vec![Value::String("old".into()), Value::Integer(7)],
+        ),
+        ("abc\rdef", "%sdef", "", vec![]),
+        ("a&b", "&a\\&b&", "", vec![]),
+        (
+            "&abc",
+            "&abc\\",
+            "!",
+            vec![Value::String("old".into()), Value::Integer(7)],
+        ),
+        (
+            "a004xtail",
+            "a(<0-9>*)x",
+            "",
+            vec![Value::String("004".into())],
+        ),
+        ("abc", "(<0-9>*)", "", vec![Value::String("".into())]),
+    ] {
+        let code = [
+            string(text),
+            string(usage),
+            g(),
+            call("IsMatchUsage", 3, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        let owner = array(&vm.slots(Lane::Global)[0].value);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&Value::String(result.into())));
+        assert_eq!(owner.snapshot(), expected, "{usage}");
+        assert!(owner.same_owner(&array(&vm.names(Lane::Global).entries()[0].value)));
+    }
+}
+#[test]
+fn pure_usage_matcher_explicit_work_and_pattern_boundaries() {
+    let globals = global_pair(
+        descriptor_array(&[descriptor_string("old")]),
+        descriptor_int(0),
+    );
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    for (receiver, usage) in [
+        ("a".repeat(30), "%s".repeat(10) + "b"),
+        ("a".into(), "x".repeat(257)),
+        ("a".into(), "&".repeat(4097)),
+    ] {
+        let code = [
+            string(&receiver),
+            string(&usage),
+            g(),
+            call("IsMatchUsage", 3, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        let owner = array(&vm.slots(Lane::Global)[0].value);
+        for _ in 0..3 {
+            vm.step().unwrap();
+        }
+        assert_eq!(
+            vm.step(),
+            Err(Error::Unsupported(Unsupported::UsageMatcherLimit))
+        );
+        assert_eq!(owner.snapshot(), vec![Value::String("old".into())]);
+        assert_eq!(vm.step(), Err(Error::UnsupportedStopped));
+    }
+}
+
+#[test]
+fn pure_global_rectangle_hit_boundaries_and_authored_precedence() {
+    let mut ctor = enter("Ctor", &[(0, "this")]);
+    for (field, value) in [
+        ("left", integer(-2)),
+        ("top", real(-1.5)),
+        ("right", string("3")),
+        ("bottom", integer(4)),
+    ] {
+        ctor.extend([member_field(field), value, vec![3, 255, 1]].concat());
+    }
+    ctor.extend([9, 0]);
+    for (x, y, expected) in [
+        (integer(-2), real(-1.5), -1),
+        (integer(3), integer(0), 0),
+        (integer(0), integer(4), 0),
+        (integer(0), integer(0), -1),
+        (integer(-3), vec![2, 0, 1], 0),
+        (real(f64::NAN), integer(0), 0),
+    ] {
+        let main = [
+            load_object("Box"),
+            x,
+            y,
+            call("IsHitRect", 3, 3),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = function_program(&main, &[("Box::Box", ctor.clone())]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&Value::Integer(expected)));
+    }
+    let main = [
+        load_object("Box"),
+        integer(0),
+        vec![2, 0, 1],
+        call("IsHitRect", 3, 5),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = function_program(&main, &[("Box::Box", ctor.clone())]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..3 {
+        vm.step().unwrap();
+    }
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::GeometryArgument))
+    );
+    let main = [call("IsHitRect", 0, 3), vec![9, 0]].concat();
+    let source = function_program(
+        &main,
+        &[(
+            "IsHitRect",
+            [enter("Authored", &[]), integer(99), vec![9, 0]].concat(),
+        )],
+    );
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(99)));
+    let main = [integer(7), call("InitRandom", 1, 5), vec![9, 0]].concat();
+    let source = program(&main, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(0)));
+}
+#[test]
+fn pure_null_primitive_member_no_reference_write_and_host_refusal() {
+    let globals = global_pair(dw(1).to_vec(), descriptor_int(0));
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    for (method, expected) in [
+        ("IsEmpty", Value::Integer(-1)),
+        ("GetLength", Value::Integer(0)),
+        ("Find", Value::Integer(-1)),
+        ("Char", Value::Integer(0)),
+        ("Clear", Value::Integer(0)),
+        ("MakeUpper", Value::String(String::new())),
+        ("MakeLower", Value::String(String::new())),
+        ("Middle", Value::String(String::new())),
+        ("Trim", Value::Integer(0)),
+    ] {
+        let code = [g(), call(method, 1, 2), vec![9, 0]].concat();
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&expected));
+        assert_eq!(vm.names(Lane::Global).entries()[0].value, Value::Null);
+    }
+    let code = [vec![2, 0, 1], call("Missing", 1, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    assert_eq!(vm.step(), Err(Error::NullMemberMissing("Missing".into())));
+    for method in [
+        "IsExisting",
+        "GetInfo",
+        "GetImageInfo",
+        "Stop",
+        "Release",
+        "IsPlaying",
+    ] {
+        let code = [vec![2, 0, 1], call(method, 1, 2), vec![9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        vm.step().unwrap();
+        assert_eq!(
+            vm.step(),
+            Err(Error::Unsupported(Unsupported::Call {
+                mode: 2,
+                name: method.into()
+            }))
+        );
+    }
+    let code = [call("GetCurrentTime", 0, 3), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::Call {
+            mode: 3,
+            name: "GetCurrentTime".into()
+        }))
+    );
+}
+
+#[test]
+fn pure_vector2d_recursive_left_arithmetic_and_fresh_ownership() {
+    let ctor = [
+        enter("Ctor", &[(0, "this")]),
+        member_field("x"),
+        integer(3),
+        vec![3, 255, 1],
+        member_field("y"),
+        real(2.5),
+        vec![3, 255, 1, 9, 0],
+    ]
+    .concat();
+    for (op, rhs, x, y) in [
+        (0, integer(2), Value::Integer(5), Value::Real(4.5)),
+        (1, integer(2), Value::Integer(1), Value::Real(0.5)),
+        (2, integer(2), Value::Integer(6), Value::Real(5.0)),
+        (3, integer(2), Value::Integer(1), Value::Real(1.25)),
+    ] {
+        let main = [load_object("Vector2D"), rhs, vec![12, op, 9, 0]].concat();
+        let source = function_program(&main, &[("Vector2D::Vector2D", ctor.clone())]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        vm.step().unwrap();
+        let original = object(&vm.resolve(&vm.stack()[0]).unwrap());
+        run_existing(&mut vm, 8);
+        let result = object(vm.returned().unwrap());
+        assert!(!result.same_owner(&original));
+        let (names, fields) = result.snapshot();
+        assert_eq!(names, vec!["x", "y"]);
+        assert_eq!(fields[0].value, x);
+        assert_eq!(fields[1].value, y);
+        assert_eq!(original.snapshot().1[0].value, Value::Integer(3));
+    }
+    // Plain left object/number converts RHS Vector2D through its x field.
+    let main = [integer(2), load_object("Vector2D"), vec![12, 0, 9, 0]].concat();
+    let source = function_program(&main, &[("Vector2D::Vector2D", ctor)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Real(5.0)));
+    // A nested vector x field recursively constructs a fresh nested owner.
+    let globals = global_pair(descriptor_obj("Vector2D"), descriptor_obj("Vector2D"));
+    let a = || vec![2, 3, 4, 0, 0, 0, 0];
+    let b = || vec![2, 3, 4, 1, 0, 0, 0];
+    let code = [
+        b(),
+        key_element("x"),
+        integer(5),
+        vec![3, 255, 1],
+        a(),
+        key_element("x"),
+        b(),
+        vec![3, 255, 1],
+        a(),
+        integer(2),
+        vec![12, 0, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 16);
+    let result = object(vm.returned().unwrap());
+    let nested = object(&result.snapshot().1[0].value);
+    assert_eq!(nested.snapshot().1[0].value, Value::Integer(7));
+    assert_eq!(nested.snapshot().1[1].value, Value::Real(2.0));
+    // Shared nested DAG would expand exponentially in source's recursive
+    // vector expression. Explicit work refusal precedes result publication.
+    let mut code = [
+        enter("Top", &[]),
+        new_object("prev", "Vector2D"),
+        new_object("curr", "Vector2D"),
+    ]
+    .concat();
+    for _ in 0..17 {
+        code.extend(
+            [
+                local_index(1),
+                load_object("Vector2D"),
+                vec![3, 255, 1],
+                local_index(1),
+                key_element("x"),
+                local_index(0),
+                vec![3, 255, 1],
+                local_index(1),
+                key_element("y"),
+                local_index(0),
+                vec![3, 255, 1],
+                local_index(0),
+                local_index(1),
+                vec![3, 255, 1],
+            ]
+            .concat(),
+        );
+    }
+    code.extend([local_index(0), integer(1), vec![12, 0, 9, 0]].concat());
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    let mut refused = false;
+    for _ in 0..500 {
+        match vm.step() {
+            Ok(Step::Running) => {}
+            Err(Error::Unsupported(Unsupported::VectorOperationLimit)) => {
+                refused = true;
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(refused);
+    assert!(vm.stack().is_empty());
+    // Existing real-to-text formatting boundary remains explicit inside
+    // recursive vector Add, rather than inventing a formatted value.
+    let ctor = [
+        enter("Ctor", &[(0, "this")]),
+        member_field("x"),
+        string("12"),
+        vec![3, 255, 9, 0],
+    ]
+    .concat();
+    let main = [load_object("Vector2D"), real(-0.1), vec![12, 0, 9, 0]].concat();
+    let source = function_program(&main, &[("Vector2D::Vector2D", ctor)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::RealStringFormat))
+    );
+    // The node count alone would admit both shared-large-leaf DAGs. A
+    // cumulative result budget must refuse before cloning the next leaf.
+    // 64 * 32,769 slots exceeds the element budget with only 127 vector
+    // nodes; 64 * 2,048 * 1KiB strings exceeds bytes well before slots.
+    for (descriptor, levels, rhs) in [
+        (
+            descriptor_array(&vec![descriptor_int(0); 32_768]),
+            5,
+            integer(1),
+        ),
+        (
+            descriptor_array(&vec![descriptor_string(&"x".repeat(1024)); 2048]),
+            5,
+            integer(1),
+        ),
+        (descriptor_string(&"x".repeat(60_000)), 9, string("z")),
+    ] {
+        let globals = global_pair(descriptor, descriptor_int(0));
+        let mut code = [
+            enter("Top", &[]),
+            new_object("prev", "Vector2D"),
+            new_object("curr", "Vector2D"),
+        ]
+        .concat();
+        for field in ["x", "y"] {
+            code.extend(
+                [
+                    local_index(0),
+                    key_element(field),
+                    vec![2, 3, 4, 0, 0, 0, 0],
+                    vec![3, 255, 1],
+                ]
+                .concat(),
+            );
+        }
+        for _ in 0..levels {
+            code.extend(
+                [
+                    local_index(1),
+                    load_object("Vector2D"),
+                    vec![3, 255, 1],
+                    local_index(1),
+                    key_element("x"),
+                    local_index(0),
+                    vec![3, 255, 1],
+                    local_index(1),
+                    key_element("y"),
+                    local_index(0),
+                    vec![3, 255, 1],
+                    local_index(0),
+                    local_index(1),
+                    vec![3, 255, 1],
+                ]
+                .concat(),
+            );
+        }
+        code.extend([local_index(0), rhs, vec![12, 0, 9, 0]].concat());
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        let mut refused = false;
+        for _ in 0..300 {
+            match vm.step() {
+                Ok(Step::Running) => {}
+                Err(Error::Unsupported(Unsupported::VectorOperationLimit)) => {
+                    refused = true;
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(refused);
+        assert!(vm.stack().is_empty());
+        assert_eq!(vm.step(), Err(Error::UnsupportedStopped));
+    }
+}
+#[test]
+fn pure_object_float_priority_division_guard_and_recursive_bounds() {
+    for (x, has_x, expected) in [
+        (integer(2), true, 3.0),
+        (vec![2, 0, 1], true, 1.0),
+        (integer(0), false, 8.0),
+    ] {
+        let mut ctor = enter("Ctor", &[(0, "this")]);
+        ctor.extend([member_field("value"), integer(7), vec![3, 255, 1]].concat());
+        if has_x {
+            ctor.extend([member_field("x"), x, vec![3, 255, 1]].concat());
+        }
+        ctor.extend([9, 0]);
+        let main = [load_object("Box"), integer(1), vec![12, 0, 9, 0]].concat();
+        let source = function_program(&main, &[("Box::Box", ctor)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 8);
+        assert_eq!(vm.returned(), Some(&Value::Real(expected)));
+    }
+    // Denominator zero does not convert the unqualified numerator string.
+    let code = [string("bad numeric"), integer(0), vec![12, 3, 9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Real(0.0)));
+    // Build a real acyclic object field chain beyond the qualified recursive
+    // depth; no synthetic value injection or cyclic alias.
+    let mut code = [
+        enter("Top", &[]),
+        new_object("prev", "Box"),
+        new_object("curr", "Box"),
+    ]
+    .concat();
+    for _ in 0..34 {
+        code.extend(
+            [
+                local_index(1),
+                load_object("Box"),
+                vec![3, 255, 1],
+                local_index(1),
+                key_element("x"),
+                local_index(0),
+                vec![3, 255, 1],
+                local_index(0),
+                local_index(1),
+                vec![3, 255, 1],
+            ]
+            .concat(),
+        );
+    }
+    code.extend([local_index(0), vec![13, 1, 9, 0]].concat());
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    let mut refused = false;
+    for _ in 0..500 {
+        match vm.step() {
+            Ok(Step::Running) => {}
+            Err(Error::Unsupported(Unsupported::ObjectNumericDepth)) => {
+                refused = true;
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(refused);
+}
+
+#[test]
+fn pure_scalar_reference_keys_array_conversion_and_null_names() {
+    use urgal_entis_native_adapter::storage::HashKey;
+    let globals = global_pair(
+        descriptor_array(&[descriptor_int(7), descriptor_int(8)]),
+        descriptor_int(0),
+    );
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    for (key, index, expected) in [
+        (string("1"), 1, Value::Integer(8)),
+        (real(1.9), 1, Value::Integer(8)),
+        (real(-0.9), 0, Value::Integer(7)),
+        (string("-1"), -1, Value::Null),
+    ] {
+        let code = [g(), key, vec![11, 9, 0]].concat();
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        for _ in 0..3 {
+            vm.step().unwrap();
+        }
+        assert!(
+            matches!(&vm.stack()[0],Item::ArrayRef{index:i,key,..} if *i==index&&!matches!(key,HashKey::Integer(_)))
+        );
+        assert_eq!(vm.step(), Ok(Step::Halted));
+        assert_eq!(vm.returned(), Some(&expected));
+    }
+    let code = [
+        g(),
+        real(1.9),
+        vec![11],
+        integer(9),
+        vec![3, 255, 1],
+        g(),
+        key_element("1"),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(9)));
+    let code = [g(), string("invalid"), vec![11, 9, 0]].concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::StringNumericCoercion))
+    );
+    let code = [
+        load_object("Box"),
+        vec![2, 0, 1, 11],
+        integer(7),
+        vec![3, 255, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(7)));
+    let code = [vec![2, 0, 1], vec![10, 1], integer(7), vec![3, 255, 9, 0]].concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..3 {
+        vm.step().unwrap();
+    }
+    assert_eq!(vm.step(), Err(Error::StoreIndexLimit));
+    let code = [
+        enter("Top", &[]),
+        new_local("<null>", 4),
+        integer(5),
+        vec![3, 255, 2, 1, 2, 9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 8);
+    assert_eq!(vm.returned(), Some(&Value::Integer(5)));
+}
+#[test]
+fn pure_real_null_hash_key_equivalence_and_retention() {
+    use urgal_entis_native_adapter::storage::HashKey;
+    let globals = global_pair(dw(3).to_vec(), dw(3).to_vec());
+    let g = || vec![2, 3, 4, 0, 0, 0, 0];
+    for (a, b, raw) in [
+        (-0.0, 0.0, 0x8000000000000000),
+        (
+            f64::from_bits(0xfff8000000000001),
+            f64::from_bits(0x7ff0000000000001),
+            0xfff8000000000001,
+        ),
+    ] {
+        let code = [
+            g(),
+            real(a),
+            vec![11],
+            integer(7),
+            vec![3, 255, 1],
+            g(),
+            real(b),
+            vec![11],
+            integer(8),
+            vec![3, 255, 1],
+            g(),
+            real(b),
+            vec![11, 9, 0],
+        ]
+        .concat();
+        let source = program(&code, &[section("global", &globals)]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 16);
+        assert_eq!(vm.returned(), Some(&Value::Integer(8)));
+        let entries = hash(&vm.names(Lane::Global).entries()[0].value).snapshot();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(entries[0].0,HashKey::Real(bits) if bits==raw));
+    }
+    let code = [
+        g(),
+        element(1),
+        integer(7),
+        vec![3, 255, 1],
+        g(),
+        real(1.0),
+        vec![11],
+        integer(8),
+        vec![3, 255, 1],
+        g(),
+        vec![2, 0, 1, 11],
+        integer(9),
+        vec![3, 255, 1],
+        g(),
+        vec![2, 0, 1],
+        call("Remove", 2, 2),
+        vec![1],
+        g(),
+        call("GetLength", 1, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    run_existing(&mut vm, 32);
+    assert_eq!(vm.returned(), Some(&Value::Integer(2)));
+    let entries = hash(&vm.names(Lane::Global).entries()[0].value).snapshot();
+    assert!(matches!(entries[0].0, HashKey::Integer(1)));
+    assert!(matches!(entries[1].0,HashKey::Real(bits) if bits==1.0f64.to_bits()));
+    let code = [
+        g(),
+        real(0.1),
+        vec![11],
+        integer(7),
+        vec![3, 255, 1],
+        g(),
+        integer(0),
+        call("GetTagName", 2, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &globals)]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    for _ in 0..8 {
+        vm.step().unwrap();
+    }
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::RealStringFormat))
+    );
+}
+
+#[test]
+fn unicode_function_lookup_exact_precedence_and_simple_lowercase() {
+    for (a, b, q) in [
+        ("ÉX", "éx", "Éx"),
+        ("İX", "ix", "Ix"),
+        ("ΣX", "σx", "σX"),
+        ("ẞX", "ßx", "ẞx"),
+        ("𐐀X", "𐐨x", "𐐀x"),
+        ("KX", "kx", "Kx"),
+        ("ＡX", "ａx", "Ａx"),
+    ] {
+        for (query, expected) in [(a, 2), (b, 3), (q, 3)] {
+            for mode in [2, 3, 5] {
+                let main = if mode == 2 {
+                    [string(query), call("Call", 1, 2), vec![9, 0]].concat()
+                } else {
+                    [call(query, 0, mode), vec![9, 0]].concat()
+                };
+                let body = |n| [enter("Frame", &[]), integer(n), vec![9, 0]].concat();
+                let source = function_program(&main, &[(a, body(1)), (a, body(2)), (b, body(3))]);
+                let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+                run_existing(&mut vm, 16);
+                assert_eq!(vm.returned(), Some(&Value::Integer(expected)));
+            }
+        }
+    }
+    for query in ["SS", "ς", "e\u{0301}", "i\u{0307}"] {
+        let main = [string(query), call("Call", 1, 2), vec![9, 0]].concat();
+        let body = [enter("Frame", &[]), integer(1), vec![9, 0]].concat();
+        let source = function_program(
+            &main,
+            &[
+                ("ß", body.clone()),
+                ("Σ", body.clone()),
+                ("é", body.clone()),
+                ("İ", body),
+            ],
+        );
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        vm.step().unwrap();
+        assert_eq!(vm.step(), Err(Error::StringFunctionMissing(query.into())));
+    }
+}
+
+#[test]
+fn unicode_function_lookup_named_entry_and_member_modes() {
+    let body = |n| [enter("Frame", &[]), integer(n), vec![9, 0]].concat();
+    let source = function_program(&[9, 1], &[("İX", body(1)), ("ix", body(2))]);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    assert_eq!(
+        vm.call_function_sync("Ix", vec![], 16).unwrap().result,
+        Value::Integer(2)
+    );
+    vm.start_entry("İX", vec![]).unwrap();
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(1)));
+    for (query, explicit, implicit) in [("ÉX", 2, 2), ("éx", 3, 4), ("Éx", 3, 4)] {
+        let body = |n| [enter("Frame", &[(0, "this")]), integer(n), vec![9, 0]].concat();
+        let main = [vec![2, 0, 0], name("Box"), call(query, 1, 2), vec![9, 0]].concat();
+        let source = function_program(
+            &main,
+            &[
+                ("Box::ÉX", body(1)),
+                ("Box::ÉX", body(2)),
+                ("box::éx", body(3)),
+            ],
+        );
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 16);
+        assert_eq!(vm.returned(), Some(&Value::Integer(explicit)));
+        let main = [vec![2, 0, 0], name("Box"), call("Outer", 1, 2), vec![9, 0]].concat();
+        let outer = [
+            enter("Outer", &[(0, "this")]),
+            call(query, 0, 5),
+            vec![9, 0],
+        ]
+        .concat();
+        let global = [enter("Global", &[]), integer(4), vec![9, 0]].concat();
+        let source = function_program(
+            &main,
+            &[
+                ("Box::Outer", outer),
+                ("Box::ÉX", body(1)),
+                ("Box::ÉX", body(2)),
+                ("box::éx", body(3)),
+                ("éx", global),
+            ],
+        );
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        run_existing(&mut vm, 16);
+        assert_eq!(vm.returned(), Some(&Value::Integer(implicit)));
+    }
+}
+
+#[test]
+fn pure_bounded_real_text_scalar_collection_and_key_formatting() {
+    for (value, expected) in [
+        (0.0, "0.0"),
+        (-0.0, "0.0"),
+        (1.0, "1.0"),
+        (-2.5, "-2.5"),
+        (1.0 / 256.0, "0.00390625"),
+        (1048576.0, "1048576.0"),
+        (-1048575.99609375, "-1048575.99609375"),
+        (f64::INFINITY, "inf"),
+        (f64::NEG_INFINITY, "-inf"),
+        (f64::NAN, "nan"),
+        (f64::from_bits(0xfff8000000000001), "nan"),
+    ] {
+        assert_eq!(
+            run(&[string("x"), real(value), vec![12, 0, 9, 0]].concat()),
+            Value::String(format!("x{expected}"))
+        );
+        assert_eq!(
+            run(&[string(""), real(value), vec![3, 255, 9, 0]].concat()),
+            Value::String(expected.into())
+        );
+        assert_eq!(
+            run(&[
+                string("x"),
+                immediate_array(),
+                real(value),
+                vec![12, 0, 12, 0, 9, 0]
+            ]
+            .concat()),
+            Value::String(format!("x[{expected}]"))
+        );
+        assert_eq!(
+            run(&[string(expected), real(value), vec![14, 3, 9, 0]].concat()),
+            Value::Integer(-1)
+        );
+        let code = [
+            vec![2, 3, 6],
+            name("h"),
+            vec![2, 0, 3],
+            vec![3, 255, 1, 2, 3, 6],
+            name("h"),
+            real(value),
+            vec![11],
+            integer(7),
+            vec![3, 255, 1, 2, 3, 6],
+            name("h"),
+            integer(0),
+            call("GetTagName", 2, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        assert_eq!(run(&code), Value::String(expected.into()));
+    }
+}
+#[test]
+fn pure_real_text_explicit_domain_boundary() {
+    for value in [0.1, f64::from_bits(1), 1048576.00390625, -1048577.0, 1e100] {
+        let code = [string("x"), real(value), vec![12, 0, 9, 0]].concat();
+        let source = program(&code, &[]);
+        let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+        vm.step().unwrap();
+        vm.step().unwrap();
+        assert_eq!(
+            vm.step(),
+            Err(Error::Unsupported(Unsupported::RealStringFormat))
+        );
+        assert_eq!(vm.step(), Err(Error::UnsupportedStopped));
+    }
+}
+
+#[test]
+fn native_window_updates_callback_order_lifecycle_and_authored_precedence() {
+    use std::{cell::RefCell, rc::Rc};
+    use urgal_entis_native_adapter::pure_vm::{RedrawRequest, WindowUpdates};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let main = [
+        call("UpdateWindow", 0, 3),
+        vec![1],
+        integer(7),
+        call("Window::UpdateWindow", 1, 5),
+        vec![1],
+        call("UpdateWindow", 0, 3),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&main, &[]);
+    let mut vm = PureVm::new_with_window_updates(
+        admit_program(&source).unwrap(),
+        0,
+        WindowUpdates::new(move |r| sink.borrow_mut().push(r)),
+    );
+    vm.step().unwrap();
+    assert_eq!(vm.window_updates().unwrap().revision(), 1);
+    vm.step().unwrap();
+    vm.step().unwrap();
+    vm.step().unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        [RedrawRequest { revision: 1 }, RedrawRequest { revision: 2 }]
+    );
+    vm.window_updates_mut().unwrap().shutdown();
+    vm.window_updates_mut().unwrap().shutdown();
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(0)));
+    assert_eq!(vm.window_updates().unwrap().revision(), 2);
+    assert!(vm.window_updates().unwrap().is_shutdown());
+    assert_eq!(seen.borrow().len(), 2);
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::Call {
+            mode: 3,
+            name: "UpdateWindow".into()
+        }))
+    );
+
+    let body = [enter("Authored", &[]), integer(7), vec![9, 0]].concat();
+    let source = function_program(
+        &[call("UpdateWindow", 0, 3), vec![9, 0]].concat(),
+        &[("updatewindow", body)],
+    );
+    let mut vm = PureVm::new_with_window_updates(
+        admit_program(&source).unwrap(),
+        0,
+        WindowUpdates::new(|_| panic!("authored fallback must win")),
+    );
+    run_existing(&mut vm, 16);
+    assert_eq!(vm.returned(), Some(&Value::Integer(7)));
+    assert_eq!(vm.window_updates().unwrap().revision(), 0);
+}
+
+#[test]
+fn native_window_updates_fresh_load_and_sync_effects_persist() {
+    use std::{cell::RefCell, rc::Rc};
+    use urgal_entis_native_adapter::pure_vm::{PureLoad, WindowUpdates};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let ctor = [
+        enter("Ctor", &[(0, "this")]),
+        call("UpdateWindow", 0, 3),
+        vec![9, 0],
+    ]
+    .concat();
+    let main = [
+        enter("Main", &[]),
+        call("Window::UpdateWindow", 0, 5),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = function_program(
+        &[9, 1],
+        &[("Box::Box", ctor), ("main", main.clone()), ("Warm", main)],
+    );
+    let globals = [dw(1).to_vec(), name("box"), descriptor_obj("Box")].concat();
+    // Append the global section to the generated function program.
+    let mut source = source;
+    source.extend(section("global", &globals));
+    let len = (source.len() - 64) as u32;
+    source[56..60].copy_from_slice(&dw(len));
+    let PureLoad::Ready(mut vm) = PureVm::load_with_window_updates(
+        &source,
+        WindowUpdates::new(move |r| sink.borrow_mut().push(r.revision)),
+    )
+    .unwrap() else {
+        panic!("fresh load")
+    };
+    assert_eq!(*seen.borrow(), [1]);
+    let saved_ip = vm.ip();
+    assert_eq!(
+        vm.call_function_sync("Warm", vec![], 8).unwrap().result,
+        Value::Integer(0)
+    );
+    assert_eq!(vm.ip(), saved_ip);
+    assert_eq!(*seen.borrow(), [1, 2]);
+    vm.start_entry("MAIN", vec![]).unwrap();
+    run_existing(&mut vm, 8);
+    assert_eq!(*seen.borrow(), [1, 2, 3]);
+    assert_eq!(vm.window_updates().unwrap().revision(), 3);
+    // Prologues execute before the ordinary named entry, and a failed
+    // prologue preserves its already-delivered redraw instead of rollback.
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let p1 = [call("UpdateWindow", 0, 3), vec![9, 0]].concat();
+    let p2 = [call("Window::UpdateWindow", 0, 5), vec![1, 12, 0]].concat();
+    let source = prologue_program(
+        &[p1, p2],
+        &[(
+            "main",
+            [enter("Main", &[]), integer(7), vec![9, 0]].concat(),
+        )],
+    );
+    let PureLoad::Ready(mut vm) = PureVm::load_with_window_updates(
+        &source,
+        WindowUpdates::new(move |r| sink.borrow_mut().push(r.revision)),
+    )
+    .unwrap() else {
+        panic!("prologue load")
+    };
+    let failed = vm.execute_prologues().unwrap_err();
+    assert_eq!(failed.executed, 1);
+    assert!(failed.failure.possible_effects);
+    assert_eq!(*log.borrow(), [1, 2]);
+    assert_eq!(vm.window_updates().unwrap().revision(), 2);
+}
+
+fn scene_global_program(code: &[u8], classes: &[(&str, &str)]) -> Vec<u8> {
+    let globals = classes
+        .iter()
+        .flat_map(|(n, c)| [name(n), descriptor_obj(c)].concat())
+        .collect::<Vec<_>>();
+    let globals = [dw(classes.len() as u32).to_vec(), globals].concat();
+    program(code, &[section("global", &globals)])
+}
+fn scene_ref(index: u32) -> Vec<u8> {
+    [vec![2, 3, 4], dw(index).to_vec()].concat()
+}
+fn scene_call(receiver: u32, method: &str, args: &[Vec<u8>]) -> Vec<u8> {
+    [
+        scene_ref(receiver),
+        args.concat(),
+        call(method, (args.len() + 1) as u32, 2),
+        vec![1],
+    ]
+    .concat()
+}
+
+#[test]
+fn native_host_scene_weak_window_roots_strong_children_and_reparent() {
+    use urgal_entis_native_adapter::{host_scene::HostScene, pure_vm::PureLoad};
+    let classes = [
+        ("w", "Window"),
+        ("p", "Sprite"),
+        ("c", "SuperSprite"),
+        ("q", "MessageSprite"),
+        ("w2", "Window"),
+    ];
+    let operations = [
+        scene_call(0, "AddSprite", &[integer(3), scene_ref(1)]),
+        scene_call(0, "AddSprite", &[integer(4), scene_ref(2)]),
+        scene_call(1, "AddSprite", &[integer(5), scene_ref(2)]),
+        scene_call(2, "AddSprite", &[integer(7), scene_ref(1)]), // cycle no-op
+        scene_call(1, "AddSprite", &[integer(8), scene_ref(3)]),
+        scene_call(1, "SetVisible", &[integer(-1)]),
+        scene_call(2, "SetTransparency", &[integer(999)]),
+        scene_call(4, "AddSprite", &[integer(9), scene_ref(2)]),
+        vec![9, 1],
+    ]
+    .concat();
+    let source = scene_global_program(&operations, &classes);
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| panic!("no redraw")), None)
+            .unwrap()
+    else {
+        panic!("scene load")
+    };
+    run_existing(&mut vm, 64);
+    let scene = vm.host_scene().unwrap();
+    let wins = scene.windows();
+    let sprites = scene.sprites();
+    assert_eq!(wins[0].roots, [1]);
+    assert_eq!(wins[1].roots, [2]);
+    assert_eq!(sprites[0].children, [3]);
+    assert!(sprites[0].visible);
+    assert_eq!(sprites[1].parent, None);
+    assert_eq!(sprites[1].window, Some(2));
+    assert_eq!(sprites[1].attachment_generation, 3);
+    assert_eq!(sprites[1].z, 9);
+    assert_eq!(sprites[1].transparency, 256);
+    assert_eq!(sprites[2].parent, Some(1));
+    // Global slots are null; assignments create the only script-owned
+    // references. Weak roots do not retain the new sprite after overwrite.
+    let null_globals = [
+        dw(2).to_vec(),
+        name("w"),
+        dw(1).to_vec(),
+        name("s"),
+        dw(1).to_vec(),
+    ]
+    .concat();
+    let code = [
+        scene_ref(0),
+        load_object("Window"),
+        vec![3, 255, 1],
+        scene_ref(1),
+        load_object("Sprite"),
+        vec![3, 255, 1],
+        scene_call(0, "AddSprite", &[integer(1), scene_ref(1)]),
+        scene_ref(1),
+        vec![2, 0, 1, 3, 255, 1, 9, 1],
+    ]
+    .concat();
+    let source = program(&code, &[section("global", &null_globals)]);
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| panic!("no redraw")), None)
+            .unwrap()
+    else {
+        panic!("scene load")
+    };
+    run_existing(&mut vm, 64);
+    assert!(vm.host_scene().unwrap().sprites().is_empty());
+    assert!(vm.host_scene().unwrap().windows()[0].roots.is_empty());
+}
+
+#[test]
+fn native_host_scene_redraw_identity_and_qualified_boundaries() {
+    use std::{cell::RefCell, rc::Rc};
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, WindowRedrawRequest},
+        pure_vm::{PureLoad, WindowUpdates},
+    };
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let code = [
+        scene_call(0, "UpdateWindow", &[]),
+        scene_call(1, "Refresh", &[]),
+        scene_call(0, "Refresh", &[]),
+        scene_ref(2),
+        call("GetType", 1, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = scene_global_program(
+        &code,
+        &[("w", "Window"), ("w2", "Window"), ("s", "MovieSprite")],
+    );
+    let PureLoad::Ready(mut vm) = PureVm::load_with_host_scene(
+        &source,
+        HostScene::new(move |r| sink.borrow_mut().push(r)),
+        Some(WindowUpdates::new(|_| panic!("member redraw distinct"))),
+    )
+    .unwrap() else {
+        panic!("scene load")
+    };
+    run_existing(&mut vm, 32);
+    assert_eq!(vm.returned(), Some(&Value::String("Sprite".into())));
+    assert_eq!(
+        *log.borrow(),
+        [
+            WindowRedrawRequest {
+                window: 1,
+                revision: 1
+            },
+            WindowRedrawRequest {
+                window: 2,
+                revision: 1
+            },
+            WindowRedrawRequest {
+                window: 1,
+                revision: 2
+            }
+        ]
+    );
+    assert_eq!(vm.window_updates().unwrap().revision(), 0);
+    let code = [load_object("Window"), call("SetFocus", 1, 2), vec![9, 0]].concat();
+    let source = program(&code, &[]);
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+    else {
+        panic!("scene load")
+    };
+    vm.step().unwrap();
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::Call {
+            mode: 2,
+            name: "SetFocus".into()
+        }))
+    );
+    let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::ObjectClass(
+            "Window".into()
+        )))
+    );
+    // An owner from another scene is rejected even through an existing
+    // compound argument, before a new named continuation is installed.
+    let body = [enter("Main", &[(0, "arg")]), local_index(0), vec![9, 0]].concat();
+    let target = function_program(&[9, 1], &[("main", body)]);
+    let PureLoad::Ready(mut target_vm) =
+        PureVm::load_with_host_scene(&target, HostScene::new(|_| {}), None).unwrap()
+    else {
+        panic!("scene load")
+    };
+    for code in [
+        [load_object("Sprite"), vec![9, 0]].concat(),
+        [immediate_array(), load_object("Sprite"), vec![12, 0, 9, 0]].concat(),
+    ] {
+        let source = program(&code, &[]);
+        let PureLoad::Ready(mut source_vm) =
+            PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+        else {
+            panic!("scene load")
+        };
+        run_existing(&mut source_vm, 8);
+        let foreign = source_vm.returned().unwrap().clone();
+        let prior = target_vm.ip();
+        assert_eq!(
+            target_vm.start_entry("main", vec![foreign]),
+            Err(Error::Unsupported(Unsupported::HostScene(
+                urgal_entis_native_adapter::host_scene::SceneError::ForeignOwner
+            )))
+        );
+        assert_eq!(target_vm.ip(), prior);
+        assert!(target_vm.frames().is_empty());
+    }
+}
+
+#[test]
+fn native_host_scene_external_entry_foreign_nested_preflight() {
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, SceneError},
+        pure_vm::PureLoad,
+    };
+    let null_global = [dw(1).to_vec(), name("holder"), dw(1).to_vec()].concat();
+    let nested = |container: Vec<u8>| {
+        [
+            scene_ref(0),
+            container,
+            vec![3, 255, 1],
+            scene_ref(0),
+            key_element("leaf"),
+            load_object("Sprite"),
+            vec![3, 255, 1],
+            scene_ref(0),
+            vec![9, 0],
+        ]
+        .concat()
+    };
+    let codes = [
+        [load_object("Sprite"), vec![9, 0]].concat(),
+        [immediate_array(), load_object("Sprite"), vec![12, 0, 9, 0]].concat(),
+        nested(vec![2, 0, 3]),
+        nested(load_object("Box")),
+    ];
+    let caller = [enter("Caller", &[]), integer(42), vec![9, 0]].concat();
+    let body = [
+        enter("F", &[(0, "arg")]),
+        vec![2, 3, 6],
+        name("effect"),
+        integer(99),
+        vec![3, 255, 9, 0],
+    ]
+    .concat();
+    let target = function_program(&caller, &[("F", body)]);
+    for hosted in [false, true] {
+        let mut target_vm = if hosted {
+            let PureLoad::Ready(vm) =
+                PureVm::load_with_host_scene(&target, HostScene::new(|_| {}), None).unwrap()
+            else {
+                panic!("load")
+            };
+            vm
+        } else {
+            PureVm::new(admit_program(&target).unwrap(), 0)
+        };
+        target_vm.step().unwrap();
+        target_vm.step().unwrap();
+        let ip = target_vm.ip();
+        let count = target_vm.executed();
+        let stack = target_vm.stack().to_vec();
+        for code in &codes {
+            let source = program(code, &[section("global", &null_global)]);
+            let PureLoad::Ready(mut source_vm) =
+                PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+            else {
+                panic!("load")
+            };
+            run_existing(&mut source_vm, 32);
+            let foreign = source_vm.returned().unwrap().clone();
+            let error = Error::Unsupported(Unsupported::HostScene(SceneError::ForeignOwner));
+            assert_eq!(
+                target_vm.start_entry("F", vec![foreign.clone()]),
+                Err(error.clone())
+            );
+            let fail = target_vm
+                .call_function_sync("F", vec![foreign], 16)
+                .unwrap_err();
+            assert_eq!(fail.cause, error);
+            assert_eq!(fail.steps, 0);
+            assert!(!fail.possible_effects);
+            assert_eq!(fail.ip, None);
+            assert_eq!(target_vm.ip(), ip);
+            assert_eq!(target_vm.executed(), count);
+            assert_eq!(target_vm.stack(), stack.as_slice());
+            assert_eq!(target_vm.frames().len(), 1);
+            assert_eq!(target_vm.frames()[0].name, "Caller");
+            assert!(target_vm.names(Lane::Global).get("effect").is_none());
+        }
+        // Refused preflight does not stop the already valid caller.
+        assert_eq!(target_vm.step(), Ok(Step::Halted));
+        assert_eq!(target_vm.returned(), Some(&Value::Integer(42)));
+    }
+}
+
+#[test]
+fn native_host_scene_mixed_object_find_identity() {
+    use urgal_entis_native_adapter::{host_scene::HostScene, pure_vm::PureLoad};
+    for (x, y, target, expected) in [(0, 1, 1, 1), (1, 0, 0, 1), (0, 1, 2, -1), (1, 0, 2, -1)] {
+        let code = [
+            immediate_array(),
+            scene_ref(x),
+            vec![12, 0],
+            scene_ref(y),
+            vec![12, 0],
+            scene_ref(target),
+            call("Find", 2, 2),
+            vec![9, 0],
+        ]
+        .concat();
+        let source = scene_global_program(
+            &code,
+            &[("host", "Sprite"), ("pure", "Box"), ("other", "Window")],
+        );
+        let PureLoad::Ready(mut vm) =
+            PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+        else {
+            panic!("load")
+        };
+        run_existing(&mut vm, 20);
+        assert_eq!(vm.returned(), Some(&Value::Integer(expected)));
+    }
+}
+
+#[test]
+fn native_blank_geometry_source_fixture_order_and_exact_projection() {
+    use std::{cell::RefCell, rc::Rc};
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, ProjectionError, SolidRect, WindowRedrawRequest},
+        pure_vm::PureLoad,
+    };
+    let decode = |s: &str| {
+        s.trim()
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let source = decode(include_str!("fixtures/blank_scene.hex"));
+    let expected = decode(include_str!("fixtures/blank_scene.rgba.hex"));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let PureLoad::Ready(mut vm) = PureVm::load_with_host_scene(
+        &source,
+        HostScene::new(move |r| sink.borrow_mut().push(r)),
+        None,
+    )
+    .unwrap() else {
+        panic!("load")
+    };
+    run_existing(&mut vm, 128);
+    assert_eq!(
+        *log.borrow(),
+        [WindowRedrawRequest {
+            window: 1,
+            revision: 1
+        }]
+    );
+    let scene = vm.host_scene().unwrap();
+    let plan = scene.project_blank_window(log.borrow()[0]).unwrap();
+    assert_eq!(plan.extent, [10, 8]);
+    assert_eq!(
+        plan.regions,
+        [
+            SolidRect {
+                x: 3,
+                y: 2,
+                width: 5,
+                height: 4,
+                rgba: [0, 255, 0, 255],
+                opacity_bits: 1.0f32.to_bits()
+            },
+            SolidRect {
+                x: 1,
+                y: 1,
+                width: 6,
+                height: 5,
+                rgba: [255, 0, 0, 255],
+                opacity_bits: 1.0f32.to_bits()
+            }
+        ]
+    );
+    // Test-only projection oracle; runtime does not produce a CPU frame.
+    let mut pixels = vec![0; 80 * 4];
+    for r in plan.regions {
+        for y in r.y..r.y + r.height {
+            for x in r.x..r.x + r.width {
+                let at = (y * 10 + x) as usize * 4;
+                let dst = pixels[at..at + 4].try_into().unwrap();
+                pixels[at..at + 4].copy_from_slice(&opacity_reference::source_over(
+                    dst,
+                    r.rgba,
+                    r.opacity_bits,
+                ));
+            }
+        }
+    }
+    assert_eq!(pixels, expected);
+    assert_eq!(
+        scene.project_blank_window(WindowRedrawRequest {
+            window: 1,
+            revision: 0
+        }),
+        Err(ProjectionError::StaleRevision)
+    );
+    assert_eq!(
+        scene.project_blank_window(WindowRedrawRequest {
+            window: 99,
+            revision: 1
+        }),
+        Err(ProjectionError::MissingWindow)
+    );
+}
+#[test]
+fn native_blank_geometry_exact_failure_and_unqualified_projection() {
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, SceneError, WindowRedrawRequest},
+        pure_vm::PureLoad,
+    };
+    let classes = [("w", "Window"), ("s", "Sprite")];
+    let code = [
+        scene_call(
+            0,
+            "CreateDisplay",
+            &[integer(0), integer(0), integer(8), integer(8)],
+        ),
+        scene_call(1, "CreateSprite", &[integer(0), integer(0), integer(-5)]),
+        scene_call(
+            1,
+            "CreateSprite",
+            &[integer(0), integer(16_777_217), integer(1)],
+        ),
+        scene_call(1, "SetBackColor", &[integer(-1), integer(1)]),
+        scene_call(1, "SetVisible", &[integer(1)]),
+        scene_call(1, "SetTransparency", &[integer(128)]),
+        scene_call(0, "AddSprite", &[integer(0), scene_ref(1)]),
+        scene_call(0, "Refresh", &[]),
+        vec![9, 1],
+    ]
+    .concat();
+    let source = scene_global_program(&code, &classes);
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+    else {
+        panic!("load")
+    };
+    run_existing(&mut vm, 64);
+    let scene = vm.host_scene().unwrap();
+    let sprite = &scene.sprites()[0];
+    assert_eq!(sprite.size, [1, 1]);
+    assert!(sprite.blank_bitmap);
+    assert_eq!(sprite.back_color, 0xffffff);
+    let plan = scene
+        .project_blank_window(WindowRedrawRequest {
+            window: 1,
+            revision: 1,
+        })
+        .unwrap();
+    assert_eq!(plan.regions.len(), 1);
+    assert_eq!(plan.regions[0].opacity_bits, 0.5f32.to_bits());
+    let code = [
+        load_object("Sprite"),
+        integer(0),
+        integer(16_384),
+        integer(16_384),
+        call("CreateSprite", 4, 2),
+        vec![9, 0],
+    ]
+    .concat();
+    let source = program(&code, &[]);
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+    else {
+        panic!("load")
+    };
+    for _ in 0..4 {
+        vm.step().unwrap();
+    }
+    assert_eq!(
+        vm.step(),
+        Err(Error::Unsupported(Unsupported::HostScene(
+            SceneError::Geometry
+        )))
+    );
+}
+
+#[test]
+fn native_blank_opacity_source_ties_and_inherited_byte_state() {
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, WindowRedrawRequest},
+        pure_vm::PureLoad,
+    };
+    let decode = |s: &str| {
+        s.trim()
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for (src, rgba, opacities) in [
+        (
+            include_str!("fixtures/blank_alpha_tie_scene.hex"),
+            include_str!("fixtures/blank_alpha_tie_scene.rgba.hex"),
+            [57.0f32 / 256.0, 16.0 / 256.0],
+        ),
+        (
+            include_str!("fixtures/blank_alpha_fma_scene.hex"),
+            include_str!("fixtures/blank_alpha_fma_scene.rgba.hex"),
+            [21.0f32 / 256.0, 18.0 / 256.0],
+        ),
+        (
+            include_str!("fixtures/blank_alpha_inherited_scene.hex"),
+            include_str!("fixtures/blank_alpha_inherited_scene.rgba.hex"),
+            [0.5, 0.25],
+        ),
+    ] {
+        let source = decode(src);
+        let expected = decode(rgba);
+        let PureLoad::Ready(mut vm) =
+            PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+        else {
+            panic!("load")
+        };
+        run_existing(&mut vm, 128);
+        let plan = vm
+            .host_scene()
+            .unwrap()
+            .project_blank_window(WindowRedrawRequest {
+                window: 1,
+                revision: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            plan.regions
+                .iter()
+                .map(|r| r.opacity_bits)
+                .collect::<Vec<_>>(),
+            opacities.map(f32::to_bits)
+        );
+        let mut pixels = vec![0; plan.extent[0] as usize * plan.extent[1] as usize * 4];
+        for r in plan.regions {
+            for y in r.y..r.y + r.height {
+                for x in r.x..r.x + r.width {
+                    let at = (y * plan.extent[0] + x) as usize * 4;
+                    let dst = pixels[at..at + 4].try_into().unwrap();
+                    pixels[at..at + 4].copy_from_slice(&opacity_reference::source_over(
+                        dst,
+                        r.rgba,
+                        r.opacity_bits,
+                    ));
+                }
+            }
+        }
+        assert_eq!(pixels, expected);
+    }
+    // Mathematical rational rounding gives [70,...] and explicit FMA
+    // gives blue142 in these source-observed ties; neither is acceptable.
+    assert_eq!(
+        opacity_reference::source_over(
+            [44, 177, 77, 57],
+            [155, 122, 68, 255],
+            (16.0f32 / 256.0).to_bits()
+        ),
+        [69, 164, 75, 69]
+    );
+    assert_eq!(
+        opacity_reference::source_over(
+            [177, 137, 210, 21],
+            [92, 119, 69, 255],
+            (18.0f32 / 256.0).to_bits()
+        ),
+        [136, 128, 143, 37]
+    );
+}
+
+#[test]
+fn native_blank_opacity_deeper_unqualified_grid_refuses() {
+    use urgal_entis_native_adapter::{
+        host_scene::{HostScene, ProjectionError, WindowRedrawRequest},
+        pure_vm::PureLoad,
+    };
+    let mut code = scene_call(
+        0,
+        "CreateDisplay",
+        &[integer(0), integer(0), integer(8), integer(8)],
+    );
+    for sprite in 1..=3 {
+        code.extend(scene_call(sprite, "SetVisible", &[integer(1)]));
+        code.extend(scene_call(sprite, "SetTransparency", &[integer(1)]));
+    }
+    code.extend(scene_call(
+        3,
+        "CreateSprite",
+        &[integer(0), integer(1), integer(1)],
+    ));
+    code.extend(scene_call(
+        3,
+        "SetBackColor",
+        &[integer(0xff1234), integer(1)],
+    ));
+    code.extend(scene_call(0, "AddSprite", &[integer(0), scene_ref(1)]));
+    code.extend(scene_call(1, "AddSprite", &[integer(0), scene_ref(2)]));
+    code.extend(scene_call(2, "AddSprite", &[integer(0), scene_ref(3)]));
+    code.extend(scene_call(0, "Refresh", &[]));
+    code.extend([9, 1]);
+    let source = scene_global_program(
+        &code,
+        &[
+            ("w", "Window"),
+            ("a", "Sprite"),
+            ("b", "Sprite"),
+            ("c", "Sprite"),
+        ],
+    );
+    let PureLoad::Ready(mut vm) =
+        PureVm::load_with_host_scene(&source, HostScene::new(|_| {}), None).unwrap()
+    else {
+        panic!("load")
+    };
+    run_existing(&mut vm, 128);
+    assert_eq!(
+        vm.host_scene()
+            .unwrap()
+            .project_blank_window(WindowRedrawRequest {
+                window: 1,
+                revision: 1
+            }),
+        Err(ProjectionError::Transparency)
+    );
+}
+
+#[test]
+fn native_bitmap_fill_generated_legacy_pixels() {
+    check_bitmap_fill_generated_legacy_pixels(
+        include_str!("fixtures/blank_bitmap_fill_scene.hex"),
+        include_str!("fixtures/blank_bitmap_fill_scene.rgba.hex"),
+    );
+}
+#[test]
+fn native_bitmap_stored_alpha_generated_legacy_pixels() {
+    check_bitmap_fill_generated_legacy_pixels(
+        include_str!("fixtures/blank_bitmap_alpha_scene.hex"),
+        include_str!("fixtures/blank_bitmap_alpha_scene.rgba.hex"),
+    );
+}
+fn check_bitmap_fill_generated_legacy_pixels(source: &str, rgba: &str) {
+    use std::{cell::RefCell, rc::Rc};
+    use urgal_entis_native_adapter::{host_scene::HostScene, pure_vm::PureLoad};
+    let decode = |s: &str| {
+        s.trim()
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let bytes = decode(source);
+    let expected = decode(rgba);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let PureLoad::Ready(mut vm) = PureVm::load_with_host_scene(
+        &bytes,
+        HostScene::new(move |r| sink.borrow_mut().push(r)),
+        None,
+    )
+    .unwrap() else {
+        panic!("load")
+    };
+    run_existing(&mut vm, 128);
+    assert_eq!(events.borrow().len(), 1);
+    let plan = vm
+        .host_scene()
+        .unwrap()
+        .project_blank_window(events.borrow()[0])
+        .unwrap();
+    assert_eq!(plan.extent, [8, 7]);
+    assert_eq!(plan.regions.len(), 8);
+    let mut pixels = vec![0; 8 * 7 * 4];
+    for r in plan.regions {
+        for y in r.y..r.y + r.height {
+            for x in r.x..r.x + r.width {
+                let at = (y * 8 + x) as usize * 4;
+                let dst = pixels[at..at + 4].try_into().unwrap();
+                pixels[at..at + 4].copy_from_slice(&opacity_reference::source_over(
+                    dst,
+                    r.rgba,
+                    r.opacity_bits,
+                ));
+            }
+        }
+    }
+    assert_eq!(pixels, expected);
 }

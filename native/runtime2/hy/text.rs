@@ -66,6 +66,14 @@ enum Phase {
     Revealing,
 }
 
+/// Exact logical prefix of the currently appended run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevealRun {
+    pub start_chars: usize,
+    pub total_chars: usize,
+    pub instant_prefix: bool,
+}
+
 /// One TEXT barrier. The host decides when the panel/paint actually releases.
 /// The visible buffer is owned here; speaker, voice, backlog, VM PC, save/ledger
 /// persistence and translated string interpolation remain outside this slice.
@@ -75,6 +83,7 @@ pub struct TextFlow {
     message_visible: bool,
     was_read: bool,
     pending_read: Option<ReadKey>,
+    reveal_run: Option<RevealRun>,
 }
 
 impl TextFlow {
@@ -85,6 +94,7 @@ impl TextFlow {
             message_visible,
             was_read: false,
             pending_read: None,
+            reveal_run: None,
         }
     }
 
@@ -148,6 +158,13 @@ impl TextFlow {
     }
 
     fn append(&mut self, text: String, elapsed: i64, calendar: &mut Calendar) {
+        let start_chars = self.message_buffer.chars().count();
+        let total_chars = start_chars + text.chars().count();
+        self.reveal_run = Some(RevealRun {
+            start_chars,
+            total_chars,
+            instant_prefix: text.starts_with("【"),
+        });
         self.message_buffer.push_str(&text);
         self.message_visible = true;
         self.phase = Phase::Revealing;
@@ -178,6 +195,7 @@ impl TextFlow {
             return None;
         }
         self.phase = Phase::Ready;
+        self.reveal_run = None;
         let key = self.pending_read.take();
         if completed { key } else { None }
     }
@@ -282,6 +300,9 @@ impl TextSession {
         std::mem::replace(&mut self.digest, digest)
     }
 
+    pub fn reveal_run(&self) -> Option<RevealRun> {
+        self.flow.reveal_run
+    }
     pub fn message(&self) -> &str {
         self.flow.message()
     }

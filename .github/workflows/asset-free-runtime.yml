@@ -162,7 +162,7 @@ jobs:
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
-            xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip
+            xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils
       - name: Format, lint, test and build the locked native workspace
         run: |
           set -euo pipefail
@@ -171,7 +171,7 @@ jobs:
           cargo +1.101.0 clippy --locked --all-targets -- -D warnings
           cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"
           # Hy is a normal root Cargo integration test. Require its actual
-          # forty-eight named test passes from this same all-targets invocation.
+          # seventy-eight named test passes from this same all-targets invocation.
           for test in subminute_signed_rollover_and_cap_match_generated_source \
             authored_year_limit_and_signed_endpoint_controls relative_and_authored_limits_remain_distinct \
             signed_native_millisecond_wrap_and_invalid_state_admission raw_cp932_units_match_independent_materialized_oracle \
@@ -198,10 +198,37 @@ jobs:
             sr01_cross_image_text_exact_digest_and_generation_restore sr01_choice_authored_operands_mask_navigation_and_one_shot_receipt \
             sr01_choice_underflow_full_stack_and_reset_epoch_remain_distinct sr01_hosted_timer_requires_negative_unlock_and_separate_resume_delivery \
             sr01_timer_analysis_signed_charge_underflow_and_reset_generation sr01_text_visibility_novel_motion_uses_nonzero_delivery_not_batch_ticks \
-            sr01_text_mode_confirm_override_and_separate_release_delivery sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates; do
+            sr01_text_mode_confirm_override_and_separate_release_delivery sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates \
+            sr01_audio_pairs_consumed_after_synchronous_play_and_stop_preserves_other_pair sr01_audio_loop_options_volume_rejection_and_source_underflow \
+            sr01_audio_unbound_or_declined_command_refuses_before_consumption sr01_stage_actor_shift_commit_selector_and_signal_state_order \
+            sr01_stage_wait_receipt_blocks_next_operand_and_reset_never_reuses_generation sr01_stage_unbound_or_declined_multi_event_refuses_transactionally \
+            sr01_weather_bank_and_tier_pair_updates_only_at_source_sites sr01_weather_compound_stage_rain_host_refusal_is_transactional \
+            sr01_map_projection_wait_index_and_full_stack_named_history sr01_world_invalid_no_event_and_map_host_refusal_are_explicit \
+            sr01_scene_request_counted_false_and_raw_interpolation_host_boundary sr01_media_rhythm_wait_owner_kind_and_signed_gauge_result \
+            sr01_ending_invalid_and_declined_flow_do_not_invent_media sr01_actor_shift_and_screen_fx_change_only_source_events \
+            sr01_short_audio_defaults_and_bgm_unlock_are_distinct sr01_extended_no_event_and_unlock_host_refusal_are_explicit \
+            sr01_calendar_display_signals_include_unchanged_and_clamped_state sr01_calendar_display_refusal_precedes_operand_mutation \
+            sr01_scene_table_order_duplicates_partial_and_limit sr01_scene_transfer_actual_image_and_calendar_atomic_completion \
+            sr01_scene_hosted_missing_digest_and_malformed_image_keep_pending_request sr01_native_session_dispatches_one_barrier_and_commits_read_before_next_text \
+            sr01_native_session_stage_choice_map_media_and_scene_receipts sr01_native_session_panel_ack_mode_confirm_and_positive_resume \
+            sr01_retained_stage_variant_and_logical_reveal_after_scene_load sr01_stage_variant_special_banks_and_typewriter_interval_source_rules \
+            sr01_avg_auto_wait_does_not_charge_voice_or_modal_time_or_new_barrier sr01_avg_manual_crop_ctrl_sides_and_choice_owner_preserve_vm_state \
+            sr01_avg_unread_reveal_clears_skip_toggle_not_held_ctrl sr01_avg_manual_confirm_fills_restored_partial_click_without_consuming; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
           done
-          grep -E '^test result: ok\. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -E '^test result: ok\. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          for test in generated_hy_actual_scene_stage_read_and_input_require_exact_presentation \
+            generated_hy_suspended_reveal_never_commits_read_or_accepts_input \
+            generated_hy_suspended_stage_never_releases_or_dispatches \
+            generated_hy_held_ctrl_reports_only_its_actual_click_dispatch \
+            generated_hy_choice_navigation_is_authored_and_input_follows_presented_selection \
+            generated_hy_choice_default_branch_and_reverse_navigation_are_actual_vm_dispatch \
+            generated_hy_choice_focus_suspend_and_held_ctrl_never_replay_unpainted_input \
+            generated_hy_choice_rejects_overlapping_command_without_mutating_pending_owner \
+            hy::generated::tests::generated_intermediate_stage_cannot_release_on_frozen_frame; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
+          done
+          grep -E '^test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test player_protocol::tests::positive_canonical_ids_and_matching_close_or_eof ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test player_protocol::tests::malformed_overlap_partial_and_long_input_are_refused ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
@@ -216,6 +243,11 @@ jobs:
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/native2-entis-target"
           cargo +1.101.0 fmt --manifest-path entis-adapter/Cargo.toml --all -- --check
+          cargo +1.101.0 clippy --manifest-path entis-adapter/Cargo.toml --locked --offline --all-targets -- -D warnings
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --lib | tee "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -Fx 'test host_scene::tests::native_bitmap_cells_overwrite_clear_limit_and_reset ... ok' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -Fx 'test host_scene::tests::native_bitmap_stored_alpha_and_effective_opacity ... ok' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
           cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_image | tee "$RUNNER_TEMP/native2-entis-tests.txt"
           for test in authored_fixed_width_vectors authored_literal_real_and_reference all_variable_operand_forms_and_targets \
             branch_order_and_bounds malformed_scalar_and_source_error_order authored_batch_boundary_and_size_caps; do
@@ -252,10 +284,25 @@ jobs:
             pure_member_dispatch_current_owner_and_inheritance pure_member_null_errors_get_type_and_checked_declaration_cap \
             pure_constructor_shared_state_and_isolated_continuation pure_constructor_failures_and_nested_budget \
             runtime_storage_constructors_preserve_order_and_live_initial_aliases runtime_storage_failure_keeps_prior_effects_and_stops_entry \
-            pure_startup_prologues_and_named_entry_replacement pure_startup_first_prologue_failure_and_sync_budget; do
+            pure_startup_prologues_and_named_entry_replacement pure_startup_first_prologue_failure_and_sync_budget \
+            pure_array_builtin_mutation_alias_and_retained_reference pure_collection_builtin_find_and_typed_hash_order \
+            pure_string_builtin_unicode_codepoint_and_case_semantics pure_string_builtin_reference_case_and_resolved_call_transfer \
+            pure_integer_builtin_dword_shift_rotate_and_reference_mutation pure_real_builtin_math_clamp_round_and_signed_zero \
+            pure_usage_matcher_ordered_capture_and_live_alias pure_usage_matcher_explicit_work_and_pattern_boundaries \
+            pure_global_rectangle_hit_boundaries_and_authored_precedence pure_null_primitive_member_no_reference_write_and_host_refusal \
+            pure_vector2d_recursive_left_arithmetic_and_fresh_ownership pure_object_float_priority_division_guard_and_recursive_bounds \
+            pure_scalar_reference_keys_array_conversion_and_null_names pure_real_null_hash_key_equivalence_and_retention \
+            unicode_function_lookup_exact_precedence_and_simple_lowercase unicode_function_lookup_named_entry_and_member_modes \
+            pure_bounded_real_text_scalar_collection_and_key_formatting pure_real_text_explicit_domain_boundary \
+            native_window_updates_callback_order_lifecycle_and_authored_precedence native_window_updates_fresh_load_and_sync_effects_persist \
+            native_host_scene_weak_window_roots_strong_children_and_reparent native_host_scene_redraw_identity_and_qualified_boundaries \
+            native_host_scene_external_entry_foreign_nested_preflight native_host_scene_mixed_object_find_identity \
+            native_blank_geometry_source_fixture_order_and_exact_projection native_blank_geometry_exact_failure_and_unqualified_projection \
+            native_blank_opacity_source_ties_and_inherited_byte_state native_blank_opacity_deeper_unqualified_grid_refuses \
+            native_bitmap_fill_generated_legacy_pixels native_bitmap_stored_alpha_generated_legacy_pixels; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"
           done
-          grep -E '^test result: ok\. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          grep -E '^test result: ok\. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
       # Test-only unchanged legacy comparison; the native Rust player,
       # library, adapter and APK do not depend on Godot.
       - name: Restore pinned Godot 4.7 archive for test-only Entis oracle
@@ -266,6 +313,14 @@ jobs:
       - name: Install exact existing official Godot for test-only Entis oracle
         working-directory: .
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Restore pinned Godot 4.8 archive for version-specific test-only source oracle
+        id: godot48_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-test-godot-4.8/Godot_v4.8-stable_linux.x86_64.zip
+          key: godot-4.8-linux-x86_64-df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+      - name: Install exact official Godot 4.8 test-only source profile
+        run: bash spikes/install-test-godot48.sh
       - name: Require actual generated Entis runtime storage and startup differential
         working-directory: native/runtime2/entis-adapter
         run: |
@@ -275,6 +330,40 @@ jobs:
           grep -Fx 'ENTIS_CSX_RUNTIME_STORAGE_DIFFERENTIAL=PASS cases=92 accepted=81 rejected=11' "$RUNNER_TEMP/native2-entis-runtime-storage-oracle.txt"
           GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --startup | tee "$RUNNER_TEMP/native2-entis-startup-oracle.txt"
           grep -Fx 'ENTIS_CSX_STARTUP_DIFFERENTIAL=PASS cases=15 receipts=178' "$RUNNER_TEMP/native2-entis-startup-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py | tee "$RUNNER_TEMP/native2-entis-container-oracle.txt"
+          grep -Fx 'ENTIS_CSX_CONTAINER_DIFFERENTIAL=PASS cases=240 accepted=30 rejected=210' "$RUNNER_TEMP/native2-entis-container-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --storage | tee "$RUNNER_TEMP/native2-entis-storage-oracle.txt"
+          grep -Fx 'ENTIS_CSX_STORAGE_DIFFERENTIAL=PASS cases=100 accepted=67 rejected=33' "$RUNNER_TEMP/native2-entis-storage-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --execution | tee "$RUNNER_TEMP/native2-entis-execution-oracle.txt"
+          grep -Fx 'ENTIS_CSX_EXECUTION_DIFFERENTIAL=PASS cases=11204 steps=48726 halted=10847 errors=356 running=1' "$RUNNER_TEMP/native2-entis-execution-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --window-updates | tee "$RUNNER_TEMP/native2-entis-window-updates-oracle.txt"
+          grep -Fx 'ENTIS_CSX_WINDOW_UPDATES_DIFFERENTIAL=PASS cases=132 steps=738 halted=120 errors=12 redraw_revisions=122' "$RUNNER_TEMP/native2-entis-window-updates-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --host-scene | tee "$RUNNER_TEMP/native2-entis-host-scene-oracle.txt"
+          grep -Fx 'ENTIS_CSX_HOST_SCENE_DIFFERENTIAL=PASS cases=93 steps=1094 halted=93 errors=0 running=0' "$RUNNER_TEMP/native2-entis-host-scene-oracle.txt"
+          # Known version-specific source math is tracked with complete
+          # pinned raw receipts and exact discrepancy identities, no skip.
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --observe-4.7-geometry | tee "$RUNNER_TEMP/native2-entis-geometry-47-observation.txt"
+          grep -Fx 'ENTIS_CSX_4_7_GEOMETRY_OBSERVATION=PASS cases=118 rgba_only_differences=58' "$RUNNER_TEMP/native2-entis-geometry-47-observation.txt"
+          GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --observe-4.8-execution | tee "$RUNNER_TEMP/native2-entis-execution-48-observation.txt"
+          grep -Fx 'ENTIS_CSX_4_8_EXECUTION_OBSERVATION=PASS cases=11204 abs_nan_sign_differences=2' "$RUNNER_TEMP/native2-entis-execution-48-observation.txt"
+          GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --host-geometry | tee "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
+          grep -Fx 'ENTIS_CSX_HOST_GEOMETRY_DIFFERENTIAL=PASS cases=118 steps=6515 halted=118 frames=123 pixels=6960' "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
+          GODOT="$GODOT48_BIN" GODOT47="$GODOT_BIN" python3 -B tests/container_oracle/run_opacity_probe.py --observe-4.7 | tee "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+          grep -Fx 'ENTIS_SOURCE_OPACITY_PROBE=PASS cases=98304 rational_differences=20 stored_alpha=257 bitmap_cases=98304' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+          grep -Fx 'ENTIS_SOURCE_OPACITY_4_7_OBSERVATION=PASS op_differences=91917 stored_differences=128 bitmap_differences=94593' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+      - name: Require actual generated Hy old-source differential
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash hy/source_oracle/run.sh "$GODOT_BIN" "$GODOT48_BIN" | tee "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_SOURCE_DIFFERENTIAL=PASS families=21 cases=8983' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=650 opcode=0x14 signal=8 exit=SIGABRT' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=1183 opcode=0x15 signal=8 exit=SIGABRT' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE=PASS godot=4.7 defined=6931 isolated_overflow=2' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE=PASS godot=4.8 defined=6933' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_BRANCH selected=0 asset=110 text=ONE actor=0' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_BRANCH selected=2 asset=120 text=NEXT actor=1' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_CHOICE_DIFFERENTIAL=PASS branches=2 receipts=2' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
       - name: Require actual Vulkan and surfaceless GL software GPU witnesses
         run: |
           set -euo pipefail
@@ -290,6 +379,27 @@ jobs:
           WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
             timeout --kill-after=5s 60s "$bin" gpu-smoke | tee "$RUNNER_TEMP/native2-gl.txt"
           grep -E '^gpu PASS backend=Gl type=Cpu adapter=.*llvmpipe.* frames=3 pixels_checked=384$' "$RUNNER_TEMP/native2-gl.txt"
+      - name: Require actual Entis generated Vulkan and surfaceless GL byte and scene witnesses
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-entis-gpu.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_blank_gpu -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-gpu-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_blank_gpu -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-gpu-gl.txt"
+          for backend in Vulkan Gl; do
+            log="$RUNNER_TEMP/native2-entis-gpu-${backend,,}.txt"
+            grep -Fx 'test generated_entis_blank_scene_gpu_owner_exact_legacy_pixels ... ok' "$log"
+            grep -Fx 'test generated_entis_opacity_gpu_exact_source_byte_probe ... ok' "$log"
+            grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out;' "$log"
+            grep -E "^ENTIS_BLANK_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* authored_redraws=8 submissions=8 pixels=462 physical_present=false$" "$log"
+            grep -E "^ENTIS_OPACITY_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* generated_cases=196608 cpu_frame_upload=false$" "$log"
+          done
       - name: Require actual miniaudio Null callback transport
         run: |
           set -euo pipefail
@@ -300,6 +410,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo +1.101.0 clippy --locked --all-targets --features desktop-window -- -D warnings
+          cargo +1.101.0 test --locked --features desktop-window --bin urgal-native-runtime \
+            window::bootstrap_tests::generated_hy_choice_input_is_one_edge_and_retires_without_replay \
+            -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-hy-choice-input.txt"
+          grep -Fx 'test window::bootstrap_tests::generated_hy_choice_input_is_one_edge_and_retires_without_replay ... ok' "$RUNNER_TEMP/native2-hy-choice-input.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-hy-choice-input.txt"
           cargo +1.101.0 build --locked --features desktop-window
       - name: Require real X11 Vulkan and GL window presentation and input receipts
         timeout-minutes: 4
@@ -339,6 +454,58 @@ jobs:
             timeout --kill-after=5s 120s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
             python3 -B spikes/window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-player-gl.txt"
           grep -Fx 'native2 player PASS backend=gl close=1 eof=1 refused=2' "$RUNNER_TEMP/native2-player-gl.txt"
+
+      - name: Require actual generated Hy owner GPU and X11 full-frame/input witnesses
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s spikes -p test_hy_window_player_x11.py
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-hy-xdg.XXXXXXXX")"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 45s "$bin" hy-gpu-smoke | tee "$RUNNER_TEMP/native2-hy-gpu-vulkan.txt"
+          grep -E '^hy gpu encoder PASS backend=Vulkan type=Cpu adapter=.*llvmpipe.* frames=2 pixels_checked=184320 owner_reads=0 window_present=0$' "$RUNNER_TEMP/native2-hy-gpu-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 45s "$bin" hy-gpu-smoke | tee "$RUNNER_TEMP/native2-hy-gpu-gl.txt"
+          grep -E '^hy gpu encoder PASS backend=Gl type=Cpu adapter=.*llvmpipe.* frames=2 pixels_checked=184320 owner_reads=0 window_present=0$' "$RUNNER_TEMP/native2-hy-gpu-gl.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan EGL_PLATFORM=x11 \
+            VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" vulkan | tee "$RUNNER_TEMP/native2-hy-window-vulkan.txt"
+          grep -Fx 'native2 generated Hy player PASS backend=vulkan full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-hy-window-vulkan.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-hy-window-gl.txt"
+          grep -Fx 'native2 generated Hy player PASS backend=gl full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-hy-window-gl.txt"
+
+      - name: Require actual generated Hy choice branches on both owned X11 backends
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-hy-choice-xdg.XXXXXXXX")"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan EGL_PLATFORM=x11 \
+            VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 100s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" vulkan choice | tee "$RUNNER_TEMP/native2-hy-choice-vulkan.txt"
+          grep -Fx 'native2 generated Hy choice PASS backend=vulkan branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2' "$RUNNER_TEMP/native2-hy-choice-vulkan.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 100s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" gl choice | tee "$RUNNER_TEMP/native2-hy-choice-gl.txt"
+          grep -Fx 'native2 generated Hy choice PASS backend=gl branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2' "$RUNNER_TEMP/native2-hy-choice-gl.txt"
+
+      - name: Save exact test-only Godot 4.8 archive after successful canonical main
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.godot48_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-test-godot-4.8/Godot_v4.8-stable_linux.x86_64.zip
+          key: godot-4.8-linux-x86_64-df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
 
   public-native2-siglus-upstream:
     name: Native2 clean upstream Siglus (embedded)

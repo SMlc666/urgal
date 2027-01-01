@@ -1167,7 +1167,7 @@ fn sr01_vm_growth_limits_and_unsupported_ops_are_explicit() {
 
     // Absent arithmetic selectors, scene transfer, and unknown values are outside this
     // pure family. Refusal is explicit, not a fake executed instruction.
-    for op in [0x11, 0x12, 0x30, 0x00ff] {
+    for op in [0x11, 0x12, 0x31, 0x00ff] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 5);
         emit_op(&mut body, op);
@@ -2084,7 +2084,7 @@ fn sr01_slot_banks_underflow_full_read_and_external_bank_refusal() {
     assert_eq!(vm.snapshot().stack[255], 1);
     assert_eq!(vm.snapshot().stop, Some(Stop::SystemFlagsNotBound));
     assert_eq!(vm.slot_banks().1[0], 1);
-    for op in [0x23, 0x30] {
+    for op in [0x23, 0x31] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 4);
         emit_op(&mut body, op);
@@ -3053,4 +3053,2043 @@ fn sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates() {
     assert_eq!(vm.text().unwrap().message(), "　　\n\n　　　");
     assert_eq!(vm.run_steps(3), 3); // backward row clears all
     assert_eq!(vm.text().unwrap().message(), "\n　");
+}
+
+#[derive(Default)]
+struct GeneratedAudioHost {
+    commands: std::cell::RefCell<Vec<(u32, vm::audio::AudioState, vm::audio::AudioCommand)>>,
+    reject: std::cell::Cell<bool>,
+    unlocks: std::cell::RefCell<Vec<(u32, u8)>>,
+    reject_unlock: std::cell::Cell<bool>,
+}
+impl vm::audio::AudioHost for GeneratedAudioHost {
+    fn accepts(&self, _: &vm::audio::AudioCommand) -> bool {
+        !self.reject.get()
+    }
+    fn command(
+        &self,
+        image: &ScriptImage<'_>,
+        state: &vm::audio::AudioState,
+        command: vm::audio::AudioCommand,
+    ) {
+        self.commands
+            .borrow_mut()
+            .push((image.id(), *state, command));
+    }
+    fn accepts_bgm_unlock(&self, _: &ScriptImage<'_>, _: u8) -> bool {
+        !self.reject_unlock.get()
+    }
+    fn bgm_unlocked(&self, image: &ScriptImage<'_>, track: u8) {
+        self.unlocks.borrow_mut().push((image.id(), track));
+    }
+}
+
+#[test]
+fn sr01_audio_pairs_consumed_after_synchronous_play_and_stop_preserves_other_pair() {
+    use vm::audio::AudioCommand as C;
+    let mut b = Vec::new();
+    // Voice pair first=2^32+7 (narrowed to 7), second=-9.
+    emit_imm(&mut b, 1, 65536);
+    emit_imm(&mut b, 1, 65536);
+    emit_op(&mut b, 0x13);
+    emit_imm(&mut b, 1, 7);
+    emit_op(&mut b, 0x16);
+    emit_imm(&mut b, 1, -9);
+    emit_op(&mut b, 0x4d);
+    for id in [18, 19] {
+        emit_imm(&mut b, 1, id);
+        emit_op(&mut b, 0x4b);
+    }
+    for (op, first, second) in [(0x57, 2, 3), (0x5b, -4, 5)] {
+        emit_imm(&mut b, 1, first);
+        emit_imm(&mut b, 1, second);
+        emit_op(&mut b, op);
+    }
+    emit_op(&mut b, 0x55); // SE stop does not consume pending SE pair.
+    emit_imm(&mut b, 1, 21);
+    emit_op(&mut b, 0x54);
+    emit_imm(&mut b, 1, 22);
+    emit_imm(&mut b, 1, -1);
+    emit_op(&mut b, 0x58);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x59);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedAudioHost::default();
+    while vm.step_with_services(None, Some(&host), None, None) {}
+    let commands = host.commands.borrow();
+    assert_eq!(commands.len(), 6);
+    assert_eq!(
+        commands[0].2,
+        C::VoicePlay {
+            id: 18,
+            pair: [7, -9]
+        }
+    );
+    assert_eq!(commands[0].1.pending_voice_pair, [7, -9]);
+    assert_eq!(commands[0].1.pending_voice_id, 18);
+    assert_eq!(
+        commands[1].2,
+        C::VoicePlay {
+            id: 19,
+            pair: [0, 0]
+        }
+    );
+    assert_eq!(commands[2].2, C::SeStop);
+    assert_eq!(commands[2].1.pending_se_pair, [2, 3]);
+    assert_eq!(
+        commands[3].2,
+        C::SeOnce {
+            id: 21,
+            pair: [2, 3]
+        }
+    );
+    assert_eq!(
+        commands[4].2,
+        C::EnvironmentPlay {
+            id: 22,
+            option: true,
+            pair: [-4, 5]
+        }
+    );
+    assert_eq!(commands[4].1.active_env_pair, [-4, 5]);
+    assert_eq!(commands[4].1.pending_env_pair, [-4, 5]);
+    assert_eq!(commands[5].2, C::EnvironmentStop { option: false });
+    let audio = vm.audio_state();
+    assert_eq!(audio.pending_voice_id, 19);
+    assert_eq!(audio.pending_voice_pair, [0; 2]);
+    assert_eq!(audio.pending_se_pair, [0; 2]);
+    assert_eq!(audio.pending_env_pair, [0; 2]);
+    assert_eq!(audio.active_env_id, -1);
+    assert_eq!(audio.active_env_pair, [-4, 5]);
+    vm.reset(0);
+    assert_eq!(vm.audio_state().pending_voice_id, -1);
+    assert_eq!(vm.audio_state().active_env_pair, [0; 2]);
+}
+
+#[test]
+fn sr01_audio_loop_options_volume_rejection_and_source_underflow() {
+    use vm::audio::{AudioChannel as Ch, AudioCommand as C};
+    let mut b = Vec::new();
+    for (op, id, option) in [(0x4e, 15, 0), (0x51, 16, -2)] {
+        emit_imm(&mut b, 1, id);
+        emit_imm(&mut b, 1, option);
+        emit_op(&mut b, op);
+    }
+    for (op, v) in [
+        (0x4f, 0),
+        (0x52, 7),
+        (0x4c, 101),
+        (0x4c, 0),
+        (0x50, 40),
+        (0x53, 75),
+        (0x56, -1),
+        (0x56, 100),
+        (0x5a, 12),
+    ] {
+        emit_imm(&mut b, 1, v);
+        emit_op(&mut b, op);
+    }
+    emit_op(&mut b, 0x4b); // empty stack gives zero id
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedAudioHost::default();
+    while vm.step_with_services(None, Some(&host), None, None) {}
+    let commands = host.commands.borrow();
+    assert_eq!(
+        commands[0].2,
+        C::BgmPlay {
+            id: 15,
+            looped: true,
+            option: false
+        }
+    );
+    assert_eq!(commands[0].1.looping_bgm_id, 15);
+    assert_eq!(
+        commands[1].2,
+        C::BgmPlay {
+            id: 16,
+            looped: false,
+            option: true
+        }
+    );
+    assert_eq!(commands[1].1.looping_bgm_id, -1);
+    assert_eq!(commands[2].2, C::BgmStop { option: false });
+    assert_eq!(commands[3].2, C::BgmStop { option: true });
+    assert_eq!(
+        commands[4].2,
+        C::Volume {
+            channel: Ch::Voice,
+            percent: 0
+        }
+    );
+    assert_eq!(
+        commands[5].2,
+        C::Volume {
+            channel: Ch::Bgm,
+            percent: 40
+        }
+    );
+    assert_eq!(
+        commands[6].2,
+        C::Volume {
+            channel: Ch::Bgm,
+            percent: 75
+        }
+    );
+    assert_eq!(
+        commands[7].2,
+        C::Volume {
+            channel: Ch::Se,
+            percent: 100
+        }
+    );
+    assert_eq!(
+        commands[8].2,
+        C::Volume {
+            channel: Ch::Environment,
+            percent: 12
+        }
+    );
+    assert_eq!(
+        commands[9].2,
+        C::VoicePlay {
+            id: 0,
+            pair: [0; 2]
+        }
+    );
+    assert_eq!(commands.len(), 10);
+    assert_eq!(
+        (
+            vm.audio_state().voice_volume_pct,
+            vm.audio_state().bgm_volume_pct,
+            vm.audio_state().se_volume_pct,
+            vm.audio_state().env_volume_pct
+        ),
+        (0, 75, 100, 12)
+    );
+}
+
+#[test]
+fn sr01_audio_unbound_or_declined_command_refuses_before_consumption() {
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, -1);
+    emit_op(&mut b, 0x50); // invalid volume emits nothing
+    emit_imm(&mut b, 1, 3);
+    emit_imm(&mut b, 1, 4);
+    emit_op(&mut b, 0x4d);
+    emit_imm(&mut b, 1, 123);
+    emit_op(&mut b, 0x4b);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(20), 6);
+    assert_eq!(vm.snapshot().stop, Some(Stop::AudioHostNotBound));
+    assert_eq!(vm.snapshot().stack, &[123]);
+    assert_eq!(vm.audio_state().pending_voice_pair, [3, 4]);
+    assert_eq!(vm.audio_state().pending_voice_id, -1);
+    let host = GeneratedAudioHost::default();
+    host.reject.set(true);
+    vm.reset(0);
+    while vm.step_with_services(None, Some(&host), None, None) {}
+    assert_eq!(
+        vm.snapshot().stop,
+        Some(Stop::UnsupportedAudioCommand(0x4b))
+    );
+    assert_eq!(vm.snapshot().stack, &[123]);
+    assert_eq!(vm.snapshot().executed, 6);
+    assert_eq!(vm.audio_state().pending_voice_pair, [3, 4]);
+    assert!(host.commands.borrow().is_empty());
+}
+
+#[derive(Default)]
+struct GeneratedStageHost {
+    commands: std::cell::RefCell<Vec<(u32, vm::stage::StageState, vm::stage::StageCommand)>>,
+    wait: std::cell::Cell<bool>,
+    reject_commit: std::cell::Cell<bool>,
+    map_requests: std::cell::RefCell<Vec<vm::stage::MapWait>>,
+    reject_map: std::cell::Cell<bool>,
+    reject_calendar: std::cell::Cell<bool>,
+    calendar_events: std::cell::RefCell<Vec<(u32, Calendar, vm::stage::CalendarNotification)>>,
+}
+impl vm::stage::StageHost for GeneratedStageHost {
+    fn accepts(
+        &self,
+        _: &ScriptImage<'_>,
+        _: &vm::stage::StageState,
+        command: &vm::stage::StageCommand,
+    ) -> bool {
+        !(self.reject_commit.get() && matches!(command, vm::stage::StageCommand::Commit(_)))
+    }
+    fn notify(
+        &self,
+        image: &ScriptImage<'_>,
+        state: &vm::stage::StageState,
+        command: vm::stage::StageNotification,
+    ) {
+        self.commands.borrow_mut().push((
+            image.id(),
+            *state,
+            vm::stage::StageCommand::Notify(command),
+        ));
+    }
+    fn commit(
+        &self,
+        image: &ScriptImage<'_>,
+        state: &vm::stage::StageState,
+        _: u64,
+        command: vm::stage::StageCommit,
+    ) -> vm::stage::StageDisposition {
+        self.commands.borrow_mut().push((
+            image.id(),
+            *state,
+            vm::stage::StageCommand::Commit(command),
+        ));
+        if self.wait.get() {
+            vm::stage::StageDisposition::AwaitPresentation
+        } else {
+            vm::stage::StageDisposition::Immediate
+        }
+    }
+    fn accepts_calendar(
+        &self,
+        _: &ScriptImage<'_>,
+        _: &Calendar,
+        _: vm::stage::CalendarNotification,
+    ) -> bool {
+        !self.reject_calendar.get()
+    }
+    fn calendar_changed(
+        &self,
+        image: &ScriptImage<'_>,
+        calendar: &Calendar,
+        command: vm::stage::CalendarNotification,
+    ) {
+        self.calendar_events
+            .borrow_mut()
+            .push((image.id(), calendar.clone(), command));
+    }
+    fn accepts_map(&self, _: &ScriptImage<'_>, _: &vm::stage::MapWait) -> bool {
+        !self.reject_map.get()
+    }
+    fn map_requested(&self, _: &ScriptImage<'_>, wait: vm::stage::MapWait) {
+        self.map_requests.borrow_mut().push(wait);
+    }
+}
+
+#[test]
+fn sr01_stage_actor_shift_commit_selector_and_signal_state_order() {
+    use vm::stage::{StageCommand as C, StageCommit as K, StageNotification as N};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 100);
+    emit_op(&mut b, 0x5c);
+    // Center actor then left actor shifts the existing center to right.
+    for (id, slot) in [(10, 1), (20, 0)] {
+        emit_imm(&mut b, 1, id);
+        emit_imm(&mut b, 1, slot);
+        emit_op(&mut b, 0x5f);
+    }
+    // Clear left, actor selector2 moves remaining flank to center, no BG commit.
+    emit_imm(&mut b, 1, 0);
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x66);
+    // Actor selector1 remaps to full stage transition2 and no record movement.
+    emit_imm(&mut b, 1, 30);
+    emit_imm(&mut b, 1, 2);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x65);
+    // Invalid slot still emits original input; bank unchanged.
+    emit_imm(&mut b, 1, 99);
+    emit_imm(&mut b, 1, -1);
+    emit_op(&mut b, 0x5f);
+    emit_op(&mut b, 0x67);
+    emit_op(&mut b, 0x68);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedStageHost::default();
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    let events = host.commands.borrow();
+    assert_eq!(events.len(), 10);
+    assert_eq!(events[0].2, C::Notify(N::BackgroundSet(100)));
+    assert_eq!((events[0].1.pending_bg, events[0].1.active_bg), (100, -1));
+    assert_eq!(events[2].1.pending_chars, [20, -1, 10]);
+    assert_eq!(events[2].1.shift_mode, 2);
+    assert_eq!(events[3].1.pending_chars, [-1, 10, -1]);
+    assert_eq!(events[3].1.shift_mode, 0);
+    assert_eq!(
+        events[4].2,
+        C::Commit(K::ActorBank {
+            chars: [-1, 10, -1],
+            move_mode: 0
+        })
+    );
+    assert_eq!(events[4].1.active_bg, -1);
+    assert_eq!(
+        events[6].2,
+        C::Commit(K::Full {
+            bg: 100,
+            chars: [10, -1, 30],
+            transition: 2,
+            move_mode: 0,
+            full_bank: true
+        })
+    );
+    assert_eq!(events[7].2, C::Notify(N::ActorSet { id: 99, slot: -1 }));
+    assert_eq!(events[7].1.pending_chars, [10, -1, 30]);
+    assert_eq!(
+        events[8].2,
+        C::Notify(N::ActorCommit {
+            mode: 3,
+            chars: [10, -1, 30]
+        })
+    );
+    assert_eq!(events[8].1.shift_mode, 3);
+    assert_eq!(
+        events[9].2,
+        C::Notify(N::ActorCommit {
+            mode: 4,
+            chars: [-1; 3]
+        })
+    );
+    assert_eq!(events[9].1.shift_mode, 4);
+    assert_eq!(vm.stage_state().shift_mode, 0);
+    assert_eq!(vm.stage_state().active_bg, 100);
+    assert_eq!(vm.stage_state().active_chars, [-1; 3]);
+}
+
+#[test]
+fn sr01_stage_wait_receipt_blocks_next_operand_and_reset_never_reuses_generation() {
+    use vm::stage::StageCommit as K;
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 123);
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x62);
+    emit_imm(&mut b, 1, 11);
+    emit_imm(&mut b, 1, 1);
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x65);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedStageHost::default();
+    host.wait.set(true);
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    let wait = vm.stage_wait().unwrap();
+    assert_eq!(wait.generation, 1);
+    assert_eq!(
+        wait.commit,
+        K::Full {
+            bg: 123,
+            chars: [-1; 3],
+            transition: 3,
+            move_mode: 0,
+            full_bank: true
+        }
+    );
+    assert_eq!(vm.snapshot().executed, 3);
+    assert!(!vm.complete_stage_wait(0));
+    assert!(vm.complete_stage_wait(1));
+    assert!(!vm.complete_stage_wait(1));
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    assert_eq!(
+        vm.stage_wait().unwrap().commit,
+        K::ActorBank {
+            chars: [-1, 11, -1],
+            move_mode: 0
+        }
+    );
+    assert_eq!(vm.snapshot().executed, 7);
+    vm.reset(0);
+    assert!(vm.stage_wait().is_none());
+    assert_eq!(vm.stage_state().active_bg, -1);
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    assert_eq!(vm.stage_wait().unwrap().generation, 3);
+    assert!(!vm.complete_stage_wait(2));
+    assert!(vm.complete_stage_wait(3));
+}
+
+#[test]
+fn sr01_stage_unbound_or_declined_multi_event_refuses_transactionally() {
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 44);
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x62);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(10), 2);
+    assert_eq!(vm.snapshot().stop, Some(Stop::StageHostNotBound));
+    assert_eq!(vm.snapshot().stack, &[44, 2]);
+    assert_eq!(vm.stage_state().pending_bg, -1);
+    let host = GeneratedStageHost::default();
+    host.reject_commit.set(true);
+    vm.reset(0);
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    assert_eq!(
+        vm.snapshot().stop,
+        Some(Stop::UnsupportedStageCommand(0x62))
+    );
+    assert_eq!(vm.snapshot().stack, &[44, 2]);
+    assert_eq!(vm.stage_state().pending_bg, -1);
+    assert!(host.commands.borrow().is_empty());
+    assert!(vm.stage_wait().is_none());
+}
+
+#[test]
+fn sr01_weather_bank_and_tier_pair_updates_only_at_source_sites() {
+    use vm::audio::{AudioChannel as Ch, AudioCommand as C};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x76); // place alone: no pair
+    emit_imm(&mut b, 1, 1001);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x62);
+    emit_imm(&mut b, 1, 149);
+    emit_op(&mut b, 0x91); // same tier
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x93); // tier3
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x63); // black preserves bank
+    emit_imm(&mut b, 1, 100);
+    emit_op(&mut b, 0x95); // tier4
+    emit_imm(&mut b, 1, -99);
+    emit_op(&mut b, 0x69); // overlay level independent
+    emit_op(&mut b, 0x6a);
+    emit_op(&mut b, 0x6b);
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x76); // still no pair yet
+    emit_imm(&mut b, 1, 250);
+    emit_op(&mut b, 0x91); // releases bank
+    emit_imm(&mut b, 1, 77);
+    emit_op(&mut b, 0x6c);
+    emit_imm(&mut b, 1, 45);
+    emit_op(&mut b, 0x83);
+    emit_imm(&mut b, 1, 101);
+    emit_op(&mut b, 0x83);
+    emit_op(&mut b, 0x77);
+    emit_op(&mut b, 0x92);
+    emit_op(&mut b, 0x94);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let stage = GeneratedStageHost::default();
+    let audio = GeneratedAudioHost::default();
+    while vm.step_with_services(None, Some(&audio), Some(&stage), None) {}
+    let events = audio.commands.borrow();
+    assert_eq!(
+        events.iter().map(|e| e.2).collect::<Vec<_>>(),
+        vec![
+            C::RainPair(7),
+            C::RainPair(8),
+            C::RainPair(9),
+            C::RainPair(-1),
+            C::Volume {
+                channel: Ch::Rain,
+                percent: 45
+            }
+        ]
+    );
+    assert_eq!(vm.snapshot().stack, &[3, 250, 4]);
+    let state = vm.stage_state();
+    assert_eq!(
+        (
+            state.place_id,
+            state.place_label_id,
+            state.rain_active,
+            state.rain_level,
+            state.rain_intensity
+        ),
+        (3, 77, false, 4, 250)
+    );
+    assert_eq!(vm.audio_state().rain_audio_id, -1);
+    assert_eq!(vm.audio_state().rain_volume_pct, 45);
+}
+
+#[test]
+fn sr01_weather_compound_stage_rain_host_refusal_is_transactional() {
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x76);
+    emit_imm(&mut b, 1, 100);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x62);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let stage = GeneratedStageHost::default();
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert_eq!(vm.snapshot().stop, Some(Stop::AudioHostNotBound));
+    assert_eq!(vm.snapshot().stack, &[100, 0]);
+    assert_eq!(vm.stage_state().active_bg, -1);
+    assert_eq!(vm.stage_state().pending_bg, -1);
+    assert_eq!(vm.stage_state().place_id, 2);
+    assert_eq!(stage.commands.borrow().len(), 1);
+    assert_eq!(vm.audio_state().rain_audio_id, -1);
+}
+
+#[test]
+fn sr01_map_projection_wait_index_and_full_stack_named_history() {
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x7d);
+    emit_imm(&mut b, 1, 15);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x7f);
+    emit_op(&mut b, 0x80);
+    emit_op(&mut b, 0x7e);
+    emit_op(&mut b, 0x80);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let stage = GeneratedStageHost::default();
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert!(vm.map_state().enabled[15]);
+    assert_eq!(vm.map_wait().unwrap().mask, 1);
+    assert!(!vm.consume_map_choice(1, 15));
+    assert!(!vm.consume_map_choice(0, 0));
+    assert!(vm.consume_map_choice(1, 0));
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert_eq!(vm.map_wait().unwrap().mask, 1023);
+    assert!(vm.consume_map_choice(2, 9));
+    assert_eq!(vm.snapshot().stack, &[0, 9]);
+    assert_eq!(vm.snapshot().ret_reg, 0);
+    assert_eq!(vm.stage_state().place_id, 0);
+    vm.reset(0);
+    assert_eq!(vm.map_state().enabled, [false; 16]);
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert_eq!(vm.map_wait().unwrap().generation, 3);
+    assert!(!vm.consume_map_choice(2, 0));
+
+    // Source map receipt can append at full stack. While named call is
+    // active, pop of the 257th value still records its exact sparse cell.
+    let mut main = Vec::new();
+    for _ in 0..254 {
+        emit_imm(&mut main, 1, 1);
+    }
+    emit_imm(&mut main, 1, 1);
+    emit_op(&mut main, 7);
+    emit_op(&mut main, 0x0f);
+    let mut f = Vec::new();
+    emit_imm(&mut f, 1, 7);
+    emit_imm(&mut f, 1, 8);
+    emit_op(&mut f, 0x80);
+    emit_op(&mut f, 0x02);
+    emit_op(&mut f, 0x0e);
+    let raw = script_image(
+        &[function(b"Main", &main, &[]), function(b"F", &f, &[])],
+        &[string_record(b"F")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert!(vm.has_named_call());
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert!(vm.consume_map_choice(1, 0));
+    assert_eq!(vm.snapshot().stack.len(), 257);
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert_eq!(vm.snapshot().stack[255], 8);
+}
+
+#[test]
+fn sr01_world_invalid_no_event_and_map_host_refusal_are_explicit() {
+    let mut b = Vec::new();
+    for (op, v) in [(0x76, 6), (0x93, 4), (0x97, -1), (0x98, -1), (0x83, 101)] {
+        emit_imm(&mut b, 1, v);
+        emit_op(&mut b, op);
+    }
+    emit_op(&mut b, 0x80);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(20), 10);
+    assert_eq!(vm.snapshot().stop, Some(Stop::MapHostNotBound));
+    assert_eq!(vm.stage_state().place_id, 0);
+    assert_eq!(vm.stage_state().rain_intensity, 100);
+    assert_eq!(vm.audio_state().rain_volume_pct, 100);
+    assert!(vm.map_wait().is_none());
+    vm.reset(0);
+    let stage = GeneratedStageHost::default();
+    stage.reject_map.set(true);
+    while vm.step_with_services(None, None, Some(&stage), None) {}
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnsupportedMapRequest));
+    assert_eq!(vm.snapshot().executed, 10);
+    assert!(stage.commands.borrow().is_empty());
+    assert!(stage.map_requests.borrow().is_empty());
+    assert!(vm.map_wait().is_none());
+}
+
+type GeneratedFlowEvent = (
+    u32,
+    Option<vm::flow::FlowWait>,
+    i64,
+    bool,
+    vm::flow::FlowRequest,
+);
+#[derive(Default)]
+struct GeneratedFlowHost {
+    commands: std::cell::RefCell<Vec<GeneratedFlowEvent>>,
+    reject: std::cell::Cell<bool>,
+}
+impl vm::flow::FlowHost for GeneratedFlowHost {
+    fn accepts(&self, _: &ScriptImage<'_>, _: &vm::flow::FlowCommand) -> bool {
+        !self.reject.get()
+    }
+    fn command(
+        &self,
+        image: &ScriptImage<'_>,
+        state: &vm::flow::FlowState,
+        halted: bool,
+        request: vm::flow::FlowRequest,
+    ) {
+        self.commands.borrow_mut().push((
+            image.id(),
+            state.wait,
+            state.pending_song_id,
+            halted,
+            request,
+        ));
+    }
+}
+
+#[test]
+fn sr01_scene_request_counted_false_and_raw_interpolation_host_boundary() {
+    use vm::flow::FlowCommand as C;
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x28);
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x30);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"neutral"), string_record(b"scene-$s1")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedFlowHost::default();
+    let mut ran = 0;
+    while vm.step_with_services(None, None, None, Some(&host)) {
+        ran += 1;
+    }
+    assert_eq!(ran, 4);
+    assert_eq!(vm.snapshot().executed, 5);
+    assert_eq!(vm.snapshot().stop, Some(Stop::SceneTransferRequested));
+    assert!(vm.snapshot().stack.is_empty());
+    assert_eq!(
+        vm.flow_state().scene_request.as_deref(),
+        Some("scene-neutral")
+    );
+    assert_eq!(host.commands.borrow().len(), 1);
+    let events = host.commands.borrow();
+    assert!(events[0].3); // source sets halted before emitting scene request
+    assert_eq!(events[0].4.command, C::Scene("scene-neutral".into()));
+    drop(events);
+    vm.reset(0);
+    assert!(vm.flow_state().scene_request.is_none());
+    assert_eq!(vm.string_vars().get(&1).unwrap(), "neutral");
+    assert_eq!(vm.run_steps(20), 4);
+    assert_eq!(vm.snapshot().stop, Some(Stop::FlowHostNotBound));
+    assert_eq!(vm.snapshot().stack, &[2]);
+}
+
+#[test]
+fn sr01_media_rhythm_wait_owner_kind_and_signed_gauge_result() {
+    use vm::flow::{FlowCommand as C, FlowWaitKind as W, MediaKind as M};
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x79);
+    emit_imm(&mut b, 1, -9);
+    emit_op(&mut b, 0x7c);
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x7a);
+    emit_imm(&mut b, 1, 22);
+    emit_op(&mut b, 0x7c);
+    emit_op(&mut b, 0x7b);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedFlowHost::default();
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert_eq!(vm.flow_state().wait.unwrap().kind, W::Media(M::Opening));
+    assert!(!vm.complete_media_wait(1, M::Ending));
+    assert!(!vm.submit_rhythm_result(1, 59));
+    assert!(vm.complete_media_wait(1, M::Opening));
+    assert!(!vm.complete_media_wait(1, M::Opening));
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert_eq!(vm.flow_state().pending_song_id, -9);
+    assert!(!vm.submit_rhythm_result(1, 59));
+    assert!(vm.submit_rhythm_result(2, -99));
+    assert_eq!(vm.snapshot().stack, &[0]);
+    assert_eq!(vm.flow_state().pending_song_id, -1);
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert_eq!(vm.flow_state().wait.unwrap().kind, W::Media(M::Ending));
+    assert!(!vm.complete_media_wait(3, M::Opening));
+    assert!(vm.complete_media_wait(3, M::Ending));
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert!(vm.submit_rhythm_result(4, 999));
+    assert_eq!(vm.snapshot().stack, &[0, 59]);
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert_eq!(vm.snapshot().stop, Some(Stop::ReturnToTitle));
+    assert_eq!(vm.snapshot().ret_reg, 0);
+    let events = host.commands.borrow();
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| e.4.command.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            C::Opening { id: 0 },
+            C::Rhythm { raw_song_id: -9 },
+            C::Ending { variant: 3 },
+            C::Rhythm { raw_song_id: 22 },
+            C::ReturnToTitle
+        ]
+    );
+    assert!(events.iter().all(|e| !e.3)); // title emits before halted
+    drop(events);
+    vm.reset(0);
+    assert!(vm.step_with_services(None, None, None, Some(&host)));
+    assert_eq!(vm.flow_state().wait.unwrap().generation, 6);
+    assert!(!vm.complete_media_wait(1, M::Opening));
+}
+
+#[test]
+fn sr01_ending_invalid_and_declined_flow_do_not_invent_media() {
+    for operand in [None, Some(-1), Some(4), Some(99)] {
+        let mut b = Vec::new();
+        if let Some(value) = operand {
+            emit_imm(&mut b, 1, value);
+        }
+        emit_op(&mut b, 0x7a);
+        emit_op(&mut b, 0x0f);
+        let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(10), usize::from(operand.is_some()) + 1);
+        assert_eq!(vm.snapshot().stop, Some(Stop::InvalidEndingVariant));
+        assert!(vm.flow_state().wait.is_none());
+        assert!(vm.snapshot().stack.is_empty());
+    }
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x7a);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedFlowHost::default();
+    host.reject.set(true);
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnsupportedFlowCommand(0x7a)));
+    assert_eq!(vm.snapshot().stack, &[2]);
+    assert_eq!(vm.snapshot().executed, 1);
+    assert!(vm.flow_state().wait.is_none());
+    assert!(host.commands.borrow().is_empty());
+}
+
+#[test]
+fn sr01_actor_shift_and_screen_fx_change_only_source_events() {
+    use vm::stage::{CalendarPanel as P, StageCommand as C, StageNotification as N};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 100);
+    emit_op(&mut b, 0x5c);
+    for (id, slot) in [(10, 1), (20, 0)] {
+        emit_imm(&mut b, 1, id);
+        emit_imm(&mut b, 1, slot);
+        emit_op(&mut b, 0x5f);
+    }
+    emit_op(&mut b, 0x84);
+    emit_op(&mut b, 0x85);
+    for (op, v) in [
+        (0x86, 1),
+        (0x87, 0),
+        (0x87, 1),
+        (0x88, 0),
+        (0x89, -1),
+        (0x89, 0),
+        (0x86, 1),
+        (0x88, 0),
+    ] {
+        emit_imm(&mut b, 1, v);
+        emit_op(&mut b, op);
+    }
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedStageHost::default();
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    let events = host.commands.borrow();
+    assert_eq!(
+        events[3].2,
+        C::Notify(N::ActorShift {
+            direction: 1,
+            chars: [-1, 20, -1]
+        })
+    );
+    assert_eq!(events[3].1.shift_mode, 2);
+    assert_eq!(
+        events[4].2,
+        C::Notify(N::ActorShift {
+            direction: -1,
+            chars: [20, -1, -1]
+        })
+    );
+    assert_eq!(events[4].1.shift_mode, 0);
+    assert_eq!(
+        (vm.stage_state().pending_bg, vm.stage_state().active_bg),
+        (100, -1)
+    );
+    assert_eq!(vm.stage_state().active_chars, [20, -1, -1]);
+    assert_eq!(
+        events[5].2,
+        C::Notify(N::ScreenFx {
+            panel: P::Date,
+            enabled: false,
+            immediate: false
+        })
+    );
+    assert_eq!(
+        events[6].2,
+        C::Notify(N::ScreenFx {
+            panel: P::Time,
+            enabled: false,
+            immediate: true
+        })
+    );
+    assert_eq!(
+        events[7].2,
+        C::Notify(N::ScreenFx {
+            panel: P::Date,
+            enabled: true,
+            immediate: true
+        })
+    );
+    assert_eq!(
+        events[8].2,
+        C::Notify(N::ScreenFx {
+            panel: P::Time,
+            enabled: true,
+            immediate: false
+        })
+    );
+    assert_eq!(events.len(), 9);
+    assert!(vm.stage_state().screen_fx1 && vm.stage_state().screen_fx2);
+    assert!(vm.snapshot().stack.is_empty());
+}
+
+#[test]
+fn sr01_short_audio_defaults_and_bgm_unlock_are_distinct() {
+    use vm::audio::AudioCommand as C;
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 8);
+    emit_op(&mut b, 0x8a);
+    emit_op(&mut b, 0x8b);
+    emit_imm(&mut b, 1, 9);
+    emit_op(&mut b, 0x8c);
+    emit_op(&mut b, 0x8d);
+    emit_imm(&mut b, 1, -2);
+    emit_imm(&mut b, 1, 4);
+    emit_op(&mut b, 0x5b);
+    emit_imm(&mut b, 1, 10);
+    emit_op(&mut b, 0x8e);
+    emit_op(&mut b, 0x8f);
+    for id in [-1, 0, 1, 20, 20, 21] {
+        emit_imm(&mut b, 1, id);
+        emit_op(&mut b, 0x90);
+    }
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    let host = GeneratedAudioHost::default();
+    while vm.step_with_services(None, Some(&host), None, None) {}
+    let events = host.commands.borrow();
+    assert_eq!(
+        events.iter().map(|e| e.2).collect::<Vec<_>>(),
+        vec![
+            C::BgmPlay {
+                id: 8,
+                looped: true,
+                option: true
+            },
+            C::BgmStop { option: true },
+            C::BgmPlay {
+                id: 9,
+                looped: false,
+                option: true
+            },
+            C::BgmStop { option: true },
+            C::EnvironmentPlay {
+                id: 10,
+                option: false,
+                pair: [-2, 4]
+            },
+            C::EnvironmentStop { option: true }
+        ]
+    );
+    assert_eq!(events[0].1.looping_bgm_id, 8);
+    assert_eq!(events[4].1.pending_env_pair, [-2, 4]);
+    assert_eq!(vm.audio_state().pending_env_pair, [0; 2]);
+    assert_eq!(vm.audio_state().active_env_pair, [-2, 4]);
+    assert_eq!(vm.audio_state().active_env_id, -1);
+    assert_eq!(
+        &*host.unlocks.borrow(),
+        &[(1000, 1), (1000, 20), (1000, 20)]
+    );
+    assert!(vm.snapshot().stack.is_empty());
+}
+
+#[test]
+fn sr01_extended_no_event_and_unlock_host_refusal_are_explicit() {
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x86); // redundant date enabled
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x88); // redundant time enabled
+    emit_imm(&mut b, 1, 21);
+    emit_op(&mut b, 0x90); // invalid track
+    emit_imm(&mut b, 1, 20);
+    emit_op(&mut b, 0x90);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(20), 7);
+    assert_eq!(vm.snapshot().stop, Some(Stop::AudioHostNotBound));
+    assert_eq!(vm.snapshot().stack, &[20]);
+    let host = GeneratedAudioHost::default();
+    host.reject_unlock.set(true);
+    vm.reset(0);
+    while vm.step_with_services(None, Some(&host), None, None) {}
+    assert_eq!(
+        vm.snapshot().stop,
+        Some(Stop::UnsupportedAudioCommand(0x90))
+    );
+    assert_eq!(vm.snapshot().stack, &[20]);
+    assert!(host.commands.borrow().is_empty());
+    assert!(host.unlocks.borrow().is_empty());
+}
+
+#[test]
+fn sr01_calendar_display_signals_include_unchanged_and_clamped_state() {
+    use vm::stage::CalendarNotification as N;
+    let mut b = Vec::new();
+    for (op, value) in [
+        (0x6d, 1128),
+        (0x72, 900),
+        (0x81, 5),
+        (0x81, 0),
+        (0x82, 0),
+        (0x72, 2499),
+    ] {
+        emit_imm(&mut b, 1, value);
+        emit_op(&mut b, op);
+    }
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let cap = Date::new(11, 29, 10, 0).unwrap();
+    let cal = Calendar::new(Date::new(11, 28, 9, 0).unwrap(), 234, Some(cap)).unwrap();
+    let host = GeneratedStageHost::default();
+    let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), cal);
+    while vm.step_with_services(None, None, Some(&host), None) {}
+    let events = host.calendar_events.borrow();
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[0].2, N::DateSet { month: 11, day: 28 });
+    assert_eq!(events[0].1.snapshot().1, 234);
+    assert_eq!(events[1].2, N::TimeSet { hour: 9, minute: 0 });
+    assert_eq!(events[1].1.snapshot().1, 0);
+    for event in &events[2..4] {
+        assert_eq!(event.2, N::DateSet { month: 11, day: 29 });
+        assert_eq!(event.1.snapshot().0, cap);
+    }
+    for event in &events[4..] {
+        assert_eq!(
+            event.2,
+            N::TimeSet {
+                hour: 10,
+                minute: 0
+            }
+        );
+        assert_eq!(event.1.snapshot().0, cap);
+    }
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_calendar_display_refusal_precedes_operand_mutation() {
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1129);
+    emit_op(&mut b, 0x6d);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let cal = Calendar::new(Date::new(11, 28, 9, 0).unwrap(), 234, None).unwrap();
+    let host = GeneratedStageHost::default();
+    host.reject_calendar.set(true);
+    let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), cal.clone());
+    assert!(vm.step_with_services(None, None, Some(&host), None));
+    assert!(!vm.step_with_services(None, None, Some(&host), None));
+    assert_eq!(
+        vm.snapshot().stop,
+        Some(Stop::UnsupportedStageCommand(0x6d))
+    );
+    assert_eq!(vm.snapshot().executed, 1);
+    assert_eq!(vm.snapshot().stack, &[1129]);
+    assert_eq!(vm.calendar(), Some(&cal));
+    assert!(host.calendar_events.borrow().is_empty());
+}
+
+fn generated_scene_table(rows: &[(&str, u32, u32, u16, u16, u16, u16)]) -> Vec<u8> {
+    let mut raw = vec![0; 8];
+    put_u32(&mut raw, 0, (rows.len() * 32) as u32);
+    put_u32(&mut raw, 4, rows.len() as u32);
+    for (name, id, pc, md, hm, lmd, lhm) in rows {
+        let mut row = [0; 32];
+        put_u16(&mut row, 0, 32);
+        put_u16(&mut row, 2, name.len() as u16);
+        put_u32(&mut row, 4, *id);
+        put_u32(&mut row, 8, *pc);
+        put_u16(&mut row, 12, *md);
+        put_u16(&mut row, 14, *hm);
+        put_u16(&mut row, 16, *lmd);
+        put_u16(&mut row, 18, *lhm);
+        row[20..20 + name.len()].copy_from_slice(name.as_bytes());
+        raw.extend_from_slice(&row);
+    }
+    raw
+}
+
+struct GeneratedSceneProvider<'a> {
+    bytes: &'a [u8],
+}
+impl<'a> vm::scene::SceneResolver<'a> for GeneratedSceneProvider<'a> {
+    fn script(&self, name: &str) -> Option<vm::ResolvedScript<'a>> {
+        matches!(name, "scr1002" | "Direct").then_some(vm::ResolvedScript {
+            bytes: self.bytes,
+            authored_digest: None,
+        })
+    }
+}
+
+#[test]
+fn sr01_scene_table_order_duplicates_partial_and_limit() {
+    use vm::scene::{SceneError, SceneTable};
+    let mut raw = generated_scene_table(&[
+        ("  next  ", 1001, 0, 1128, 900, 0, 0),
+        ("NEXT", 1002, 22, 1129, 2499, 1201, 1100),
+        ("Other", 1003, 0, 0, 0, 230, 0),
+    ]);
+    put_u32(&mut raw, 4, 99); // source ends at incomplete tail despite count
+    let t = SceneTable::parse(&raw).unwrap();
+    assert_eq!(t.ordered().len(), 3);
+    let r = t.resolve(" NeXt ").unwrap();
+    assert_eq!(
+        (
+            &*r.alias,
+            &*r.script_file,
+            r.start_pc,
+            r.date,
+            r.time,
+            r.limit
+        ),
+        (
+            "NEXT",
+            "scr1002",
+            22,
+            (11, 29),
+            (24, 99),
+            Some(date(12, 1, 11, 0))
+        )
+    );
+    assert_eq!(t.ordered()[0].script_file, "scr1001");
+    assert_eq!(t.ordered()[2].limit, None);
+    assert!(matches!(
+        SceneTable::parse(&raw[..7]),
+        Err(SceneError::InvalidTable)
+    ));
+    raw[8 + 20] = 0xff;
+    assert!(matches!(
+        SceneTable::parse(&raw),
+        Err(SceneError::UnsupportedAlias)
+    ));
+}
+
+#[test]
+fn sr01_scene_transfer_actual_image_and_calendar_atomic_completion() {
+    use vm::scene::{SceneError, SceneTable};
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 3);
+    emit_imm(&mut body, 1, 77);
+    emit_op(&mut body, 0x24);
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x30);
+    let source = script_image(
+        &[function(b"Main", &body, &[])],
+        &[string_record(b"next")],
+        &[],
+        &[],
+    );
+    let mut next = Vec::new();
+    emit_imm(&mut next, 1, 999);
+    emit_imm(&mut next, 1, 3);
+    emit_op(&mut next, 0x27);
+    emit_op(&mut next, 0x0f);
+    let mut target = script_image(&[function(b"Main", &next, &[])], &[], &[], &[]);
+    put_u32(&mut target, 8, 1002);
+    let t = SceneTable::parse(&generated_scene_table(&[(
+        "NEXT", 1002, 22, 1129, 2499, 1201, 1100,
+    )]))
+    .unwrap();
+    let bad = SceneTable::parse(&generated_scene_table(&[(
+        "NEXT", 1002, 22, 230, 900, 0, 0,
+    )]))
+    .unwrap();
+    let provider = GeneratedSceneProvider { bytes: &target };
+    let host = GeneratedFlowHost::default();
+    let mut vm = Vm::with_calendar(
+        ScriptImage::parse(&source).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 333, None).unwrap(),
+    );
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    let generation = host.commands.borrow()[0].4.generation;
+    assert_eq!(
+        vm.complete_scene_transfer(generation + 1, &t, &provider),
+        Err(SceneError::StaleRequest)
+    );
+    assert_eq!(
+        vm.complete_scene_transfer(generation, &bad, &provider),
+        Err(SceneError::InvalidDate)
+    );
+    assert_eq!(vm.image().id(), 1000);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 28, 9, 0), 333, None)
+    );
+    let rec = vm
+        .complete_scene_transfer(generation, &t, &provider)
+        .unwrap();
+    assert_eq!(rec.alias, "NEXT");
+    assert_eq!(rec.script_id, 1002);
+    assert_eq!(vm.current_scene_alias(), "NEXT");
+    assert_eq!(vm.image().id(), 1002);
+    assert_eq!(vm.snapshot().pc, 22);
+    assert_eq!(vm.snapshot().executed, 0);
+    assert!(vm.snapshot().stack.is_empty());
+    assert_eq!(vm.slot_banks().1[3], 77);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 29, 9, 0), 0, Some(date(12, 1, 11, 0)))
+    );
+    assert_eq!(
+        vm.complete_scene_transfer(generation, &t, &provider),
+        Err(SceneError::StaleRequest)
+    );
+    while vm.step() {}
+    assert_eq!(vm.snapshot().stack, &[77]);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_scene_hosted_missing_digest_and_malformed_image_keep_pending_request() {
+    use vm::scene::{SceneError, SceneTable};
+    let mut source_body = Vec::new();
+    emit_imm(&mut source_body, 1, 1);
+    emit_op(&mut source_body, 0x30);
+    let source = script_image(
+        &[function(b"Main", &source_body, &[])],
+        &[string_record(b"next")],
+        &[],
+        &[],
+    );
+    let target = script_image(&[function(b"Main", &[0x0f, 0], &[])], &[], &[], &[]);
+    let table = SceneTable::parse(&generated_scene_table(&[(
+        "NEXT", 1002, 0, 1129, 900, 0, 0,
+    )]))
+    .unwrap();
+    let host = GeneratedFlowHost::default();
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&source).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 333, None).unwrap(),
+        text::TextSession::new(Some([42; 32]), false, false),
+    );
+    while vm.step_with_services(None, None, None, Some(&host)) {}
+    let g = host.commands.borrow()[0].4.generation;
+    let provider = GeneratedSceneProvider { bytes: &target };
+    assert_eq!(
+        vm.complete_scene_transfer(g, &table, &provider),
+        Err(SceneError::MissingDigest)
+    );
+    assert_eq!(
+        vm.complete_scene_transfer(g, &table, &GeneratedSceneProvider { bytes: &[1, 2] }),
+        Err(SceneError::InvalidImage)
+    );
+    assert_eq!(vm.flow_state().scene_request.as_deref(), Some("next"));
+    assert_eq!(vm.image().image_bytes(), &source);
+    assert_eq!(vm.text().unwrap().image_digest(), Some([42; 32]));
+    assert_eq!(vm.current_scene_alias(), "");
+}
+
+#[test]
+fn sr01_native_session_dispatches_one_barrier_and_commits_read_before_next_text() {
+    use std::cell::RefCell;
+    use text::{TextBarrier as B, TextSession};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    struct Ledger(RefCell<Vec<text::ReadKey>>);
+    impl text::TextHost for Ledger {
+        fn resolve_display(&self, _: &ScriptImage<'_>, _: usize, _: &[u8]) -> String {
+            "AB".into()
+        }
+        fn has_read(&self, key: &text::ReadKey) -> bool {
+            self.0.borrow().contains(key)
+        }
+    }
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x43);
+    for _ in 0..2 {
+        emit_imm(&mut b, 1, 1);
+        emit_op(&mut b, 0x40);
+    }
+    emit_op(&mut b, 0x49);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x48);
+    emit_imm(&mut b, 1, 7);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"AB")],
+        &[],
+        &[],
+    );
+    let host = Ledger(RefCell::new(vec![]));
+    let services = Services {
+        text: Some(&host),
+        ..Default::default()
+    };
+    let mut session = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(Some([42; 32]), false, false),
+    ));
+    assert_eq!(session.dispatch(&services, 1).ran, 1);
+    assert!(matches!(
+        session.state(),
+        State::Waiting(Wait::Text(B::Presentation { .. }))
+    ));
+    assert!(matches!(
+        session.tick(&services, 1, 0.0, false),
+        Advance::Dispatched(_)
+    ));
+    assert_eq!(session.state(), State::Budget);
+    assert!(matches!(
+        session.tick(&services, 64, 1.0, false),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Text(B::Reveal(g))) = session.state() else {
+        panic!("expected reveal")
+    };
+    assert_eq!(
+        session.confirm(&services, 64, B::Reveal(g)),
+        Advance::RevealRequested(g)
+    );
+    assert!(host.0.borrow().is_empty());
+    assert!(!session.panel_presented(g));
+    assert!(
+        session
+            .reveal_presented(&services, 64, g, |key| host.0.borrow_mut().push(key))
+            .is_some()
+    );
+    assert!(session.vm().text().unwrap().was_read());
+    let State::Waiting(Wait::Text(B::Reveal(g2))) = session.state() else {
+        panic!("expected subsequent reveal")
+    };
+    assert_ne!(g, g2);
+    assert!(
+        session
+            .reveal_presented(&services, 64, g, |_| panic!("stale read"))
+            .is_none()
+    );
+    assert!(
+        session
+            .reveal_presented(&services, 64, g2, |key| host.0.borrow_mut().push(key))
+            .is_some()
+    );
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = session.state() else {
+        panic!("expected click")
+    };
+    assert!(matches!(
+        session.confirm(&services, 64, click),
+        Advance::Dispatched(_)
+    ));
+    assert!(matches!(session.state(), State::Waiting(Wait::Timer(_))));
+    assert_eq!(session.confirm(&services, 64, click), Advance::Rejected);
+    assert!(matches!(
+        session.tick(&services, 64, 1.0, false),
+        Advance::Waiting(_)
+    ));
+    assert!(matches!(
+        session.state(),
+        State::Waiting(Wait::Timer(vm::timer::TimerSnapshot {
+            phase: vm::timer::TimerPhase::Released,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        session.tick(&services, 64, 1.0, false),
+        Advance::Dispatched(_)
+    ));
+    assert_eq!(session.state(), State::Stopped(Stop::Halt));
+    assert_eq!(session.vm().snapshot().stack, &[7]);
+}
+
+#[test]
+fn sr01_native_session_stage_choice_map_media_and_scene_receipts() {
+    use vm::flow::{FlowWaitKind, MediaKind};
+    use vm::scene::{SceneError, SceneTable};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    let mut b = Vec::new();
+    for v in [10, 1, 2] {
+        emit_imm(&mut b, 1, v);
+    }
+    emit_op(&mut b, 0x65); // actor commit
+    for v in [1, 0, 0, 0] {
+        emit_imm(&mut b, 1, v);
+    }
+    emit_op(&mut b, 0x78);
+    emit_op(&mut b, 0x2a);
+    emit_op(&mut b, 0x80);
+    emit_op(&mut b, 0x2a);
+    emit_op(&mut b, 0x79);
+    emit_imm(&mut b, 1, 7);
+    emit_op(&mut b, 0x7c);
+    emit_op(&mut b, 0x2a);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x30);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"next")],
+        &[],
+        &[],
+    );
+    let target = script_image(&[function(b"Main", &[0x0f, 0], &[])], &[], &[], &[]);
+    let stage = GeneratedStageHost::default();
+    stage.wait.set(true);
+    let flow = GeneratedFlowHost::default();
+    let services = Services {
+        stage: Some(&stage),
+        flow: Some(&flow),
+        ..Default::default()
+    };
+    let mut session = Session::new(Vm::with_calendar(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+    ));
+    session.dispatch(&services, 64);
+    let State::Waiting(Wait::Stage(w)) = session.state() else {
+        panic!("expected stage")
+    };
+    assert_eq!(
+        session.stage_presented(&services, 64, w.generation + 1),
+        Advance::Rejected
+    );
+    assert!(matches!(
+        session.stage_presented(&services, 64, w.generation),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Choice(g)) = session.state() else {
+        panic!("expected choice")
+    };
+    assert_eq!(session.choose(&services, 64, g, 3), Advance::Rejected);
+    assert!(matches!(
+        session.choose(&services, 64, g, 0),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Map(w)) = session.state() else {
+        panic!("expected map")
+    };
+    assert_eq!(
+        session.map_selected(&services, 64, w.generation, 1),
+        Advance::Rejected
+    );
+    assert!(matches!(
+        session.map_selected(&services, 64, w.generation, 0),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Flow(w)) = session.state() else {
+        panic!("expected media")
+    };
+    assert_eq!(w.kind, FlowWaitKind::Media(MediaKind::Opening));
+    assert_eq!(
+        session.media_completed(&services, 64, w.generation, MediaKind::Ending),
+        Advance::Rejected
+    );
+    assert!(matches!(
+        session.media_completed(&services, 64, w.generation, MediaKind::Opening),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Flow(w)) = session.state() else {
+        panic!("expected rhythm")
+    };
+    assert_eq!(w.kind, FlowWaitKind::Rhythm);
+    assert!(matches!(
+        session.rhythm_completed(&services, 64, w.generation, 17),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Scene(g)) = session.state() else {
+        panic!("expected scene")
+    };
+    let table = SceneTable::parse(&generated_scene_table(&[(
+        "NEXT", 1002, 0, 1129, 900, 0, 0,
+    )]))
+    .unwrap();
+    let provider = GeneratedSceneProvider { bytes: &target };
+    assert_eq!(
+        session.load_scene(g + 1, &table, &provider),
+        Err(SceneError::StaleRequest)
+    );
+    assert_eq!(
+        session.load_scene(g, &table, &provider).unwrap().alias,
+        "NEXT"
+    );
+    assert_eq!(session.state(), State::Ready);
+    assert_eq!(session.dispatch(&services, 64).ran, 1);
+    assert_eq!(session.state(), State::Stopped(Stop::Halt));
+}
+
+#[test]
+fn sr01_native_session_panel_ack_mode_confirm_and_positive_resume() {
+    use text::{PresentationPhase as P, TextBarrier as B, TextSession};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x40);
+    emit_imm(&mut body, 1, 0);
+    emit_op(&mut body, 0x46);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &body, &[])],
+        &[string_record(b"AB")],
+        &[],
+        &[],
+    );
+    let host = generated_text_host();
+    let services = Services {
+        text: Some(&host),
+        ..Default::default()
+    };
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(Some([0x42; 32]), true, false),
+    ));
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Text(B::Panel(g))) = s.state() else {
+        panic!("expected hidden novel panel")
+    };
+    assert_eq!(s.tick(&services, 64, 1.0, false), Advance::Rejected);
+    assert!(!s.panel_presented(g + 1));
+    assert!(s.panel_presented(g));
+    assert_eq!(s.state(), State::Waiting(Wait::Text(B::Reveal(g))));
+    assert!(!s.panel_presented(g));
+    assert!(s.reveal_presented(&services, 64, g, |_| {}).is_some());
+    let State::Waiting(Wait::Text(
+        mode @ B::Presentation {
+            phase: P::ModeSwitch,
+            ..
+        },
+    )) = s.state()
+    else {
+        panic!("expected visible mode switch")
+    };
+    assert!(matches!(
+        s.confirm(&services, 64, mode),
+        Advance::Waiting(_)
+    ));
+    assert!(matches!(
+        s.tick(&services, 64, 1.0 / 30.0, false),
+        Advance::Waiting(State::Waiting(Wait::Text(B::Presentation {
+            phase: P::ModeSwitchReleased,
+            ..
+        })))
+    ));
+    assert_eq!(s.confirm(&services, 64, mode), Advance::Rejected);
+    assert!(matches!(
+        s.tick(&services, 64, 0.0, false),
+        Advance::Waiting(_)
+    ));
+    assert!(matches!(
+        s.tick(&services, 64, 1.0 / 30.0, false),
+        Advance::Dispatched(_)
+    ));
+    assert_eq!(s.state(), State::Stopped(Stop::Halt));
+}
+
+#[test]
+fn sr01_retained_stage_variant_and_logical_reveal_after_scene_load() {
+    use text::{TextBarrier as B, TextSession};
+    use vm::scene::SceneTable;
+    use vm::session::{Advance, Services, Session, State, Wait};
+    use vm::view::{RetainedView, RevealClock, StageVariant};
+    let mut source_body = Vec::new();
+    emit_imm(&mut source_body, 1, 1);
+    emit_op(&mut source_body, 0x30);
+    let source = script_image(
+        &[function(b"Main", &source_body, &[])],
+        &[string_record(b"next")],
+        &[],
+        &[],
+    );
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 2);
+    emit_op(&mut b, 0x76);
+    emit_imm(&mut b, 1, 2360);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x62);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x40);
+    emit_op(&mut b, 0x49);
+    emit_imm(&mut b, 1, 1900);
+    emit_op(&mut b, 0x72);
+    for v in [10, 1, 2] {
+        emit_imm(&mut b, 1, v);
+    }
+    emit_op(&mut b, 0x65);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x61);
+    emit_op(&mut b, 0x0f);
+    let target = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"AB")],
+        &[],
+        &[],
+    );
+    let table = SceneTable::parse(&generated_scene_table(&[(
+        "NEXT", 1002, 0, 1129, 900, 0, 0,
+    )]))
+    .unwrap();
+    let provider = GeneratedSceneProvider { bytes: &target };
+    let host = generated_text_host();
+    let flow = GeneratedFlowHost::default();
+    let audio = GeneratedAudioHost::default();
+    let view = RetainedView::default();
+    let services = Services {
+        text: Some(&host),
+        stage: Some(&view),
+        flow: Some(&flow),
+        audio: Some(&audio),
+    };
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&source).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(None, false, false),
+    ));
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Scene(g)) = s.state() else {
+        panic!("scene")
+    };
+    s.load_scene(g, &table, &provider).unwrap();
+    view.reset_scene();
+    let mut reveal = RevealClock::default();
+    reveal.reset();
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Stage(w)) = s.state() else {
+        panic!("stage")
+    };
+    let draw = view.pending_draw().unwrap();
+    assert_eq!(draw.generation, w.generation);
+    assert_eq!(
+        draw.incoming.variant,
+        Some(StageVariant {
+            asset: 367,
+            perspective_rain: true,
+            masked_window_rain: false
+        })
+    );
+    assert_eq!(
+        view.acknowledge_draw(&mut s, &services, 64, w.generation + 1),
+        Advance::Rejected
+    );
+    assert!(matches!(
+        view.acknowledge_draw(&mut s, &services, 64, w.generation),
+        Advance::Dispatched(_)
+    ));
+    let State::Waiting(Wait::Text(B::Reveal(g))) = s.state() else {
+        panic!("reveal")
+    };
+    assert!(view.frame(s.vm(), &reveal).is_none());
+    assert!(reveal.bind(s.vm(), 100, false));
+    assert!(!reveal.bind(s.vm(), 0, true));
+    assert_eq!(view.frame(s.vm(), &reveal).unwrap().visible_chars, 0);
+    assert!(reveal.advance(g, 0.1));
+    assert_eq!(view.frame(s.vm(), &reveal).unwrap().visible_chars, 1);
+    assert!(!reveal.complete(g));
+    assert!(
+        reveal
+            .acknowledge_paint(&mut s, &services, 64, g, |_| panic!("not painted"))
+            .is_none()
+    );
+    assert_eq!(
+        s.confirm(&services, 64, B::Reveal(g)),
+        Advance::RevealRequested(g)
+    );
+    assert!(reveal.fill(g));
+    assert!(reveal.complete(g));
+    assert!(
+        reveal
+            .acknowledge_paint(&mut s, &services, 64, g, |_| {})
+            .is_some()
+    );
+    let plan = view.frame(s.vm(), &reveal).unwrap();
+    assert!(plan.waiting_click);
+    assert_eq!(plan.visible_chars, plan.message.chars().count());
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = s.state() else {
+        panic!("click")
+    };
+    s.confirm(&services, 64, click);
+    let State::Waiting(Wait::Stage(actor)) = s.state() else {
+        panic!("actor bank")
+    };
+    assert_eq!(view.bank().actors, [-1, 10, -1]);
+    assert_eq!(view.bank().variant, draw.incoming.variant); // hour changed, art retained
+    assert_eq!(view.frame(s.vm(), &reveal).unwrap().date.2, 19);
+    view.acknowledge_draw(&mut s, &services, 64, actor.generation);
+    let State::Waiting(Wait::Stage(next)) = s.state() else {
+        panic!("next stage")
+    };
+    assert_eq!(
+        view.pending_draw().unwrap().outgoing.variant,
+        draw.incoming.variant
+    );
+    assert_eq!(view.bank().variant.unwrap().asset, 366);
+    view.acknowledge_draw(&mut s, &services, 64, next.generation);
+    assert_eq!(s.state(), State::Stopped(Stop::Halt));
+}
+
+#[test]
+fn sr01_stage_variant_special_banks_and_typewriter_interval_source_rules() {
+    use vm::view::{StageVariant, reveal_interval, stage_variant};
+    assert_eq!(
+        stage_variant(1260, 18, 2),
+        StageVariant {
+            asset: 265,
+            perspective_rain: false,
+            masked_window_rain: true
+        }
+    );
+    assert_eq!(
+        stage_variant(3260, 18, 2),
+        StageVariant {
+            asset: 265,
+            perspective_rain: false,
+            masked_window_rain: false
+        }
+    );
+    assert_eq!(stage_variant(998, 18, 2).asset, 998);
+    assert_eq!(stage_variant(-2, 18, 2).asset, -2);
+    assert_eq!(reveal_interval(100, false, 100), 300);
+    assert_eq!(reveal_interval(100, false, 50), 150);
+    assert_eq!(reveal_interval(100, true, 0), 300);
+    assert_eq!(reveal_interval(0, false, 100), 0);
+}
+
+#[test]
+fn sr01_avg_auto_wait_does_not_charge_voice_or_modal_time_or_new_barrier() {
+    use text::{TextBarrier as B, TextSession};
+    use vm::avg::{AvgControl, Delivery, DeliveryInput, auto_target_ticks};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x49);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x48);
+    emit_op(&mut b, 0x49);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(Some([42; 32]), false, true),
+    ));
+    let services = Services::default();
+    s.dispatch(&services, 64);
+    let mut avg = AvgControl::default();
+    avg.observe(&s);
+    avg.set_auto(true);
+    let input = |delta, voice_playing| DeliveryInput {
+        delta,
+        delay_ms: 100,
+        fully_painted: true,
+        voice_playing,
+    };
+    assert_eq!(auto_target_ticks(0), 1);
+    assert_eq!(auto_target_ticks(5001), 150);
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, input(0.034, false)),
+        Delivery::Held
+    );
+    let elapsed = avg.snapshot().auto_seconds;
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, input(8.0, true)),
+        Delivery::Held
+    );
+    assert_eq!(avg.snapshot().auto_seconds, elapsed);
+    avg.set_menu(true);
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, input(8.0, false)),
+        Delivery::Held
+    );
+    assert_eq!(avg.snapshot().auto_seconds, elapsed);
+    avg.set_menu(false);
+    assert!(matches!(
+        avg.deliver(&mut s, &services, 64, input(0.07, false)),
+        Delivery::Advanced(Advance::Dispatched(_))
+    ));
+    assert!(matches!(
+        s.state(),
+        State::Waiting(Wait::Timer(vm::timer::TimerSnapshot {
+            phase: vm::timer::TimerPhase::Hosted,
+            ..
+        }))
+    ));
+    assert_eq!(avg.snapshot().auto_seconds, 0.0);
+    assert!(matches!(
+        avg.deliver(&mut s, &services, 64, input(1.0, false)),
+        Delivery::Advanced(Advance::Waiting(_))
+    ));
+    assert!(matches!(
+        avg.deliver(&mut s, &services, 64, input(0.034, false)),
+        Delivery::Advanced(Advance::Dispatched(_))
+    ));
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = s.state() else {
+        panic!("new click")
+    };
+    assert_eq!(avg.snapshot().auto_seconds, 0.0);
+    assert!(matches!(
+        avg.confirm(&mut s, &services, 64, click, true),
+        Advance::Dispatched(_)
+    ));
+    assert!(!avg.snapshot().auto);
+    assert_eq!(s.state(), State::Stopped(Stop::Halt));
+}
+
+#[test]
+fn sr01_avg_manual_crop_ctrl_sides_and_choice_owner_preserve_vm_state() {
+    use text::{TextBarrier as B, TextSession};
+    use vm::avg::{AvgControl, CtrlSide as K, Delivery, DeliveryInput, MessagePhase as P};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x49);
+    for v in [1, 0, 0, 0] {
+        emit_imm(&mut b, 1, v);
+    }
+    emit_op(&mut b, 0x78);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"neutral")],
+        &[],
+        &[],
+    );
+    let services = Services::default();
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(None, false, true),
+    ));
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = s.state() else {
+        panic!("click")
+    };
+    let mut avg = AvgControl::default();
+    avg.set_auto(true);
+    avg.set_skip(true);
+    assert!(!avg.snapshot().auto);
+    avg.ctrl(K::Left, true, false);
+    avg.ctrl(K::Right, true, false);
+    avg.ctrl(K::Left, false, false);
+    assert!(avg.snapshot().ctrl);
+    avg.ctrl(K::Unspecified, false, false);
+    assert!(!avg.snapshot().ctrl);
+    avg.ctrl(K::Left, true, false);
+    avg.focus(false);
+    assert!(!avg.snapshot().ctrl);
+    avg.ctrl(K::Right, true, false);
+    assert!(!avg.snapshot().ctrl);
+    avg.focus(true);
+    avg.ctrl(K::Right, true, true);
+    assert!(!avg.snapshot().ctrl);
+    avg.ctrl(K::Right, true, false);
+    avg.window_visible(false);
+    assert!(!avg.snapshot().ctrl);
+    avg.window_visible(true);
+    avg.ctrl(K::Left, true, false);
+    avg.suspended();
+    assert!(!avg.snapshot().ctrl);
+    avg.ctrl(K::Left, true, false);
+    assert!(avg.request_message(&s, false));
+    assert!(!avg.snapshot().ctrl);
+    assert!(avg.snapshot().skip_button);
+    let input = DeliveryInput {
+        delta: 1.0,
+        delay_ms: 0,
+        fully_painted: true,
+        voice_playing: false,
+    };
+    for n in 1..=5 {
+        assert_eq!(
+            avg.deliver(&mut s, &services, 64, input),
+            Delivery::MessageCrop
+        );
+        assert_eq!(avg.snapshot().concealed, n);
+        assert_eq!(avg.snapshot().message_phase, P::Hiding);
+        assert_eq!(
+            avg.confirm(&mut s, &services, 64, click, true),
+            Advance::Rejected
+        );
+    }
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, input),
+        Delivery::MessageCrop
+    );
+    assert_eq!(avg.snapshot().message_phase, P::Hidden);
+    assert!(avg.request_message(&s, true));
+    for n in (0..5).rev() {
+        assert_eq!(
+            avg.deliver(&mut s, &services, 64, input),
+            Delivery::MessageCrop
+        );
+        assert_eq!(avg.snapshot().concealed, n);
+        assert_eq!(avg.snapshot().message_phase, P::Showing);
+    }
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, input),
+        Delivery::MessageCrop
+    );
+    assert_eq!(avg.snapshot().message_phase, P::Idle);
+    assert_eq!(s.state(), State::Waiting(Wait::Text(click)));
+    avg.ctrl(K::Left, true, false);
+    assert!(matches!(
+        avg.confirm(&mut s, &services, 64, click, true),
+        Advance::Dispatched(_)
+    ));
+    assert!(!avg.snapshot().skip_button);
+    assert!(avg.snapshot().ctrl);
+    let State::Waiting(Wait::Choice(g)) = s.state() else {
+        panic!("choice")
+    };
+    avg.set_auto(true);
+    assert!(avg.request_message(&s, false));
+    assert_eq!(avg.choose(&mut s, &services, 64, g, 0), Advance::Rejected);
+    // Scene presentation reset is explicit and does not reset shared animation.
+    avg.reset_scene();
+    assert_eq!(avg.snapshot().message_phase, P::Idle);
+    assert!(!avg.snapshot().auto);
+    assert!(matches!(
+        avg.choose(&mut s, &services, 64, g, 0),
+        Advance::Dispatched(_)
+    ));
+    assert_eq!(s.state(), State::Stopped(Stop::Halt));
+}
+
+#[test]
+fn sr01_avg_unread_reveal_clears_skip_toggle_not_held_ctrl() {
+    use text::{TextBarrier as B, TextSession};
+    use vm::avg::{AvgControl, CtrlSide, Delivery, DeliveryInput};
+    use vm::session::{Services, Session, State, Wait};
+    let mut body = Vec::new();
+    emit_op(&mut body, 0x49);
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x40);
+    emit_op(&mut body, 0x49);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &body, &[])],
+        &[string_record(b"AB")],
+        &[],
+        &[],
+    );
+    let host = generated_text_host();
+    let services = Services {
+        text: Some(&host),
+        ..Default::default()
+    };
+    // Analysis mode uses the neutral generated text host with no read identity.
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(None, false, true),
+    ));
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = s.state() else {
+        panic!("click")
+    };
+    let mut avg = AvgControl::default();
+    avg.set_skip(true);
+    avg.ctrl(CtrlSide::Left, true, false);
+    let partial = DeliveryInput {
+        delta: 0.06,
+        delay_ms: 0,
+        fully_painted: false,
+        voice_playing: false,
+    };
+    assert_eq!(
+        avg.deliver(&mut s, &services, 64, partial),
+        Delivery::FillBeforeClick(click)
+    );
+    assert_eq!(s.state(), State::Waiting(Wait::Text(click)));
+    let painted = DeliveryInput {
+        fully_painted: true,
+        ..partial
+    };
+    assert!(matches!(
+        avg.deliver(&mut s, &services, 64, painted),
+        Delivery::Advanced(_)
+    ));
+    assert!(matches!(
+        s.state(),
+        State::Waiting(Wait::Text(B::Reveal(_)))
+    ));
+    assert!(!avg.snapshot().skip_button);
+    assert!(avg.snapshot().ctrl);
+}
+
+#[test]
+fn sr01_avg_manual_confirm_fills_restored_partial_click_without_consuming() {
+    use text::{TextBarrier as B, TextSession};
+    use vm::avg::{AvgControl, CtrlSide};
+    use vm::session::{Advance, Services, Session, State, Wait};
+    let raw = script_image(
+        &[function(b"Main", &[0x49, 0, 0x0f, 0], &[])],
+        &[],
+        &[],
+        &[],
+    );
+    let services = Services::default();
+    let mut s = Session::new(Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(11, 28, 9, 0), 0, None).unwrap(),
+        TextSession::new(None, false, true),
+    ));
+    s.dispatch(&services, 64);
+    let State::Waiting(Wait::Text(click @ B::Click { .. })) = s.state() else {
+        panic!("click")
+    };
+    let mut avg = AvgControl::default();
+    avg.set_auto(true);
+    avg.ctrl(CtrlSide::Left, true, false);
+    let pc = s.vm().snapshot().pc;
+    assert_eq!(
+        avg.confirm(&mut s, &services, 64, click, false),
+        Advance::FillBeforeClick(click)
+    );
+    assert_eq!(s.state(), State::Waiting(Wait::Text(click)));
+    assert_eq!(s.vm().snapshot().pc, pc);
+    assert!(!avg.snapshot().auto);
+    assert!(!avg.snapshot().skip_button);
+    assert!(avg.snapshot().ctrl);
+    assert!(matches!(
+        avg.confirm(&mut s, &services, 64, click, true),
+        Advance::Dispatched(_)
+    ));
+    assert_eq!(s.state(), State::Stopped(Stop::Halt));
+    assert_eq!(
+        avg.confirm(&mut s, &services, 64, click, true),
+        Advance::Rejected
+    );
 }

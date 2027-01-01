@@ -21,7 +21,13 @@ use winit::{
 };
 
 use crate::player_protocol::{self, Control};
-use urgal_native_runtime::{Extent, FixtureRenderer, Session, TargetGate};
+use urgal_native_runtime::{
+    Extent, FixtureRenderer, HyFixtureRenderer, Session, TargetGate,
+    hy::{
+        generated::{ChoiceDirection, GeneratedHy},
+        vm::avg::CtrlSide,
+    },
+};
 
 const FRAME_LIMIT: u32 = 120;
 const PERIOD: Duration = Duration::from_millis(16);
@@ -31,6 +37,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 enum Mode {
     Smoke,
     Player(u64),
+    HyPlayer(u64),
+    HyChoicePlayer(u64),
     #[cfg(feature = "siglus-upstream-fixture")]
     SiglusPlayer(u64),
     #[cfg(feature = "ethornell-upstream")]
@@ -40,7 +48,7 @@ impl Mode {
     fn player_id(self) -> Option<u64> {
         match self {
             Self::Smoke => None,
-            Self::Player(id) => Some(id),
+            Self::Player(id) | Self::HyPlayer(id) | Self::HyChoicePlayer(id) => Some(id),
             #[cfg(feature = "siglus-upstream-fixture")]
             Self::SiglusPlayer(id) => Some(id),
             #[cfg(feature = "ethornell-upstream")]
@@ -60,6 +68,12 @@ impl Mode {
             Self::EthornellPlayer(_) => true,
             _ => false,
         }
+    }
+    fn is_hy(self) -> bool {
+        matches!(self, Self::HyPlayer(_) | Self::HyChoicePlayer(_))
+    }
+    fn is_hy_choice(self) -> bool {
+        matches!(self, Self::HyChoicePlayer(_))
     }
     fn is_direct(self) -> bool {
         self.is_siglus() || self.is_ethornell()
@@ -109,6 +123,29 @@ fn owner_accepts_ethornell_input(ready_presented: bool, focused: bool, synthetic
     ready_presented && focused && !synthetic
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HyChoiceEdge {
+    Move(ChoiceDirection),
+    Submit,
+}
+#[derive(Default)]
+struct HyChoiceInput {
+    pending: Option<HyChoiceEdge>,
+}
+impl HyChoiceInput {
+    fn stage(&mut self, edge: HyChoiceEdge) {
+        if self.pending.is_none() {
+            self.pending = Some(edge);
+        }
+    }
+    fn retire(&mut self) {
+        self.pending = None;
+    }
+    fn take(&mut self) -> Option<HyChoiceEdge> {
+        self.pending.take()
+    }
+}
+
 struct Presentation {
     mode: Mode,
     window: Arc<Window>,
@@ -119,6 +156,9 @@ struct Presentation {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: Option<FixtureRenderer>,
+    hy_renderer: Option<HyFixtureRenderer>,
+    hy: Option<GeneratedHy>,
+    hy_choice_input: HyChoiceInput,
     #[cfg(feature = "siglus-upstream-fixture")]
     siglus: Option<crate::siglus::window::GeneratedSiglus>,
     #[cfg(feature = "ethornell-upstream")]
@@ -145,29 +185,33 @@ struct Presentation {
 
 impl Presentation {
     fn create(event_loop: &ActiveEventLoop, mode: Mode) -> Result<Self> {
-        let window = Arc::new(
-            event_loop.create_window(
-                Window::default_attributes()
-                    .with_title(match mode {
-                        Mode::Smoke => "Urgal native window smoke",
-                        Mode::Player(_) => "Urgal native generated player",
-                        #[cfg(feature = "siglus-upstream-fixture")]
-                        Mode::SiglusPlayer(_) => "Urgal native generated Siglus player",
-                        #[cfg(feature = "ethornell-upstream")]
-                        Mode::EthornellPlayer(_) => "Urgal native generated Ethornell player",
-                    })
-                    .with_inner_size(PhysicalSize::new(
-                        320,
-                        if mode.is_siglus() {
-                            180
-                        } else if mode.is_ethornell() {
-                            240
-                        } else {
-                            200
-                        },
-                    )),
-            )?,
-        );
+        let attributes = Window::default_attributes()
+            .with_title(match mode {
+                Mode::Smoke => "Urgal native window smoke",
+                Mode::Player(_) => "Urgal native generated player",
+                Mode::HyPlayer(_) => "Urgal native generated Hy player",
+                Mode::HyChoicePlayer(_) => "Urgal native generated Hy choice player",
+                #[cfg(feature = "siglus-upstream-fixture")]
+                Mode::SiglusPlayer(_) => "Urgal native generated Siglus player",
+                #[cfg(feature = "ethornell-upstream")]
+                Mode::EthornellPlayer(_) => "Urgal native generated Ethornell player",
+            })
+            .with_inner_size(PhysicalSize::new(
+                320,
+                if mode.is_siglus() {
+                    180
+                } else if mode.is_ethornell() || mode.is_hy() {
+                    240
+                } else {
+                    200
+                },
+            ));
+        let attributes = if mode.is_hy() {
+            attributes.with_min_inner_size(PhysicalSize::new(128, 96))
+        } else {
+            attributes
+        };
+        let window = Arc::new(event_loop.create_window(attributes)?);
         let instance = wgpu::Instance::new(
             wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
                 event_loop.owned_display_handle(),
@@ -231,12 +275,32 @@ impl Presentation {
         } else {
             (session, None)
         };
-        let renderer = (!mode.is_direct()).then(|| FixtureRenderer::new(&device, config.format));
+        let renderer = (!mode.is_direct() && !mode.is_hy())
+            .then(|| FixtureRenderer::new(&device, config.format));
+        let hy_renderer = mode
+            .is_hy()
+            .then(|| HyFixtureRenderer::new(&device, config.format));
+        let mut hy = if mode.is_hy() {
+            let generated = if mode.is_hy_choice() {
+                GeneratedHy::new_choice()
+            } else {
+                GeneratedHy::new()
+            };
+            Some(generated.map_err(|e| anyhow::anyhow!("generated Hy startup: {e:?}"))?)
+        } else {
+            None
+        };
         let mut gate = TargetGate::new();
         gate.attach(1, size, surface)
             .map_err(|_| anyhow::anyhow!("initial surface attach rejected"))?;
         let origin = Instant::now();
         let focused = window.has_focus();
+        if let Some(hy) = hy.as_mut() {
+            hy.focus(focused);
+            // Initial state is a real winit window query; subsequent
+            // focus transitions remain actual WindowEvent receipts.
+            eprintln!("hy FOCUS focused={focused}");
+        }
         let mut this = Self {
             mode,
             window,
@@ -247,6 +311,9 @@ impl Presentation {
             queue,
             config,
             renderer,
+            hy_renderer,
+            hy,
+            hy_choice_input: HyChoiceInput::default(),
             #[cfg(feature = "siglus-upstream-fixture")]
             siglus,
             #[cfg(feature = "ethornell-upstream")]
@@ -277,7 +344,7 @@ impl Presentation {
 
     fn sync_running(&mut self) -> Result<()> {
         // The mapped desktop window may not have focus until its host
-        // sees READY. Advance only authored Ethornell startup while
+        // sees READY. Advance only authored Ethornell/Hy startup while
         // unfocused; once ready has actually presented, normal focus
         // suspension resumes. No input is accepted during startup.
         let running = owner_running(
@@ -285,8 +352,12 @@ impl Presentation {
             self.focused,
             self.occluded,
             self.surface_occluded,
-            self.mode.is_ethornell() && !self.ready_presented,
-        );
+            (self.mode.is_ethornell() || self.mode.is_hy()) && !self.ready_presented,
+        ) && (!self.mode.is_hy() || HyFixtureRenderer::drawable(self.size));
+        if !running && let Some(hy) = self.hy.as_mut() {
+            self.hy_choice_input.retire();
+            hy.suspended();
+        }
         #[cfg(feature = "siglus-upstream-fixture")]
         if !running && let Some(siglus) = self.siglus.as_mut() {
             siglus.cancel_input();
@@ -301,7 +372,7 @@ impl Presentation {
 
     fn configure(&mut self) -> Result<()> {
         ensure!(!self.device_lost.load(Ordering::Acquire), "GPU device lost");
-        if !drawable(self.size) {
+        if !drawable(self.size) || self.mode.is_hy() && !HyFixtureRenderer::drawable(self.size) {
             self.configured = false;
             return Ok(());
         }
@@ -328,6 +399,14 @@ impl Presentation {
                 "resize lost active epoch"
             );
             self.size = next;
+            if let Some(hy) = self.hy.as_mut() {
+                // Invalidate any held/pending physical input at a new target
+                // extent; no previous Enter edge is replayed after resize.
+                self.hy_choice_input.retire();
+                hy.suspended();
+                self.session.set_running(false, self.origin.elapsed())?;
+                self.session.confirm(false);
+            }
             #[cfg(feature = "siglus-upstream-fixture")]
             if let Some(siglus) = self.siglus.as_mut() {
                 siglus.cancel_input();
@@ -355,19 +434,90 @@ impl Presentation {
 
     fn focus(&mut self, focused: bool) -> Result<()> {
         self.focused = focused;
+        if let Some(hy) = self.hy.as_mut() {
+            hy.focus(focused);
+        }
         self.sync_running()?;
         if !focused {
+            self.hy_choice_input.retire();
             // Lost-focus releases may never arrive. Clear held state while
             // suspended; synthetic/repeated presses are ignored on resume.
             self.session.confirm(false);
         }
         if self.mode == Mode::Smoke {
             receipt(format_args!("window FOCUS focused={focused}"))?;
+        } else if self.mode.is_hy() {
+            eprintln!("hy FOCUS focused={focused}");
         }
         Ok(())
     }
 
     fn keyboard(&mut self, event: winit::event::KeyEvent, synthetic: bool) -> Result<()> {
+        if let Some(hy) = self.hy.as_mut() {
+            let side = match event.physical_key {
+                PhysicalKey::Code(KeyCode::ControlLeft) => Some(CtrlSide::Left),
+                PhysicalKey::Code(KeyCode::ControlRight) => Some(CtrlSide::Right),
+                _ => None,
+            };
+            if let Some(side) = side {
+                match event.state {
+                    ElementState::Released => hy.ctrl(side, false, false),
+                    ElementState::Pressed
+                        if self.ready_presented
+                            && self.focused
+                            && self.configured
+                            && !self.occluded
+                            && !self.surface_occluded
+                            && !synthetic =>
+                    {
+                        hy.ctrl(side, true, event.repeat)
+                    }
+                    _ => (),
+                }
+                return Ok(());
+            }
+            if !self.ready_presented && event.state == ElementState::Pressed {
+                return Ok(());
+            }
+            if self.mode.is_hy_choice() {
+                let choice = hy.choice_selection();
+                let edge = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        Some(HyChoiceEdge::Move(ChoiceDirection::Up))
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        Some(HyChoiceEdge::Move(ChoiceDirection::Down))
+                    }
+                    PhysicalKey::Code(KeyCode::Enter) if choice.is_some() => {
+                        Some(HyChoiceEdge::Submit)
+                    }
+                    _ => None,
+                };
+                if let Some(edge) = edge {
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Enter)
+                        && event.state == ElementState::Released
+                    {
+                        self.session.confirm(false);
+                    }
+                    // No unpresented choice edge, held keyboard repeat,
+                    // synthetic focus event, or second edge from the same
+                    // paint crosses the native acquired-frame boundary.
+                    if event.state == ElementState::Pressed
+                        && !event.repeat
+                        && !synthetic
+                        && self.ready_presented
+                        && self.focused
+                        && self.configured
+                        && !self.occluded
+                        && !self.surface_occluded
+                        && choice.is_some_and(|selection| selection.presented)
+                    {
+                        self.hy_choice_input.stage(edge);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         if event.physical_key != PhysicalKey::Code(KeyCode::Enter) {
             return Ok(());
         }
@@ -442,8 +592,9 @@ impl Presentation {
                         self.focused,
                         self.occluded,
                         self.surface_occluded,
-                        self.mode.is_ethornell() && !self.ready_presented,
-                    );
+                        (self.mode.is_ethornell() || self.mode.is_hy()) && !self.ready_presented,
+                    ) && (!self.mode.is_hy()
+                        || HyFixtureRenderer::drawable(self.size));
                     self.session.set_running(running, self.origin.elapsed())?;
                     #[cfg(feature = "ethornell-upstream")]
                     if let Some(game) = self.ethornell.as_mut() {
@@ -459,8 +610,8 @@ impl Presentation {
                 if let (Some(game), Some(step)) = (self.ethornell.as_mut(), step.as_ref()) {
                     game.step(step)?;
                 }
-                let confirmed = step.is_some_and(|step| step.confirm_pressed);
-                if confirmed {
+                let confirmed = step.as_ref().is_some_and(|step| step.confirm_pressed);
+                if confirmed && !self.mode.is_hy() {
                     self.draw_right = !self.draw_right;
                     self.confirms = self
                         .confirms
@@ -469,7 +620,37 @@ impl Presentation {
                 }
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                if let Some(renderer) = self.renderer.as_ref() {
+                let hy_frame = if let Some(hy) = self.hy.as_mut() {
+                    let delta = step.as_ref().map_or(0.0, |s| s.delta.as_secs_f64());
+                    let choice_edge = self.hy_choice_input.take();
+                    ensure!(
+                        !(confirmed && choice_edge.is_some()),
+                        "overlapping Hy input edges"
+                    );
+                    let direction = match choice_edge {
+                        Some(HyChoiceEdge::Move(direction)) => Some(direction),
+                        _ => None,
+                    };
+                    let choice_confirm = choice_edge == Some(HyChoiceEdge::Submit);
+                    let plan = hy
+                        .prepare_input(
+                            delta,
+                            (confirmed || choice_confirm) && self.focused && self.ready_presented,
+                            direction,
+                            step.is_some(),
+                        )
+                        .map_err(|e| anyhow::anyhow!("generated Hy frame: {e:?}"))?;
+                    self.hy_renderer
+                        .as_ref()
+                        .context("missing generated Hy renderer")?
+                        .encode(&mut encoder, &view, self.size, &plan)?;
+                    Some(plan)
+                } else {
+                    None
+                };
+                if self.mode.is_hy() {
+                    ensure!(hy_frame.is_some(), "missing generated Hy owner");
+                } else if let Some(renderer) = self.renderer.as_ref() {
                     renderer.encode(&mut encoder, &view, self.size, self.draw_right)?;
                 } else if self.mode.is_siglus() {
                     #[cfg(feature = "siglus-upstream-fixture")]
@@ -491,6 +672,29 @@ impl Presentation {
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 self.window.pre_present_notify();
                 self.queue.present(frame);
+                let hy_ready = if let Some(plan) = hy_frame {
+                    let hy = self.hy.as_mut().context("missing presented Hy owner")?;
+                    let old_reads = hy.read_count();
+                    let result = hy
+                        .after_present(plan.id)
+                        .map_err(|e| anyhow::anyhow!("generated Hy present receipt: {e:?}"))?;
+                    if result.first_ready
+                        || result.input.is_some()
+                        || result.read_count != old_reads
+                    {
+                        eprintln!(
+                            "hy PRESENTED stage={} visible={} reads={} input={:?} first_ready={}",
+                            plan.stage_asset,
+                            plan.visible_chars,
+                            result.read_count,
+                            result.input,
+                            result.first_ready
+                        );
+                    }
+                    hy.ready()
+                } else {
+                    true
+                };
                 #[cfg(feature = "ethornell-upstream")]
                 let engine_ready = if let Some(game) = self.ethornell.as_mut() {
                     let ready = game.ready()?;
@@ -514,7 +718,14 @@ impl Presentation {
                 // A mapped window or an uninitialized generated BP frame
                 // is not READY. Emit once on actual authored readiness plus
                 // successful present, retaining the original Demo/Smoke path.
-                if !self.ready_presented && engine_ready {
+                if !self.ready_presented && engine_ready && hy_ready {
+                    if self.mode.is_hy() {
+                        let info = self.adapter.get_info();
+                        eprintln!(
+                            "hy TARGET backend={:?} type={:?} adapter={:?}",
+                            info.backend, info.device_type, info.name
+                        );
+                    }
                     if let Some(id) = self.mode.player_id() {
                         receipt(format_args!("URGAL/1 READY {id}"))?;
                     } else {
@@ -533,6 +744,11 @@ impl Presentation {
                             "window RESIZE count={count} width={} height={} present={}",
                             size.width, size.height, self.presents
                         ))?;
+                    } else if self.mode.is_hy() {
+                        eprintln!(
+                            "hy RESIZE count={count} width={} height={} present={}",
+                            size.width, size.height, self.presents
+                        );
                     }
                     self.pending_resize_receipt = None;
                 }
@@ -545,7 +761,7 @@ impl Presentation {
                 Ok(FrameStatus::Presented { reconfigure })
             })
             .context("active surface rejected draw")??;
-        if !was_ready && self.ready_presented && self.mode.is_ethornell() {
+        if !was_ready && self.ready_presented && (self.mode.is_ethornell() || self.mode.is_hy()) {
             self.sync_running()?;
         }
         match status {
@@ -558,6 +774,15 @@ impl Presentation {
                 // or dropped, using the latest native window extent.
                 let current = self.window.inner_size();
                 if extent(current) == self.size {
+                    if self.mode.is_hy_choice() {
+                        self.hy_choice_input.retire();
+                        if let Some(hy) = self.hy.as_mut() {
+                            hy.suspended();
+                        }
+                        self.session.set_running(false, self.origin.elapsed())?;
+                        self.session.confirm(false);
+                        self.sync_running()?;
+                    }
                     self.configure()?;
                 } else {
                     self.resize(current)?;
@@ -596,6 +821,11 @@ impl Presentation {
         self.configured = false;
         // Retiring/reconfiguring a target is an actual owner suspension.
         self.session.set_running(false, self.origin.elapsed())?;
+        if let Some(hy) = self.hy.as_mut() {
+            self.hy_choice_input.retire();
+            hy.suspended();
+            self.session.confirm(false);
+        }
         #[cfg(feature = "siglus-upstream-fixture")]
         if let Some(siglus) = self.siglus.as_mut() {
             siglus.cancel_input();
@@ -620,7 +850,9 @@ impl Presentation {
                 self.size.height.max(1),
             )
             .context("new surface is incompatible with the existing adapter")?;
-        if !self.mode.is_direct() {
+        if self.mode.is_hy() {
+            self.hy_renderer = Some(HyFixtureRenderer::new(&self.device, self.config.format));
+        } else if !self.mode.is_direct() {
             self.renderer = Some(FixtureRenderer::new(&self.device, self.config.format));
         }
         #[cfg(feature = "siglus-upstream-fixture")]
@@ -859,6 +1091,16 @@ pub(crate) fn player(raw_id: &str) -> Result<()> {
     finish_player(id, Mode::Player(id))
 }
 
+pub(crate) fn hy_player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    finish_player(id, Mode::HyPlayer(id))
+}
+
+pub(crate) fn hy_choice_player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    finish_player(id, Mode::HyChoicePlayer(id))
+}
+
 #[cfg(feature = "siglus-upstream-fixture")]
 pub(crate) fn siglus_player(raw_id: &str) -> Result<()> {
     let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
@@ -889,6 +1131,23 @@ fn finish_player(id: u64, mode: Mode) -> Result<()> {
 #[cfg(test)]
 mod bootstrap_tests {
     use super::*;
+
+    #[test]
+    fn generated_hy_choice_input_is_one_edge_and_retires_without_replay() {
+        let mut input = HyChoiceInput::default();
+        input.stage(HyChoiceEdge::Move(ChoiceDirection::Down));
+        input.stage(HyChoiceEdge::Submit);
+        assert_eq!(
+            input.take(),
+            Some(HyChoiceEdge::Move(ChoiceDirection::Down))
+        );
+        assert_eq!(input.take(), None);
+        input.stage(HyChoiceEdge::Submit);
+        input.retire();
+        assert_eq!(input.take(), None);
+        input.stage(HyChoiceEdge::Move(ChoiceDirection::Up));
+        assert_eq!(input.take(), Some(HyChoiceEdge::Move(ChoiceDirection::Up)));
+    }
 
     #[test]
     fn generated_ethornell_bootstrap_can_run_unfocused_but_input_waits_for_ready_present() {
