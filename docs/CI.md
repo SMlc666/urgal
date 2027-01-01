@@ -1,7 +1,8 @@
 # CI entry points
 
-Use one of the five direct public, asset-free workflows. A one-time diagnostic belongs
-in an existing lane or a reproducible script, not a new persistent workflow.
+Runtime CI is the single automatic asset-free entry point. The workflows below
+retain targeted manual dispatches. Keep one-time diagnostics in an existing
+lane or a reproducible script, not a new persistent workflow.
 
 | Workflow | What it verifies |
 | --- | --- |
@@ -16,10 +17,11 @@ Ethornell's initial upstream integration retains its runtime behavior rather tha
 The existing approved workflows `manual-opening-draft.yml`,
 `native-runtime-profile.yml`, `seed-opening-original-cache.yml`,
 `verify-private-asset-release.yml` and `windows-original-opening.yml` retain
-their own owner/ref/preflight/environment boundaries. They are not required for asset-free runs. The native-profile
-workflow also keeps its generated cross-OS cache/contract preflight until the staged public caller is hosted-qualified. Do not
-move original asset, credential, cache-warming or release checks into the
-unprivileged workflows.
+their own owner/ref/preflight/environment boundaries. They are not required
+for asset-free runs. The native profile's manual workflow and its contracts
+stay independent; its generated PR checks run through the public caller below.
+Do not move original assets, credentials, cache warming or release checks
+into the public caller.
 
 For a read-only Hy title check, select `hy-sr-title-census` and
 `hy_rhythm_source=cache`, with all other options at their defaults. The
@@ -86,46 +88,53 @@ its normal signed repositories. Only a successful canonical-main push may
 save one complete public package set for that plan. No test result is cached.
 A dependency timeout is a red provisioning failure, not a skipped test.
 
-## Public dependency route authority (migration stage)
+## Public dependency route authority
 
-The existing runtime shell entrypoint delegates to `tools/ci_route.py`;
-Android and Platform retain their named manual selectors. The `all`
-command stages a complete, typed public plan for a future unified caller;
-`verify` checks exact required group outcomes. Existing workflow triggers
-are not removed in this stage. The public core path sets are checked
-against the direct-trigger files until those files become reusable jobs.
+One exact cumulative PR merge-base or main push before/after comparison
+produces all Runtime, Android, Platform, Siglus, Ethornell and Native public
+selections. More than 300 modified paths, deletions and renames do not
+truncate the plan. Unknown source or missing comparison data selects the
+full asset-free inventory. Markdown-only or empty diffs run the selection
+and result gates, not heavy jobs. A child's job list is verified against
+its selected lanes; unexpected skips, cancellations and failures are red.
+The branch-protection context remains **Runtime CI result**.
 
-The complete public reusable pilot is opt-in: dispatch Runtime CI on main
-as the repository owner with `regression_mode: full-regression` and
-`public_routing_pilot: true`. It runs the unchanged Runtime inventory plus
-all normal required Android, Platform, Siglus, Ethornell and generated
-Native public lanes using the typed route plan. The Android matrix
-requires both ordinary and Siglus packaging audits as separate APKs.
-Every called workflow checks exact selected job results and requires
-skipped unselected jobs; the unchanged Runtime CI result additionally
-verifies every typed public group. Quick mode, external repositories,
-non-owner dispatch, and non-main refs cannot activate this pilot. No
-secrets are passed, and no private original/profile lane is called.
-The generated private-bundle transport unit test still runs within
-Platform route. Optional SAF/performance/Wine-relay diagnostics and
-private originals remain separate manual modes, not normal public lanes.
+PR and canonical main push enter independent trusted-context checks with
+read-only contents permissions. The enclosing PR run cancels superseded
+revisions of that PR, not other PRs, pushes or manual runs. Do not cancel or
+skip a main run because a later push touches other paths: its before/after
+interval may be the only one that contains its changed lane. Main pushes
+apply the same PR dependency closure plus any main-only paths. Test only
+what the route selects, but do not count results from another run as
+acceptance. Call groups in parallel after the one scope checkout. Child
+route checkouts do not fetch history again. The single history job has a
+ten-minute limit to allow for GitHub checkout retries; manual scope selection
+needs only a shallow checkout.
 
-During this staged qualification, existing direct PR/push and manual
-triggers remain active; normal PR/push do not run the pilot calls. Core
-jobs preserve their existing direct source/CPU/independent GPU tests.
-`native-public-contract.yml` is callable-only and copies exactly the
-existing generated seed/Windows contract steps; the four PR-only canary
-and creator-dispatch steps are mandatory in the full pilot. A drift test
-compares these steps against the existing protected workflow, which
-remains unchanged. **This duplication is temporary**: after the hosted
-full caller succeeds, remove the duplicate direct PR route and consolidate
-the shared generated contract while preserving the existing manual
-profile conditions. Do not expose the protected workflow via
-`workflow_call` or move any original/private branch into the public one.
+Dispatch Runtime CI with `public_routing_pilot: false` (default) to retain
+the quick or full **Runtime-only** options. For every asset-free group, the
+repository owner can dispatch on main with `regression_mode: full-regression`
+and `public_routing_pilot: true`. The caller and children reject non-owner,
+non-main or quick-mode full dispatch. No secrets are passed. Targeted
+Android package and Platform probe dispatches and Siglus/Ethornell
+dispatches still work independently, with their existing options. Fork PRs
+still do not gain access to the maintainer-only APK-build gate; if that
+required lane is selected, a suppressed APK is not treated as verified.
+Use a trusted same-repository revision for that package check.
 
-Local source tests and actionlint qualify the graph, not hosted execution.
-Before changing any triggers, run the exact same-revision full caller on
-hosted Actions and verify all applicable lane outcomes.
+`native-public-contract.yml` is callable-only and exactly preserves the
+generated cross-OS seed/Windows steps, including the previous PR canary and
+creator-dispatch checks. The protected Native workflow retains its manual
+entry, jobs, cache guards and owner preflights. No public run calls it.
+The Android matrix independently builds the ordinary and Siglus modes
+when both are selected. The Platform route still invokes the generated
+private-bundle transport unit test without real content. Optional
+SAF/performance/Wine-relay diagnostics remain separate options.
+
+Local source tests and actionlint verify the route graph, not hosted tests.
+Qualify the exact transition in hosted Actions before merging a change to
+its automatic triggers.
+
 
 | Changed source | Required public consumers in the cumulative plan |
 | --- | --- |
@@ -573,7 +582,7 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/run_ethornell_native_ci.py`: source-authored BGI ARC20/BP test, exact reviewed synthetic PCM fixture, production native dynamic core and VFS, normal launcher, isolated saves/real input and enabled/disabled physical patch projection. No original game.
 - `tools/checkout_engine_ci_source.sh`: shared exact source-only gitlink materialization with separate audited Siglus and Ethornell source profiles.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
-- `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
+- `tools/ci_route.py`: Runtime CI computes the public route; called workflows verify job results.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
 - `tools/runtime_compare/drivers/hy_rhythm_render_trace.gd`: bounded Hy profile used by the natural/keyed SR01 port drivers and the generated renderer canary.
 - `tools/runtime_compare/hy_paired_evidence.py`: protected same-host Hy worker evidence, sealed separately by category using the existing authenticated AES256 helper.

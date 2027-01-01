@@ -7,9 +7,6 @@ on:
         description: "Validated typed public route plan"
         type: string
         required: true
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       probe:
@@ -60,26 +57,19 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Match changed files and verify the routing policy
         id: select
         env:
           CI_LANE: ${{ inputs.probe }}
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          OWNER: ${{ github.repository_owner }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
           if [[ -n "$CI_SCOPE_JSON" ]]; then
-            # Until the caller is the public PR/push authority, reusable
-            # execution is only admitted for the reviewed manual main pilot.
-            test "$GITHUB_EVENT_NAME" = workflow_dispatch
-            test "$GITHUB_REPOSITORY" = SMlc666/urgal
-            test "$GITHUB_REF" = refs/heads/main
-            test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
-            test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
-            python3 -B tools/ci_route.py emit --lane-group platform --require-full
+            python3 -B tools/ci_route.py emit --lane-group platform --admit-caller
           else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
             python3 -B tools/ci_route.py platform
           fi
       - name: Verify generated private Release packer and transport
@@ -733,4 +723,4 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
           CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
-        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --require-full
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --admit-caller

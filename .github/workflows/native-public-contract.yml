@@ -1,6 +1,4 @@
-# Temporary migration bridge: exact generated public steps only.
-# Existing Native runtime profile keeps its direct PR/manual routes until
-# this full public caller is hosted-qualified; then remove duplicate routing.
+# Asset-free generated canary and Windows contracts, called by Runtime CI.
 name: Native public generated contracts
 on:
   workflow_call:
@@ -24,19 +22,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Admit explicit owner/main full public pilot only
+      - name: Admit selected asset-free caller
         id: select
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REPOSITORY" = SMlc666/urgal
-          test "$GITHUB_REF" = refs/heads/main
-          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
-          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
-          python3 -B tools/ci_route.py emit --lane-group native_public --require-full
+        run: python3 -B tools/ci_route.py emit --lane-group native_public --admit-caller
 
   cache_canary_seed:
     needs: route
@@ -158,4 +148,4 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
           CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "cache_canary_seed":"${{ needs.cache_canary_seed.result }}", "contract":"${{ needs.contract.result }}"}'
-        run: python3 -B tools/ci_route.py verify-jobs --lane-group native_public --require-full
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group native_public --admit-caller

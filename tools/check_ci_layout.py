@@ -57,6 +57,9 @@ def workflow_errors(root: Path) -> tuple[list[str], int]:
             errors.append(f"{name}: expected top-level contents: read")
         if re.search(r"^\s*pull_request_target\s*:", source, re.MULTILINE):
             errors.append(f"{name}: pull_request_target is not used for runtime jobs")
+        if (name in (CORE | {"native-runtime-profile.yml"}) - {"asset-free-runtime.yml"}
+                and re.search(r"^  (pull_request|push):", source, re.MULTILINE)):
+            errors.append(f"{name}: automatic public checks belong to Runtime CI only")
         for ref in ACTION.findall(source):
             if ref in LOCAL_CALLS.get(name, set()):
                 continue

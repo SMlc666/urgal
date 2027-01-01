@@ -33,17 +33,25 @@ jobs:
   scope:
     name: Select regression scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # History checkout retries can each spend >2m on a GitHub transport timeout.
+    # Allow bounded retries without cancelling a successful late classification.
+    timeout-minutes: 10
     outputs:
       run_quick_guards: ${{ steps.select.outputs.run_quick_guards }}
       run_full_regression: ${{ steps.select.outputs.run_full_regression }}
       run_codec_sanitizers: ${{ steps.select.outputs.run_codec_sanitizers }}
       scope_json: ${{ steps.select.outputs.scope_json }}
+      run_runtime_group: ${{ steps.select.outputs.run_runtime_group }}
+      run_android_group: ${{ steps.select.outputs.run_android_group }}
+      run_platform_group: ${{ steps.select.outputs.run_platform_group }}
+      run_siglus_group: ${{ steps.select.outputs.run_siglus_group }}
+      run_ethornell_group: ${{ steps.select.outputs.run_ethornell_group }}
+      run_native_public_group: ${{ steps.select.outputs.run_native_public_group }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           persist-credentials: false
 
       - name: Reject unreviewed new tools
@@ -55,17 +63,11 @@ jobs:
       - name: Select quick guards and full regression
         id: select
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REGRESSION_MODE: ${{ inputs.regression_mode }}
           PUBLIC_ROUTING_PILOT: ${{ inputs.public_routing_pilot == true }}
           OWNER: ${{ github.repository_owner }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          PUSH_AFTER_SHA: ${{ github.event.after }}
         run: |
           set -euo pipefail
-          bash godot_port/tools/runtime_ci_scope.sh
           if [[ "$PUBLIC_ROUTING_PILOT" == true ]]; then
             test "$GITHUB_EVENT_NAME" = workflow_dispatch
             test "$GITHUB_REPOSITORY" = SMlc666/urgal
@@ -73,40 +75,42 @@ jobs:
             test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
             test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
             test "$REGRESSION_MODE" = full-regression
-            python3 -B ../../tools/ci_route.py all
+            python3 -B ../../tools/ci_route.py all --emit-caller
+          else
+            python3 -B ../../tools/ci_route.py all --emit-caller --runtime-only-dispatch
           fi
 
-  pilot-android:
+  public-android:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true && needs.scope.outputs.scope_json != ''
+    if: needs.scope.outputs.run_android_group == 'true'
     uses: ./.github/workflows/urgal-android-apk.yml
     with:
       scope_json: ${{ needs.scope.outputs.scope_json }}
 
-  pilot-platform:
+  public-platform:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true && needs.scope.outputs.scope_json != ''
+    if: needs.scope.outputs.run_platform_group == 'true'
     uses: ./.github/workflows/platform-probes.yml
     with:
       scope_json: ${{ needs.scope.outputs.scope_json }}
 
-  pilot-siglus:
+  public-siglus:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true && needs.scope.outputs.scope_json != ''
+    if: needs.scope.outputs.run_siglus_group == 'true'
     uses: ./.github/workflows/siglus-core-ci.yml
     with:
       scope_json: ${{ needs.scope.outputs.scope_json }}
 
-  pilot-ethornell:
+  public-ethornell:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true && needs.scope.outputs.scope_json != ''
+    if: needs.scope.outputs.run_ethornell_group == 'true'
     uses: ./.github/workflows/ethornell-core-ci.yml
     with:
       scope_json: ${{ needs.scope.outputs.scope_json }}
 
-  pilot-native-public:
+  public-native-public:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true && needs.scope.outputs.scope_json != ''
+    if: needs.scope.outputs.run_native_public_group == 'true'
     uses: ./.github/workflows/native-public-contract.yml
     with:
       scope_json: ${{ needs.scope.outputs.scope_json }}
@@ -414,8 +418,9 @@ jobs:
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, pilot-android, pilot-platform, pilot-siglus, pilot-ethornell, pilot-native-public]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Require every selected phase to pass
         id: runtime_outcome
@@ -429,13 +434,6 @@ jobs:
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
           CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
           BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
-          PUBLIC_ROUTING_PILOT: ${{ inputs.public_routing_pilot == true }}
-          PILOT_SCOPE: ${{ needs.scope.outputs.scope_json }}
-          PILOT_ANDROID_RESULT: ${{ needs.pilot-android.result }}
-          PILOT_PLATFORM_RESULT: ${{ needs.pilot-platform.result }}
-          PILOT_SIGLUS_RESULT: ${{ needs.pilot-siglus.result }}
-          PILOT_ETHORNELL_RESULT: ${{ needs.pilot-ethornell.result }}
-          PILOT_NATIVE_PUBLIC_RESULT: ${{ needs.pilot-native-public.result }}
         # This summary job deliberately does not check out the workspace.
         working-directory: ${{ runner.temp }}
         run: |
@@ -480,22 +478,6 @@ jobs:
             echo "Build and dual-backend runtime tests did not meet the selected scope: $BUILD_AND_TEST_RESULT" >&2
             exit 1
           fi
-          if [[ "$PUBLIC_ROUTING_PILOT" == true ]]; then
-            if [[ -z "$PILOT_SCOPE" || "$RUN_FULL_REGRESSION" != true ||
-                  "$RUN_CODEC_SANITIZERS" != true || "$PILOT_ANDROID_RESULT" != success ||
-                  "$PILOT_PLATFORM_RESULT" != success || "$PILOT_SIGLUS_RESULT" != success ||
-                  "$PILOT_ETHORNELL_RESULT" != success || "$PILOT_NATIVE_PUBLIC_RESULT" != success ]]; then
-              echo 'Reusable public pilot did not pass every selected group.' >&2
-              exit 1
-            fi
-            echo 'Runtime and every reusable public group completed; validate the typed plan before accepting.'
-          elif [[ "$PUBLIC_ROUTING_PILOT" != false || -n "$PILOT_SCOPE" ||
-                  "$PILOT_ANDROID_RESULT" != skipped || "$PILOT_PLATFORM_RESULT" != skipped ||
-                  "$PILOT_SIGLUS_RESULT" != skipped || "$PILOT_ETHORNELL_RESULT" != skipped ||
-                  "$PILOT_NATIVE_PUBLIC_RESULT" != skipped ]]; then
-            echo 'Unexpected reusable pilot execution outside explicit dispatch.' >&2
-            exit 1
-          fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
@@ -508,14 +490,13 @@ jobs:
           fi
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.public_routing_pilot == true
         with:
           persist-credentials: false
-      - name: Verify the complete typed public pilot result
-        if: inputs.public_routing_pilot == true
+      - name: Verify the complete typed public result
         env:
           CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
-          CI_GROUP_RESULTS_JSON: '{"runtime":"${{ steps.runtime_outcome.outcome }}","android":"${{ needs.pilot-android.result }}","platform":"${{ needs.pilot-platform.result }}","siglus":"${{ needs.pilot-siglus.result }}","ethornell":"${{ needs.pilot-ethornell.result }}","native_public":"${{ needs.pilot-native-public.result }}"}'
+          CI_GROUP_RESULTS_JSON: >-
+            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}"}
         run: python3 -B ../../tools/ci_route.py verify
 
   build-and-test-shards:

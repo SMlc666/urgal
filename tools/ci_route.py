@@ -137,14 +137,16 @@ def runtime_scope(policy: dict, event_name: str, paths: list[str] | None,
 
 
 def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
-                manual: str = "full-regression") -> dict:
-    """Proposed caller plan; no protected-original lane is reachable here."""
+                manual: str = "full-regression", *, runtime_only_dispatch: bool = False) -> dict:
+    """Exact public caller plan; no protected-original lane is reachable here."""
     android, platform = (group_rules(policy, group) for group in ("android", "platform"))
     core = policy["public"]["core_paths"]
     if set(core) != set(CORE_LANES):
         raise SystemExit("Public core lane schema is incomplete")
     runtime = runtime_scope(policy, event, paths, manual)
-    full = paths is None or (event == "workflow_dispatch" and manual == "full-regression")
+    runtime_only = event == "workflow_dispatch" and runtime_only_dispatch
+    full = paths is None or (event == "workflow_dispatch" and manual == "full-regression"
+                             and not runtime_only)
     non_docs = [path for path in (paths or []) if not path.endswith(".md")]
     if event != "workflow_dispatch" and non_docs:
         controls = policy["public"]["control_plane_paths"]
@@ -177,8 +179,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                  selects(rule, "pull_request", branch, non_docs, "", lane)))
     return {
         "version": 1,
-        "scope": ("full" if full else "quick" if event == "workflow_dispatch" else
-                  "applicable" if non_docs else "docs"),
+        "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
+                  else "quick" if event == "workflow_dispatch" else "applicable" if non_docs else "docs"),
         "runtime": runtime,
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
@@ -195,7 +197,7 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
     }
     if (not isinstance(plan, dict) or set(plan) != {"version", "scope", *schemas}
             or plan.get("version") != 1
-            or plan.get("scope") not in ("full", "quick", "applicable", "docs")):
+            or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "docs")):
         raise ValueError("Unknown CI route plan")
     for group, lanes in schemas.items():
         flags = plan.get(group)
@@ -215,6 +217,10 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
             plan["runtime"] != dict(zip(RUNTIME_FLAGS, (True, False, False))) or
             any(v for group in ("android", "platform", "core") for v in plan[group].values())):
         raise ValueError("Quick scope cannot satisfy a full lane")
+    if plan["scope"] == "runtime-full" and (
+            not all(plan["runtime"].values()) or
+            any(v for group in ("android", "platform", "core") for v in plan[group].values())):
+        raise ValueError("Runtime-only dispatch cannot satisfy a public lane")
     return {**{group: any(plan[group].values()) for group in ("runtime", "android", "platform")},
             **plan["core"]}
 
@@ -300,11 +306,34 @@ def write_outputs(outputs: dict[str, bool | str]) -> None:
             print(*lines, sep="\n", file=output)
 
 
+
+def admit_caller(plan: dict, env: dict[str, str]) -> None:
+    """Admit only reviewed, asset-free routes; preserve the manual pilot boundary."""
+    event = env.get("GITHUB_EVENT_NAME")
+    ref = env.get("GITHUB_REF", "")
+    if env.get("GITHUB_REPOSITORY") != "SMlc666/urgal":
+        raise ValueError("Reusable public route requires canonical repository")
+    if event == "workflow_dispatch":
+        owner = env.get("GITHUB_REPOSITORY_OWNER", "").casefold()
+        if (ref != "refs/heads/main" or owner != "smlc666" or
+                env.get("GITHUB_ACTOR", "").casefold() != owner or
+                env.get("GITHUB_TRIGGERING_ACTOR", "").casefold() != owner or
+                plan["scope"] != "full"):
+            raise ValueError("Full reusable dispatch requires the repository owner on main")
+    elif not ((event == "push" and ref == "refs/heads/main") or
+              (event == "pull_request" and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref))):
+        raise ValueError("Reusable public route requires PR or main push")
+    elif plan["scope"] not in ("full", "applicable"):
+        raise ValueError("Automatic callable group requires selected public scope")
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("group", choices=("android", "platform", "runtime", "all", "verify", "emit", "verify-jobs"))
     parser.add_argument("--lane-group", choices=tuple(PUBLIC_JOB_LANES))
     parser.add_argument("--require-full", action="store_true")
+    parser.add_argument("--admit-caller", action="store_true")
+    parser.add_argument("--emit-caller", action="store_true")
+    parser.add_argument("--runtime-only-dispatch", action="store_true")
     args = parser.parse_args()
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
     if args.group in ("emit", "verify-jobs"):
@@ -312,6 +341,10 @@ def main() -> None:
             parser.error("--lane-group is required")
         plan = json.loads(os.environ["CI_SCOPE_JSON"])
         selected_jobs(policy, plan, args.lane_group)
+        if args.admit_caller:
+            admit_caller(plan, os.environ)
+            if not expected_groups(policy, plan)[args.lane_group]:
+                raise ValueError("Unselected public group must not be called")
         if args.require_full and plan["scope"] != "full":
             raise ValueError("Manual reusable pilot requires full public scope")
         if args.group == "verify-jobs":
@@ -349,9 +382,14 @@ def main() -> None:
     branch, paths = changed_paths(event_name, payload)
     if args.group == "all":
         plan = public_plan(policy, event_name, branch, paths,
-                           os.environ.get("REGRESSION_MODE") or "full-regression")
-        expected_groups(policy, plan)
-        write_outputs({"scope_json": json.dumps(plan, separators=(",", ":"), sort_keys=True)})
+                           os.environ.get("REGRESSION_MODE") or "full-regression",
+                           runtime_only_dispatch=args.runtime_only_dispatch)
+        groups = expected_groups(policy, plan)
+        outputs = {"scope_json": json.dumps(plan, separators=(",", ":"), sort_keys=True)}
+        if args.emit_caller:
+            outputs.update(plan["runtime"])
+            outputs.update({f"run_{group}_group": enabled for group, enabled in groups.items()})
+        write_outputs(outputs)
         return
     rules = group_rules(policy, args.group)
     manual = os.environ.get("CI_LANE", "")

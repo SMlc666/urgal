@@ -1,11 +1,5 @@
 name: Native runtime profile
 on:
-  pull_request:
-    paths:
-      - .github/workflows/native-runtime-profile.yml
-      - tools/runtime_compare/**
-      - native/**
-      - urgal.gdextension
   workflow_dispatch:
     inputs:
       profile:
