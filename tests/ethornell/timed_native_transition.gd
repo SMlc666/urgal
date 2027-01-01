@@ -779,7 +779,10 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 	if background=="current-plain-aux":
 		dirty_ticks=[1]
 		for i in range(2,116,2):dirty_ticks.append(i)
+		# Replace the default eight background phases, never append to them.
+		background_dispatches.clear()
 		for tick:int in dirty_ticks:background_dispatches.append(0 if tick in [44,94,106,110] else 1)
+		if background_dispatches.size()!=dirty_ticks.size():return _fail(0,"Current plain auxiliary dispatch oracle phase count differs")
 		last_tick=116
 	if background=="sprite-vector-current":
 		dirty_ticks=[1,4,6,8,10,12,14,16,18,20,22,24,26,28]
@@ -950,7 +953,7 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			if stats.get("dispatches")!=dispatches or stats.get("image_copies")!=dispatches or stats.get("draw_calls")!=1 or stats.get("draw_lists")!=1:
 				return _fail(tick,"Native work-bitmap ordinary submission mismatch: dispatches/image_copies/draw_calls/draw_lists actual=%s expected=%s" % [str([stats.get("dispatches"),stats.get("image_copies"),stats.get("draw_calls"),stats.get("draw_lists")]),str([dispatches,dispatches,1,1])])
 		elif stats.get("dispatches")!=dispatches or stats.get("draw_lists")!=expected_lists:
-			return _fail(tick,"RGBX ordered resident dispatch count differs")
+			return _fail(tick,"RGBX ordered resident dispatch count differs: dispatches/draw_lists actual=%s expected=%s" % [str([stats.get("dispatches"),stats.get("draw_lists")]),str([dispatches,expected_lists])])
 		if background=="current-back-pair" and stats.get("draw_calls")!=(1 if tick in [21,23] else 0):
 			return _fail(tick,"Current Back pair native sentinel raster count differs")
 		if background=="current-back-masked-pair" and stats.get("draw_calls")!=(1 if tick in [5,7,11] else 0):
