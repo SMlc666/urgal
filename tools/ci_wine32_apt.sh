@@ -86,11 +86,11 @@ case "${1:-}" in
     fi
     if [[ "$profile" == rgb565 ]]; then
       # A failed fresh metadata update must never fall through to the plan.
-      # Give a transient request one new apt process, within the same outer
-      # 60s budget. The foreground inner timeout shares the outer process
-      # group, so the outer deadline also terminates the attempt.
+      # Allow a progressing update to use the existing full 60s budget.
+      # Only a real apt acquisition error may start a fresh authenticated
+      # update with the remaining time; the outer deadline governs both.
       bounded metadata "$metadata_budget" bash -c '
-        if timeout --foreground --kill-after=2s 25s "$@"; then
+        if "$@"; then
           echo "RGB565_APT_METADATA=FIRST_PASS" >&2
           exit 0
         else
@@ -98,7 +98,7 @@ case "${1:-}" in
         fi
         printf "RGB565_APT_METADATA=FIRST_FAIL status=%s\n" "$status" >&2
         case "$status" in
-          100|124) ;;
+          100) ;;
           *) exit "$status" ;;
         esac
         echo "RGB565_APT_METADATA=RETRY_FRESH" >&2
