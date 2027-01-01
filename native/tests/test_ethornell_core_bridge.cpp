@@ -373,6 +373,43 @@ void background_fixture(const fs::path& root,BackgroundFixture fixture=Backgroun
 // Actual native BackN literal raw128/p0 across RGBX and ARGB, a known
 // non-copy format, stale source generation, inactivity and draw disable.
 void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t compatibility);
+constexpr std::array<BackgroundPhase,13> CURRENT_DIRECT_PAIR_PHASES{{
+    {11,12,27,1,2},{13,14,0,2,1},{13,0x7000,27,2,0},{13,0x7001,0,2,0},
+    {13,12,128,2,2},{13,13,256,2,2},
+    {11,12,27,1,2,1,0,0,1},{13,14,0,2,1,0,1,1,0},{13,12,0,2,2,0,0,0,0},
+    {13,13,128,2,2,0,1,1,0},
+    {13,0x7001,27,2,0},{13,0x7000,27,2,0,-1,1},{13,-1,0,2,0,1,-1}
+}};
+void current_back_pair_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t value){
+        if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
+        else if(value>=-32768&&value<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(value),static_cast<uint8_t>(static_cast<uint32_t>(value)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value)>>(i*8)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto value:args)push(value);bp.insert(bp.end(),{group,op});};
+    call(0x80,0x60,{2,0,0});
+    call(0x90,0x11,{11,5,3,1});call(0x90,0x13,{11,0x00be0b50});
+    call(0x90,0x11,{14,5,3,1});call(0x90,0x13,{14,0x0000c80a});
+    call(0x90,0x11,{12,5,3,2});call(0x90,0x11,{13,5,3,2});call(0x90,0x11,{15,1,1,2});
+    constexpr std::array<uint32_t,5> alphas{254,127,255,1,0};
+    for(int i=0;i<15;++i){
+        const uint32_t a=alphas.at(static_cast<size_t>(i%5));
+        const uint32_t first=(a<<24)|(uint32_t(17*i+1)<<16)|(uint32_t(200-7*i)<<8)|uint32_t(3+11*i);
+        const uint32_t second=(alphas.at(static_cast<size_t>((i+2)%5))<<24)|(uint32_t(223-13*i)<<16)|(uint32_t(50+9*i)<<8)|uint32_t(17+11*i);
+        call(0x90,0x13,{15,static_cast<int32_t>(first)});call(0x90,0x18,{12,i%5,i/5,15,128,0});
+        call(0x90,0x13,{15,static_cast<int32_t>(second)});call(0x90,0x18,{13,i%5,i/5,15,128,0});
+    }
+    call(0x90,0x4c,{1,1});
+    for(size_t i=0;i<CURRENT_DIRECT_PAIR_PHASES.size();++i){
+        const auto& p=CURRENT_DIRECT_PAIR_PHASES.at(i);
+        if(i<6)call(0x90,0x41,{p.primary,p.secondary,p.parameter});
+        else call(0x90,0x43,{p.px,p.py,p.primary,p.sx,p.sy,p.secondary,-1,0,p.parameter});
+        call(0x80,0x5f);call(0x80,0x5f);
+    }
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 void backn_fixture(const fs::path& root,bool current=false) {
     Bytes bp;
     const auto push=[&](int32_t value){
@@ -2735,6 +2772,9 @@ int main(int argc, char** argv) {
             mode=="--backf-fixture"?BackgroundFixture::BackF:mode=="--backf-sentinel-fixture"?BackgroundFixture::BackFSentinel:BackgroundFixture::BackFMasked);
         return 0;
     }
+    if(argc==3&&std::string_view(argv[1])=="--current-back-pair-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));current_back_pair_fixture(root);return 0;
+    }
     if (argc==3&&(std::string_view(argv[1])=="--backn-fixture"||std::string_view(argv[1])=="--backn-current-fixture")) {
         const fs::path root(argv[2]);assert(fs::create_directory(root));backn_fixture(root,std::string_view(argv[1])=="--backn-current-fixture");return 0;
     }
@@ -3564,6 +3604,55 @@ int main(int argc, char** argv) {
             assert(reason.find("unrecovered native blend selector 255 (draw ")!=std::string_view::npos);
             assert(std::equal(exact.begin(),exact.end(),prior.command_bytes));
             api.release_render_ir(strict.host.core_instance,&prior);
+        }
+        {
+            const auto game=root/"current-direct-back-pairs";current_back_pair_fixture(game);
+            Session strict(api,game,root/"current-direct-back-pairs-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phase=0;
+            for(int tick=1;tick<=27;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==(tick<27&&tick%2==1));
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==27));
+                if(!(step.flags&URGAL_STEP_FLAG_IR_DIRTY))continue;
+                const auto& p=CURRENT_DIRECT_PAIR_PHASES.at(phase);const bool backf=phase>=6;
+                std::vector<std::array<int,4>> expected; // actual raw, format, parameter, bound source role
+                if(p.secondary_format)expected.push_back({0x80,p.secondary_format,0,p.secondary});
+                else if(backf&&p.secondary>=0x7000)expected.push_back({0x80,0,0,p.secondary});
+                if(!p.secondary_format||p.parameter!=256){
+                    const auto raw=p.secondary_format?(backf?1:0xf0):(p.secondary==0x7001?0xc1:p.secondary==0x7000||p.parameter!=0?0xc0:0x80);
+                    expected.push_back({raw,p.primary_format,p.parameter,p.primary});
+                }
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find(R"("logical_width":800)")!=std::string_view::npos&&json.find(R"("logical_height":600)")!=std::string_view::npos);
+                size_t pos=0,draw=0;while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos){
+                    const auto start=json.rfind('{',pos),end=json.find('}',pos);assert(start!=std::string_view::npos&&end!=std::string_view::npos&&draw<expected.size());
+                    const auto command=json.substr(start,end-start+1);const auto exp=expected.at(draw++);
+                    assert(command.find("\"native_blend\":"+std::to_string(exp[0])+",")!=std::string_view::npos);
+                    assert((command.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==(exp[1]==2));
+                    if(exp[1]){
+                        assert(command.find("\"native_bitmap_format\":"+std::to_string(exp[1])+",")!=std::string_view::npos);
+                        assert(command.find("\"native_bitmap_parameter\":"+std::to_string(exp[2])+",")!=std::string_view::npos);
+                        const auto tex_field=command.find(R"("texture_id":)");assert(tex_field!=std::string_view::npos);
+                        const auto id=static_cast<uint32_t>(std::stoul(std::string(command.substr(tex_field+13))));
+                        const auto* tex=std::find_if(view.textures,view.textures+view.texture_count,[&](const auto& t){return t.texture_id==id;});
+                        assert(tex!=view.textures+view.texture_count&&tex->width==5&&tex->height==3&&tex->byte_len==60);
+                        if(exp[1]==2){
+                            constexpr std::array<int,5> alpha{254,127,255,1,0};
+                            for(int j=0;j<15;++j){
+                                const std::array<int,4> rgba=exp[3]==12?std::array<int,4>{17*j+1,200-7*j,3+11*j,alpha.at(static_cast<size_t>(j%5))}:
+                                    std::array<int,4>{223-13*j,50+9*j,17+11*j,alpha.at(static_cast<size_t>((j+2)%5))};
+                                for(int c=0;c<4;++c)assert(tex->pixels[j*4+c]==rgba[c]);
+                            }
+                        }
+                    }else{assert(command.find(R"("blend":"replace")")!=std::string_view::npos);}
+                    pos=end+1;
+                }
+                assert(draw==expected.size());api.release_render_ir(strict.host.core_instance,&view);++phase;
+            }
+            assert(phase==CURRENT_DIRECT_PAIR_PHASES.size());
+            std::puts("ETHORNELL_NATIVE_CURRENT_DIRECT_BACK_PAIR=PASS 13_ACTUAL_PHASES CURRENT_VERSIONED_ROLES_MIXED_ALPHA_ALIAS_SENTINEL_CLIP");
         }
         for(const auto fixture:{BackgroundFixture::BackB,BackgroundFixture::BackF,BackgroundFixture::BackFSentinel}) {
             const bool backf=fixture!=BackgroundFixture::BackB;

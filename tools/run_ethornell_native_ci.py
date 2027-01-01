@@ -225,7 +225,8 @@ def write_backdst_reference(directory: Path) -> None:
         "width":800,"height":600,"cases":manifest}),encoding="utf-8")
 
 
-def write_exact_sparse_rgbx_reference(directory: Path,schema: str,phases: list,base:tuple[int,int,int,int]) -> None:
+def write_exact_sparse_rgbx_reference(directory: Path,schema: str,phases: list,base:tuple[int,int,int,int],
+                                      base_overrides:dict[int,tuple[int,int,int,int]]|None=None) -> None:
     """Whole authored generated RGBX frames from the independently
     recovered, clipped native direct/temporary callbacks. Sparse RGB
     changes are checksum locked, not GPU-derived or tolerance adjusted.
@@ -234,8 +235,10 @@ def write_exact_sparse_rgbx_reference(directory: Path,schema: str,phases: list,b
     import hashlib
     import struct
     directory.mkdir();cases=[]
+    if base_overrides is not None and not set(base_overrides).issubset(tick for tick,_,_ in phases):
+        raise RuntimeError("Independent native RGBX base override has no authored phase")
     for index,(tick,encoded,digest) in enumerate(phases):
-        pixels=bytearray(bytes(base)*800*600)
+        pixels=bytearray(bytes((base_overrides or {}).get(tick,base))*800*600)
         previous=-1
         for offset,r,g,b in struct.iter_unpack("<I3B",base64.b64decode(encoded,validate=True)):
             if not previous<offset<800*600:
@@ -246,6 +249,27 @@ def write_exact_sparse_rgbx_reference(directory: Path,schema: str,phases: list,b
         name=f"frame-{index+1}.rgba";(directory/name).write_bytes(pixels);cases.append({"file":name,"tick":tick})
     (directory/"manifest.json").write_text(json.dumps({"schema":schema,
         "width":800,"height":600,"cases":cases}),encoding="utf-8")
+
+
+def write_current_back_pair_reference(directory: Path)->None:
+    # Actual original current source-role raw80/F0/C0/C1/1 independently
+    # evaluated from the generated 5x3 sources and clipped descriptors.
+    phases=[
+        (1, 'AAAAAKoeSAEAAACrE0gCAAAArhxKAwAAAKoJRwQAAACqCUcgAwAAsxpNIQMAAK8RSyIDAAC2GVAjAwAAqglHJAMAAKoJR0AGAAC8F1NBBgAAtA9OQgYAAL8VVUMGAACqCUdEBgAAqglH', 'fa89db10b19ccabce3f2e2594a07593e508feaece8b1525d6d66353c8a09245d'),
+        (3, 'AAAAAN8yEQMAAAC4TTIEAAAAVCoeIAMAAJ5fSCMDAAB3emkkAwAANEA5QAYAAF2Mf0MGAAA2p6BEBgAAFFZU', 'd678ae483ea02c1377f178fe982586bda1d5e637aecbd277386896e2e9a30b5d'),
+        (5, 'AAAAAMcsDwMAAACkRCwEAAAASiUaIAMAAI1UQCMDAABqbV0kAwAALjkyQAYAAFN9cUMGAAAwlY9EBgAAEU1K', '5f6125402f14a7cec72aa4795801177065ac93ea8563f8d4c5f3b5652b30f7d2'),
+        (7, '', 'a7aff0f8e3f44663c369e1e75a981b90b66949586d71035771921871d67e334e'),
+        (9, 'AAAAAHB9CgEAAABtTBECAAAAdH8gAwAAAFwmGQQAAABVKx4gAwAAeoJBIQMAAGFaOiIDAAB+hFcjAwAAOz00JAMAADVBOkAGAACEh3hBBgAAVmhjQgYAAIiJjkMGAAAbU1BEBgAAFFhV', 'c8e2ab27e90148b467ec447d4260b21070950b53229f37f3aa48079329297f2f'),
+        (11, 'AAAAAN8yEQMAAAC4TTIEAAAAVCoeIAMAAJ5fSCMDAAB3emkkAwAANEA5QAYAAF2Mf0MGAAA2p6BEBgAAFFZU', 'd678ae483ea02c1377f178fe982586bda1d5e637aecbd277386896e2e9a30b5d'),
+        (13, 'AAAAALMaTQEAAACvEUsCAAAAthlQAwAAAKoJRyADAAC8F1MhAwAAtA9OIgMAAL8VVSMDAACqCUdABgAAqglHQQYAAKoJR0IGAACqCUdDBgAAqglH', '828ca9fe41a2154ba46a921e31bf4ad8f1341f7bdd8e35e56a994db7a44432de'),
+        (15, 'AAAAAJ5fSAEAAAAAyAoCAAAAAMgKAwAAAHd6aQQAAAA0QDkgAwAAXYx/IQMAAADICiIDAAAAyAojAwAANqegJAMAABRWVEAGAAAAyApBBgAAAMgKQgYAAADICkMGAAAAyAo=', 'a4a4caf47e70f266853b52eac8d77719e9e8985c1137d50b0be8f4141852d404'),
+        (17, 'AAAAAN8yEQEAAAAIXgYCAAAAI7oZAwAAALhNMgQAAABUKh4gAwAAnl9IIQMAADJNISIDAAB4l1AjAwAAd3ppJAMAADRAOUAGAABdjH9BBgAAXDw9QgYAAM10h0MGAAA2p6BEBgAAFFZU', 'b98ae08759ee5e8e4774dbe2698da1bd12daeac7da4c75dfe0d95cdd889ebebc'),
+        (19, 'AAAAAE0uIwIAAAC4TTIDAAAAZVFCBAAAABkfHCADAAAtRD4iAwAAd3ppIwMAADRyayQDAAAJKilCBgAANqegQwYAABRWVA==', 'c98fa2b058946536fb8ff12a1f23e0d9c390a3e1bdc6f0c545bce819586bd311'),
+        (21, '', 'd883267b40e389a772f00ef4c50d49471138afed85da8f101de16ad6cf5a9d9f'),
+        (23, 'AQAAAI1UQAQAAABqbV0FAAAALjkyIQMAAFN9cSQDAAAwlY8lAwAAEU1K', 'ea8ee2c5ce476bee790148c4eef8878d1f6ce61a3d33a5fef5d7cae1dce4a6cf'),
+        (25, 'IgMAALhNMiMDAABUKh5CBgAAd3ppQwYAADRAOWIJAAA2p6BjCQAAFFZU', 'dfb1d6574a971d43b81158780ce5dc96f57e756e178ce2363ccd2a8f378f2283'),
+    ]
+    write_exact_sparse_rgbx_reference(directory,"ethornell.native-current-back-pair-oracle.v1",phases,(0,0,0,255),{21:(255,255,255,255)})
 
 
 def write_mode6_projected_reference(directory: Path,kind:str,phases:list)->None:
@@ -1674,6 +1698,8 @@ def main() -> None:
     background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel", "backf-masked", "backn", "backn-current")}
     for family, background_game in background_games.items():
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
+    current_back_pair_game=scratch/"current-back-pair-game"
+    run([proof,"--current-back-pair-fixture",current_back_pair_game],env=env,timeout=60)
     mode2_game = scratch / "mode2-nearest-game"
     run([proof,"--mode2-nearest-fixture",mode2_game],env=env,timeout=60)
     mode5_game = scratch / "mode5-raw-game"
@@ -2483,6 +2509,16 @@ def main() -> None:
                         + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL","backf-masked":"Q7_Q8_Q12_NATIVE_NOOP","backn":"LITERAL_COPY_STALE_BLACK","backn-current":"CURRENT_RAW80_SMALL_EXTENT_STALE_BLACK"}[family])
             if expected not in background_gpu or "SCRIPT ERROR" in background_gpu or "ObjectDB instance" in background_gpu:
                 raise RuntimeError(f"Actual ordinary {family} native hardware fixture failed")
+        current_back_pair_reference=scratch/"current-back-pair-reference"
+        write_current_back_pair_reference(current_back_pair_reference)
+        current_back_pair_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+            godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+            "--script","res://tests/ethornell/timed_native_transition.gd","--",current_back_pair_game,scratch/"current-back-pair-save",
+            launcher_core.parent,"current-back-pair-vulkan",current_back_pair_reference],env=env,capture=True,timeout=120)
+        print(current_back_pair_gpu,end="")
+        if ("ETHORNELL_CURRENT_BACK_PAIR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=27 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_VERSIONED_MIXED_ROLE_ALIAS_SENTINEL_CLIP" not in current_back_pair_gpu
+                or "SCRIPT ERROR" in current_back_pair_gpu or "ObjectDB instance" in current_back_pair_gpu):
+            raise RuntimeError("Actual ordinary current BackB/BackF native role matrix failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 

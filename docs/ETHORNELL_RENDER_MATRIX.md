@@ -327,6 +327,34 @@ intersection reference and dispatches 2/2/2/2/1/1/2/2. No per-frame
 ordinary CPU copy, submission or sync is allowed. Actual hosted GPU
 comparison pending; no stock/Android claim.
 
+### Held current BackB and unmasked BackF raw role profile
+
+Current1.656.2 BackB421800 and unmasked BackF4228DB/40B0F0
+invoke existing 40B6B0 raw router option1 independently per real bound
+source role. The older portable alpha table is not exact when an ARGB
+secondary raw80 or primary F0/p0, C0, or raw1/p0 contains mixed 254/255
+alpha and neighboring fractional pixels. Only exact current integral
+role/generation/clip and unmasked Back pair source2 receives the existing
+current raw profile. The source1 ordinary typed plan remains unchanged.
+
+The explicit port Graph91 RGBX snapshot also used the portable ordinary
+alpha/F0 recipe for source1 primary. It now shares the already qualified
+native raw source1 or source2 clipping and integer operation for these
+current unmasked Back roles. No additional CPU presentation is introduced;
+only explicit script capture uses this path, preserving original spare-byte
+boundary and the separate older/unknown/masked/private target domains.
+
+Actual versioned 800×600 authored BP switches between BackB and BackF in
+13 states, using small odd 5×3 mixed-alpha sources, same-key alias roles,
+independent clips, p0/27/128/256 and conditional sentinel fills. All actual
+strict native and common plan receipts match independently evaluated
+original full RGBX pixels; 18 exact physical compute dispatches, old
+profile 11 failing states/142 bytes to zero, two sentinel fill raster source
+receipts retained (actual main RD ordinary gate required). The capture
+source1 old-red case and all 13 new explicit port captures are exact.
+Independent expected frame hashes are locked before Godot comparison.
+Masked BackF's specialized primary and its secondary profile are separate.
+
 ### Held exact unmasked BackF sentinel and on-demand RGB capture
 
 Original BackF Draw 0x422943 checks global display coverage; when
