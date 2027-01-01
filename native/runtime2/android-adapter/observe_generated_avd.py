@@ -6,6 +6,7 @@ from pathlib import Path
 import argparse
 import re
 import subprocess
+import threading
 import time
 from xml.etree import ElementTree
 
@@ -41,24 +42,188 @@ class Event:
         return self.fields[0]
 
 
-def parse_log(text, pid):
-    events = []
+MAX_RECEIPTS = 8192
+MAX_LINE_BYTES = 1024
+MAX_FENCE_BYTES = MAX_RECEIPTS * MAX_LINE_BYTES
+LOG_HEADER = "--------- beginning of main"
+SEQUENCE = re.compile(r"seq=([1-9][0-9]{0,18}) (.+)$")
+INVALIDATE_DIAGNOSTIC = re.compile(r"native_invalidate session=[0-9]+ epoch=[0-9]+ source=(?:app|cleanup|detach) phase=[A-Z_]+ status=-?[0-9]+ reason=(?:deadline|poisoned_guard|admission) gpu_phase=[0-9]+ elapsed_ms=[0-9]+$")
+
+
+@dataclass(frozen=True)
+class Receipt:
+    sequence: int
+    event: Event
+    line: str
+
+
+def parse_receipt(line, pid):
+    if line == LOG_HEADER:
+        return None
+    require(len(line.encode("utf-8")) <= MAX_LINE_BYTES, "native receipt line exceeded bound")
+    match = LOG.fullmatch(line)
+    require(match is not None, "malformed filtered native receipt")
+    level, receipt_pid, payload = match.groups()
+    require(int(receipt_pid) == pid, "native receipt PID mismatch")
+    sequence = SEQUENCE.fullmatch(payload)
+    require(sequence is not None, "missing/malformed native receipt sequence")
+    serial, payload = sequence.groups()
+    require(level == "I", "native host failure: " + (
+        payload if INVALIDATE_DIAGNOSTIC.fullmatch(payload) else "generated error receipt"))
+    for kind, pattern in PATTERNS.items():
+        result = pattern.fullmatch(payload)
+        if result:
+            session, *fields = map(int, result.groups())
+            require(session > 0, "invalid session receipt")
+            return Receipt(int(serial), Event(kind, session, tuple(fields)), line)
+    raise RuntimeError("unexpected native receipt kind")
+
+
+def parse_records(text, pid, first_sequence=None):
+    require(len(text.encode("utf-8")) <= MAX_FENCE_BYTES, "native receipt snapshot exceeded bound")
+    require(not text or text.endswith("\n"), "truncated native receipt snapshot")
+    records = []
+    expected = first_sequence
     for line in text.splitlines():
-        match = LOG.fullmatch(line)
-        if not match or int(match.group(2)) != pid:
+        receipt = parse_receipt(line, pid)
+        if receipt is None:
             continue
-        level, _, payload = match.groups()
-        require(level == "I", f"native host failure: {payload}")
-        for kind, pattern in PATTERNS.items():
-            result = pattern.fullmatch(payload)
-            if result:
-                session, *fields = map(int, result.groups())
-                require(session > 0, "invalid session receipt")
-                events.append(Event(kind, session, tuple(fields)))
-                break
-        else:
-            raise RuntimeError(f"unexpected native receipt: {payload}")
-    return events
+        if expected is not None:
+            require(receipt.sequence == expected, "missing/duplicate/out-of-order native receipt sequence")
+        expected = receipt.sequence + 1
+        require(len(records) < MAX_RECEIPTS, "native receipt snapshot exceeded event bound")
+        records.append(receipt)
+    return records
+
+
+def parse_log(text, pid):
+    return [record.event for record in parse_records(text, pid, first_sequence=1)]
+
+
+class ReceiptLedger:
+    """Append-only bounded ledger from a single actual logcat stream.
+
+    Ring dumps are only observation fences. They cannot fill a gap, replace
+    history, advance the stream cursor, or qualify missing native receipt data.
+    """
+    def __init__(self, limit=MAX_RECEIPTS):
+        require(0 < limit <= MAX_RECEIPTS, "invalid generated receipt ledger bound")
+        self.limit = limit
+        self.records = []
+        self.last_fence = 0
+
+    def append(self, record):
+        require(len(self.records) < self.limit, "native receipt stream capacity exceeded")
+        require(record.sequence == len(self.records) + 1, "missing/duplicate/out-of-order native receipt sequence")
+        self.records.append(record)
+
+    def fence(self, suffix):
+        tail = suffix[-1].sequence if suffix else 0
+        require(tail >= self.last_fence, "native receipt fence regressed or became empty")
+        if tail > len(self.records):
+            return None  # stream has not delivered the actual observed tail yet
+        if suffix:
+            first = suffix[0].sequence
+            require(first > 0 and self.records[first - 1:tail] == suffix, "native receipt snapshot suffix disagrees with stream")
+        elif self.records:
+            # A first empty dump may race the first native receipt. Do not
+            # promote a stream receipt which the actual fence did not observe.
+            require(self.last_fence == 0, "native receipt fence became empty")
+        self.last_fence = tail
+        return [record.event for record in self.records[:tail]]
+
+
+class ReceiptCollector:
+    """One owned continuous logcat process, no restart/backfill."""
+    def __init__(self, adb, pid):
+        self.pid = pid
+        self.ledger = ReceiptLedger()
+        self.condition = threading.Condition()
+        self.error = None
+        self.closing = False
+        self.final_sequence = None
+        self.process = subprocess.Popen(
+            adb.prefix + ["logcat", "-b", "main", "--pid", str(pid), "-v", "brief", "-s", TAG],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.reader = threading.Thread(target=self._read, name="generated-receipt-reader", daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        try:
+            while True:
+                raw = self.process.stdout.readline(MAX_LINE_BYTES + 1)
+                if not raw:
+                    with self.condition:
+                        if self.closing:
+                            return
+                    raise RuntimeError("native receipt stream EOF")
+                require(len(raw) <= MAX_LINE_BYTES and raw.endswith(b"\n"), "truncated/oversized native receipt stream line")
+                record = parse_receipt(raw.decode("utf-8", errors="strict").rstrip("\r\n"), self.pid)
+                if record is not None:
+                    with self.condition:
+                        self.ledger.append(record)
+                        self.condition.notify_all()
+        except (RuntimeError, OSError, UnicodeError) as error:
+            with self.condition:
+                self.error = str(error)
+                self.condition.notify_all()
+
+    def _check(self):
+        require(not self.closing, "native receipt stream already closed")
+        require(self.error is None, self.error or "native receipt stream failed")
+        require(self.process.poll() is None and self.reader.is_alive(), "native receipt stream exited")
+
+    def snapshot(self, raw, timeout=5):
+        suffix = parse_records(raw, self.pid)
+        end = time.monotonic() + timeout
+        with self.condition:
+            while True:
+                self._check()
+                result = self.ledger.fence(suffix)
+                if result is not None:
+                    return result
+                remaining = end - time.monotonic()
+                require(remaining > 0, "native receipt stream did not deliver observed fence")
+                self.condition.wait(remaining)
+
+    def final(self, raw):
+        events = self.snapshot(raw)
+        with self.condition:
+            self._check()
+            require(len(events) == len(self.ledger.records), "unobserved native receipt after final fence")
+            self.final_sequence = len(events)
+            return events, "\n".join(record.line for record in self.ledger.records) + "\n"
+
+    def failure(self):
+        with self.condition:
+            return "\n".join(record.line for record in self.ledger.records[-40:])
+
+    def close(self, verified=False):
+        # Only this Popen child is stopped. No indefinite waits or reconnects.
+        premature = None
+        with self.condition:
+            if verified:
+                try:
+                    self._check()
+                except RuntimeError as error:
+                    premature = error
+            self.closing = True
+            self.condition.notify_all()
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=2)
+        self.reader.join(timeout=2)
+        require(not self.reader.is_alive(), "native receipt stream reader did not exit")
+        self.process.stdout.close()
+        if premature is not None:
+            raise premature
+        if verified:
+            require(self.error is None, self.error or "native receipt stream failed during close")
+            require(self.final_sequence == len(self.ledger.records), "unexpected native receipt after final fence")
 
 
 def trace_state(events):
@@ -240,8 +405,9 @@ class Adb:
 
 
 def actual_events(adb, pid):
-    raw = adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG)
-    return parse_log(raw, pid)
+    require(adb.receipts.pid == pid, "native receipt collector PID mismatch")
+    raw = adb.text("logcat", "-d", "-b", "main", "--pid", pid, "-v", "brief", "-s", TAG)
+    return adb.receipts.snapshot(raw)
 
 
 def failure_receipts(events):
@@ -253,16 +419,19 @@ def failure_receipts_from_raw(text, pid):
     # Failure-only: keep the last valid generated lifecycle events even when
     # strict parse_log rejects an error. Never print arbitrary logcat.
     events = []
-    diagnostic = re.compile(r"native_invalidate session=[0-9]+ epoch=[0-9]+ source=(?:app|cleanup|detach) phase=[A-Z_]+ status=-?[0-9]+ reason=(?:deadline|poisoned_guard|admission) gpu_phase=[0-9]+ elapsed_ms=[0-9]+$")
     for line in text.splitlines():
         match = LOG.fullmatch(line)
         if not match or int(match.group(2)) != pid:
             continue
         level, _, payload = match.groups()
-        if level == "I" and any(pattern.fullmatch(payload) for pattern in PATTERNS.values()):
-            events.append(payload)
-        elif level == "E" and diagnostic.fullmatch(payload):
-            events.append(payload)
+        sequence = SEQUENCE.fullmatch(payload)
+        if not sequence:
+            continue
+        serial, event = sequence.groups()
+        if level == "I" and any(pattern.fullmatch(event) for pattern in PATTERNS.values()):
+            events.append(f"seq={serial} {event}")
+        elif level == "E" and INVALIDATE_DIAGNOSTIC.fullmatch(event):
+            events.append(f"seq={serial} {event}")
     return "\n".join(events[-40:])
 
 
@@ -343,8 +512,10 @@ def run(args):
     old_auto = adb.text("shell", "settings", "get", "system", "accelerometer_rotation").strip()
     require(old_rotation in {"0", "1", "2", "3", "null"} and old_auto in {"0", "1", "null"}, "unexpected dedicated AVD rotation settings")
     rotation = 0 if old_rotation in {"0", "2", "null"} else 1
-    adb.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb.receipts = ReceiptCollector(adb, pid)
+    verified = False
     try:
+        adb.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
         for cycle in range(args.cycles):
             adb.label("Start generated demo")
             cursor, first = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session > old_session and e.fields[1] == 0)
@@ -377,26 +548,34 @@ def run(args):
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "CLOSED" and e.session == session and e.fields == (1,))
             old_session = session
             print(f"ANDROID_AVD_CYCLE=PASS cycle={cycle + 1} session={session}", flush=True)
-        raw_log = adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG)
+        require(adb.text("shell", "pidof", PACKAGE).strip() == str(pid), "native receipt process changed before final fence")
+        raw_ring = adb.text("logcat", "-d", "-b", "main", "--pid", pid, "-v", "brief", "-s", TAG)
+        events, raw_log = adb.receipts.final(raw_ring)
+        count = validate_trace(events, args.cycles)
+        require(parse_log(raw_log, pid) == events, "final native receipt ledger disagrees")
         (args.output / "generated-native-receipts.txt").write_text(raw_log)
-        count = validate_trace(parse_log(raw_log, pid), args.cycles)
-        print(f"ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
+        verified = True
     except Exception:
         # Bounded generated-only receipts on failure, even if the exact
         # successor matcher/trace rejected before its timeout.
         try:
-            raw = adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG)
-            print("generated failure receipts:\n" + failure_receipts_from_raw(raw, pid), flush=True)
+            print("generated stream receipts:\n" + adb.receipts.failure(), flush=True)
+            raw = adb.text("logcat", "-d", "-b", "main", "--pid", pid, "-v", "brief", "-s", TAG)
+            print("generated ring diagnostics:\n" + failure_receipts_from_raw(raw, pid), flush=True)
         except (RuntimeError, subprocess.SubprocessError):
             pass
         raise
     finally:
-        for name, value in (("user_rotation", old_rotation), ("accelerometer_rotation", old_auto)):
-            if value == "null":
-                adb.run("shell", "settings", "delete", "system", name)
-            else:
-                adb.run("shell", "settings", "put", "system", name, value)
-        adb.run("shell", "rm", "-f", "/sdcard/urgal-generated-ui.xml")
+        try:
+            adb.receipts.close(verified)
+        finally:
+            for name, value in (("user_rotation", old_rotation), ("accelerometer_rotation", old_auto)):
+                if value == "null":
+                    adb.run("shell", "settings", "delete", "system", name)
+                else:
+                    adb.run("shell", "settings", "put", "system", name, value)
+            adb.run("shell", "rm", "-f", "/sdcard/urgal-generated-ui.xml")
+    print(f"ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
 
 
 def main():

@@ -27,6 +27,16 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private const val BRIDGE_ERROR = -6
         private const val DEADLINE_MS = 25_000L
         private val nextSession = AtomicLong(0)
+        private val nextReceipt = AtomicLong(0)
+
+        // A single process-wide ordered sequence, not a per-session counter.
+        // A failed delivery is observable as a gap at the next actual receipt.
+        @Synchronized
+        private fun record(level: Int, payload: String) {
+            val sequence = nextReceipt.incrementAndGet()
+            check(sequence > 0) { "Generated receipt sequence exhausted" }
+            Log.println(level, TAG, "seq=$sequence $payload")
+        }
         private val processPoisoned = AtomicBoolean(false)
     }
 
@@ -39,11 +49,11 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val pending: Boolean get() = result != null
         fun success(value: Any = true) {
             val r = result; result = null
-            try { r?.success(value) } catch (_: RuntimeException) { Log.w(TAG, "reply_delivery_failed") }
+            try { r?.success(value) } catch (_: RuntimeException) { record(Log.WARN, "reply_delivery_failed") }
         }
         fun error(code: String, message: String) {
             val r = result; result = null
-            try { r?.error(code, message, null) } catch (_: RuntimeException) { Log.w(TAG, "reply_delivery_failed") }
+            try { r?.error(code, message, null) } catch (_: RuntimeException) { record(Log.WARN, "reply_delivery_failed") }
         }
     }
     private data class Control(val action: Action, val reply: Reply)
@@ -307,8 +317,8 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 OK -> {
                     a.phase = Phase.READY
                     a.retries = 0; a.replacements = 0
-                    Log.i(TAG, "PRESENTED session=${a.id} epoch=$epoch confirm=${if (confirm) 1 else 0} width=${extent.width} height=${extent.height}")
-                    if (a.start.pending) Log.i(TAG, "READY session=${a.id} epoch=$epoch texture=${p.id()}")
+                    record(Log.INFO, "PRESENTED session=${a.id} epoch=$epoch confirm=${if (confirm) 1 else 0} width=${extent.width} height=${extent.height}")
+                    if (a.start.pending) record(Log.INFO, "READY session=${a.id} epoch=$epoch texture=${p.id()}")
                     a.start.success(mapOf("sessionId" to a.id, "textureId" to p.id()))
                     a.control?.reply?.success(); a.control = null
                     disarm(a)
@@ -384,12 +394,12 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         a.epochActive = false
         a.phase = Phase.RETIRING
         arm(a)
-        if (invalidate(a, epoch, source, priorPhase)) Log.i(TAG, "INVALIDATED session=${a.id} epoch=$epoch")
+        if (invalidate(a, epoch, source, priorPhase)) record(Log.INFO, "INVALIDATED session=${a.id} epoch=$epoch")
         // NativeInvalidate is only admission. Even a timeout must attempt
         // owner cleanup; only RETIRE==0 permits replacement or owner close.
         postOwner(a, { a.bridge.nativeRetire(a.id, epoch) }) { retired ->
             if (retired != OK) { poison(a, "native_retire", "Native retire status $retired"); return@postOwner }
-            Log.i(TAG, "RETIRED session=${a.id} epoch=$epoch")
+            record(Log.INFO, "RETIRED session=${a.id} epoch=$epoch")
             a.phase = Phase.WAITING
             if (a.closing || a.poisoned) closeNative(a)
             else {
@@ -430,9 +440,10 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             try { a.producer?.setCallback(null); a.producer?.release() }
             catch (_: RuntimeException) { poison(a, "surface_release", "Producer release failed") }
             a.producer = null
-            Log.i(TAG, "CLOSED session=${a.id} clean=${if (a.poisoned) 0 else 1}")
             if (!a.poisoned) a.close?.success()
             disarm(a); active = null; a.thread.quitSafely()
+            // Keep CLOSED the terminal receipt, after any reply-delivery warning.
+            record(Log.INFO, "CLOSED session=${a.id} clean=${if (a.poisoned) 0 else 1}")
         }
     }
 
@@ -440,7 +451,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         a.poisoned = true; a.closing = true; processPoisoned.set(true)
         a.start.error(code, message); a.control?.reply?.error(code, message); a.control = null
         a.close?.error(code, message); a.close = null
-        Log.e(TAG, diagnostic)
+        record(Log.ERROR, diagnostic)
     }
     private fun fail(a: Active, code: String, message: String) {
         if (!live(a)) return
