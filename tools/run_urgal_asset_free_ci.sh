@@ -1,6 +1,80 @@
 #!/usr/bin/env bash
 # Asset-free checks for the unified Urgal and Kogado entry points.
 set -euo pipefail
+# Keep the selector inventory in one place. Every named class is discovered
+# at runtime, not frozen to the measured methods. The four groups were
+# balanced using the actual 2027-01-01 hosted method timings.
+generated_suites() {
+    case "$1" in
+        all)
+            local shard
+            for shard in generated-0 generated-1 generated-2 generated-3; do
+                generated_suites "$shard"
+            done
+            ;;
+        generated-0)
+            printf '%s\n' \
+                test_compare.HyGeneratedPortChannelTests \
+                test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
+                test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_readback_without_drag_keeps_ordinary_diff_and_visible_unsupported_track \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_audio_profile_continues_into_independent_partial_rhythm \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_title_origin_load_close_no_slot_action \
+                test_hy_generated_explorer.HyGeneratedVisualPacketTests \
+                test_hy_generated_explorer.HyGeneratedAudioPacketTests \
+                test_entis_generated_explorer.EntisGeneratedVisualPacketTests
+            ;;
+        generated-1)
+            printf '%s\n' \
+                test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
+                test_compare.HyGeneratedStoryContinuationTests \
+                test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved \
+                test_compare.ReplayTypedLiveGeneratedTests.test_fair_generated_hy_and_entis_visit_multiple_parents_with_known_difference \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_and_audio_share_real_action_window_with_independent_unknown_domain \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_shared_explorer_drives_actual_generated_right_from_native_contract \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_known_arrow_difference_survives_unknown_other_values \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_explorer_ordinary_play_reaches_partial_rhythm
+            ;;
+        generated-2)
+            printf '%s\n' \
+                test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
+                test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_complete_repeated_ordered_domain_difference \
+                test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_known_domain_with_wholly_unknown_peer \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_story_successor_explored_without_authored_route_on_actual_generated_port \
+                test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_preserve_independent_known_payload \
+                test_hy_retained_natural.NaturalGeneratedPortTests \
+                test_hy_title_explore.HyOriginalExplorerTests.test_partial_native_root_does_not_dispatch_or_label_new_live_port_album
+            ;;
+        generated-3)
+            printf '%s\n' \
+                test_hy_motion_wire.HyNaturalGeneratedPairTests \
+                test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
+                test_entis_generated_explorer.EntisGeneratedAudioExplorerTests \
+                test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
+                test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
+                test_hy_motion_wire.HyMotionGeneratedPairTests \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_drag_current_field_values_and_real_godot_difference \
+                test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
+                test_compare.EntisGeneratedPortChannelTests \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_wait_actual_numeric_bgm_start_matches_or_reports_missing \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues \
+                test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_continue_past_unaligned_optional_fields \
+                test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_prepared_peer_refusal_closes_real_wrapped_godot
+            ;;
+        *) echo "Unknown generated shard: $1" >&2; return 2;;
+    esac
+}
+
+if [[ "${1:-}" == --list-generated-suites ]]; then
+    [[ $# == 2 ]] || { echo 'usage: --list-generated-suites {all,generated-0,generated-1,generated-2,generated-3}' >&2; exit 2; }
+    generated_suites "$2"
+    exit
+fi
+phase="${2:-all}"
+if [[ $# -gt 2 || ! "$phase" =~ ^(all|direct|generated-[0-3])$ ]]; then
+    echo 'usage: run_urgal_asset_free_ci.sh [godot] [all|direct|generated-0|generated-1|generated-2|generated-3]' >&2
+    exit 2
+fi
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
 godot="$(command -v -- "${1:-godot}")"
@@ -10,8 +84,10 @@ export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
 bash tools/asset_free_ci_guard.sh
 python3 tools/prepare_entis_player.py
 python3 tools/prepare_entis_player.py --check
-python3 -B -m unittest discover -s tools -p test_run_codec_method_batch.py -q
-python3 -B -m unittest discover -s tools/runtime_compare -q
+if [[ "$phase" == all || "$phase" == direct ]]; then
+    python3 -B -m unittest discover -s tools -p test_run_codec_method_batch.py -q
+    python3 -B -m unittest discover -s tools/runtime_compare -q
+fi
 
 # Isolate Godot caches and save fixtures from the checkout and subsequent runs.
 run="$(mktemp -d -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/urgal-asset-free.XXXXXXXX")"
@@ -21,12 +97,14 @@ export XDG_DATA_HOME="$run/data" XDG_STATE_HOME="$run/state"
 mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 # Authored from mathematical input generators, not a game/movie download.
 # Name it as the engine expects, under the external disposable test root.
-command -v ffmpeg >/dev/null || { echo "ffmpeg is required for generated MPEG-1/MP2 coverage." >&2; exit 2; }
-timeout --kill-after=5s 30s ffmpeg -v error -nostdin \
-    -f lavfi -i 'testsrc2=size=160x120:rate=30' \
-    -f lavfi -i 'sine=frequency=641:sample_rate=44100' \
-    -t 2 -c:v mpeg1video -pix_fmt yuv420p -g 1 -bf 0 -threads 1 \
-    -c:a mp2 -b:a 128k -ac 2 -f mpeg "$run/SROP.mpg"
+if [[ "$phase" == all || "$phase" == direct ]]; then
+    command -v ffmpeg >/dev/null || { echo "ffmpeg is required for generated MPEG-1/MP2 coverage." >&2; exit 2; }
+    timeout --kill-after=5s 30s ffmpeg -v error -nostdin \
+        -f lavfi -i 'testsrc2=size=160x120:rate=30' \
+        -f lavfi -i 'sine=frequency=641:sample_rate=44100' \
+        -t 2 -c:v mpeg1video -pix_fmt yuv420p -g 1 -bf 0 -threads 1 \
+        -c:a mp2 -b:a 128k -ac 2 -f mpeg "$run/SROP.mpg"
+fi
 
 
 # The current headless editor can abort on shutdown with this extension loaded.
@@ -37,10 +115,12 @@ if [[ -e native/bin/linux/liburgal_native.so ]]; then
 fi
 timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor --path "$root" --quit
 bash native/build_linux.sh
-ctest --test-dir native/build --no-tests=error --output-on-failure
+if [[ "$phase" == all || "$phase" == direct ]]; then
+    ctest --test-dir native/build --no-tests=error --output-on-failure
+fi
 
-# Stage two independent generated test lanes in this runner, after importing
-# and building the shared project. The direct stage starts after both join.
+# Generated checks each use an isolated test lane after the clean import/build.
+# In local all-mode direct tests start only after all generated shards join.
 stop_generated_children() {
     local -a active=()
     trap '' INT TERM
@@ -76,9 +156,11 @@ def methods(suite):
         else:
             yield case.id()
 
-names = tuple(methods(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])))
-if names:
-    print(*names, sep="\n")
+loader = unittest.TestLoader()
+names = tuple(methods(loader.loadTestsFromName(sys.argv[1])))
+if loader.errors or not names or len(names) != len(set(names)):
+    raise SystemExit(f"Invalid generated suite {sys.argv[1]}: {loader.errors}")
+print(*names, sep="\n")
 PYCODE
         wait "$!"
         [[ -s "$cases" ]] || { echo "No generated tests for $suite" >&2; exit 1; }
@@ -99,54 +181,73 @@ PYCODE
     done
 }
 
-trap 'stop_generated_children 130' INT
-trap 'stop_generated_children 143' TERM
-run_generated_lane hy \
-    test_compare.HyGeneratedPortChannelTests \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_shared_explorer_drives_actual_generated_right_from_native_contract \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_title_origin_load_close_no_slot_action \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_prepared_peer_refusal_closes_real_wrapped_godot \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_explorer_ordinary_play_reaches_partial_rhythm \
-    test_hy_motion_wire.HyMotionGeneratedPairTests \
-    test_hy_motion_wire.HyNaturalGeneratedPairTests \
-    test_hy_generated_explorer.HyGeneratedAudioPacketTests \
-    test_hy_generated_explorer.HyGeneratedVisualPacketTests \
-    test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
-    test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
-    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
-    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved &
-hy_pid=$!
-# Balance the longer Hy visuals with independent rhythm, continuation and choices.
-run_generated_lane entis_rhythm \
-    test_compare.EntisGeneratedPortChannelTests \
-    test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_continue_past_unaligned_optional_fields \
-    test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_preserve_independent_known_payload \
-    test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_known_domain_with_wholly_unknown_peer \
-    test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_complete_repeated_ordered_domain_difference \
-    test_compare.ReplayTypedLiveGeneratedTests.test_fair_generated_hy_and_entis_visit_multiple_parents_with_known_difference \
-    test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
-    test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
-    test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
-    test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
-    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests \
-    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
-    test_hy_retained_natural.NaturalGeneratedPortTests \
-    test_hy_title_explore.HyOriginalExplorerTests.test_partial_native_root_does_not_dispatch_or_label_new_live_port_album \
-    test_compare.HyGeneratedStoryContinuationTests \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_story_successor_explored_without_authored_route_on_actual_generated_port \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_drag_current_field_values_and_real_godot_difference \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_readback_without_drag_keeps_ordinary_diff_and_visible_unsupported_track \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_audio_profile_continues_into_independent_partial_rhythm \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_known_arrow_difference_survives_unknown_other_values \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_and_audio_share_real_action_window_with_independent_unknown_domain \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues \
-    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_wait_actual_numeric_bgm_start_matches_or_reports_missing \
-    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests &
-entis_rhythm_pid=$!
-wait -n "$hy_pid" "$entis_rhythm_pid" || stop_generated_children "$?"
-wait "$hy_pid"
-wait "$entis_rhythm_pid"
-trap - INT TERM
+# Discover every selected method once across all shards in the direct
+# phase, rejecting accidental overlapping selectors or unloaded/empty
+# suites. This uses the same loader and normal test modules as each worker.
+verify_generated_inventory() {
+    generated_suites all | URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+        timeout --kill-after=5s 120s python3 -B -c '
+import sys
+import unittest
+
+def methods(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from methods(case)
+        else:
+            yield case.id()
+
+seen = set()
+for selector in map(str.strip, sys.stdin):
+    loader = unittest.TestLoader()
+    names = tuple(methods(loader.loadTestsFromName(selector)))
+    if loader.errors or not names or len(names) != len(set(names)):
+        raise SystemExit(f"Invalid generated suite {selector}: {loader.errors}")
+    duplicates = seen.intersection(names)
+    if duplicates:
+        raise SystemExit(f"Overlapping generated suites: {sorted(duplicates)}")
+    seen.update(names)
+if not seen:
+    raise SystemExit("Empty generated method inventory")
+print(f"Generated CI inventory verified: {len(seen)} unique methods")
+'
+}
+if [[ "$phase" == all || "$phase" == direct ]]; then
+    verify_generated_inventory
+fi
+
+# Separate CI runners never share generated state. The local all-mode keeps
+# at most two concurrent workers, as before, and still runs every shard.
+run_generated_wave() {
+    local shard pid suites
+    local -a ids=() selected=()
+    trap 'stop_generated_children 130' INT
+    trap 'stop_generated_children 143' TERM
+    for shard in "$@"; do
+        suites="$(generated_suites "$shard")"
+        mapfile -t selected <<< "$suites"
+        [[ -n "$suites" ]] || { echo "Empty generated shard: $shard" >&2; stop_generated_children 1; }
+        run_generated_lane "$shard" "${selected[@]}" &
+        ids+=("$!")
+    done
+    wait -n "${ids[@]}" || stop_generated_children "$?"
+    for pid in "${ids[@]}"; do
+        wait "$pid" || stop_generated_children "$?"
+    done
+    trap - INT TERM
+}
+
+case "$phase" in
+    all)
+        run_generated_wave generated-0 generated-1
+        run_generated_wave generated-2 generated-3
+        ;;
+    generated-*)
+        run_generated_wave "$phase"
+        exit
+        ;;
+esac
+
 
 direct_tests=(\
     tests/test_core_contracts.gd \

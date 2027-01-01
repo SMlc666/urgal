@@ -375,6 +375,7 @@ jobs:
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
           CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
           BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
+          BUILD_AND_TEST_REQUIRED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
         # This summary job deliberately does not check out the workspace.
         working-directory: ${{ runner.temp }}
         run: |
@@ -399,8 +400,9 @@ jobs:
             echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
             exit 1
           fi
-          if [[ "$BUILD_AND_TEST_RESULT" != success && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
-            echo "Build and dual-backend runtime tests did not pass: $BUILD_AND_TEST_RESULT" >&2
+          if [[ "$BUILD_AND_TEST_REQUIRED" == true && "$BUILD_AND_TEST_RESULT" != success ]] ||
+             [[ "$BUILD_AND_TEST_REQUIRED" != true && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
+            echo "Build and dual-backend runtime tests did not meet the selected scope: $BUILD_AND_TEST_RESULT" >&2
             exit 1
           fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
@@ -414,8 +416,13 @@ jobs:
             echo 'Codec ASan/UBSan and native ARM64 comparisons passed.'
           fi
 
-  build-and-test:
+  build-and-test-shards:
+    name: Urgal runtime (${{ matrix.phase }})
     if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [direct, generated-0, generated-1, generated-2, generated-3]
     defaults:
       run:
         working-directory: .
@@ -452,7 +459,7 @@ jobs:
         timeout-minutes: 25
         env:
           APT_CACHE_DIR: ${{ runner.temp }}/urgal-noble-apt-debs-v1
-          SEED_APT_CACHE: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
+          SEED_APT_CACHE: ${{ matrix.phase == 'direct' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           # Download fixture dependencies only from the signed Ubuntu archives.
@@ -549,6 +556,7 @@ jobs:
             echo "Using signed Ubuntu CMake and CTest $version."
           fi
       - name: Test the private comparison tool with synthetic media
+        if: matrix.phase == 'direct'
         run: |
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
@@ -565,8 +573,11 @@ jobs:
           timeout 15s /usr/bin/python3 -B tools/sr_runtime_observer/test_owned_surface_epoch_stop.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
-        run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
+        env:
+          URGAL_RUNTIME_PHASE: ${{ matrix.phase }}
+        run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN" "$URGAL_RUNTIME_PHASE"
       - name: Verify Hy title mouse ownership on the X11 display backend
+        if: matrix.phase == 'direct'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           HY_REQUIRE_DISPLAY: "1"
@@ -575,8 +586,10 @@ jobs:
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
       - name: Verify Hy desktop mode with a real X11 window manager
+        if: matrix.phase == 'direct'
         run: bash tools/run_hy_desktop_mode_x11.sh
       - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
+        if: matrix.phase == 'direct'
         run: |
           set -euo pipefail
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1 || true)"
@@ -614,9 +627,81 @@ jobs:
           print(f"Real cross-backend parity (Vulkan Texture2DRD vs GLES SubViewport): shape={g.shape} MAE={mae:.6f}")
           assert mae < 0.025, f"Cross-backend MAE too high: {mae:.6f}"
           PYEOF
+      - name: Record successful runtime phase
+        env:
+          URGAL_RUNTIME_PHASE: ${{ matrix.phase }}
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/runtime-phase-complete"
+          mkdir -- "$receipt"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$URGAL_RUNTIME_PHASE" > "$receipt/pass"
+      - name: Preserve required runtime phase receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-phase-${{ github.run_id }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/runtime-phase-complete/pass
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+      - name: Stage verified public package seed after direct checks
+        if: success() && matrix.phase == 'direct' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-public-apt-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
+          if-no-files-found: error
+          retention-days: 1
+
+  # Preserve the original build-and-test name and Runtime CI result dependency:
+  # no check can become green before all five isolated phases pass.
+  build-and-test:
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression')) }}
+    needs: build-and-test-shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every runtime shard
+        env:
+          SHARDS_RESULT: ${{ needs.build-and-test-shards.result }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          test "$SHARDS_RESULT" = success
+      - name: Collect required same-run runtime phase receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: runtime-phase-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/runtime-phase-receipts
+          merge-multiple: false
+      - name: Verify all five phases completed on this exact source
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/runtime-phase-receipts"
+          # A failed-job rerun can retain earlier successful receipts from
+          # this same exact run and source. Matrix result must still pass.
+          for phase in direct generated-0 generated-1 generated-2 generated-3; do
+            path="$root/runtime-phase-$GITHUB_RUN_ID-$phase/pass"
+            [[ -f "$path" && ! -L "$path" ]]
+            mapfile -t receipt < "$path"
+            [[ ${#receipt[@]} == 4 && "${receipt[0]}" == "$GITHUB_RUN_ID" &&
+               "${receipt[1]}" == "$GITHUB_SHA" && "${receipt[3]}" == "$phase" &&
+               "${receipt[2]}" =~ ^[1-9][0-9]*$ && ${receipt[2]} -le "$GITHUB_RUN_ATTEMPT" ]]
+          done
+      - name: Download optional same-run public package seed after all checks
+        id: apt_seed
+        if: github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runtime-public-apt-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
       - name: Save verified public package bytes after all build-and-test checks
-        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
-        continue-on-error: true # Never changes the actual test result.
+        if: success() && steps.apt_seed.outcome == 'success' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         timeout-minutes: 3
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
