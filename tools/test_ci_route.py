@@ -456,7 +456,8 @@ class CiRoutes(unittest.TestCase):
                                    [native, "native/runtime2/Cargo.lock", "docs/CI.md"])
                 self.assertEqual(plan["scope"], "native2-only")
                 groups = expected_groups(self.rules, plan)
-                self.assertEqual({name for name, enabled in groups.items() if enabled}, {"native2"})
+                self.assertEqual({name for name, enabled in groups.items() if enabled},
+                                 {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
                 actual = {name: "success" if enabled else "skipped" for name, enabled in groups.items()}
                 validate_group_results(self.rules, plan, actual)
                 for status in ("failure", "skipped", "cancelled", ""):
@@ -479,22 +480,39 @@ class CiRoutes(unittest.TestCase):
                                "apps/entis/godot_port/scripts/csx_host.gd"):
                     prior = public_plan(self.rules, event, "main", [legacy])
                     mixed = public_plan(self.rules, event, "main", [legacy, native])
-                    self.assertEqual(mixed, prior)
+                    self.assertFalse(prior["native2_features"]["siglus_upstream"])
+                    self.assertTrue(mixed["native2_features"]["siglus_upstream"])
+                    self.assertEqual({k: v for k, v in mixed.items() if k != "native2_features"},
+                                     {k: v for k, v in prior.items() if k != "native2_features"})
                     self.assertTrue(mixed["core"]["native2"])
                 for control in ("tools/ci_route.py", ".github/workflows/asset-free-runtime.yml",
                                 "new_unknown.data"):
                     full = public_plan(self.rules, event, "main", [native, control])
                     self.assertEqual(full["scope"], "full")
                     self.assertTrue(all(expected_groups(self.rules, full).values()))
+        for paths in ([native], None, [native, "engines/kogado_hy/run.gd"]):
+            plan = public_plan(self.rules, "pull_request", "main", paths)
+            self.assertTrue(plan["native2_features"]["siglus_upstream"])
+            for value in (None, "true", 1):
+                malformed = copy.deepcopy(plan)
+                malformed["native2_features"]["siglus_upstream"] = value
+                with self.assertRaises(ValueError):
+                    expected_groups(self.rules, malformed)
+        for paths in ([native], None):
+            plan = public_plan(self.rules, "pull_request", "main", paths)
+            plan["native2_features"] = dict.fromkeys(plan["native2_features"], False)
+            with self.assertRaises(ValueError):
+                expected_groups(self.rules, plan)
         docs = public_plan(self.rules, "pull_request", "main", ["native/runtime2/README.md"])
         self.assertFalse(any(expected_groups(self.rules, docs).values()))
+        self.assertFalse(docs["native2_features"]["siglus_upstream"])
         manual = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression",
                              runtime_only_dispatch=True)
         self.assertFalse(expected_groups(self.rules, manual)["native2"])
 
     def test_native2_job_requires_real_locked_backend_witnesses(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
-        lane = workflow.split("  public-native2:\n", 1)[1].split("  quick-guards:\n", 1)[0]
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
         self.assertIn("needs.scope.outputs.run_native2_group == 'true'", lane)
         self.assertNotIn("continue-on-error", lane)
         self.assertIn('CARGO_TARGET_DIR=%s/native2-target', lane)
@@ -507,7 +525,83 @@ class CiRoutes(unittest.TestCase):
             self.assertIn(f"gpu PASS backend={backend} type=Cpu adapter=.*llvmpipe.* frames=3 pixels_checked=384", lane)
         self.assertIn("audio PASS backend=Null rate=48000 frames=1024", lane)
         self.assertIn("APT::Update::Error-Mode=any", lane)
-        self.assertIn("public-native-public, public-native2]", workflow)
+        self.assertNotIn("siglus-upstream", lane)
+        self.assertNotIn("ethornell-adapter/ci_gate.py", lane)
+
+    def test_native2_engine_routes_require_independent_parallel_results(self):
+        siglus_files = ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
+                        "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
+                        "native/runtime2/src/siglus_time.rs")
+        eth_files = ("native/runtime2/ethornell-adapter/Cargo.toml",
+                     "native/runtime2/ethornell-adapter/Cargo.lock",
+                     "native/runtime2/ethornell-adapter/src/lib.rs",
+                     "native/runtime2/ethornell-adapter/tests/upstream_embedded.rs",
+                     "native/runtime2/ethornell-adapter/ci_gate.py")
+        shared_files = ("native/runtime2/src/gpu.rs", "native/runtime2/src/audio.rs",
+                        "native/runtime2/src/session.rs", "native/runtime2/new_unknown.rs")
+        eng = ("native2_siglus_upstream", "native2_ethornell_upstream")
+        for event in ("pull_request", "push"):
+            for path, expected in (*((p, (True, False)) for p in siglus_files),
+                                   *((p, (False, True)) for p in eth_files),
+                                   *((p, (True, True)) for p in shared_files)):
+                with self.subTest(event=event, path=path):
+                    for extra in ([], ["native/cores/siglus/src/lib.rs"]):
+                        plan = public_plan(self.rules, event, "main", [path, *extra])
+                        flags = expected_groups(self.rules, plan)
+                        self.assertEqual(tuple(flags[g] for g in eng), expected)
+                        self.assertTrue(flags["native2"])
+                        self.assertEqual(plan["scope"], "applicable" if extra else "native2-only")
+                        actual = {g: "success" if v else "skipped" for g,v in flags.items()}
+                        validate_group_results(self.rules, plan, actual)
+                        for group, enabled in zip(eng, expected):
+                            for bad in ("failure", "cancelled", "", "skipped" if enabled else "success"):
+                                with self.assertRaises(ValueError):
+                                    validate_group_results(self.rules, plan, {**actual, group: bad})
+                            with self.assertRaises(ValueError):
+                                validate_group_results(self.rules, plan, {k:v for k,v in actual.items() if k != group})
+        full = public_plan(self.rules, "pull_request", "main", None)
+        for feature in full["native2_features"]:
+            bad = copy.deepcopy(full)
+            bad["native2_features"][feature] = False
+            with self.assertRaises(ValueError):
+                expected_groups(self.rules, bad)
+        legacy = public_plan(self.rules, "pull_request", "main", ["native/cores/siglus/src/lib.rs"])
+        self.assertFalse(any(legacy["native2_features"].values()))
+        for event, ref in (("pull_request", "refs/pull/123/merge"), ("push", "refs/heads/main")):
+            plan = public_plan(self.rules, event, "main", [siglus_files[0]])
+            env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF":ref, "GITHUB_REPOSITORY":"SMlc666/urgal"}
+            admit_caller(plan, env)
+            with self.assertRaises(ValueError):
+                admit_caller(plan, {**env, "GITHUB_REPOSITORY":"unknown/fork"})
+
+    def test_native2_engine_jobs_preserve_exact_witness_commands(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        sig = workflow.split("  public-native2-siglus-upstream:\n",1)[1].split("  public-native2-ethornell-upstream:\n",1)[0]
+        eth = workflow.split("  public-native2-ethornell-upstream:\n",1)[1].split("  quick-guards:\n",1)[0]
+        for lane, group in ((sig, "native2_siglus_upstream"), (eth, "native2_ethornell_upstream")):
+            self.assertIn("needs: scope", lane)
+            self.assertIn(f"needs.scope.outputs.run_{group}_group == 'true'", lane)
+            self.assertIn(f"expected_groups(policy, plan)['{group}'] is True", lane)
+            self.assertLess(lane.index("Admit selected independent engine route before tools"),
+                            lane.index("Install exact Rust"))
+            self.assertIn("toolchain: 1.101.0", lane)
+            self.assertIn("APT::Update::Error-Mode=any", lane)
+            self.assertNotIn("continue-on-error", lane)
+            self.assertNotIn("secrets.", lane)
+        self.assertIn("plan['native2_features']['siglus_upstream']", sig)
+        self.assertIn('[[ "$RUN_SIGLUS_UPSTREAM" == true ]]', sig)
+        self.assertNotIn("exit 0", sig)
+        self.assertIn("metadata --locked --format-version 1 --features siglus-upstream", sig)
+        self.assertIn("check --locked --features siglus-upstream --all-targets", sig)
+        self.assertIn("--features embedded --test embedded sessions_share_a_gpu_and_keep_separate_mixers", sig)
+        self.assertIn("-- --exact --test-threads=1 | tee", sig)
+        self.assertIn("test sessions_share_a_gpu_and_keep_separate_mixers ... ok", sig)
+        self.assertIn("1 passed; 0 failed; 0 ignored; 0 measured;", sig)
+        self.assertIn('[[ "$RUN_ETHORNELL_UPSTREAM" == true ]]', eth)
+        self.assertIn("fonts-noto-cjk fontconfig", eth)
+        self.assertIn("python3 -B ethornell-adapter/ci_gate.py", eth)
+        self.assertIn("ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1", eth)
+        self.assertIn("public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream]", workflow)
 
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
         for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],

@@ -63,3 +63,77 @@ inputs are required.
 The hosted Linux lane requires both software backends and the explicit Null
 callback. Windows compilation and physical-device/mobile acceptance remain
 separate follow-up gates; the Linux result proves neither.
+
+## P2 prospective clean Siglus embedded host (source-only)
+
+Pinned public upstream `xmoezzz/siglus_rs` commit
+`31dde36981d5ba94080603394c7d4df0d159e91e`; use its
+`siglus_scene_vm` crate with defaults disabled and only `embedded`.
+Its official `crates/siglus_scene_vm/examples/embedded.rs` describes the
+local host texture flow. The generated test
+`crates/siglus_scene_vm/tests/embedded.rs::sessions_share_a_gpu_and_keep_separate_mixers`
+creates its own synthetic Scene.pck and Gameexe.dat through
+`tests/support/scene_fixture.rs`. Run that upstream test first, using a
+reviewed source checkout and the upstream lockfile:
+
+```sh
+cargo test --locked -p siglus_scene_vm --no-default-features --features embedded \
+  --test embedded sessions_share_a_gpu_and_keep_separate_mixers
+```
+
+This verifies upstream's actual shared GPU and separate output textures,
+remote-storage provider, silent and synthetic non-musical PCM isolation,
+separate save directory and reopening. It does not compare game visuals or
+validate this downstream adapter. The adapter uses the same upstream
+`Renderer::for_host` and `SiglusHost::new_with_resources` APIs with the P1 device,
+queue and retained offscreen target. No new drawing code, CPU presentation,
+Godot, fork IR or FFI.
+
+Owner ticks derive whole elapsed milliseconds from P1 Session (preserving
+sub-ms remainder and excluding pause); upstream's embedded host scopes its
+own elapsed monotonic clock to step/input/save. Calendar time still comes from
+the OS upstream. Forward real input edges and host font/UI callbacks directly;
+the P1 confirm-only witness is not yet a complete input interface. The audio
+producer calls host PCM at 48 kHz and submits it to the common ring; device
+callbacks only drain the ring. Storage requires the existing upstream typed
+`RemoteStorage` provider with metadata/list/read/seek and separate user root.
+A production provider still needs platform path/case policy, permitted roots
+and real random-access/atomic save tests. Target recreation and logical
+viewport mapping require independent actual validation.
+
+**Dependency closure validated, adapter not compiled:** Cargo 1.101.0 resolved
+the optional dependency into the tracked lockfile. Offline locked Linux
+x86-64 metadata and feature tree passed: all 142 previous package identities
+and checksums retained, 148 added; the embedded graph selects 209 packages,
+exactly one crates.io wgpu 30.0.1 and Siglus 1.1.0 at the above Git revision
+with embedded/engine/g00/host-storage only. Standalone runtime/default/desktop/
+device-audio/ffi/virtual-clock and cpal/winit/gilrs/egui are absent in this
+resolved native Linux graph. The default P1 graph still does not select Siglus.
+Do not publish it as a passing integration until dedicated native CI checks
+the same feature closure on the shipped targets, compiles the adapter, runs the official
+upstream generated test, then exercises this adapter with an actual generated
+fixture and host GPU/PCM/storage/input/lifecycle. Upstream's own wgpu dependency
+uses default features; same exact version unifies types but may broaden the
+platform backend closure compared with P1's explicit features. Validate this
+per platform rather than claiming a lean shipping build.
+
+The source-only CI proposal retains the mandatory native2 foundation job and
+its exact tests. Two independent selected jobs run the Siglus and Ethornell
+embedded gates concurrently on their own runners. Exact Siglus files select
+Siglus; the isolated Ethornell adapter subtree selects Ethornell; shared
+foundation, unknown-history/full public routes, and the owner full public pilot
+select both. Known legacy-only edits keep the existing foundation gate without
+requiring either expensive engine compile. The typed result rejects missing,
+failed, cancelled or unexpected skipped selected engine jobs.
+
+The Siglus gate verifies the exact locked dependency source, embedded feature
+closure and unique wgpu identity, compiles all downstream adapter targets with
+`cargo check --locked --features siglus-upstream --all-targets`, then runs exactly
+the named official generated test using the dependency's clean pinned checkout
+and upstream lockfile. The engine job reuses its own scratch target directory.
+The separate Ethornell gate preserves its isolated lock and runs two official
+upstream generated fixtures plus its downstream real software Vulkan adapter
+fixture. No original-data lane, renderer, workflow trigger, secret or new
+cross-run binary cache is introduced. Neither engine gate has executed in
+hosted CI yet; the upstream Siglus fixture alone cannot establish downstream
+Siglus adapter execution.
