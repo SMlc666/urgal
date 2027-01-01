@@ -888,6 +888,53 @@ class CiRoutes(unittest.TestCase):
                          "Save exact test-only Godot 4.8 archive after successful canonical main")
         self.assertIn('bash hy/source_oracle/run.sh "$GODOT_BIN" "$GODOT48_BIN"', lane)
 
+    def test_native2_bounded_apt_uses_same_canonical_signed_source_from_all_workdirs(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        common = "build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 "
+        lanes = {
+            "public-native2": ("native/runtime2", 7, common + "xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
+            "public-native2-siglus-upstream": ("native/runtime2", 7, common + "libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-ethornell-upstream": ("native/runtime2", 7, common + "fonts-noto-cjk fontconfig libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-android": (".", 8, "build-essential libclang-dev python3-pil acl"),
+        }
+        self.assertEqual(workflow.count("NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT"), 4)
+        self.assertEqual(workflow.count("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources"), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            temporary = Path(tmp)
+            sudo = temporary / "sudo"
+            sudo.write_text("#!/usr/bin/env python3\nimport json,os,sys\na=sys.argv[1:]\nwith open(os.environ['APT_TEST_LOG'],'a') as f: f.write(json.dumps(a)+'\\n')\nif 'update' in a: sys.exit(int(os.environ['APT_TEST_STATUS']))\n")
+            sudo.chmod(0o755)
+            log = temporary / "argv.jsonl"
+            for name, (workdir, minutes, specs) in lanes.items():
+                with self.subTest(lane=name):
+                    lane = workflow.split(f"  {name}:\n", 1)[1]
+                    lane = re.split(r"^  [a-z0-9-]+:\n", lane, maxsplit=1, flags=re.M)[0]
+                    self.assertIn(f"working-directory: {workdir}", lane)
+                    step = lane.split("      - name: Install signed", 1)[1]
+                    self.assertIn(f"timeout-minutes: {minutes}", step)
+                    body = step.split("        run: |\n", 1)[1].split("      - name:", 1)[0]
+                    body = body.split("          test -c /dev/kvm", 1)[0]
+                    script = textwrap.dedent(body)
+                    self.assertNotIn("continue-on-error", body)
+                    expected_auth = ["-o", f"Dir::Etc::sourcelist={root / 'tools/ci_wine_input.sources'}",
+                                     "-o", "Dir::Etc::sourceparts=-", "-o", "Acquire::AllowInsecureRepositories=false",
+                                     "-o", "Acquire::AllowWeakRepositories=false", "-o", "APT::Get::AllowUnauthenticated=false",
+                                     "-o", "Acquire::Languages=none"]
+                    prefix = ["timeout", "--kill-after=5s", "180s", "apt-get", *expected_auth]
+                    expected_update = [*prefix, "-o", "APT::Update::Error-Mode=any", "update"]
+                    expected_install = [*prefix, "install", "--no-install-recommends", "-y", *specs.split()]
+                    for status in (0, 124):
+                        log.write_text("")
+                        env = {**os.environ, "PATH": str(temporary) + os.pathsep + os.environ["PATH"],
+                               "GITHUB_WORKSPACE": str(root), "APT_TEST_LOG": str(log), "APT_TEST_STATUS": str(status)}
+                        result = subprocess.run(["bash", "-c", script], cwd=root / workdir, env=env,
+                                                text=True, capture_output=True, timeout=10, check=False)
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        self.assertIn("NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT", result.stdout)
+                        actual = [json.loads(line) for line in log.read_text().splitlines()]
+                        self.assertEqual(actual, [expected_update, expected_install] if status == 0 else [expected_update])
+
     def test_native2_desktop_window_gate_requires_real_backend_and_input_receipts(self):
         root = POLICY.parents[1]
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
@@ -1230,7 +1277,7 @@ class CiRoutes(unittest.TestCase):
         install = (shell / "ci_install_linux_deps.sh").read_text()
         build = (shell / "build_linux.sh").read_text()
         actual = (shell / "ci_linux.sh").read_text()
-        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb", "fonts-noto-cjk fontconfig", "Noto Sans CJK JP"):
+        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb", "fonts-noto-cjk fontconfig", "Noto Sans CJK JP", "gsettings-desktop-schemas"):
             self.assertIn(marker, install)
         self.assertIn('/tools/ci_wine_input.sources"', install)
         self.assertIn('Dir::Etc::sourcelist="$source_list"', install)
@@ -1243,7 +1290,21 @@ class CiRoutes(unittest.TestCase):
         packages = install.split('install --no-install-recommends -y', 1)[1].split('\n# The direct Ethornell fixture', 1)[0].replace(chr(92), '').split()
         self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
                                    'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '
-                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig').split())
+                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig gsettings-desktop-schemas').split())
+        schema = "gsettings list-schemas | grep -Fx 'org.gnome.desktop.interface'"
+        self.assertIn(schema, install)
+        self.assertLess(install.index("install --no-install-recommends -y"), install.index(schema))
+        self.assertNotIn(schema + " ||", install)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "gsettings"
+            fake.write_text('#!/bin/sh\n[ "$*" = list-schemas ] || exit 2\nprintf "%s\\n" "$TEST_SCHEMA"\n')
+            fake.chmod(0o755)
+            for value, passed in (("org.gnome.desktop.interface", True), ("org.gnome.desktop.other", False),
+                                  ("org.gnome.desktop.interface.invalid", False)):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", schema],
+                                        env={**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+                                             "TEST_SCHEMA": value}, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, passed)
         sources = (root / 'tools/ci_wine_input.sources').read_text()
         stanzas = [dict(line.split(': ', 1) for line in section.splitlines()
                         if line and not line.startswith('#')) for section in sources.strip().split('\n\n')]

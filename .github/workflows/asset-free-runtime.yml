@@ -151,8 +151,11 @@ jobs:
         timeout-minutes: 7
         run: |
           set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
           apt_options=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourcelist="$source_list"
             -o Dir::Etc::sourceparts=-
             -o Acquire::AllowInsecureRepositories=false
             -o Acquire::AllowWeakRepositories=false
@@ -550,8 +553,11 @@ jobs:
         timeout-minutes: 7
         run: |
           set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
           apt_options=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourcelist="$source_list"
             -o Dir::Etc::sourceparts=-
             -o Acquire::AllowInsecureRepositories=false
             -o Acquire::AllowWeakRepositories=false
@@ -702,8 +708,11 @@ jobs:
         timeout-minutes: 7
         run: |
           set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
           apt_options=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourcelist="$source_list"
             -o Dir::Etc::sourceparts=-
             -o Acquire::AllowInsecureRepositories=false
             -o Acquire::AllowWeakRepositories=false
@@ -845,8 +854,11 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
           apt_options=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourcelist="$source_list"
             -o Dir::Etc::sourceparts=-
             -o Acquire::AllowInsecureRepositories=false
             -o Acquire::AllowWeakRepositories=false
