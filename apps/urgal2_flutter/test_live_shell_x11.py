@@ -1,12 +1,13 @@
 """Generated XWD parser controls, not an actual window test."""
 import os
+from pathlib import Path
 import signal
 import struct
 import subprocess
 import sys
 import unittest
 from live_shell_x11 import (RED, GREEN, colors_from_xwd, OwnedGroups,
-                            owned_members)
+                            owned_members, native_argv)
 
 
 def image(left, right, byte_order=0, bpp=32, *, masks=(0xff0000, 0xff00, 0xff)):
@@ -38,6 +39,15 @@ class CaptureParser(unittest.TestCase):
         # Center of the left 3x3 sample; no generic image matching fallback.
         raw[100 + (16 * 32 + 8) * 4:100 + (16 * 32 + 8) * 4 + 4] = b'\0\0\0\0'
         self.assertIsNone(colors_from_xwd(raw))
+
+
+class NativeChoice(unittest.TestCase):
+    def test_exact_generated_args_and_unknown_refusal(self):
+        executable=Path('/generated/native-player')
+        for engine,flag in [('demo',b'--generated'),('siglus',b'--generated-siglus'),('ethornell',b'--generated-ethornell')]:
+            self.assertEqual(native_argv(executable,17,engine),[b'/generated/native-player',b'window-player',b'--session-id',b'17',flag])
+        with self.assertRaises(RuntimeError):
+            native_argv(executable,17,'--arbitrary')
 
 
 class OwnedCleanup(unittest.TestCase):

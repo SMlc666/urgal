@@ -5,13 +5,38 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+enum GeneratedEngine {
+  demo('demo', 'Demo generated', 'Start generated demo', 16 / 9, 72),
+  ethornell(
+    'ethornell',
+    'Ethornell generated',
+    'Start generated Ethornell',
+    4 / 3,
+    96,
+  );
+
+  const GeneratedEngine(
+    this.wireName,
+    this.label,
+    this.startLabel,
+    this.aspectRatio,
+    this.minimumHeight,
+  );
+  final String wireName;
+  final String label;
+  final String startLabel;
+  final double aspectRatio;
+  final int minimumHeight;
+}
+
 /// The actual generated viewport in physical pixels. A sub-minimum
 /// transitional layout is suspension, not a 42x24 native surface.
 ({int width, int height})? generatedViewportExtent(
   double width,
   double height,
-  double ratio,
-) {
+  double ratio, {
+  GeneratedEngine engine = GeneratedEngine.demo,
+}) {
   if (!width.isFinite ||
       !height.isFinite ||
       !ratio.isFinite ||
@@ -28,7 +53,9 @@ import 'package:material_ui/material_ui.dart';
   final h = (pxHeight * scale).floor().clamp(0, 4096).toInt();
   // Match the independent generated test's unchanged meaningful pixel floor;
   // never upscale or pretend a smaller viewport is physically visible.
-  return w < 128 || h < 72 ? (width: 0, height: 0) : (width: w, height: h);
+  return w < 128 || h < engine.minimumHeight
+      ? (width: 0, height: 0)
+      : (width: w, height: h);
 }
 
 /// Separate Android entrypoint. The Linux process/player is not used here.
@@ -57,7 +84,9 @@ class GeneratedReconcileBudget {
 }
 
 class GeneratedAndroidApp extends StatelessWidget {
-  const GeneratedAndroidApp({super.key});
+  const GeneratedAndroidApp({super.key, this.nativeAvailable});
+  // Tests may inject a method-channel host, not a real GPU receipt.
+  final bool? nativeAvailable;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Urgal / Generated demo',
@@ -65,12 +94,13 @@ class GeneratedAndroidApp extends StatelessWidget {
       colorSchemeSeed: const Color(0xff275c56),
       useMaterial3: true,
     ),
-    home: const GeneratedAndroidShelf(),
+    home: GeneratedAndroidShelf(nativeAvailable: nativeAvailable),
   );
 }
 
 class GeneratedAndroidShelf extends StatefulWidget {
-  const GeneratedAndroidShelf({super.key});
+  const GeneratedAndroidShelf({super.key, this.nativeAvailable});
+  final bool? nativeAvailable;
   @override
   State<GeneratedAndroidShelf> createState() => _GeneratedAndroidShelfState();
 }
@@ -82,6 +112,8 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
   final _budget = GeneratedReconcileBudget();
   ({int width, int height})? _wanted;
   ({int width, int height})? _sent;
+  GeneratedEngine _engine = GeneratedEngine.demo;
+  bool _stored = false;
   int? _sessionId;
   int? _textureId;
   bool _busy = false;
@@ -132,7 +164,12 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
   }
 
   void _layout(BoxConstraints c, double ratio) {
-    final size = generatedViewportExtent(c.maxWidth, c.maxHeight, ratio);
+    final size = generatedViewportExtent(
+      c.maxWidth,
+      c.maxHeight,
+      ratio,
+      engine: _engine,
+    );
     if (size == null) return;
     if (_wanted == size) return;
     _wanted = size;
@@ -149,7 +186,8 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
 
   Future<void> _start() async {
     final size = _wanted;
-    if (!Platform.isAndroid ||
+    final engine = _engine;
+    if (!(widget.nativeAvailable ?? Platform.isAndroid) ||
         _busy ||
         _fatal ||
         _paused ||
@@ -166,6 +204,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       final reply = await _channel.invokeMapMethod<String, dynamic>('start', {
         'width': size.width,
         'height': size.height,
+        'engine': engine.wireName,
       });
       final id = reply?['sessionId'];
       final texture = reply?['textureId'];
@@ -183,6 +222,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       }
       setState(() {
         _sessionId = id;
+        _stored = false;
         _textureId = texture;
         _sent = size;
         _sentPause = false;
@@ -227,6 +267,9 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       if (!mounted || _sessionId != id) return;
       completed = true;
       setState(() {
+        if (name == 'confirm' && _engine == GeneratedEngine.ethornell) {
+          _stored = true;
+        }
         if (name == 'pause') _sentPause = true;
         if (name == 'resume') _sentPause = false;
         if (name == 'resize')
@@ -238,6 +281,8 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
             name == 'resize' && (_sent!.width == 0 || _sent!.height == 0);
         _status = name == 'pause' || suspendedResize
             ? 'Native target retired'
+            : name == 'confirm' && _stored
+            ? 'Native authored input stored'
             : 'Native generated frame presented';
       });
     } catch (e) {
@@ -252,6 +297,13 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
         'surface_lost',
         'surface_replaced',
       }.contains(code);
+      // Direct authored input is one-shot. An interrupted edge cannot be
+      // replayed across native surface generations.
+      if (name == 'confirm' &&
+          _engine == GeneratedEngine.ethornell &&
+          code != 'busy') {
+        recoverable = false;
+      }
       _failure(e, fatal: !recoverable);
     } finally {
       if (mounted) {
@@ -290,6 +342,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
         !_busy &&
         !_fatal &&
         _textureId != null &&
+        !_stored &&
         _wanted == _sent) {
       unawaited(_command('confirm', const {}));
     }
@@ -309,6 +362,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       if (!mounted) return;
       setState(() {
         _sessionId = null;
+        _stored = false;
         _textureId = null;
         _sent = null;
         _sentPause = false;
@@ -324,7 +378,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
   Widget _viewport() => Center(
     child: AspectRatio(
       key: const ValueKey('generated-native-viewport'),
-      aspectRatio: 16 / 9,
+      aspectRatio: _engine.aspectRatio,
       child: LayoutBuilder(
         builder: (context, constraints) {
           _layout(constraints, MediaQuery.devicePixelRatioOf(context));
@@ -382,7 +436,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
         ? null
         : _start,
     child: Text(
-      'Start generated demo',
+      _engine.startLabel,
       textAlign: TextAlign.center,
       maxLines: compact ? 2 : null,
       overflow: compact ? TextOverflow.ellipsis : null,
@@ -406,6 +460,38 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
     ),
   );
 
+  void _selectEngine(GeneratedEngine? engine) {
+    if (engine == null ||
+        engine == _engine ||
+        _busy ||
+        _fatal ||
+        _sessionId != null)
+      return;
+    _budget.changed();
+    // Neither the old 16:9 nor 4:3 extent may start the other engine.
+    setState(() {
+      _engine = engine;
+      _wanted = null;
+    });
+  }
+
+  Widget _engineSelector({required bool compact}) =>
+      DropdownButton<GeneratedEngine>(
+        key: const ValueKey('generated-native-engine'),
+        value: _engine,
+        isDense: compact,
+        isExpanded: true,
+        onChanged: _busy || _fatal || _sessionId != null ? null : _selectEngine,
+        items: GeneratedEngine.values
+            .map(
+              (engine) => DropdownMenuItem(
+                value: engine,
+                child: Text(engine.label, overflow: TextOverflow.ellipsis),
+              ),
+            )
+            .toList(),
+      );
+
   Widget _controls({required bool compact}) {
     if (compact) {
       // The actual action is never a child of the status scroll view. At
@@ -417,7 +503,13 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
           Expanded(
             child: Center(
               child: SingleChildScrollView(
-                child: Text(_status, textAlign: TextAlign.center),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_sessionId == null) _engineSelector(compact: true),
+                    Text(_status, textAlign: TextAlign.center),
+                  ],
+                ),
               ),
             ),
           ),
@@ -432,6 +524,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_sessionId == null) _engineSelector(compact: false),
         Text(_status, textAlign: TextAlign.center),
         const SizedBox(height: 12),
         _startButton(compact: false),
@@ -442,16 +535,22 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Urgal / Generated Android demo')),
+    appBar: AppBar(
+      title: Text(
+        _engine == GeneratedEngine.demo
+            ? 'Urgal / Generated Android demo'
+            : 'Urgal / Generated Android Ethornell',
+      ),
+    ),
     body: SafeArea(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(_engine == GeneratedEngine.ethornell ? 12 : 16),
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth > constraints.maxHeight) {
               // Rotation must not squeeze the native viewport between several
               // vertically stacked controls. Use a separate scrollable side
-              // column, preserving the actual 16:9 image instead of upscaling.
+              // column, preserving the engine's authored aspect ratio.
               final controlsWidth = math.min(224.0, constraints.maxWidth * .4);
               return Row(
                 children: [

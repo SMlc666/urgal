@@ -54,3 +54,8 @@ actual="$(timeout 5 "$adb" -s "$serial" emu avd name | tr -d '\r')"
 "$adb" -s "$serial" shell getprop ro.product.cpu.abi
 timeout 20m /usr/bin/python3 -B "$here/observe_generated_avd.py" --adb "$adb" --serial "$serial" --avd-name "$avd_name" --apk "$apk" --output "$out" --cycles 20 | tee "$out/avd-witness.txt"
 grep -Eq '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$out/avd-witness.txt"
+
+# Same exact verified APK and owned AVD, separate process/log scope; preserve
+# all twenty original Demo cycles before independently requiring direct Ethornell.
+timeout 5m /usr/bin/python3 -B "$here/observe_generated_avd.py" --adb "$adb" --serial "$serial" --avd-name "$avd_name" --apk "$apk" --output "$out/ethornell" --engine ethornell --cycles 2 | tee -a "$out/avd-witness.txt"
+grep -Eq '^ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+$' "$out/avd-witness.txt"

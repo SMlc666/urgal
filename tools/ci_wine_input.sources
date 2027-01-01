@@ -1,4 +1,4 @@
-# Canonical Ubuntu 24.04 package and security pockets (Wine-input and Flutter Linux CI).
+# Canonical Ubuntu 24.04 package and security pockets (Wine-input, CopyArea and Flutter Linux CI).
 Types: deb
 URIs: http://archive.ubuntu.com/ubuntu/
 Suites: noble noble-updates noble-backports

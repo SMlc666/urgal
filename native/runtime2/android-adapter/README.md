@@ -138,7 +138,7 @@ release ABI libraries, and exact byte identity of each native adapter.
 The APK uses the generated Flutter preview/debug signer; it is not a
 production release. The dedicated AVD launcher uses SwiftShader and Vulkan,
 not a physical GPU.
-For each of twenty bounded cycles, it requires actual native presentation and
+For each of twenty bounded Demo cycles, it requires actual native presentation and
 independent screenshot color regions before and after a real tap, after
 rotation, after Home/relaunch, and clean owner closure. Compact landscape
 uses separate viewport/control columns and suspends physical extents below
@@ -147,8 +147,18 @@ must flip the actual screenshot orientation and admit a newer changed extent;
 the right-color screenshot is bracketed by the same newest live native
 session/epoch/extent. Transient successors are still checked for complete
 invalidation/retirement; no earlier or retired target can supply acceptance.
-The existing pixel geometry/95% color thresholds and 20 cycles are unchanged.
-Four hosted Flutter controls include the physical extent and compact layout
+The existing pixel geometry/95% color thresholds and 20 Demo cycles are unchanged.
+The combined APK also requires the six exact JNI symbols in each ABI, and two
+separate generated Ethornell cycles with actual upstream authored 4:3 blue/yellow
+pixels, an ordinary input edge and actual store receipt, rotation, Home/relaunch
+and clean closure. Actual blue/yellow pixels are not painted by a host overlay.
+Each phase starts a fresh owned app process and separate continuously read
+PID-scoped logcat stream, with process-wide receipt sequences from one.
+Current finite ring snapshots only qualify matching typed suffix fences;
+a pruned historical prefix is never used to replace the retained stream.
+Gaps, duplicates, malformed/error records, stale fences, EOF, bounds and
+unobserved final receipts fail closed in both phases.
+Seven hosted Flutter controls include the physical extent, compact layout and direct engine selection
 regression. Native receipts are
 checked for generation ordering, overlap, stale presents and matched
 retirements. It refuses physical devices. Software emulator success is not
@@ -156,3 +166,67 @@ handset acceptance, commercial-game compatibility, or a performance claim.
 The host-only generated control suite (`python3 -B test_android_infra.py`,
 Pillow required) validates the inspectors' positive and negative inputs;
 it does not itself build, sign, launch or observe an APK.
+
+### Generated direct Ethornell source preparation (not an Android UI/build gate)
+
+The separate optional `ethornell-generated` adapter feature reuses the native
+safe shared `GeneratedEthornell` owner and exact public upstream embedded
+fixture from the desktop player. It passes the actual Android surface view
+to upstream `render_to`; no translated render IR or CPU fallback. The default
+feature/build script and current five-method Kotlin Demo keep their existing
+behavior. The optional feature exports an additional explicit
+`nativeStartEthornell(session)` symbol; **do not build/enable it in the current
+host** until Kotlin, Dart, APK and emulator acceptance recognize the extended
+contract.
+
+The first upstream step only establishes the real clock origin. The
+generated script emits an actual host title event after configuring its native
+close mode; READY requires both that event and a real surface present, not
+merely the initial rendered frame. Bootstrap may request up to eight actual
+owner follow-ups before READY. The script receives one ordinary Return
+press/release (the host's tap/Enter edge), advances the same owner monotonic
+clock and acknowledges its
+actual in-memory upstream store only with a real surface frame receipt. The
+owner must schedule any requested follow-up draw at actual monotonic time, with
+`confirm=false` and a still-admitted epoch, not replay the gesture or run Dart
+frame callbacks. At most eight follow-up frames are admitted. Native code
+refuses input before a first actual presentation or another pending edge.
+The optional direct visual fixture uses the upstream native 800×600 (4:3)
+canvas, real Graph90:11/13 bitmap creation/fill, 4C activation, 40 BackN
+binding and 00 redraw: exact blue before input, yellow after ordinary Enter
+and actual upstream storage. Desktop's generated black fixture is unchanged.
+This is generated-only and intentionally contains no commercial title/audio/game saves.
+
+An irreversible upstream step/encoding cannot be rolled back. Before mutation,
+surface acquisition timeout/replace is the old unconsumed-input return. Once
+mutation starts, failure or epoch invalidation before admitted queue.present
+poisons the direct session; no retry or replay in a replacement epoch. The
+existing admission guard linearizes actual present at its final check and must
+exit before the cleanup barrier acknowledges. The transaction's Drop retains
+quarantine unless actual present and stored receipt dispatch both succeed.
+Retiring with a partially completed input also poisons play; actual queue drain
+and platform resource cleanup still proceed.
+
+The future opt-in host must handle native statuses in addition to the original
+Demo contract:
+
+- Draw 4: actual frame presented, bootstrap pending actual authored readiness
+  or input pending actual upstream store; request a bounded owner follow-up
+  without resending input. Resolve bootstrap only on Draw 0; input only on
+  Draw 8 after a real store and present, never on ordinary Draw 0.
+- Retire 5: actual surface/NDK reference drained and dropped, but direct play
+  is poisoned. Do not reattach; continue owner close.
+- Close 6: actual direct upstream close and native owner drop, previously
+  poisoned play; release producer/stop owner, never report play success.
+- Close 7: native owner/retired resources dropped, upstream close not verified;
+  release producer/stop owner and report failure, never play success.
+- Draw 8: actual upstream store observed and its real frame presented; the
+  host must have the original pending confirm. Only this receipt can log the
+  accepted direct input/store. An overtaken/cancelled host completion cannot
+  replay the one-shot input into a new epoch.
+
+An actual surface/owner drain failure never reports these cleanup statuses.
+Device/AVD/Vulkan/Android UI acceptance is not established by the source or
+Linux software-GPU controls. The opt-in build still requires exact JNI symbol,
+ABI, lock, APK and native surface lifecycle gates before an Android choice can
+be enabled.

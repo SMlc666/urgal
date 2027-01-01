@@ -19,6 +19,7 @@ LOG = re.compile(r"^([VDIWEF])/" + TAG + r"\(\s*(\d+)\): (.*)$")
 PATTERNS = {
     "PRESENTED": re.compile(r"PRESENTED session=(\d+) epoch=(\d+) confirm=([01]) width=(\d+) height=(\d+)$"),
     "READY": re.compile(r"READY session=(\d+) epoch=(\d+) texture=(\d+)$"),
+    "STORED": re.compile(r"STORED session=(\d+) epoch=(\d+)$"),
     "INVALIDATED": re.compile(r"INVALIDATED session=(\d+) epoch=(\d+)$"),
     "RETIRED": re.compile(r"RETIRED session=(\d+) epoch=(\d+)$"),
     "CLOSED": re.compile(r"CLOSED session=(\d+) clean=([01])$"),
@@ -226,7 +227,7 @@ class ReceiptCollector:
             require(self.final_sequence == len(self.ledger.records), "unexpected native receipt after final fence")
 
 
-def trace_state(events):
+def trace_state(events, engine="demo"):
     active = None
     last = 0
     current = None
@@ -237,11 +238,12 @@ def trace_state(events):
             active = event.session
             last = active
             current = {"presented": set(), "invalid": set(), "retired": set(), "extents": {}, "latest": None,
-                       "ready": 0, "confirm": 0, "frames": 0}
+                       "ready": 0, "confirm": 0, "stored": 0, "frames": 0}
         require(event.session == active, "overlapping/stale session event")
         if event.kind == "CLOSED":
             require(event.fields == (1,) and current["ready"] == 1 and current["confirm"] == 1 and current["frames"] >= 4,
                     "unclean close or missing generated frame/input witnesses")
+            require(current["stored"] == (1 if engine == "ethornell" else 0), "missing actual direct store or unexpected Demo store")
             require(current["invalid"] == current["retired"] and current["presented"] <= current["retired"], "unretired native target at close")
             sessions.append(current)
             active = None
@@ -266,6 +268,14 @@ def trace_state(events):
         elif event.kind == "READY":
             require(epoch in current["presented"] and epoch not in current["invalid"], "READY without live actual frame")
             current["ready"] += 1
+        elif event.kind == "STORED":
+            require(engine == "ethornell" and index > 0 and
+                    events[index - 1].kind == "PRESENTED" and
+                    events[index - 1].session == active and events[index - 1].epoch == epoch and
+                    events[index - 1].fields[1] == 1 and current["ready"] == 1 and
+                    current["confirm"] == 1 and current["stored"] == 0 and epoch not in current["invalid"],
+                    "direct store without exact actual accepted input/present")
+            current["stored"] = 1
         elif event.kind == "INVALIDATED":
             require(epoch not in current["invalid"], "duplicate invalidation receipt")
             if epoch not in current["presented"]:
@@ -279,8 +289,8 @@ def trace_state(events):
     return active, current, sessions
 
 
-def validate_trace(events, count):
-    active, _, sessions = trace_state(events)
+def validate_trace(events, count, engine="demo"):
+    active, _, sessions = trace_state(events, engine)
     require(active is None and len(sessions) == count, "incomplete lifecycle trace")
     return len(events)
 
@@ -288,36 +298,45 @@ def validate_trace(events, count):
 MIN_TEXTURE_EXTENT = (128, 72)
 
 
-def latest_live_present(events, session, after_epoch, previous_extent=None):
+def latest_live_present(events, session, after_epoch, previous_extent=None, engine="demo", confirmed=True, unconfirmed_frame=True):
     """Return only the newest live same-session actual target, not an old receipt."""
-    active, current, _ = trace_state(events)
+    active, current, _ = trace_state(events, engine)
     if active != session:
         return None
-    require(current["ready"] == 1 and current["confirm"] == 1, "missing/duplicate initial ready/input receipt")
+    if engine == "ethornell":
+        expected = int(confirmed)
+        if (current["ready"], current["confirm"], current["stored"]) != (1, expected, expected):
+            return None
+    else:
+        require(current["ready"] == 1 and current["confirm"] == 1, "missing/duplicate initial ready/input receipt")
     if current["latest"] is None:
         return None
     cursor, event = current["latest"]
     if event.epoch <= after_epoch or event.epoch in current["invalid"] or event.epoch in current["retired"]:
         return None
     extent = event.fields[2:]
-    if event.fields[1] != 0 or extent == previous_extent or any(v < low for v, low in zip(extent, MIN_TEXTURE_EXTENT)):
+    minimum = (128, 96) if engine == "ethornell" else MIN_TEXTURE_EXTENT
+    if (unconfirmed_frame and event.fields[1] != 0) or extent == previous_extent or any(v < low for v, low in zip(extent, minimum)):
+        return None
+    if engine == "ethornell" and abs(3 * extent[0] - 4 * extent[1]) > 7:
         return None
     return cursor, event
 
 
-def matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right):
+def matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right,
+                       engine="demo", confirmed=True, unconfirmed_frame=True):
     """Color match must be bracketed by the same live native epoch and extent."""
-    first = latest_live_present(before, session, after_epoch, previous_extent)
-    last = latest_live_present(after, session, after_epoch, previous_extent)
+    first = latest_live_present(before, session, after_epoch, previous_extent, engine, confirmed, unconfirmed_frame)
+    last = latest_live_present(after, session, after_epoch, previous_extent, engine, confirmed, unconfirmed_frame)
     if first is None or last is None:
         return None
     _, a = first
     _, b = last
     if a.epoch != b.epoch or a.fields[2:] != b.fields[2:] or image.width == image.height:
         return None
-    if (image.width > image.height) != landscape:
+    if landscape is not None and (image.width > image.height) != landscape:
         return None
-    box = texture_box(image, right, b.fields[2:])
+    box = texture_box(image, right, b.fields[2:], engine)
     return (*last, box) if box else None
 
 
@@ -325,11 +344,29 @@ def count_on(mask, box=None):
     return (mask.crop(box) if box else mask).histogram()[255]
 
 
-def texture_box(image, right, extent):
+def texture_box(image, right, extent, engine="demo"):
     """Independent generated-color witness, not a physical-GPU pixel oracle."""
     r, g, b = image.convert("RGB").split()
     high = [255 if i >= 240 else 0 for i in range(256)]
     low = [255 if i <= 15 else 0 for i in range(256)]
+    if engine == "ethornell":
+        # Actual authored native blue -> yellow full target, not Demo halves
+        # and not a shell overlay. Retain the same strict pixel thresholds.
+        if right:
+            mask = ImageChops.multiply(ImageChops.multiply(r.point(high), g.point(high)), b.point(low))
+        else:
+            mask = ImageChops.multiply(ImageChops.multiply(r.point(low), g.point(low)), b.point(high))
+        box = mask.getbbox()
+        if box is None:
+            return None
+        width, height = box[2] - box[0], box[3] - box[1]
+        expected_w, expected_h = extent
+        if (width < 128 or height < 96 or abs(3 * width - 4 * height) > 7
+                or abs(3 * expected_w - 4 * expected_h) > 7 or abs(width - expected_w) > max(4, expected_w * .03)
+                or abs(height - expected_h) > max(4, expected_h * .03)):
+            return None
+        return box if count_on(mask, box) >= .95 * width * height else None
+    require(engine == "demo", "unknown generated pixel profile")
     red = ImageChops.multiply(ImageChops.multiply(r.point(high), g.point(low)), b.point(low))
     green = ImageChops.multiply(ImageChops.multiply(g.point(high), r.point(low)), b.point(low))
     box = ImageChops.lighter(red, green).getbbox()
@@ -435,7 +472,8 @@ def failure_receipts_from_raw(text, pid):
     return "\n".join(events[-40:])
 
 
-def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_extent, landscape, right, path, timeout=45):
+def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_extent, landscape, right, path, timeout=45,
+                          engine="demo", confirmed=True, unconfirmed_frame=True):
     """Follow real native events and actual screencaps until a live target matches.
 
     Rotation can retire several transient layouts. Never freeze on the first
@@ -447,18 +485,19 @@ def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_exten
         before = actual_events(adb, pid)
         require(len(before) >= cursor, "native receipt log regressed")
         latest = before
-        candidate = latest_live_present(before, session, after_epoch, previous_extent)
+        candidate = latest_live_present(before, session, after_epoch, previous_extent, engine, confirmed, unconfirmed_frame)
         if candidate is not None and candidate[0] > cursor:
             raw = adb.run("exec-out", "screencap", "-p", timeout=10)
             image = Image.open(BytesIO(raw))
             after = actual_events(adb, pid)
             require(len(after) >= len(before) and after[:len(before)] == before, "native receipt log changed during screenshot")
             latest = after
-            found = matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right)
+            found = matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right,
+                                       engine, confirmed, unconfirmed_frame)
             if found:
                 index, event, box = found
                 path.write_bytes(raw)
-                return index, event, box
+                return (len(after) if engine == "ethornell" else index), event, box
         time.sleep(.2)
     print(f"generated successor failure: session={session} after_epoch={after_epoch} previous_extent={previous_extent} landscape={landscape} right={right}\n{failure_receipts(latest)}", flush=True)
     raise RuntimeError("no matching actual live successor texture after lifecycle change")
@@ -477,7 +516,7 @@ def wait_event(adb, pid, start, predicate, timeout=45):
     raise RuntimeError("actual native event not observed")
 
 
-def wait_home_retired(adb, pid, cursor, session, after_epoch, timeout=45):
+def wait_home_retired(adb, pid, cursor, session, after_epoch, timeout=45, engine="demo"):
     """The confirmed visible epoch and any intermediate target must be retired
     after the actual HOME action, before the test relaunches the Activity."""
     end = time.monotonic() + timeout
@@ -485,7 +524,7 @@ def wait_home_retired(adb, pid, cursor, session, after_epoch, timeout=45):
     while time.monotonic() < end:
         latest = actual_events(adb, pid)
         require(len(latest) >= cursor, "native receipt log regressed")
-        active, state, _ = trace_state(latest)
+        active, state, _ = trace_state(latest, engine)
         require(active == session, "session closed or changed on HOME")
         if (after_epoch in state["retired"] and
                 (state["presented"] | state["invalid"]) <= state["retired"] and
@@ -516,17 +555,40 @@ def run(args):
     verified = False
     try:
         adb.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+        if args.engine == "ethornell":
+            adb.label("Demo generated")
+            adb.label("Ethornell generated")
         for cycle in range(args.cycles):
-            adb.label("Start generated demo")
-            cursor, first = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session > old_session and e.fields[1] == 0)
-            session, epoch = first.session, first.epoch
-            extent = first.fields[2:]
-            cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "READY" and e.session == session and e.epoch == epoch)
-            box = adb.pixels(False, extent, args.output / f"cycle-{cycle:02d}-left.png")
+            if args.engine == "ethornell":
+                initial_cursor = cursor
+                adb.label("Start generated Ethornell")
+                cursor, ready = wait_event(adb, pid, cursor, lambda e: e.kind == "READY" and e.session > old_session)
+                cursor, first, box = wait_pixels_successor(
+                    adb, pid, initial_cursor, ready.session, 0, None, None, False,
+                    args.output / f"cycle-{cycle:02d}-blue.png", engine="ethornell", confirmed=False,
+                )
+                session, epoch, extent = first.session, first.epoch, first.fields[2:]
+            else:
+                adb.label("Start generated demo")
+                cursor, first = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session > old_session and e.fields[1] == 0)
+                session, epoch = first.session, first.epoch
+                extent = first.fields[2:]
+                cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "READY" and e.session == session and e.epoch == epoch)
+                box = adb.pixels(False, extent, args.output / f"cycle-{cycle:02d}-left.png")
+            tap_cursor = cursor
             adb.tap((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session == session and e.epoch == epoch and e.fields[1] == 1)
-            right_path = args.output / f"cycle-{cycle:02d}-right.png"
-            adb.pixels(True, extent, right_path)
+            if args.engine == "ethornell":
+                cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "STORED" and e.session == session and e.epoch == epoch)
+                right_path = args.output / f"cycle-{cycle:02d}-yellow.png"
+                cursor, changed, _ = wait_pixels_successor(
+                    adb, pid, tap_cursor, session, epoch - 1, None, None, True, right_path,
+                    engine="ethornell", unconfirmed_frame=False,
+                )
+                require(changed.epoch == epoch and changed.fields[2:] == extent, "actual authored input visual changed target")
+            else:
+                right_path = args.output / f"cycle-{cycle:02d}-right.png"
+                adb.pixels(True, extent, right_path)
             with Image.open(right_path) as initial:
                 require(initial.width != initial.height, "rotation requires non-square actual display")
                 initial_landscape = initial.width > initial.height
@@ -535,23 +597,24 @@ def run(args):
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "INVALIDATED" and e.session == session and e.epoch == epoch)
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "RETIRED" and e.session == session and e.epoch == epoch)
             cursor, rotated, _ = wait_pixels_successor(adb, pid, cursor, session, epoch, extent,
-                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-rotated.png")
+                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-rotated.png", engine=args.engine)
             epoch, extent = rotated.epoch, rotated.fields[2:]
             adb.run("shell", "input", "keyevent", "KEYCODE_HOME")
-            cursor, epoch = wait_home_retired(adb, pid, cursor, session, epoch)
+            cursor, epoch = wait_home_retired(adb, pid, cursor, session, epoch, engine=args.engine)
             adb.run("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
             require(adb.text("shell", "pidof", PACKAGE).strip() == str(pid), "process restarted instead of surviving lifecycle")
             cursor, resumed, _ = wait_pixels_successor(adb, pid, cursor, session, epoch, None,
-                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-resumed.png")
+                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-resumed.png", engine=args.engine)
             epoch, extent = resumed.epoch, resumed.fields[2:]
             adb.label("Close native owner")
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "CLOSED" and e.session == session and e.fields == (1,))
             old_session = session
-            print(f"ANDROID_AVD_CYCLE=PASS cycle={cycle + 1} session={session}", flush=True)
+            cycle_marker = "ANDROID_AVD_CYCLE" if args.engine == "demo" else "ANDROID_AVD_ETHORNELL_CYCLE"
+            print(f"{cycle_marker}=PASS cycle={cycle + 1} session={session}", flush=True)
         require(adb.text("shell", "pidof", PACKAGE).strip() == str(pid), "native receipt process changed before final fence")
         raw_ring = adb.text("logcat", "-d", "-b", "main", "--pid", pid, "-v", "brief", "-s", TAG)
         events, raw_log = adb.receipts.final(raw_ring)
-        count = validate_trace(events, args.cycles)
+        count = validate_trace(events, args.cycles, args.engine)
         require(parse_log(raw_log, pid) == events, "final native receipt ledger disagrees")
         (args.output / "generated-native-receipts.txt").write_text(raw_log)
         verified = True
@@ -575,7 +638,8 @@ def run(args):
                 else:
                     adb.run("shell", "settings", "put", "system", name, value)
             adb.run("shell", "rm", "-f", "/sdcard/urgal-generated-ui.xml")
-    print(f"ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
+    final_marker = "ANDROID_AVD_GENERATED_VULKAN" if args.engine == "demo" else "ANDROID_AVD_ETHORNELL_GENERATED_VULKAN"
+    print(f"{final_marker}=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
 
 
 def main():
@@ -585,9 +649,10 @@ def main():
     parser.add_argument("--avd-name", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--engine", choices=("demo", "ethornell"), default="demo")
     parser.add_argument("--cycles", type=int, default=20)
     args = parser.parse_args()
-    require(1 <= args.cycles <= 20, "invalid cycle bound")
+    require(1 <= args.cycles <= (20 if args.engine == "demo" else 2), "invalid cycle bound")
     require(args.apk.is_file(), "missing actual generated APK")
     run(args)
 

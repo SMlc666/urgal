@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'library.dart';
+
 enum SessionState { idle, starting, playing, closing, failed }
 
 abstract interface class SessionChild {
@@ -35,7 +37,10 @@ class NativeSessionChild implements SessionChild {
   @override
   bool kill(ProcessSignal signal) => process.kill(signal);
 
-  static Future<SessionChild> start(int sessionId) async {
+  static Future<SessionChild> start(
+    int sessionId,
+    GeneratedEngine engine,
+  ) async {
     final bundle = File(Platform.resolvedExecutable).parent;
     final executable = File('${bundle.path}/libexec/urgal-native-runtime');
     // No PATH lookup, arbitrary argument, user path, or shell evaluation.
@@ -43,13 +48,21 @@ class NativeSessionChild implements SessionChild {
       'window-player',
       '--session-id',
       '$sessionId',
-      '--generated',
+      engine.argument,
     ], runInShell: false);
     return NativeSessionChild(process);
   }
 }
 
-typedef StartChild = Future<SessionChild> Function(int id);
+typedef StartChild = Future<SessionChild> Function(
+  int id,
+  GeneratedEngine engine,
+);
+typedef GeneratedReceipt = void Function(
+  int id,
+  GeneratedEngine engine,
+  String body,
+);
 
 /// One process, one generation, no frame traffic. A library completion is
 /// emitted exactly once only after READY/CLOSED plus a successful process exit.
@@ -57,6 +70,7 @@ class SessionController extends ChangeNotifier {
   SessionController({
     required this.startChild,
     required this.onCompleted,
+    this.onGeneratedReceipt,
     this.startTimeout = const Duration(seconds: 20),
     // Native GPU drain itself can legitimately take ten seconds.
     this.closeTimeout = const Duration(seconds: 15),
@@ -64,7 +78,8 @@ class SessionController extends ChangeNotifier {
     this.pipeDrainTimeout = const Duration(seconds: 3),
   });
   final StartChild startChild;
-  final Future<void> Function() onCompleted;
+  final Future<void> Function(GeneratedEngine engine) onCompleted;
+  final GeneratedReceipt? onGeneratedReceipt;
   final Duration startTimeout;
   final Duration closeTimeout;
   final Duration forceTimeout;
@@ -77,10 +92,11 @@ class SessionController extends ChangeNotifier {
   bool _unreaped = false;
 
   int? get activeId => _active?.id;
+  GeneratedEngine? get activeEngine => _active?.engine;
   bool get busy => _active != null;
   bool get canStart => !busy && !_unreaped && !_disposed;
 
-  Future<void> play() async {
+  Future<void> play([GeneratedEngine engine = GeneratedEngine.demo]) async {
     if (!canStart) return;
     if (_nextId == 0x7fffffffffffffff) {
       state = SessionState.failed;
@@ -88,14 +104,14 @@ class SessionController extends ChangeNotifier {
       _changed();
       return;
     }
-    final active = _Active(++_nextId);
+    final active = _Active(++_nextId, engine);
     _active = active;
     state = SessionState.starting;
     error = null;
     _changed();
     try {
       // Bound UI readiness even if the platform process launch itself stalls.
-      final launched = startChild(active.id);
+      final launched = startChild(active.id, active.engine);
       launched.then(
         (lateChild) {
           active.launchSettled = true;
@@ -133,6 +149,7 @@ class SessionController extends ChangeNotifier {
           final excess = active.diagnostics.length + tail.length - 4096;
           if (excess > 0) active.diagnostics.removeRange(0, excess);
           active.diagnostics.addAll(tail);
+          if (onGeneratedReceipt != null) _generatedStderr(active, bytes);
         },
         onError: (Object _) => _fault(active, 'Native stderr failed'),
         onDone: () {
@@ -164,7 +181,7 @@ class SessionController extends ChangeNotifier {
         throw StateError('Native player did not report READY');
       }
       if (active.ready && !active.cancelledBeforeReady && !_disposed) {
-        await onCompleted();
+        await onCompleted(active.engine);
       }
       if (!_disposed) state = SessionState.idle;
     } catch (e) {
@@ -225,6 +242,35 @@ class SessionController extends ChangeNotifier {
         if (!active.closed) _fault(active, 'Native close request failed');
       }),
     );
+  }
+
+  // The optional generated-only diagnostic witness is not the process
+  // protocol or a success decision. Keep only a bounded ASCII line and emit
+  // finite known engine markers; ordinary shells never enable this parser.
+  void _generatedStderr(_Active active, List<int> bytes) {
+    if (!identical(_active, active) ||
+        active.failure != null ||
+        active.engine == GeneratedEngine.demo)
+      return;
+    for (final byte in bytes) {
+      if (byte == 10) {
+        if (!active.discardDiagnosticLine) {
+          final line = ascii.decode(active.diagnosticLine);
+          final body = generatedDiagnostic(active.engine, line);
+          if (body != null)
+            onGeneratedReceipt?.call(active.id, active.engine, body);
+        }
+        active.diagnosticLine.clear();
+        active.discardDiagnosticLine = false;
+      } else if (byte < 32 ||
+          byte > 126 ||
+          active.diagnosticLine.length >= 240) {
+        active.diagnosticLine.clear();
+        active.discardDiagnosticLine = true;
+      } else if (!active.discardDiagnosticLine) {
+        active.diagnosticLine.add(byte);
+      }
+    }
   }
 
   void _stdout(_Active active, List<int> bytes) {
@@ -293,8 +339,9 @@ class SessionController extends ChangeNotifier {
 }
 
 class _Active {
-  _Active(this.id);
+  _Active(this.id, this.engine);
   final int id;
+  final GeneratedEngine engine;
   SessionChild? child;
   bool abandoned = false, ready = false, closed = false, exited = false;
   bool launchSettled = false;
@@ -302,6 +349,8 @@ class _Active {
   String? failure;
   final line = <int>[];
   final diagnostics = <int>[];
+  final diagnosticLine = <int>[];
+  bool discardDiagnosticLine = false;
   final outDone = Completer<void>();
   final errDone = Completer<void>();
   final forcedExit = Completer<int>();

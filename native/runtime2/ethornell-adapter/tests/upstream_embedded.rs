@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 use urgal_ethornell_native_adapter::{
-    ArchiveSource, EthornellSession, HostConfig, ResourceFiles, UserStore,
+    ArchiveSource, EthornellGraphics, EthornellSession, HostConfig, ResourceFiles, UserStore,
 };
 
 #[derive(Debug)]
@@ -82,11 +82,13 @@ fn direct_target_uses_upstream_generated_save_bootstrap_and_pcm() {
         Arc::new(Files(arc.into())),
         store.clone(),
         restored,
-        &device,
-        &queue,
-        format,
-        320,
-        240,
+        EthornellGraphics {
+            device: &device,
+            queue: &queue,
+            format,
+            width: 320,
+            height: 240,
+        },
     )
     .unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {

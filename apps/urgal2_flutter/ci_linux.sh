@@ -39,7 +39,8 @@ for backend in vulkan gl; do
   # No desktop/session of the runner user is reused. The separate process
   # receives normal X11 keyboard/window events; only generated pixels sampled.
   URGAL2_GENERATED_XVFB=1 WGPU_BACKEND="$backend" EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
-    timeout --kill-after=5s 180s xvfb-run -a --server-args='-screen 0 1024x768x24 -nolisten tcp' \
+    timeout --kill-after=5s 240s xvfb-run -a --server-args='-screen 0 1024x768x24 -nolisten tcp' \
     python3 -B "$shell/live_shell_x11.py" "$bundle" "$backend" | tee "$work/$backend.txt"
   grep -Fx "urgal2 shell PASS configured_backend=$backend starts=2 input_flips=2 shell_close=1 native_close=1 reopened_count=2" "$work/$backend.txt"
+  grep -Fx "urgal2 direct shells PASS configured_backend=$backend siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2" "$work/$backend.txt"
 done

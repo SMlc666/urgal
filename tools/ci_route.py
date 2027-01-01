@@ -46,13 +46,24 @@ NATIVE2_ANDROID_HOST_FILES = frozenset({
 })
 NATIVE2_ANDROID_ADAPTER_FILES = frozenset({
     "native/runtime2/android-adapter/" + name for name in (
-        "Cargo.toml", "Cargo.lock", "src/lib.rs", "src/lifetime.rs",
+        "Cargo.toml", "Cargo.lock", "src/lib.rs", "src/lifetime.rs", "src/direct_ethornell.rs",
         "build_android.sh", "build_generated_apk.sh", "check_generated_apk.py",
         "observe_generated_avd.py", "prepare_android_sdk.sh", "start_generated_avd.sh",
         "test_android_infra.py",
     )
 })
 NATIVE2_ANDROID_FILES = NATIVE2_ANDROID_HOST_FILES | NATIVE2_ANDROID_ADAPTER_FILES
+NATIVE2_DIRECT_ANDROID_OWNER = frozenset({
+    "native/runtime2/android-adapter/src/direct_ethornell.rs",
+    "native/runtime2/tests/android_direct_ethornell.rs",
+})
+NATIVE2_SHARED_ETHORNELL_OWNER = "native/runtime2/src/ethornell_player.rs"
+# Only the shared engine source/manifest is an Android shipping dependency;
+# exact independent tests, lock and oracle driver remain desktop-only.
+def android_ethornell_dependency(path: str) -> bool:
+    return (path == NATIVE2_SHARED_ETHORNELL_OWNER or
+            path.startswith("native/runtime2/ethornell-adapter/src/") or
+            path == "native/runtime2/ethornell-adapter/Cargo.toml")
 NATIVE2_SHARED_SHELL_FILES = frozenset({"apps/urgal2_flutter/pubspec.yaml", "apps/urgal2_flutter/pubspec.lock"})
 # Exact isolated, dependency-free P4 paths; an unclassified future file
 # must still select the shared upstream gates rather than guessing isolation.
@@ -293,26 +304,44 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                 (event == "push" and branch == "main" and
                  selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
     native2_source = [path for path in non_docs if matches_any(path, native2_paths)]
-    upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES | NATIVE2_ANDROID_ADAPTER_FILES]
+    upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES | NATIVE2_ANDROID_ADAPTER_FILES | NATIVE2_DIRECT_ANDROID_OWNER]
     flutter_source = [path for path in non_docs if path in NATIVE2_FLUTTER_FILES]
-    android_source = [path for path in non_docs if path in NATIVE2_ANDROID_FILES | NATIVE2_SHARED_SHELL_FILES]
+    android_source = [path for path in non_docs
+                      if path in NATIVE2_ANDROID_FILES | NATIVE2_SHARED_SHELL_FILES | NATIVE2_DIRECT_ANDROID_OWNER
+                      or android_ethornell_dependency(path)]
     semantics_only = native2_only and not upstream_source and not flutter_source and not android_source
+    # The desktop bundles both direct engine adapters. Exact engine-only
+    # files select their own lane and the desktop consumer. Shared Ethornell
+    # source also selects the generated Android consumer. Pure Android direct
+    # transaction source selects its own offscreen Ethornell test gate.
+    # The Siglus X11 driver also provides
+    # the real window-owner test helper imported by the Ethornell driver.
+    siglus_specific = {
+        "native/runtime2/src/siglus.rs",
+        "native/runtime2/src/siglus_time.rs",
+        "native/runtime2/src/siglus_direct.rs",
+        "native/runtime2/src/siglus_generated.rs",
+        "native/runtime2/src/siglus_window.rs",
+    }
+    ethornell_specific = {
+        "native/runtime2/src/ethornell_window.rs",
+        NATIVE2_SHARED_ETHORNELL_OWNER,
+        "native/runtime2/spikes/ethornell-window-player-x11.py",
+    }
+    desktop_test_shared = {
+        "native/runtime2/spikes/siglus-window-player-x11.py",
+        "apps/urgal2_flutter/live_shell_x11.py",
+    }
     ethornell_source = [path for path in upstream_source
-                         if path.startswith("native/runtime2/ethornell-adapter/")]
+                         if path.startswith("native/runtime2/ethornell-adapter/")
+                         or path in ethornell_specific]
     siglus_source = [path for path in upstream_source if path not in ethornell_source]
-    # Root Cargo/adapter-only changes require Siglus; the isolated Ethornell
-    # crate has its own manifest and lock. Shared foundation changes run both.
-    siglus_specific = {"native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
-                       "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
-                       "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs"}
-    shared_native = any(path not in siglus_specific for path in siglus_source)
-    # Flutter bundles the optional desktop player, not the independent upstream
-    # crates or isolated Hy/Entis semantics. Shared/unknown runtime2 inputs and
-    # root Cargo/entry changes conservatively select it.
-    flutter_shared = shared_native or any(path in {
-        "native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
-        "native/runtime2/src/main.rs",
-    } for path in native2_source)
+    shared_native = any(path not in siglus_specific | desktop_test_shared for path in siglus_source)
+    # Root manifest/lock/entry are now consumed by both native engine windows.
+    # Keep unknown/shared routing including Android conservative.
+    direct_desktop = bool(siglus_source or ethornell_source)
+    shared_desktop_test = any(path in desktop_test_shared for path in non_docs)
+    direct_android_owner = any(path in NATIVE2_DIRECT_ANDROID_OWNER for path in non_docs)
     return {
         "version": 5,
         "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
@@ -323,13 +352,13 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
         # An embedded native2 dependency is expensive; require its gate for
         # native2 source and conservative full routes, not unrelated legacy edits.
         "native2_features": {
-            "siglus_upstream": full or (event != "workflow_dispatch" and bool(siglus_source)),
+            "siglus_upstream": full or (event != "workflow_dispatch" and (bool(siglus_source) or shared_desktop_test)),
             "ethornell_upstream": full or (event != "workflow_dispatch" and
-                                            (bool(ethornell_source) or shared_native)),
+                                            (bool(ethornell_source) or shared_native or shared_desktop_test or direct_android_owner)),
             "flutter": full or (event != "workflow_dispatch" and
-                                (bool(flutter_source) or flutter_shared)),
+                                (bool(flutter_source) or direct_desktop)),
             "android": full or (event != "workflow_dispatch" and
-                                (bool(android_source) or flutter_shared)),
+                                (bool(android_source) or shared_native)),
         },
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},

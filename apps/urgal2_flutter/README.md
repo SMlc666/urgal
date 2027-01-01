@@ -1,4 +1,4 @@
-# Urgal 2 Linux shell (generated demo only)
+# Urgal 2 Linux shell (generated engine choices only)
 
 This is the Flutter widget shell for the independent native runtime. It owns
 only library display, process supervision and its own versioned application
@@ -25,7 +25,7 @@ lock. The exact resolved lock was successfully replayed offline.
 Run `FLUTTER_SDK_ARCHIVE=/absolute/flutter_linux_3.50.4-stable.tar.xz bash apps/urgal2_flutter/build_linux.sh` from the integrated source tree
 containing the companion `window-player` native command. The recipe checks SDK
 versions, generates the official Linux scaffold, runs Flutter tests/analyze,
-builds the Rust desktop feature using the locked workspace and then the release
+builds the Rust desktop and two direct generated engine features using the locked workspace and exact public Siglus fixture source hash and then the release
 Flutter bundle, and installs the native executable at `libexec/urgal-native-runtime`
 relative to the Flutter executable. Output is a newly allocated build directory
 printed by the script; run its `bundle/urgal2_shell` executable. No PATH search
@@ -34,7 +34,12 @@ for the native player, shell invocation, or arbitrary launch arguments.
 ## Session contract
 
 One child per active session. Positive canonical monotonic IDs fit signed i64.
-Launch `/absolute/bundle/libexec/urgal-native-runtime window-player --session-id <id> --generated`.
+The visible Demo, Siglus and Ethornell choices can also be selected with F1,
+F2 and F3. The active generation captures the choice before starting, and
+selection is disabled until that exact child has retired. Launch the same
+`/absolute/bundle/libexec/urgal-native-runtime window-player --session-id <id>`
+with exactly one fixed enum argument: `--generated`, `--generated-siglus`,
+or `--generated-ethornell`.
 Only stdout lines `URGAL/1 READY <id>` and `URGAL/1 CLOSED <id>` are accepted
 in this order (one each; maximum 128 bytes including LF). A terminal
 `URGAL/1 ERROR <id> PLAYER_FAILED` is failure. Stale/duplicate/oversized or
@@ -43,34 +48,43 @@ An unconfirmed termination or timed-out launch permanently disables another
 launch in that shell process; a late child is drained and terminated.
 Graceful close gets 15 seconds (native GPU drain allows 10 seconds); distinct
 3-second forced-termination and pipe-drain bounds prevent endless waits.
-Both output pipes are drained; stderr is diagnostics, never status. Stop sends
+Both output pipes are drained; stderr is diagnostics, never status or a
+completion decision. Only the explicit generated-smoke entry point filters
+bounded known direct-engine frame/input/storage/close markers into separate
+finite shell receipts. Ordinary launch retains no extra frame/input IPC. Stop sends
 `URGAL/1 CLOSE <id>\n` then closes stdin; close-before-READY cancels, not a
 successful play. Native-window close may complete naturally. Only READY +
 CLOSED + exit 0 updates history once, after the atomic save succeeds.
 
-The JSON library is in `$XDG_DATA_HOME/urgal2/library-v1.json` or
-`$HOME/.local/share/urgal2/library-v1.json`, strictly versioned, with one
-built-in demo history count and optional UTC timestamp. Invalid existing
+The original demo history remains `$XDG_DATA_HOME/urgal2/library-v1.json` or
+`$HOME/.local/share/urgal2/library-v1.json`. Siglus and Ethornell use separate
+`library-siglus-v1.json` and `library-ethornell-v1.json` files in the same
+application directory, with the unchanged strict generated v1 schema and
+independent counts/UTC timestamps. Native generated fixture resources and
+stores are also freshly owner-isolated; this is not commercial game-save
+persistence. Invalid existing
 files refuse rather than silently replacing them. Writes use a temporary
 file and same-directory filesystem rename. This is single-shell history,
 not a cross-process database or game-save system.
 
 The generated shell tests exercise process receipts/fragmentation, stderr
-flood, overlap and generation rejection, cancellation, malformed status,
-crash/timeouts, commit errors, schema and persistence. The verified exact
-SDK ran format, analyze (no issues), and all 13 tests successfully, including
-a real rendered Flutter widget-tree Play/Close/history test with generated
-fake child and isolated storage. The official Linux template was generated
-successfully. **The Linux release build and integrated real native window
-acceptance remain unverified** because local GTK3/clang/CMake/Ninja development
-tools are absent. No real game or OS window claim follows from widget tests.
+bounds, overlap and generation rejection, cancellation, malformed status,
+crash/timeouts, commit errors, schema and persistence. The prior generated-demo
+13-test baseline is preserved. Three new tests cover direct choice ownership,
+matching bounded generated diagnostics and separate history files (16 total).
+The exact official standalone Dart 3.14.4 formatter parses the changed source;
+the pure Dart history/diagnostic controls execute locally. The complete Flutter
+analyzer, 16 widget/unit tests and integrated real native windows are formal
+hosted acceptance for the new choices, not claimed by standalone Dart checks.
 
 ## Hosted real shell acceptance (source ready; not yet run)
 
 The separate hosted lane will call `bash ci_install_linux_deps.sh` and then
 `bash ci_linux.sh` from this directory after the parent route admission and
 exact Rust 1.101.0 installation. The first uses only signed Ubuntu 24.04 APT
-sources with insecure/unauthenticated repositories forbidden. The second
+sources with insecure/unauthenticated repositories forbidden, including explicit
+Noto CJK fonts/fontconfig and a Japanese-family match check for the direct
+Ethornell fixture. The second
 checks disk space, downloads and verifies the exact official SDK once,
 runs the generated XWD parser controls, builds the actual locked Flutter shell
 and native companion, and executes both Xvfb tests. It refuses to proceed if
@@ -88,8 +102,8 @@ The hosted Xvfb harness owns a fresh isolated, TCP-disabled X server,
 window manager and temporary app-data directory. A Linux subreaper adopts
 orphaned generated descendants if the shell crashes; the cleanup signals
 only its own direct children in recorded generated process sessions with
-stable pidfds. SIGTERM/INT unwind into bounded cleanup, and a 150-second
-inner deadline leaves time before the outer 180-second timeout. It activates the actual
+stable pidfds. SIGTERM/INT unwind into bounded cleanup, and a 210-second
+inner deadline leaves time before the outer 240-second timeout. It activates the actual
 bundled Flutter UI's focused Play button once using Return, accepts the exact
 bundled native child and session ID, observes the native generated window and
 actual presented red/green fixture in that window, and sends one actual Return
@@ -107,9 +121,21 @@ Mesa lavapipe ICD, and once with `WGPU_BACKEND=gl` plus software GL. Its
 receipt says **configured backend**, not independent runtime adapter identity;
 the separate existing native Vulkan/GL llvmpipe acceptance supplies that
 physical software-adapter proof. Neither establishes game/physical GPU/Android
-acceptance. The actual local analyzer, 13 widget/unit tests, three synthetic-XWD
-parser groups and three actual generated subprocess cleanup controls are
-green (crashed parent orphan, unrelated sibling preserved, TERM unwind and
+acceptance. The prior demo-only actual analyzer and 13 widget/unit tests were
+green. The current seven generated Python XWD/ownership/argv control groups
+are green (crashed parent orphan, unrelated sibling preserved, TERM unwind and
 spawn interruption). **The Linux release build and real integrated Xvfb
 shell run remain unexecuted locally** because GTK3/clang/CMake/Ninja/Xvfb are
 absent.
+
+The expanded hosted harness keeps both original demo sessions and then selects
+Siglus and Ethornell through the ordinary visible shortcut controls. For each,
+it starts two exact native children, checks that child's PID and fixed argv,
+observes its own direct generated black frame and actual backend receipt, and
+delivers real native input. Siglus receives two distinct observed pointer
+positions and explicit upstream generated save; Ethornell's ordinary Enter
+causes its authored upstream storage write. Each direct engine closes once
+through the Flutter shell and once through its own native window. All three
+history files independently reopen with count two, and every native window and
+process must retire. This is generated-only software Vulkan/GL acceptance,
+not a commercial-game, physical GPU, audio playback or Android claim.

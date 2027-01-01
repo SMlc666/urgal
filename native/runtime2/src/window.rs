@@ -31,13 +31,48 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 enum Mode {
     Smoke,
     Player(u64),
+    #[cfg(feature = "siglus-upstream-fixture")]
+    SiglusPlayer(u64),
+    #[cfg(feature = "ethornell-upstream")]
+    EthornellPlayer(u64),
+}
+impl Mode {
+    fn player_id(self) -> Option<u64> {
+        match self {
+            Self::Smoke => None,
+            Self::Player(id) => Some(id),
+            #[cfg(feature = "siglus-upstream-fixture")]
+            Self::SiglusPlayer(id) => Some(id),
+            #[cfg(feature = "ethornell-upstream")]
+            Self::EthornellPlayer(id) => Some(id),
+        }
+    }
+    fn is_siglus(self) -> bool {
+        match self {
+            #[cfg(feature = "siglus-upstream-fixture")]
+            Self::SiglusPlayer(_) => true,
+            _ => false,
+        }
+    }
+    fn is_ethornell(self) -> bool {
+        match self {
+            #[cfg(feature = "ethornell-upstream")]
+            Self::EthornellPlayer(_) => true,
+            _ => false,
+        }
+    }
+    fn is_direct(self) -> bool {
+        self.is_siglus() || self.is_ethornell()
+    }
 }
 
 fn admit_stop(mode: Mode, control: Control) -> Result<()> {
-    match mode {
-        Mode::Player(id) if player_protocol::accepts_close(id, control) => Ok(()),
-        _ => bail!("invalid player control request"),
-    }
+    ensure!(
+        mode.player_id()
+            .is_some_and(|id| player_protocol::accepts_close(id, control)),
+        "invalid player control request"
+    );
+    Ok(())
 }
 
 /// The bounded smoke driver synchronizes with actual observed receipts.
@@ -59,6 +94,21 @@ fn drawable(size: Extent) -> bool {
     size.width != 0 && size.height != 0
 }
 
+fn owner_running(
+    size: Extent,
+    focused: bool,
+    occluded: bool,
+    surface_occluded: bool,
+    bootstrapping_ethornell: bool,
+) -> bool {
+    drawable(size) && !occluded && !surface_occluded && (focused || bootstrapping_ethornell)
+}
+
+#[cfg(any(feature = "ethornell-upstream", test))]
+fn owner_accepts_ethornell_input(ready_presented: bool, focused: bool, synthetic: bool) -> bool {
+    ready_presented && focused && !synthetic
+}
+
 struct Presentation {
     mode: Mode,
     window: Arc<Window>,
@@ -68,7 +118,11 @@ struct Presentation {
     device_lost: Arc<AtomicBool>,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    renderer: FixtureRenderer,
+    renderer: Option<FixtureRenderer>,
+    #[cfg(feature = "siglus-upstream-fixture")]
+    siglus: Option<crate::siglus::window::GeneratedSiglus>,
+    #[cfg(feature = "ethornell-upstream")]
+    ethornell: Option<crate::ethornell_window::GeneratedEthornell>,
     gate: TargetGate<wgpu::Surface<'static>>,
     epoch: u64,
     size: Extent,
@@ -81,6 +135,7 @@ struct Presentation {
     surface_occluded: bool,
     draw_right: bool,
     presents: u32,
+    ready_presented: bool,
     resizes: u32,
     observed_size: Extent,
     pending_resize_receipt: Option<(u32, Extent)>,
@@ -96,8 +151,21 @@ impl Presentation {
                     .with_title(match mode {
                         Mode::Smoke => "Urgal native window smoke",
                         Mode::Player(_) => "Urgal native generated player",
+                        #[cfg(feature = "siglus-upstream-fixture")]
+                        Mode::SiglusPlayer(_) => "Urgal native generated Siglus player",
+                        #[cfg(feature = "ethornell-upstream")]
+                        Mode::EthornellPlayer(_) => "Urgal native generated Ethornell player",
                     })
-                    .with_inner_size(PhysicalSize::new(320, 200)),
+                    .with_inner_size(PhysicalSize::new(
+                        320,
+                        if mode.is_siglus() {
+                            180
+                        } else if mode.is_ethornell() {
+                            240
+                        } else {
+                            200
+                        },
+                    )),
             )?,
         );
         let instance = wgpu::Instance::new(
@@ -127,7 +195,43 @@ impl Presentation {
         let config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("surface is incompatible with adapter")?;
-        let renderer = FixtureRenderer::new(&device, config.format);
+        let session = Session::start(Duration::ZERO);
+        #[cfg(feature = "siglus-upstream-fixture")]
+        let (session, siglus) = if mode.is_siglus() {
+            let mut session = session;
+            let first = session
+                .step(Duration::ZERO)?
+                .context("generated owner bootstrap")?;
+            let siglus = crate::siglus::window::GeneratedSiglus::open(
+                &instance,
+                &adapter,
+                &device,
+                &queue,
+                config.format,
+                &first,
+            )?;
+            (session, Some(siglus))
+        } else {
+            (session, None)
+        };
+        #[cfg(feature = "ethornell-upstream")]
+        let (session, ethornell) = if mode.is_ethornell() {
+            let mut session = session;
+            let first = session
+                .step(Duration::ZERO)?
+                .context("generated owner bootstrap")?;
+            let game = crate::ethornell_window::GeneratedEthornell::open(
+                &device,
+                &queue,
+                config.format,
+                size,
+                &first,
+            )?;
+            (session, Some(game))
+        } else {
+            (session, None)
+        };
+        let renderer = (!mode.is_direct()).then(|| FixtureRenderer::new(&device, config.format));
         let mut gate = TargetGate::new();
         gate.attach(1, size, surface)
             .map_err(|_| anyhow::anyhow!("initial surface attach rejected"))?;
@@ -143,18 +247,23 @@ impl Presentation {
             queue,
             config,
             renderer,
+            #[cfg(feature = "siglus-upstream-fixture")]
+            siglus,
+            #[cfg(feature = "ethornell-upstream")]
+            ethornell,
             gate,
             epoch: 1,
             size,
             configured: false,
             last_submission: None,
-            session: Session::start(Duration::ZERO),
+            session,
             origin,
             focused,
             occluded: false,
             surface_occluded: false,
             draw_right: false,
             presents: 0,
+            ready_presented: false,
             resizes: 0,
             observed_size: size,
             pending_resize_receipt: None,
@@ -167,10 +276,27 @@ impl Presentation {
     }
 
     fn sync_running(&mut self) -> Result<()> {
-        self.session.set_running(
-            drawable(self.size) && self.focused && !self.occluded && !self.surface_occluded,
-            self.origin.elapsed(),
-        )
+        // The mapped desktop window may not have focus until its host
+        // sees READY. Advance only authored Ethornell startup while
+        // unfocused; once ready has actually presented, normal focus
+        // suspension resumes. No input is accepted during startup.
+        let running = owner_running(
+            self.size,
+            self.focused,
+            self.occluded,
+            self.surface_occluded,
+            self.mode.is_ethornell() && !self.ready_presented,
+        );
+        #[cfg(feature = "siglus-upstream-fixture")]
+        if !running && let Some(siglus) = self.siglus.as_mut() {
+            siglus.cancel_input();
+        }
+        self.session.set_running(running, self.origin.elapsed())?;
+        #[cfg(feature = "ethornell-upstream")]
+        if let Some(game) = self.ethornell.as_mut() {
+            game.set_running(running)?;
+        }
+        Ok(())
     }
 
     fn configure(&mut self) -> Result<()> {
@@ -181,6 +307,10 @@ impl Presentation {
         }
         self.config.width = self.size.width;
         self.config.height = self.size.height;
+        #[cfg(feature = "ethornell-upstream")]
+        if let Some(game) = self.ethornell.as_mut() {
+            game.reconfigure(&self.device, &self.queue, self.config.format, self.size)?;
+        }
         self.gate
             .draw(self.epoch, self.size, |surface| {
                 surface.configure(&self.device, &self.config);
@@ -198,6 +328,10 @@ impl Presentation {
                 "resize lost active epoch"
             );
             self.size = next;
+            #[cfg(feature = "siglus-upstream-fixture")]
+            if let Some(siglus) = self.siglus.as_mut() {
+                siglus.cancel_input();
+            }
             self.sync_running()?;
             self.configure()?;
         }
@@ -233,15 +367,42 @@ impl Presentation {
         Ok(())
     }
 
-    fn keyboard(&mut self, event: winit::event::KeyEvent, synthetic: bool) {
-        if event.physical_key == PhysicalKey::Code(KeyCode::Enter) {
+    fn keyboard(&mut self, event: winit::event::KeyEvent, synthetic: bool) -> Result<()> {
+        if event.physical_key != PhysicalKey::Code(KeyCode::Enter) {
+            return Ok(());
+        }
+        #[cfg(feature = "ethornell-upstream")]
+        if let Some(game) = self.ethornell.as_mut() {
+            if owner_accepts_ethornell_input(self.ready_presented, self.focused, synthetic) {
+                match event.state {
+                    ElementState::Pressed if !event.repeat => game.stage_enter(true)?,
+                    ElementState::Released => game.stage_enter(false)?,
+                    _ => (),
+                }
+            }
+            return Ok(());
+        }
+        if !self.mode.is_direct() {
             match event.state {
                 ElementState::Released => self.session.confirm(false),
                 ElementState::Pressed if self.focused && !event.repeat && !synthetic => {
-                    self.session.confirm(true);
+                    self.session.confirm(true)
                 }
                 _ => (),
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "siglus-upstream-fixture")]
+    fn cursor_moved(&mut self, x: f64, y: f64) {
+        if self.focused
+            && self.configured
+            && !self.occluded
+            && !self.surface_occluded
+            && let Some(siglus) = self.siglus.as_mut()
+        {
+            siglus.mouse_move(x, y, self.size);
         }
     }
 
@@ -252,6 +413,7 @@ impl Presentation {
         }
         // The texture is acquired, submitted and presented inside the owner
         // borrow. No surface/texture clone or per-frame CPU wait escapes it.
+        let was_ready = self.ready_presented;
         let status = self
             .gate
             .draw(self.epoch, self.size, |surface| {
@@ -275,13 +437,29 @@ impl Presentation {
                 }
                 if self.surface_occluded {
                     self.surface_occluded = false;
-                    self.session
-                        .set_running(self.focused && !self.occluded, self.origin.elapsed())?;
+                    let running = owner_running(
+                        self.size,
+                        self.focused,
+                        self.occluded,
+                        self.surface_occluded,
+                        self.mode.is_ethornell() && !self.ready_presented,
+                    );
+                    self.session.set_running(running, self.origin.elapsed())?;
+                    #[cfg(feature = "ethornell-upstream")]
+                    if let Some(game) = self.ethornell.as_mut() {
+                        game.set_running(running)?;
+                    }
                 }
-                let confirmed = self
-                    .session
-                    .step(self.origin.elapsed())?
-                    .is_some_and(|step| step.confirm_pressed);
+                let step = self.session.step(self.origin.elapsed())?;
+                #[cfg(feature = "siglus-upstream-fixture")]
+                if let (Some(siglus), Some(step)) = (self.siglus.as_mut(), step.as_ref()) {
+                    siglus.step(step)?;
+                }
+                #[cfg(feature = "ethornell-upstream")]
+                if let (Some(game), Some(step)) = (self.ethornell.as_mut(), step.as_ref()) {
+                    game.step(step)?;
+                }
+                let confirmed = step.is_some_and(|step| step.confirm_pressed);
                 if confirmed {
                     self.draw_right = !self.draw_right;
                     self.confirms = self
@@ -291,25 +469,61 @@ impl Presentation {
                 }
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                self.renderer
-                    .encode(&mut encoder, &view, self.size, self.draw_right)?;
+                if let Some(renderer) = self.renderer.as_ref() {
+                    renderer.encode(&mut encoder, &view, self.size, self.draw_right)?;
+                } else if self.mode.is_siglus() {
+                    #[cfg(feature = "siglus-upstream-fixture")]
+                    self.siglus
+                        .as_ref()
+                        .context("missing direct Siglus owner")?
+                        .encode(&mut encoder, &view);
+                    #[cfg(not(feature = "siglus-upstream-fixture"))]
+                    bail!("Siglus owner unavailable");
+                } else {
+                    #[cfg(feature = "ethornell-upstream")]
+                    self.ethornell
+                        .as_mut()
+                        .context("missing direct Ethornell owner")?
+                        .encode(&mut encoder, &view)?;
+                    #[cfg(not(feature = "ethornell-upstream"))]
+                    bail!("missing fixture renderer");
+                }
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 self.window.pre_present_notify();
                 self.queue.present(frame);
+                #[cfg(feature = "ethornell-upstream")]
+                let engine_ready = if let Some(game) = self.ethornell.as_mut() {
+                    let ready = game.ready()?;
+                    if ready {
+                        game.presented(!self.ready_presented, &self.adapter)?;
+                    }
+                    ready
+                } else {
+                    true
+                };
+                #[cfg(not(feature = "ethornell-upstream"))]
+                let engine_ready = true;
+                #[cfg(feature = "siglus-upstream-fixture")]
+                if let Some(siglus) = self.siglus.as_mut() {
+                    siglus.presented();
+                }
                 self.presents = self
                     .presents
                     .checked_add(1)
                     .context("present count overflow")?;
-                // A mapped window is not initialized. Only emit READY and
-                // input/resize receipts after a real successful queue present.
-                if self.presents == 1 {
-                    match self.mode {
-                        Mode::Smoke => receipt(format_args!(
+                // A mapped window or an uninitialized generated BP frame
+                // is not READY. Emit once on actual authored readiness plus
+                // successful present, retaining the original Demo/Smoke path.
+                if !self.ready_presented && engine_ready {
+                    if let Some(id) = self.mode.player_id() {
+                        receipt(format_args!("URGAL/1 READY {id}"))?;
+                    } else {
+                        receipt(format_args!(
                             "window READY present=1 focused={}",
                             self.focused
-                        ))?,
-                        Mode::Player(id) => receipt(format_args!("URGAL/1 READY {id}"))?,
+                        ))?;
                     }
+                    self.ready_presented = true;
                 }
                 if let Some((count, size)) = self.pending_resize_receipt
                     && size == self.size
@@ -331,6 +545,9 @@ impl Presentation {
                 Ok(FrameStatus::Presented { reconfigure })
             })
             .context("active surface rejected draw")??;
+        if !was_ready && self.ready_presented && self.mode.is_ethornell() {
+            self.sync_running()?;
+        }
         match status {
             FrameStatus::Presented { reconfigure: true } | FrameStatus::Reconfigure => {
                 self.recoveries = self
@@ -357,9 +574,13 @@ impl Presentation {
     }
 
     fn drain(&mut self) -> Result<()> {
-        if let Some(submission_index) = self.last_submission.take() {
+        let submission_index = self.last_submission.take();
+        if submission_index.is_some() || self.mode.is_direct() {
+            // A direct upstream may have initialized GPU resources before
+            // the host obtained its first submission index. Early cancel
+            // waits the real device queue rather than assuming no GPU work.
             self.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission_index),
+                submission_index,
                 timeout: Some(DRAIN_TIMEOUT),
             })?;
         }
@@ -373,6 +594,16 @@ impl Presentation {
             .retire_through(self.epoch)
             .context("lost surface absent")?;
         self.configured = false;
+        // Retiring/reconfiguring a target is an actual owner suspension.
+        self.session.set_running(false, self.origin.elapsed())?;
+        #[cfg(feature = "siglus-upstream-fixture")]
+        if let Some(siglus) = self.siglus.as_mut() {
+            siglus.cancel_input();
+        }
+        #[cfg(feature = "ethornell-upstream")]
+        if let Some(game) = self.ethornell.as_mut() {
+            game.set_running(false)?;
+        }
         self.drain()?;
         drop(retired);
         let epoch = self
@@ -389,7 +620,13 @@ impl Presentation {
                 self.size.height.max(1),
             )
             .context("new surface is incompatible with the existing adapter")?;
-        self.renderer = FixtureRenderer::new(&self.device, self.config.format);
+        if !self.mode.is_direct() {
+            self.renderer = Some(FixtureRenderer::new(&self.device, self.config.format));
+        }
+        #[cfg(feature = "siglus-upstream-fixture")]
+        if let Some(siglus) = self.siglus.as_mut() {
+            siglus.resize_format(&self.device, self.config.format);
+        }
         self.gate
             .attach(epoch, self.size, surface)
             .map_err(|_| anyhow::anyhow!("replacement surface attach rejected"))?;
@@ -398,7 +635,8 @@ impl Presentation {
             .recoveries
             .checked_add(1)
             .context("recovery count overflow")?;
-        self.configure()
+        self.configure()?;
+        self.sync_running()
     }
 
     fn close(&mut self) -> Result<()> {
@@ -408,6 +646,20 @@ impl Presentation {
         self.configured = false;
         self.drain()?;
         drop(retired);
+        #[cfg(feature = "siglus-upstream-fixture")]
+        if let Some(siglus) = self.siglus.as_mut() {
+            siglus.save()?;
+        }
+        #[cfg(feature = "ethornell-upstream")]
+        if let Some(game) = self.ethornell.as_mut() {
+            if game.ready()? {
+                game.close()?;
+            } else {
+                // Early host cancellation retires and drops genuine resources
+                // but cannot claim authored close-mode execution.
+                game.cancel_before_ready()?;
+            }
+        }
         Ok(())
     }
 }
@@ -475,7 +727,7 @@ impl ApplicationHandler<Control> for App {
         let result = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                 let reason = if matches!(event, WindowEvent::CloseRequested)
-                    && matches!(self.mode, Mode::Player(_))
+                    && self.mode.player_id().is_some()
                 {
                     Ok(())
                 } else if self.mode == Mode::Smoke {
@@ -496,8 +748,10 @@ impl ApplicationHandler<Control> for App {
                 event,
                 is_synthetic,
                 ..
-            } => {
-                presentation.keyboard(event, is_synthetic);
+            } => presentation.keyboard(event, is_synthetic),
+            #[cfg(feature = "siglus-upstream-fixture")]
+            WindowEvent::CursorMoved { position, .. } => {
+                presentation.cursor_moved(position.x, position.y);
                 Ok(())
             }
             WindowEvent::RedrawRequested => {
@@ -518,7 +772,10 @@ impl ApplicationHandler<Control> for App {
             return;
         }
         let deadline = if self.mode == Mode::Smoke
-            || self.presentation.as_ref().is_none_or(|p| p.presents == 0)
+            || self
+                .presentation
+                .as_ref()
+                .is_none_or(|p| !p.ready_presented)
         {
             Some(self.started + TIMEOUT)
         } else {
@@ -551,7 +808,7 @@ impl ApplicationHandler<Control> for App {
 
 fn run(mode: Mode) -> Result<Option<Presentation>> {
     let event_loop = EventLoop::<Control>::with_user_event().build()?;
-    if matches!(mode, Mode::Player(_)) {
+    if mode.player_id().is_some() {
         let proxy = event_loop.create_proxy();
         // One terminal message only. On a native window close this blocked
         // reader is intentionally detached; process exit ends it, so input
@@ -599,7 +856,23 @@ pub(crate) fn player(raw_id: &str) -> Result<()> {
     let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
     // The owner has retired its surface and drained the final submission.
     // Drop window, device and remaining owner state before acknowledging close.
-    match run(Mode::Player(id)) {
+    finish_player(id, Mode::Player(id))
+}
+
+#[cfg(feature = "siglus-upstream-fixture")]
+pub(crate) fn siglus_player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    finish_player(id, Mode::SiglusPlayer(id))
+}
+
+#[cfg(feature = "ethornell-upstream")]
+pub(crate) fn ethornell_player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    finish_player(id, Mode::EthornellPlayer(id))
+}
+
+fn finish_player(id: u64, mode: Mode) -> Result<()> {
+    match run(mode) {
         Ok(owner) => {
             drop(owner);
             receipt(format_args!("URGAL/1 CLOSED {id}"))
@@ -610,5 +883,36 @@ pub(crate) fn player(raw_id: &str) -> Result<()> {
             let _ = receipt(format_args!("URGAL/1 ERROR {id} PLAYER_FAILED"));
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_tests {
+    use super::*;
+
+    #[test]
+    fn generated_ethornell_bootstrap_can_run_unfocused_but_input_waits_for_ready_present() {
+        let size = Extent {
+            width: 320,
+            height: 240,
+        };
+        assert!(owner_running(size, false, false, false, true));
+        assert!(!owner_running(size, false, false, false, false));
+        assert!(!owner_running(size, true, true, false, true));
+        assert!(!owner_running(size, true, false, true, true));
+        assert!(!owner_running(
+            Extent {
+                width: 0,
+                height: 240
+            },
+            true,
+            false,
+            false,
+            true
+        ));
+        assert!(!owner_accepts_ethornell_input(false, true, false));
+        assert!(!owner_accepts_ethornell_input(true, false, false));
+        assert!(!owner_accepts_ethornell_input(true, true, true));
+        assert!(owner_accepts_ethornell_input(true, true, false));
     }
 }

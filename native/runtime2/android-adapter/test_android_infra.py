@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from pathlib import Path
 from PIL import Image
-from check_generated_apk import check_elf
+from check_generated_apk import check_elf, check_jni_symbols
 from observe_generated_avd import (Event, parse_log, failure_receipts_from_raw, texture_box, validate_trace, verify_avd_name,
                                    latest_live_present, matching_successor, ReceiptLedger, ReceiptCollector, parse_records)
 
@@ -126,6 +126,14 @@ class GeneratedControls(unittest.TestCase):
         plugin = (host / "GeneratedNativePlugin.kt").read_text()
         native = (Path(__file__).parent / "src/lib.rs").read_text()
         self.assertIn("nativeInvalidate(session: Long, epoch: Long, platform: Boolean): Int", bridge)
+        self.assertIn("nativeStartEthornell(session: Long): Int", bridge)
+        self.assertIn("NativeGeneratedBridge_nativeStartEthornell(", native)
+        self.assertIn('record(Log.INFO, "STORED session=', plugin)
+        self.assertNotIn("Log.i(TAG,", plugin)
+        observer = (Path(__file__).parent / "observe_generated_avd.py").read_text()
+        self.assertLess(observer.index('adb.run("shell", "am", "force-stop", PACKAGE)'), observer.index('adb.receipts = ReceiptCollector(adb, pid)'))
+        self.assertLess(observer.index('adb.run("logcat", "-c")'), observer.index('adb.receipts = ReceiptCollector(adb, pid)'))
+        self.assertLess(observer.index('adb.receipts = ReceiptCollector(adb, pid)'), observer.index('adb.label("Demo generated")'))
         self.assertIn("nativeInvalidate(a.id, epoch, platform)", plugin)
         self.assertIn('retire(a, "cleanup")', plugin)
         self.assertIn('requestClose(a, "detach")', plugin)
@@ -186,6 +194,101 @@ class GeneratedControls(unittest.TestCase):
                 expected + "distributionSha256Sum=" + checksum + "\n",
             ):
                 self.assertEqual(run(settings, changed, False), changed)
+
+    def test_exact_five_demo_or_six_direct_native_symbol_profiles(self):
+        prefix = "Java_org_urgal_player_preview_native2_NativeGeneratedBridge_native"
+        names = [prefix + name for name in ("Start", "Invalidate", "Retire", "Draw", "Close")]
+        def nm(symbols):
+            return "\n".join(f"0000000000000000 T {name}" for name in symbols)
+        self.assertEqual(check_jni_symbols(nm(names), "demo"), 5)
+        combined = names + [prefix + "StartEthornell"]
+        self.assertEqual(check_jni_symbols(nm(combined), "ethornell-generated"), 6)
+        for profile, wrong in (("demo", combined), ("ethornell-generated", names),
+                               ("ethornell-generated", combined + [combined[-1]]),
+                               ("ethornell-generated", combined + ["Java_unexpected"])):
+            with self.assertRaises(ValueError):
+                check_jni_symbols(nm(wrong), profile)
+
+    def test_direct_new_process_sequences_actual_store_and_pruned_two_cycle_ledger(self):
+        # Separate observer process after force-stop/log clear: a fresh PID
+        # starts at seq=1, while any stale previous process is refused.
+        one = [
+            "PRESENTED session={s} epoch=1 confirm=0 width=320 height=240",
+            "READY session={s} epoch=1 texture=1",
+            "PRESENTED session={s} epoch=1 confirm=1 width=320 height=240",
+            "STORED session={s} epoch=1",
+            "INVALIDATED session={s} epoch=1", "RETIRED session={s} epoch=1",
+            "PRESENTED session={s} epoch=2 confirm=0 width=480 height=360",
+            "INVALIDATED session={s} epoch=2", "RETIRED session={s} epoch=2",
+            "PRESENTED session={s} epoch=3 confirm=0 width=480 height=360",
+            "INVALIDATED session={s} epoch=3", "RETIRED session={s} epoch=3",
+            "CLOSED session={s} clean=1",
+        ]
+        payloads = [line.format(s=session) for session in (1,2) for line in one]
+        raw = [f"I/UrgalGenerated( 456): seq={i} {line}\n" for i,line in enumerate(payloads,1)]
+        expected = parse_log("".join(raw), 456)
+        self.assertEqual(validate_trace(expected,2,"ethornell"),26)
+        with self.assertRaisesRegex(RuntimeError,"PID mismatch"):
+            parse_log("".join(raw),123)
+        child = SimpleNamespace(prefix=[sys.executable, "-u", "-c",
+            f"import sys,time;sys.stdout.write({''.join(raw)!r});sys.stdout.flush();time.sleep(30)"])
+        collector = ReceiptCollector(child,456)
+        try:
+            self.assertEqual(collector.snapshot("".join(raw[:13]),timeout=2),expected[:13])
+            self.assertEqual(collector.snapshot("".join(raw[17:21])),expected[:21])
+            events, retained = collector.final("".join(raw[-3:]))
+            self.assertEqual(retained,"".join(raw))
+            self.assertEqual(validate_trace(events,2,"ethornell"),26)
+        finally:
+            collector.close(verified=True)
+        # Missing store cannot be qualified even when all other semantic
+        # events remain; original sequence gap is independently refused.
+        with self.assertRaisesRegex(RuntimeError,"sequence"):
+            parse_log("".join(raw[:3]+raw[4:]),456)
+        with self.assertRaisesRegex(RuntimeError,"store"):
+            validate_trace(expected[:3]+expected[4:],2,"ethornell")
+
+    def test_direct_authored_color_requires_full_native_target_and_actual_store(self):
+        blue = Image.new("RGB", (500, 400), "#e5e5e5")
+        blue.paste("#0000ff", (40,60,360,300))
+        self.assertEqual(texture_box(blue, False, (320,240), "ethornell"), (40,60,360,300))
+        self.assertIsNone(texture_box(blue, True, (320,240), "ethornell"))
+        self.assertIsNone(texture_box(blue, False, (320,180), "ethornell"))
+        self.assertIsNone(texture_box(blue, False, (320,240), "demo"))
+        wide_blue = Image.new("RGB", (500,400), "white")
+        wide_blue.paste("#0000ff", (40,60,360,240))
+        self.assertIsNone(texture_box(wide_blue, False, (320,180), "ethornell"))
+        rounded_blue = Image.new("RGB", (500,400), "white")
+        rounded_blue.paste("#0000ff", (40,60,359,299))
+        self.assertEqual(texture_box(rounded_blue, False, (319,239), "ethornell"), (40,60,359,299))
+        yellow = Image.new("RGB", (500, 400), "#e5e5e5")
+        yellow.paste("#ffff00", (40,60,360,300))
+        self.assertEqual(texture_box(yellow, True, (320,240), "ethornell"), (40,60,360,300))
+        yellow.paste("#e5e5e5", (60,80,140,180))
+        self.assertIsNone(texture_box(yellow, True, (320,240), "ethornell"))
+
+        first = [Event("PRESENTED",1,(1,0,320,240)), Event("PRESENTED",1,(1,0,320,240)),
+                 Event("READY",1,(1,99))]
+        self.assertEqual(latest_live_present(first,1,0,None,"ethornell",False), (2,first[1]))
+        self.assertIsNone(latest_live_present(first,1,0,None,"ethornell"))
+        wrong_ratio = [Event("PRESENTED",1,(1,0,320,180)) if e.kind == "PRESENTED" else e for e in first]
+        self.assertIsNone(latest_live_present(wrong_ratio,1,0,None,"ethornell",False))
+        pressed = first + [Event("PRESENTED",1,(1,0,320,240)),Event("PRESENTED",1,(1,1,320,240))]
+        self.assertIsNone(latest_live_present(pressed,1,0,None,"ethornell",True,False))
+        stored = pressed + [Event("STORED",1,(1,))]
+        self.assertEqual(latest_live_present(stored,1,0,None,"ethornell",True,False), (5,pressed[-1]))
+        closed = stored + [Event("INVALIDATED",1,(1,)),Event("RETIRED",1,(1,)),
+                           Event("PRESENTED",1,(2,0,400,300)),
+                           Event("INVALIDATED",1,(2,)),Event("RETIRED",1,(2,)),Event("CLOSED",1,(1,))]
+        self.assertEqual(validate_trace(closed,1,"ethornell"),len(closed))
+        with self.assertRaises(RuntimeError):
+            validate_trace(closed,1,"demo")
+        with self.assertRaises(RuntimeError):
+            validate_trace(closed[:5] + closed[6:],1,"ethornell")
+        with self.assertRaises(RuntimeError):
+            latest_live_present(first+[Event("STORED",1,(1,))],1,0,None,"ethornell")
+        with self.assertRaises(RuntimeError):
+            latest_live_present(stored+[Event("STORED",1,(1,))],1,0,None,"ethornell")
 
     def test_exact_avd_name_refuses_other_guest_or_bad_receipt(self):
         verify_avd_name("urgal2-generated-ABC123\r\nOK\r\n", "urgal2-generated-ABC123")

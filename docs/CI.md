@@ -442,7 +442,7 @@ The existing direct Siglus workflow can explicitly enable `fingerprint_diagnosti
 - `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
 
 - `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. The Wine-input profile uses the direct canonical Ubuntu archive and security repositories in `tools/ci_wine_input.sources` throughout metadata, plan, download and installation, with all four Noble suites/components and the archive keyring explicit. This removes the mirror-list indirection from the path that stalled, without changing the signed metadata requirement or deadline; whether it prevents a future stall is a hosted measurement, not a proven root cause. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main. The Siglus Oracle profile retains its exact 23 public package specifications, original mirror source/retry/transport policy, and requires a fresh signed current plan before restoring any v2 fingerprint-keyed cache. A legacy/prior v2 prefix is only an opaque candidate, with each byte revalidated; the canonical media job alone may provide a complete export for its exact fingerprint, published only after all three mandatory same-run GPU phase receipts. The existing 30-minute job limit and actual tests remain; the 180/30/30/720/180s dependency phase bounds accommodate observed 60s metadata and 488s package acquisition. This targets the observed 15/105 warm-cache coverage without claiming all future plans hit.
-- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration shared by the Wine-input provisioning profile and generated Flutter Linux gate for authenticated metadata, planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory.
+- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration shared by the Wine-input and CopyArea provisioning profiles and generated Flutter Linux gate for authenticated metadata, planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory. CopyArea uses the same direct signed source for plan and install after the accepted main #2264 runner reached its 90-second metadata timeout before any fixture. Metadata is now quiet rather than silent (`-q`), without a new retry or deadline change. Its sixteen exact package specifications (including the pinned Wine trio), i386 checks, cache/witness ownership and 90/30/30/180/180-second phase bounds are unchanged; the transport root cause or speed improvement has not been proven.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
@@ -650,11 +650,15 @@ unchanged. Windows compilation and handset acceptance are follow-up gates.
 The independent `native2_siglus_upstream` and `native2_ethornell_upstream`
 results join the same typed public aggregate, not a second workflow.
 They start from the exact scope result independently of one another and P1.
-Root Cargo/Siglus adapter files select Siglus; the isolated Ethornell adapter
-workspace selects Ethornell; shared foundation, unknown/history/CI controls
-select both. Every selected job must pass its exact pinned-source fixture
+Exact Siglus/Ethornell adapter files select their independent engine lane and
+the consuming Flutter desktop bundle. Root Cargo/entry, shared foundation,
+unknown/history/CI controls select both; the shared native X11 test helper
+selects both engine lanes and the desktop bundle (not Android), as does the
+shared Flutter-side X11/color helper imported by both native test drivers. Every selected job must pass its exact pinned-source fixture
 receipts. A known legacy-only source edit need not compile either engine.
-Neither an upstream fixture nor software graphics proves full game or
+Each independent lane includes strict locked native owner tests and an actual
+generated X11 player on signed Mesa Vulkan, before the separate integrated
+Flutter acceptance. Neither an upstream fixture nor software graphics proves full game or
 physical-device acceptance. P1's original foundation gate remains unchanged.
 
 
@@ -712,9 +716,10 @@ generated-only lifecycle and VM semantics, not original-game acceptance.
 The unified public route uses typed plan version 5 and retains
 `native2_flutter` as a separate selected/required group. Reviewed exact shell
 files run native2 foundation and this group without forcing legacy or upstream
-engine checks. Shared/unknown runtime2 source and root Cargo/entry changes
-select the bundle too; isolated Hy/Entis VM and independent upstream adapter
-paths do not require the SDK. Unknown files outside these reviewed dependency
+engine checks, except the common X11/color helper used by both direct native
+engine drivers. Shared/unknown runtime2 source, root Cargo/entry changes and
+both direct upstream adapters select the bundle; isolated Hy/Entis VM paths
+do not require the SDK. Unknown files outside these reviewed dependency
 domains and public control-plane changes conservatively run all eleven groups.
 Existing runtime-only manual and Markdown scopes remain unchanged.
 
@@ -728,10 +733,12 @@ list, 180-second metadata and 240-second install limits are unchanged. This
 transport change is not proof of future hosted speed.
 The tracked Flutter package lock is mandatory, and the official SDK archive
 SHA-256, framework commit and Dart version are verified before the actual
-locked analyzer, tests and Linux release bundle build. The strict live Xvfb
-harness runs both configured Vulkan and GL controls, real generated pixels
-and normal native input, one shell-close and one native-close lifecycle, and
-reopening/persistence. It does not claim physical GPU, mobile or actual game
+locked analyzer, sixteen Flutter tests, strict combined native release Clippy
+and Linux release bundle build. The strict live Xvfb harness runs both
+configured Vulkan and GL controls, six actual generated sessions per backend
+(two each Demo/Siglus/Ethornell), real generated pixels and native input,
+one shell-close and one native-close for each engine, and three independently
+reopened histories with count two. Each backend is bounded to 240 seconds. It does not claim physical GPU, mobile or actual game
 acceptance. No SDK, generated bundle or game data is committed or shared
 across runs. The final strict result requires the selected Flutter job and
 all other selected groups, never treating a skipped or missing job as pass.
@@ -743,8 +750,11 @@ same unified Runtime CI final result. Exact Android adapter and Flutter
 Android host paths select native2 foundation and this group, not Linux
 Flutter or the legacy product Android gate. Shared root GPU/owner/manifest
 changes select both native2 shells; the tracked Flutter package manifest and
-lock select both shells. Known unrelated desktop shell files and isolated
-Hy/Entis semantics or independent upstream paths do not install Android SDKs.
+lock select both shells. Known unrelated desktop shell files, isolated Hy/Entis semantics, independent
+Siglus and independently executed Ethornell test/lock/oracle paths do not install
+Android SDKs. Shared Ethornell source/manifest and native owner select Android
+in addition to the independent engine and desktop consumer. The Android direct
+transaction source selects its exact offscreen owner witness and Android gate.
 Unclassified runtime2 paths conservatively run both shells and upstream
 checks; unclassified Flutter paths and control-plane changes run all groups.
 The eleven typed results must each be present, with selected groups successful
@@ -756,9 +766,15 @@ NDK28.2 API24. Both Android ABI libraries must be actual linked and byte-equal
 inside the inspected generated APK; signatures, 16 KiB segments, zip alignment
 and restricted generated package identity are checked. Dedicated uniquely
 named API36 x86_64 SwiftShader/Vulkan KVM AVD, not a physical device, exercises
-20 actual UI tap, rotate, Home/relaunch and close cycles with generated color
-screenshots and native epoch/retire receipts. After all twenty actual Vulkan
-cycles pass, the exact previously inspected APK is rehashed against its
+20 actual Demo UI tap, rotate, Home/relaunch and close cycles with generated color
+screenshots and native epoch/retire receipts. Two independent generated Ethornell
+cycles additionally require the true upstream authored blue/yellow 4:3 frame,
+ordinary input/store, rotation, Home/relaunch and close. Both ABI libraries must
+expose exactly six JNI methods with matching APK bytes. Each process is
+observed by a fresh bounded append-only sequenced receipt collector; finite
+ring snapshots only synchronize matching current suffixes, never replace
+or backfill collected history. After all 20+2 actual
+Vulkan cycles pass, the exact previously inspected APK is rehashed against its
 build receipt and uploaded as a short-lived CI artifact with only the
 generated preview APK and SHA256SUMS. Its generated preview/debug signer may
 differ between runners; it is not a production release or handset claim.

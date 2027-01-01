@@ -2,9 +2,16 @@
 # Build only the generated native Android adapter, no game/script/media data.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
-abi="${1:?usage: build_android.sh <arm64-v8a|x86_64> <output-directory>}"
+abi="${1:?usage: build_android.sh <arm64-v8a|x86_64> <output-directory> [ethornell-generated]}"
 out="${2:?expected explicit output directory}"
-[[ $# -eq 2 ]]
+[[ $# -eq 2 || $# -eq 3 ]]
+profile=demo
+features=()
+if [[ $# -eq 3 ]]; then
+  [[ "$3" == ethornell-generated ]]
+  profile=ethornell-generated
+  features=(--features ethornell-generated)
+fi
 case "$abi" in
   arm64-v8a) target=aarch64-linux-android ;;
   x86_64) target=x86_64-linux-android ;;
@@ -38,15 +45,13 @@ export "CC_${key}=$cc" "CXX_${key}=$cxx" "AR_${key}=$ar" "RANLIB_${key}=$ranlib"
 # Android ABI's API24 sysroot, not the Linux host C headers.
 export "BINDGEN_EXTRA_CLANG_ARGS_${key}=--target=${target}24 --sysroot=$toolchain/sysroot -resource-dir=$resource_dir"
 cd "$here"
-cargo +1.101.0 build --locked --release --lib --target "$target" --target-dir "$target_dir"
+cargo +1.101.0 build --locked --release --lib --target "$target" --target-dir "$target_dir" "${features[@]}"
 built="$target_dir/$target/release/liburgal_android_adapter.so"
 test -s "$built"
 python3 -B "$here/check_generated_apk.py" --elf "$abi" "$built"
-# Exactly the five agreed JNI methods must be present. No alternate runtime
-# entrypoint or compatibility path is inferred from a successful link.
-actual="$("$toolchain/bin/llvm-nm" -D --defined-only "$built" | awk '$NF ~ /^Java_/ {print $NF}' | LC_ALL=C sort)"
-expected="$(for method in Close Draw Invalidate Retire Start; do printf 'Java_org_urgal_player_preview_native2_NativeGeneratedBridge_native%s\n' "$method"; done)"
-[[ "$actual" == "$expected" ]]
+# Exact five Demo-only or six combined generated JNI methods. No hidden
+# alternate entrypoint or compatibility path is inferred from a successful link.
+"$toolchain/bin/llvm-nm" -D --defined-only "$built" | python3 -B "$here/check_generated_apk.py" --jni "$profile"
 # Only Android public system libraries are allowed; no desktop DSO or
 # un-packaged C++ runtime. An unexpected dependency fails for investigation.
 dynamic="$("$toolchain/bin/llvm-readelf" -d "$built")"

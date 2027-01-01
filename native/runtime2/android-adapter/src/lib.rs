@@ -3,8 +3,12 @@
 //! Only scalar session/epoch admission is shared with the main thread.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "ethornell-generated")]
+mod direct_ethornell;
 mod lifetime;
 use anyhow::{Context, Result, ensure};
+#[cfg(feature = "ethornell-generated")]
+use direct_ethornell::{DirectEthornell, DirectTarget, Presented};
 use lifetime::*;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
 use std::{
@@ -64,7 +68,9 @@ impl Drop for WindowRef {
 struct LiveSurface {
     epoch: u64,
     surface: wgpu::Surface<'static>,
-    renderer: FixtureRenderer,
+    #[cfg(feature = "ethornell-generated")]
+    format: wgpu::TextureFormat,
+    renderer: Option<FixtureRenderer>,
     window: WindowRef,
 }
 
@@ -82,6 +88,8 @@ struct Owner {
     session: Session,
     origin: Instant,
     draw_right: bool,
+    #[cfg(feature = "ethornell-generated")]
+    direct: Option<DirectEthornell>,
 }
 
 static LIFE: Mutex<Lifetime> = Mutex::new(Lifetime::new());
@@ -104,6 +112,19 @@ impl Drop for OperationPhase {
 thread_local! { static OWNER_SLOT: RefCell<Option<Owner>> = const { RefCell::new(None) }; }
 const INVALIDATE_TIMEOUT: Duration = Duration::from_millis(40);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+// New codes apply only to opt-in direct-generated native start. Kotlin's
+// existing five-method Demo path is unchanged; an eventual host must
+// explicitly reconcile these states before enabling the direct choice.
+#[cfg(feature = "ethornell-generated")]
+const DIRECT_FOLLOWUP: i32 = 4;
+#[cfg(feature = "ethornell-generated")]
+const DIRECT_RETIRED_POISONED: i32 = 5;
+#[cfg(feature = "ethornell-generated")]
+const DIRECT_CLOSED_POISONED: i32 = 6;
+#[cfg(feature = "ethornell-generated")]
+const DIRECT_CLOSE_UNVERIFIED: i32 = 7;
+#[cfg(feature = "ethornell-generated")]
+const DIRECT_INPUT_STORED: i32 = 8;
 
 fn status(id: u64, epoch: u64) -> i32 {
     LIFE.lock()
@@ -116,7 +137,9 @@ fn quarantine(id: u64) {
 }
 
 impl Owner {
-    fn prepare(id: u64) -> Result<Self> {
+    fn prepare(id: u64, direct: bool) -> Result<Self> {
+        #[cfg(not(feature = "ethornell-generated"))]
+        ensure!(!direct, "direct engine feature absent");
         // Only Vulkan is admitted. No environment override or GLES fallback.
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
@@ -159,7 +182,20 @@ impl Owner {
             session,
             origin,
             draw_right: false,
+            #[cfg(feature = "ethornell-generated")]
+            direct: direct.then(DirectEthornell::default),
         })
+    }
+
+    fn is_direct(&self) -> bool {
+        #[cfg(feature = "ethornell-generated")]
+        {
+            self.direct.is_some()
+        }
+        #[cfg(not(feature = "ethornell-generated"))]
+        {
+            false
+        }
     }
 
     /// The caller holds GPU_OPERATION, owns the JNI call's WindowRef and has
@@ -187,7 +223,8 @@ impl Owner {
             .get_default_config(&self.adapter, extent.width, extent.height)
             .context("Vulkan adapter incompatible with Android surface")?;
         OperationPhase::set(3); // renderer setup
-        let renderer = FixtureRenderer::new(&self.device, config.format);
+        let renderer =
+            (!self.is_direct()).then(|| FixtureRenderer::new(&self.device, config.format));
         // A cleanup can publish while creating the surface. Recheck before
         // configure; any abandoned surface drops before its owned window.
         let admission = status(self.id, epoch);
@@ -199,6 +236,8 @@ impl Owner {
         let target = LiveSurface {
             epoch,
             surface,
+            #[cfg(feature = "ethornell-generated")]
+            format: config.format,
             renderer,
             window,
         };
@@ -248,6 +287,7 @@ impl Owner {
             return Ok(admission);
         }
         let next_right = self.draw_right ^ confirm;
+        let direct_mode = self.is_direct();
         let result = self
             .gate
             .draw(epoch, extent, |target| -> Result<i32> {
@@ -274,11 +314,49 @@ impl Owner {
                 OperationPhase::set(6);
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                target
-                    .renderer
-                    .encode(&mut encoder, &view, extent, next_right)?;
+                // Before irreversible upstream mutation, stale acquisition is
+                // an ordinary refusal, not a lost input.
                 let admission = status(self.id, epoch);
                 if admission != OK {
+                    return Ok(admission);
+                }
+                #[cfg(feature = "ethornell-generated")]
+                let direct_frame = if let Some(direct) = self.direct.as_mut() {
+                    self.session.confirm(false);
+                    self.session.confirm(confirm);
+                    let step = self
+                        .session
+                        .step(self.origin.elapsed())?
+                        .context("direct generated owner suspended")?;
+                    self.session.confirm(false);
+                    Some(direct.encode(
+                        DirectTarget {
+                            device: &self.device,
+                            queue: &self.queue,
+                            format: target.format,
+                            extent,
+                        },
+                        &step,
+                        confirm,
+                        &mut encoder,
+                        &view,
+                    )?)
+                } else {
+                    None
+                };
+                if !direct_mode {
+                    target
+                        .renderer
+                        .as_ref()
+                        .context("missing generated demo renderer")?
+                        .encode(&mut encoder, &view, extent, next_right)?;
+                }
+                let admission = status(self.id, epoch);
+                if admission != OK {
+                    ensure!(
+                        !direct_mode,
+                        "direct engine mutated before surface invalidation"
+                    );
                     return Ok(admission);
                 }
                 OperationPhase::set(7);
@@ -287,14 +365,31 @@ impl Owner {
                 // the tracked actual submission before releasing the target.
                 let admission = status(self.id, epoch);
                 if admission != OK {
+                    ensure!(
+                        !direct_mode,
+                        "direct engine mutated before submitted surface invalidation"
+                    );
                     return Ok(admission);
                 }
+                // This operation linearizes at the final admission check.
+                // App invalidation may publish afterward, but the producer
+                // stays intact until owner retirement; actual platform cleanup
+                // still must observe this operation guard.
                 OperationPhase::set(8);
                 self.queue.present(frame);
+                #[cfg(feature = "ethornell-generated")]
+                if let Some(transaction) = direct_frame {
+                    OperationPhase::set(9);
+                    return Ok(match transaction.after_actual_present(&self.adapter)? {
+                        Presented::Frame => OK,
+                        Presented::InputStored => DIRECT_INPUT_STORED,
+                        Presented::Followup => DIRECT_FOLLOWUP,
+                    });
+                }
                 Ok(OK)
             })
             .context("active target rejected draw")??;
-        if result == OK {
+        if result == OK && !direct_mode {
             OperationPhase::set(9);
             self.session.confirm(false);
             self.session.confirm(confirm);
@@ -347,6 +442,22 @@ impl Owner {
         self.session.confirm(false);
         self.drain()?;
         drop(self.retained.take()); // Surface before WindowRef
+        #[cfg(feature = "ethornell-generated")]
+        if let Some(direct) = self.direct.as_mut() {
+            let suspended = direct.suspend();
+            if let Err(error) = &suspended {
+                eprintln!("urgal direct generated suspend failed after target drain: {error:#}");
+            }
+            if suspended.is_err()
+                || direct.is_poisoned()
+                || LIFE
+                    .lock()
+                    .map_or(true, |life| life.is_quarantined(self.id))
+            {
+                quarantine(self.id);
+                return Ok(DIRECT_RETIRED_POISONED);
+            }
+        }
         Ok(OK)
     }
     fn can_close(&self) -> bool {
@@ -395,6 +506,22 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
     _this: *mut c_void,
     id: i64,
 ) -> i32 {
+    start_owner(id, false)
+}
+
+// Opt-in generated direct renderer. Future host code must negotiate this
+// distinct explicit entrypoint and its additional status codes before use.
+#[cfg(feature = "ethornell-generated")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeStartEthornell(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+) -> i32 {
+    start_owner(id, true)
+}
+
+fn start_owner(id: i64, direct: bool) -> i32 {
     boundary(id, |id| {
         OWNER_SLOT.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -405,7 +532,7 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
             if admission != OK {
                 return admission;
             }
-            match Owner::prepare(id) {
+            match Owner::prepare(id, direct) {
                 Ok(owner) => {
                     *slot = Some(owner);
                     OK
@@ -546,8 +673,40 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
             if !owner.can_close() {
                 return OWNER;
             }
+            #[cfg(feature = "ethornell-generated")]
+            let direct_clean =
+                if let Some(direct) = slot.as_mut().and_then(|owner| owner.direct.take()) {
+                    match direct.close() {
+                        Ok(clean) => Some(clean),
+                        Err(error) => {
+                            eprintln!("urgal direct generated close failed: {error:#}");
+                            quarantine(id);
+                            // Retired platform resources were released, but no
+                            // upstream close receipt is available. Never claim it.
+                            drop(slot.take());
+                            if let Ok(mut life) = LIFE.lock() {
+                                life.finish(id);
+                            }
+                            return DIRECT_CLOSE_UNVERIFIED;
+                        }
+                    }
+                } else {
+                    None
+                };
             drop(slot.take());
-            LIFE.lock().map_or(QUARANTINED, |mut life| life.finish(id))
+            #[cfg(feature = "ethornell-generated")]
+            let direct_clean = direct_clean
+                .map(|clean| clean && LIFE.lock().is_ok_and(|life| !life.is_quarantined(id)));
+            #[cfg(feature = "ethornell-generated")]
+            if direct_clean == Some(false) {
+                quarantine(id);
+            }
+            let result = LIFE.lock().map_or(QUARANTINED, |mut life| life.finish(id));
+            #[cfg(feature = "ethornell-generated")]
+            if result == OK && direct_clean == Some(false) {
+                return DIRECT_CLOSED_POISONED;
+            }
+            result
         })
     })
 }

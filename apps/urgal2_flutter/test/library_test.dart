@@ -27,6 +27,53 @@ void main() {
     },
   );
 
+  test(
+    'explicit engine histories are independent and keep the v1 demo path',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'urgal2-engine-history-',
+      );
+      try {
+        final files = {
+          for (final engine in GeneratedEngine.values)
+            engine: LibraryFile.linux({
+              'XDG_DATA_HOME': temp.path,
+            }, engine: engine),
+        };
+        expect(files.values.map((f) => f.file.path).toSet().length, 3);
+        expect(
+          files[GeneratedEngine.demo]!.file.path,
+          '${temp.path}/urgal2/library-v1.json',
+        );
+        final now = DateTime.utc(2027, 1, 1);
+        await files[GeneratedEngine.siglus]!.save(
+          const DemoLibrary().completed(now),
+        );
+        expect(
+          (await files[GeneratedEngine.demo]!.load()).completedSessions,
+          0,
+        );
+        expect(
+          (await files[GeneratedEngine.ethornell]!.load()).completedSessions,
+          0,
+        );
+        await files[GeneratedEngine.ethornell]!.save(
+          const DemoLibrary().completed(now).completed(now),
+        );
+        expect(
+          (await files[GeneratedEngine.siglus]!.load()).completedSessions,
+          1,
+        );
+        expect(
+          (await files[GeneratedEngine.ethornell]!.load()).completedSessions,
+          2,
+        );
+      } finally {
+        await temp.delete(recursive: true);
+      }
+    },
+  );
+
   test('corrupt and oversized library are not silently reset', () async {
     final temp = await Directory.systemTemp.createTemp('urgal2-library-test-');
     try {

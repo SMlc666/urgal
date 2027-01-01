@@ -7,6 +7,7 @@ publish = false
 
 [workspace]
 resolver = "3"
+exclude = ["ethornell-adapter"]
 
 [features]
 default = []
@@ -16,6 +17,7 @@ desktop-window = ["dep:winit"]
 siglus-upstream = ["dep:siglus_scene_vm"]
 # Explicit generated test; its exact upstream fixture module is runner-provided.
 siglus-upstream-fixture = ["siglus-upstream"]
+ethornell-upstream = ["dep:urgal-ethornell-native-adapter", "urgal-ethornell-native-adapter/generated-player"]
 
 [dependencies]
 anyhow = "1"
@@ -26,3 +28,5 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", 
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
 
 siglus_scene_vm = { git = "https://github.com/xmoezzz/siglus_rs", rev = "31dde36981d5ba94080603394c7d4df0d159e91e", default-features = false, features = ["embedded"], optional = true }
+
+urgal-ethornell-native-adapter = { path = "ethornell-adapter", default-features = false, optional = true }
