@@ -375,13 +375,23 @@ jobs:
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
           CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
           BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
-          BUILD_AND_TEST_REQUIRED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
         # This summary job deliberately does not check out the workspace.
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
           if [[ "$SCOPE_RESULT" != success ]]; then
             echo "Scope selection did not pass: $SCOPE_RESULT" >&2
+            exit 1
+          fi
+          for selected in "$RUN_QUICK_GUARDS" "$RUN_FULL_REGRESSION" "$RUN_CODEC_SANITIZERS"; do
+            if [[ "$selected" != true && "$selected" != false ]]; then
+              echo "Scope selection did not produce complete boolean outputs" >&2
+              exit 1
+            fi
+          done
+          if [[ "$RUN_FULL_REGRESSION" == true && "$RUN_QUICK_GUARDS" != true ]] ||
+             [[ "$RUN_CODEC_SANITIZERS" == true && "$RUN_FULL_REGRESSION" != true ]]; then
+            echo "Scope selection produced inconsistent required phases" >&2
             exit 1
           fi
           if [[ "$RUN_QUICK_GUARDS" == true && "$QUICK_GUARDS_RESULT" != success ]]; then
@@ -400,8 +410,8 @@ jobs:
             echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
             exit 1
           fi
-          if [[ "$BUILD_AND_TEST_REQUIRED" == true && "$BUILD_AND_TEST_RESULT" != success ]] ||
-             [[ "$BUILD_AND_TEST_REQUIRED" != true && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
+          if [[ "$RUN_FULL_REGRESSION" == true && "$BUILD_AND_TEST_RESULT" != success ]] ||
+             [[ "$RUN_FULL_REGRESSION" == false && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
             echo "Build and dual-backend runtime tests did not meet the selected scope: $BUILD_AND_TEST_RESULT" >&2
             exit 1
           fi
@@ -418,7 +428,8 @@ jobs:
 
   build-and-test-shards:
     name: Urgal runtime (${{ matrix.phase }})
-    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+    needs: scope
+    if: needs.scope.outputs.run_full_regression == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -657,8 +668,8 @@ jobs:
   # Preserve the original build-and-test name and Runtime CI result dependency:
   # no check can become green before all five isolated phases pass.
   build-and-test:
-    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression')) }}
-    needs: build-and-test-shards
+    if: ${{ always() && needs.scope.result == 'success' && needs.scope.outputs.run_full_regression == 'true' }}
+    needs: [scope, build-and-test-shards]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

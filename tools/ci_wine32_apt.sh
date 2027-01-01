@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Public, signed Ubuntu Noble dependencies for the real Wine32/X11 CI fixture.
+# Cache transport is optional; current authenticated package metadata is not.
+set -euo pipefail
+
+readonly -a apt_sources=(
+  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+  -o Dir::Etc::sourceparts=-
+  -o Acquire::AllowInsecureRepositories=false
+  -o Acquire::AllowWeakRepositories=false
+  -o APT::Get::AllowUnauthenticated=false
+  -o Acquire::Languages=none
+  -o Acquire::Retries=1
+  -o Acquire::http::Timeout=20
+  -o Acquire::https::Timeout=20
+)
+readonly -a packages=(wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils
+  xdotool libx11-dev libgl1-mesa-dri libglx-mesa0)
+readonly helper=tools/ci_signed_apt_cache.py
+
+bounded() {
+  local phase="$1" seconds="$2" status
+  shift 2
+  printf 'WINE_APT_PHASE=%s START budget_s=%s\n' "$phase" "$seconds" >&2
+  if sudo timeout --kill-after=5s "${seconds}s" "$@"; then
+    printf 'WINE_APT_PHASE=%s PASS\n' "$phase" >&2
+  else
+    status=$?
+    printf 'WINE_APT_PHASE=%s FAIL status=%s\n' "$phase" "$status" >&2
+    return "$status"
+  fi
+}
+
+validate_work() {
+  [[ "$1" =~ ^/var/cache/apt/urgal-wine32\.[A-Za-z0-9]{8}$ && -d "$1" && ! -L "$1" && "$(stat -c %u -- "$1")" == 0 ]]
+}
+
+cleanup_work() {
+  if validate_work "$1"; then sudo rm -rf -- "$1"; fi
+}
+
+case "${1:-}" in
+  plan)
+    [[ $# == 1 && -n "${GITHUB_OUTPUT:-}" ]]
+    test -s /etc/apt/sources.list.d/ubuntu.sources
+    bounded architecture 15 dpkg --add-architecture i386
+    bounded metadata 90 apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
+    work="$(sudo mktemp -d -- /var/cache/apt/urgal-wine32.XXXXXXXX)"
+    validate_work "$work"
+    trap 'cleanup_work "$work"' EXIT
+    sudo chmod 0755 "$work"
+    sudo install -d -m 0755 "$work/archives"
+    sudo install -d -o _apt -g root -m 0700 "$work/archives/partial"
+    qualified=false
+    fingerprint=''
+    # The fresh, empty archive makes the full current package URI plan exact.
+    # An unsupported plan only disables cache; signed APT still decides install.
+    if bounded plan 30 env LC_ALL=C apt-get "${apt_sources[@]}" \
+        -o Dir::Cache::Archives="$work/archives/" -o Acquire::ForceHash=SHA256 \
+        --print-uris install -y --no-install-recommends "${packages[@]}" \
+        | sudo tee "$work/plan" >/dev/null \
+        && fingerprint="$(sudo /usr/bin/python3 -I "$helper" fingerprint "$work/plan")" \
+        && [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]; then
+      qualified=true
+    else
+      fingerprint=''
+      echo 'WINE_APT_CACHE=NO_QUALIFIED_PLAN; use current signed Ubuntu acquisition.' >&2
+    fi
+    printf 'work=%s\nqualified=%s\nfingerprint=%s\n' "$work" "$qualified" "$fingerprint" >> "$GITHUB_OUTPUT"
+    trap - EXIT # The next step owns this public temporary directory.
+    ;;
+  install)
+    [[ $# == 1 && -n "${GITHUB_OUTPUT:-}" ]]
+    work="${WINE_APT_WORK:?missing Wine APT work directory}"
+    validate_work "$work"
+    trap 'cleanup_work "$work"' EXIT
+    case "${WINE_APT_QUALIFIED:?missing Wine APT plan receipt}" in
+      true)
+        # A cache can miss, contain obsolete bytes or fail transport. Every
+        # restored package is copied only if the current signed plan matches.
+        if ! bounded cache_restore 30 /usr/bin/python3 -I "$helper" restore \
+            "$work/plan" "$work/archives" "${WINE_APT_CACHE_DIR:?}"; then
+          echo 'WINE_APT_CACHE=RESTORE_REFUSED; acquire missing bytes with signed APT.' >&2
+        fi
+        ;;
+      false) ;;
+      *) echo 'Invalid Wine APT plan receipt.' >&2; exit 2 ;;
+    esac
+    # Separately bound actual network acquisition and local dpkg installation.
+    # Keep all original packages and normal signed APT dependency resolution.
+    options=(-o Dir::Cache::Archives="$work/archives/" -o APT::Keep-Downloaded-Packages=true)
+    bounded download 180 apt-get "${apt_sources[@]}" "${options[@]}" \
+      install --download-only -y --no-install-recommends "${packages[@]}"
+    bounded install 180 apt-get "${apt_sources[@]}" "${options[@]}" \
+      install --no-download -y --no-install-recommends "${packages[@]}"
+    test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+    if [[ "$WINE_APT_QUALIFIED" == true && "${WINE_APT_SEED:-false}" == true ]]; then
+      # Separate output directory, never write back to an untrusted restore.
+      seed="${WINE_APT_SEED_DIR:?}"
+      if mkdir -m 0755 -- "$seed" && /usr/bin/python3 -I "$helper" export \
+          "$work/plan" "$work/archives" "$seed"; then
+        printf 'cache_ready=true\n' >> "$GITHUB_OUTPUT"
+      else
+        echo 'WINE_APT_CACHE=SEED_INCOMPLETE; no cache publication.' >&2
+      fi
+    fi
+    ;;
+  *) echo 'usage: ci_wine32_apt.sh {plan|install}' >&2; exit 2 ;;
+esac

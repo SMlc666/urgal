@@ -114,6 +114,13 @@ on:
         default: false
 permissions:
   contents: read
+
+# Superseded revisions of one PR no longer need runner time. Push and
+# manual dispatches remain independent, including owner-only profiles.
+concurrency:
+  group: native-runtime-profile-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   cache_canary_seed:
     if: github.event_name == 'pull_request' && !inputs.entis_port_continuous && !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.owned_acceptance_timing && !inputs.owned_extended_continuation

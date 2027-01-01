@@ -98,6 +98,14 @@ def parse_plan(data: bytes) -> tuple[Package, ...]:
     return tuple(rows)
 
 
+def plan_fingerprint(rows: tuple[Package, ...]) -> str:
+    """Stable transport key only; every cached byte still needs fresh revalidation."""
+    digest = hashlib.sha256()
+    for package in sorted(rows):
+        digest.update(f"{package.name}\0{package.size}\0{package.digest}\n".encode("ascii"))
+    return digest.hexdigest()
+
+
 def _copy_checked(src_dir: int, src_name: str, dst_dir: int,
                   dst_name: str, package: Package) -> bool:
     """Hash exactly the bytes copied; rename into the destination only on success."""
@@ -165,11 +173,16 @@ def transfer(rows: tuple[Package, ...], archives: Path, cache: Path, *,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["restore", "export"])
+    parser.add_argument("mode", choices=["restore", "export", "fingerprint"])
     parser.add_argument("plan", type=Path)
-    parser.add_argument("archives", type=Path)
-    parser.add_argument("cache", type=Path)
+    parser.add_argument("archives", type=Path, nargs="?")
+    parser.add_argument("cache", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.mode == "fingerprint":
+        if args.archives is not None or args.cache is not None:
+            parser.error("fingerprint accepts only a fresh plan")
+    elif args.archives is None or args.cache is None:
+        parser.error("restore/export require archive and cache directories")
     try:
         with os.fdopen(os.open(args.plan, _READ), "rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -181,6 +194,9 @@ def main() -> int:
     except OSError:
         print("APT package cache unavailable; use signed package acquisition. reason=plan_io", file=sys.stderr)
         return 2
+    if args.mode == "fingerprint":
+        print(plan_fingerprint(rows))
+        return 0
     print(f"APT SHA256 package plan qualified: {len(rows)} packages.")
     try:
         count, size = transfer(rows, args.archives, args.cache,
