@@ -642,3 +642,16 @@ native2 only; legacy dependencies are unaffected. Mixed changes retain their
 existing legacy routes and require native2. Unknown/control changes select the
 entire public set, while Markdown-only and manual runtime-only scopes remain
 unchanged. Windows compilation and handset acceptance are follow-up gates.
+
+
+### Native2 embedded engine gates (P2)
+
+The independent `native2_siglus_upstream` and `native2_ethornell_upstream`
+results join the same typed public aggregate, not a second workflow.
+They start from the exact scope result independently of one another and P1.
+Root Cargo/Siglus adapter files select Siglus; the isolated Ethornell adapter
+workspace selects Ethornell; shared foundation, unknown/history/CI controls
+select both. Every selected job must pass its exact pinned-source fixture
+receipts. A known legacy-only source edit need not compile either engine.
+Neither an upstream fixture nor software graphics proves full game or
+physical-device acceptance. P1's original foundation gate remains unchanged.

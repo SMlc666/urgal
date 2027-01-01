@@ -3,6 +3,10 @@
 mod audio;
 mod gpu;
 mod session;
+#[cfg(feature = "siglus-upstream")]
+mod siglus;
+#[cfg(any(feature = "siglus-upstream", test))]
+mod siglus_time;
 mod target_gate;
 
 use anyhow::{Result, bail};

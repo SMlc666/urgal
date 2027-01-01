@@ -48,6 +48,8 @@ jobs:
       run_ethornell_group: ${{ steps.select.outputs.run_ethornell_group }}
       run_native_public_group: ${{ steps.select.outputs.run_native_public_group }}
       run_native2_group: ${{ steps.select.outputs.run_native2_group }}
+      run_native2_siglus_upstream_group: ${{ steps.select.outputs.run_native2_siglus_upstream_group }}
+      run_native2_ethornell_upstream_group: ${{ steps.select.outputs.run_native2_ethornell_upstream_group }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -186,6 +188,184 @@ jobs:
           set -euo pipefail
           timeout --kill-after=5s 30s "$CARGO_TARGET_DIR/debug/urgal-native-runtime" audio-smoke null | tee "$RUNNER_TEMP/native2-null.txt"
           grep -Fx 'audio PASS backend=Null rate=48000 frames=1024' "$RUNNER_TEMP/native2-null.txt"
+
+  public-native2-siglus-upstream:
+    name: Native2 clean upstream Siglus (embedded)
+    needs: scope
+    if: needs.scope.outputs.run_native2_siglus_upstream_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: native/runtime2
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected independent engine route before tools
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, expected_groups, admit_caller
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          assert expected_groups(policy, plan)['native2_siglus_upstream'] is True
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          printf 'CARGO_TARGET_DIR=%s/native2-engine-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed public compiler and Mesa dependencies
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2
+      - name: Require selected clean upstream Siglus embedded dependency and generated witness
+        env:
+          CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+          RUN_SIGLUS_UPSTREAM: ${{ needs.scope.outputs.run_native2_siglus_upstream_group }}
+        run: |
+          set -euo pipefail
+          # Selected independent engine job: refuse missing, malformed or false scope.
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, '../../tools')
+          from ci_route import POLICY, expected_groups
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          assert expected_groups(policy, plan)['native2_siglus_upstream'] is True
+          assert os.environ['RUN_SIGLUS_UPSTREAM'] == str(plan['native2_features']['siglus_upstream']).lower()
+          PYTHON
+          [[ "$RUN_SIGLUS_UPSTREAM" == true ]]
+          # Cargo.lock identifies exactly the dependency that the adapter builds.
+          # No checkout of commercial titles or project data is involved.
+          revision=31dde36981d5ba94080603394c7d4df0d159e91e
+          metadata="$RUNNER_TEMP/native2-siglus-metadata.json"
+          cargo +1.101.0 metadata --locked --format-version 1 --features siglus-upstream             --filter-platform x86_64-unknown-linux-gnu > "$metadata"
+          export SIGLUS_REVISION="$revision" SIGLUS_METADATA="$metadata"
+          upstream="$(python3 -B - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          data = json.loads(Path(os.environ['SIGLUS_METADATA']).read_text())
+          packages = {p['id']: p for p in data['packages']}
+          nodes = data['resolve']['nodes']
+          siglus = [n for n in nodes if packages[n['id']]['name'] == 'siglus_scene_vm']
+          assert len(siglus) == 1
+          node = siglus[0]
+          package = packages[node['id']]
+          revision = os.environ['SIGLUS_REVISION']
+          assert package['source'] == f'git+https://github.com/xmoezzz/siglus_rs?rev={revision}#{revision}'
+          assert set(node['features']) == {'embedded', 'engine', 'g00', 'host-storage'}
+          names = {packages[n['id']]['name'] for n in nodes}
+          assert names.isdisjoint({'cpal', 'winit', 'gilrs', 'egui'})
+          wgpu = [packages[n['id']] for n in nodes if packages[n['id']]['name'] == 'wgpu']
+          assert len(wgpu) == 1 and wgpu[0]['version'] == '30.0.1'
+          print(Path(package['manifest_path']).resolve().parents[2])
+          PYTHON
+          )"
+          [[ "$(git -C "$upstream" rev-parse HEAD)" == "$revision" ]]
+          [[ -z "$(git -C "$upstream" status --porcelain --untracked-files=no)" ]]
+          test -s "$upstream/Cargo.lock"
+          cargo +1.101.0 check --locked --features siglus-upstream --all-targets
+          # Official generated public test creates its own Scene.pck,
+          # Gameexe.dat and synthetic PCM. No game archive or external audio.
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-siglus-xdg.XXXXXXXX")"
+          export WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}"
+          export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1
+          timeout --kill-after=5s 1200s cargo +1.101.0 test --locked             --manifest-path "$upstream/Cargo.toml" -p siglus_scene_vm --no-default-features             --features embedded --test embedded sessions_share_a_gpu_and_keep_separate_mixers             -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          grep -Fx 'test sessions_share_a_gpu_and_keep_separate_mixers ... ok' "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          echo 'Siglus clean embedded dependency and generated shared-device test passed.'
+
+  public-native2-ethornell-upstream:
+    name: Native2 clean upstream Ethornell (embedded)
+    needs: scope
+    if: needs.scope.outputs.run_native2_ethornell_upstream_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native/runtime2
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected independent engine route before tools
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, expected_groups, admit_caller
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          assert expected_groups(policy, plan)['native2_ethornell_upstream'] is True
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          printf 'CARGO_TARGET_DIR=%s/native2-engine-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed public compiler and Mesa dependencies
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 fonts-noto-cjk fontconfig
+      - name: Require selected exact clean upstream and direct Ethornell fixture
+        env:
+          RUN_ETHORNELL_UPSTREAM: ${{ needs.scope.outputs.run_native2_ethornell_upstream_group }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ETHORNELL_UPSTREAM" == true ]]
+          python3 -B -m unittest discover -s ethornell-adapter -p test_ci_gate.py
+          python3 -B ethornell-adapter/ci_gate.py | tee "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          grep -Fx 'ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1' "$RUNNER_TEMP/native2-ethornell-embedded.txt"
 
   quick-guards:
     name: Quick safety guards
@@ -531,7 +711,7 @@ jobs:
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public, public-native2]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public, public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -614,7 +794,7 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
           CI_GROUP_RESULTS_JSON: >-
-            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}","native2":"${{ needs.public-native2.result }}"}
+            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}","native2":"${{ needs.public-native2.result }}","native2_siglus_upstream":"${{ needs.public-native2-siglus-upstream.result }}","native2_ethornell_upstream":"${{ needs.public-native2-ethornell-upstream.result }}"}
         run: python3 -B ../../tools/ci_route.py verify
 
   build-and-test-shards:

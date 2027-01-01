@@ -8,9 +8,17 @@ publish = false
 [workspace]
 resolver = "3"
 
+[features]
+default = []
+# Held P2 spike: pinned upstream and locked dependency graph validated;
+# adapter compilation and generated engine acceptance are still pending.
+siglus-upstream = ["dep:siglus_scene_vm"]
+
 [dependencies]
 anyhow = "1"
 miniaudio = { package = "om-fork-miniaudio", version = "=0.12.2" }
 pollster = "0.4"
 rtrb = "0.3"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
+
+siglus_scene_vm = { git = "https://github.com/xmoezzz/siglus_rs", rev = "31dde36981d5ba94080603394c7d4df0d159e91e", default-features = false, features = ["embedded"], optional = true }

@@ -16,6 +16,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 POLICY = Path(__file__).with_name("ci_route_policy.json")
 RUNTIME_FLAGS = ("run_quick_guards", "run_full_regression", "run_codec_sanitizers")
 CORE_LANES = ("siglus", "ethornell", "native_public", "native2")
+NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream")
 
 
 def glob_matches(path: str, pattern: str) -> bool:
@@ -185,12 +186,29 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
         return (selects(rule, event, branch, legacy_non_docs, "", lane) or
                 (event == "push" and branch == "main" and
                  selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
+    native2_source = [path for path in non_docs if matches_any(path, native2_paths)]
+    ethornell_source = [path for path in native2_source
+                         if path.startswith("native/runtime2/ethornell-adapter/")]
+    siglus_source = [path for path in native2_source if path not in ethornell_source]
+    # Root Cargo/adapter-only changes require Siglus; the isolated Ethornell
+    # crate has its own manifest and lock. Shared foundation changes run both.
+    siglus_specific = {"native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
+                       "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
+                       "native/runtime2/src/siglus_time.rs"}
+    shared_native = any(path not in siglus_specific for path in siglus_source)
     return {
-        "version": 2,
+        "version": 3,
         "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
                   else "quick" if event == "workflow_dispatch" else "native2-only" if native2_only
                   else "applicable" if non_docs else "docs"),
         "runtime": runtime,
+        # An embedded native2 dependency is expensive; require its gate for
+        # native2 source and conservative full routes, not unrelated legacy edits.
+        "native2_features": {
+            "siglus_upstream": full or (event != "workflow_dispatch" and bool(siglus_source)),
+            "ethornell_upstream": full or (event != "workflow_dispatch" and
+                                            (bool(ethornell_source) or shared_native)),
+        },
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
         "core": {lane: full or (event != "workflow_dispatch" and
@@ -205,10 +223,14 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         "runtime": set(RUNTIME_FLAGS), "android": set(policy["android"]),
         "platform": set(policy["platform"]), "core": set(CORE_LANES),
     }
-    if (not isinstance(plan, dict) or set(plan) != {"version", "scope", *schemas}
-            or plan.get("version") != 2
+    if (not isinstance(plan, dict) or set(plan) != {"version", "scope", "native2_features", *schemas}
+            or plan.get("version") != 3
             or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "native2-only", "docs")):
         raise ValueError("Unknown CI route plan")
+    features = plan.get("native2_features")
+    if (not isinstance(features, dict) or set(features) != set(NATIVE2_FEATURES) or
+            any(type(v) is not bool for v in features.values())):
+        raise ValueError("Incomplete or malformed native2 feature route flags")
     for group, lanes in schemas.items():
         flags = plan.get(group)
         if not isinstance(flags, dict) or set(flags) != lanes or any(type(v) is not bool for v in flags.values()):
@@ -217,6 +239,10 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         raise ValueError("Full runtime must include quick guards")
     if plan["runtime"]["run_codec_sanitizers"] and not plan["runtime"]["run_full_regression"]:
         raise ValueError("Codec sanitizers must include full runtime")
+    if (any(features.values()) and not plan["core"]["native2"] or
+            plan["scope"] == "full" and not all(features.values()) or
+            plan["scope"] == "native2-only" and not any(features.values())):
+        raise ValueError("Native2 feature scope omitted its required host gate")
     if plan["scope"] == "full" and not all(v for group in schemas for v in plan[group].values()):
         raise ValueError("Full CI plan omitted a public lane")
     if plan["scope"] == "docs" and any(v for group in schemas for v in plan[group].values()):
@@ -238,7 +264,7 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
             any(v for group in ("android", "platform", "core") for v in plan[group].values())):
         raise ValueError("Runtime-only dispatch cannot satisfy a public lane")
     return {**{group: any(plan[group].values()) for group in ("runtime", "android", "platform")},
-            **plan["core"]}
+            **plan["core"], **{f"native2_{name}": enabled for name, enabled in features.items()}}
 
 
 def validate_group_results(policy: dict, plan: dict, results: dict) -> None:
@@ -342,7 +368,7 @@ def admit_caller(plan: dict, env: dict[str, str]) -> None:
     elif not ((event == "push" and ref == "refs/heads/main") or
               (event == "pull_request" and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref))):
         raise ValueError("Reusable public route requires PR or main push")
-    elif plan["scope"] not in ("full", "applicable"):
+    elif plan["scope"] not in ("full", "applicable", "native2-only"):
         raise ValueError("Automatic callable group requires selected public scope")
 
 def main() -> None:
@@ -408,6 +434,7 @@ def main() -> None:
         if args.emit_caller:
             outputs.update(plan["runtime"])
             outputs.update({f"run_{group}_group": enabled for group, enabled in groups.items()})
+
         write_outputs(outputs)
         return
     rules = group_rules(policy, args.group)
