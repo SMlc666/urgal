@@ -1737,6 +1737,55 @@ func _exercise_current_sprite_vector() -> bool:
 	return good and receipt.ok and cases.size()==6
 
 
+func _exercise_current_plain_aux_mask() -> bool:
+	var size:=Vector2i(7,5)
+	var actual:=_surface(size);var reference:=_surface(size)
+	var capture:=Capture.new();var fixture:=FixtureHost.new()
+	var session:=Session.new(actual.display,func():return Renderer.new(),capture.source())
+	var source_key:="img_000000000000cf01";var mask_key:="img_000000000000cf02";var filter_key:="img_000000000000cf03"
+	fixture.rows.assign([
+		{"key":source_key,"width":3,"height":2,"rgba":Marshalls.base64_to_raw("3BlQ/grcyADIKPr/BVrIATJaCn9kWjz+")},
+		{"key":mask_key,"width":2,"height":2,"rgba":Marshalls.base64_to_raw("ABHm/38IYwH+TQmA/2MW/g==")},
+		{"key":filter_key,"width":2,"height":3,"rgba":Marshalls.base64_to_raw("AAN/AAAAAAABAQABATjvAAIFgQAZBPCA")},
+	])
+	# Actual original current 40BD20/417310/42FA60/40B6B0 full generated reference.
+	var cases:Array=[[1,3,1,0,0,0,2,2,false,"60kx/3yRe//IKPr/60kx/+tJMf/rSTH/60kx/whZxf8yWgr/ZFo8/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],[2,2,1,27,1,0,1,2,true,"60kx/+tJMf/rSTH/XDRc/+tJMf/rSTH/60kx/+tJMf/rSTH/qSkb/5MlHf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],[1,2,255,3,0,1,2,1,false,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/39/f//9/f3//////+tJMf/rSTH/60kx/+tJMf/////////////////rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],[2,3,0,0,1,1,1,1,true,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf9ZNyL/60kx/0kxYf/rSTH/60kx/+tJMf/rSTH/60kx/6EmGP+HIBr/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],[2,3,193,128,0,0,2,2,true,"60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="],[1,2,2,256,1,0,1,2,false,"60kx/+tJMf/0//f//3D//+tJMf/rSTH/60kx/+tJMf/vofX//6I6//+ibP/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf/rSTH/60kx/+tJMf8="]]
+	var good:=true
+	for i in cases.size():
+		var row:Array=cases[i];var generation:=i+1;fixture.generation=generation
+		var mode:=int(row[2]);var p:=int(row[3]);var x:=int(row[4]);var y:=int(row[5])
+		var draw:=_legacy_draw(source_key,1,[x,y,3,2],null,256-p,false,2,mode)
+		if mode==2:draw.blend="legacy_rgbx_arithmetic"
+		elif mode==0xff:draw.blend="legacy_rgbx_mask_channel"
+		elif mode==0xc1:draw.blend="legacy_rgbx_fade"
+		draw["native_rgbx_raw_profile"]="bgi_16562_argb_to_rgbx"
+		draw["native_rgbx_mask"]={"kind":"plain_aux","texture":mask_key,"texture_id":2,"revision":"1",
+			"src":[float(x)/2.0,float(y)/2.0,float(row[6])/2.0,float(row[7])/2.0],"format":int(row[1]),"source_format":int(row[0])}
+		if row[8]:draw.native_rgbx_mask["color_filters"]={"texture":filter_key,"texture_id":3,"revision":"1","count":3}
+		var expected:=Marshalls.base64_to_raw(row[9]);var packet:=capture.capture(fixture,{},generation)
+		var plan:Dictionary={"schema":"urgal.render.affine.v1","frame_index":generation,"logical_width":size.x,"logical_height":size.y,
+			"logical_size":[size.x,size.y],"sequence":str(generation),"stream":"73",
+			"commands":[{"op":"clear","color":[235.0/255.0,73.0/255.0,49.0/255.0,1.0]},draw]}
+		if not packet.ok or not session.submit_owned(plan,packet.packet,generation,true):good=false;break
+		var rendered:=await _wait(session,"render",generation);var stats:Dictionary=rendered.get("submission_stats",{})
+		if not rendered.ok or stats.get("dispatches",-1)!=(0 if mode==0xc1 else 1) or stats.get("draw_lists",-1)!=1:good=false;break
+		for metric:String in ["copies","submits","syncs","readbacks"]:
+			if stats.get(metric,-1)!=0:good=false
+		var read:=await _wait(session,"capture",generation)
+		if not read.ok or actual.display.surface!=null or not actual.display.texture is Texture2DRD:good=false;break
+		var stage2:=_compare(read.bytes,expected)
+		if not reference.display.present_rgba8(size,expected):good=false;break
+		for j in 3:await process_frame
+		await RenderingServer.frame_post_draw
+		var stage3:=_compare(actual.viewport.get_texture().get_image().get_data(),reference.viewport.get_texture().get_image().get_data())
+		print("CURRENT_PLAIN_AUX_GPU_CASE ",i," STAGE2_UNEQUAL=",stage2.unequal," STAGE3_UNEQUAL=",stage3.unequal)
+		good=good and stage2.ok and stage3.ok
+	var closed:=session.begin_close();var receipt:=await _wait(session,"close") if closed else {"ok":false}
+	actual.viewport.queue_free();reference.viewport.queue_free()
+	if good and receipt.ok and cases.size()==6:print("ETHORNELL_NATIVE_CURRENT_PLAIN_AUX_GPU=PASS CASES=6 EXACT_GRADED_MASK_PARTIAL_TAIL_FILTER_STAGE2_STAGE3_NO_CPU_FRAME")
+	return good and receipt.ok and cases.size()==6
+
+
 func _execute_matrix(directory: String, cases: Array, expected_cases: int) -> bool:
 	var actual := _surface(Vector2i(64,64))
 	var reference := _surface(Vector2i(64,64))
@@ -1813,6 +1862,7 @@ func _run() -> void:
 	if not await _exercise_native_rain_current(): quit(1); return
 	if not await _exercise_current_sprite_mask_filter(): quit(1); return
 	if not await _exercise_current_sprite_vector(): quit(1); return
+	if not await _exercise_current_plain_aux_mask(): quit(1); return
 	if not await _exercise_native_prefix_gradient(): quit(1); return
 	if not await _exercise_native_prefix_feedback(): quit(1); return
 	if not await _exercise_native_script_bitmap_work(): quit(1); return

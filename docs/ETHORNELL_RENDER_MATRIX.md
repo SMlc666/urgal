@@ -2733,3 +2733,51 @@ stateless/background flows with exact RGBA and no CPU final frame.
 That hosted main-device acceptance is still required; the local
 GDExtension callback controls do not claim GPU execution or original
 commercial-title parity.
+
+
+### Held current unlinked plain Sprite auxiliary bitmap and ordered filters
+
+The exact 1.656.2/1.72 mode0 branch has a separate Graph90:55 live
+auxiliary bitmap owner, not the configure-time Sprite mode3 mask.
+Native setter 42CF50 accepts format2 or format3, retains the actual
+handle generation, and clears it on -1. The native 42AD74 route
+copies or promotes the cropped source into a format2 temporary
+(opaque alpha for format1), clips the auxiliary bitmap against the
+actual destination rectangle, then 417310 multiplies the covered
+alpha by the mask byte with truncation at eight bits. Format2 uses
+alpha, format3 its scalar byte. A smaller auxiliary bitmap modifies
+only the covered top-left part of that temporary; its untouched
+right/bottom texels retain their initial alpha. An entirely disjoint
+or stale auxiliary owner produces no draw. The actual ordered
+property11 filters run on that initialized temporary before the
+40B6B0 current raw selector, including the exact pair/tail domains
+and channel extraction from the promoted format2 bytes. This is
+neither a binary Rain mask nor a mode3 threshold mask.
+
+The held shared plan carries separate immutable source, mask and
+optional filter coefficient identities and a bounded integral mask
+crop. It executes that temporary math per sampled pixel in the same
+resident GPU pass and current-format2 raw profile; it does not upload
+a CPU-produced masked image or allocate a CPU framebuffer. An
+explicit same-value bitmap write still advances the original source
+revision, so it is not falsely treated as quiet. The on-demand port
+Graph91 capture uses the same qualified main-origin descriptor;
+linked, private, translated and same-allocation source/mask aliases
+remain refused here. Unrelated Sprite modes are not admitted by
+this qualification.
+
+The independent current native callback proof covers 1,600 complete
+authored raw images, including 739 partial and 784 disjoint cases.
+The ordinary authored fixture covers all 25 raw selectors in each
+source format, both auxiliary formats, clipping, ordered filters,
+real revision mutation, disjoint/stale, explicit rebind and detach.
+It previously failed strict boot at its first filtered draw. The
+held implementation yields 116 VM ticks and 58 dirty full 800x600
+normalized RGBA frames, with 54 compute operations, one ordered
+base raster per frame, and no CPU frame. All 58 full frames and six
+additional small independent cases match the original callback
+reference via the actual compiled Vulkan shader. The final hosted
+normal GPU and Stage2/Stage3 gates are still required; these are
+local physical software-Vulkan and authored native controls, not
+stock title, hardware handset, raw spare-byte or complete renderer
+acceptance.

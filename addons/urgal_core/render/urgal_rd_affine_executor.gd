@@ -237,6 +237,17 @@ uvec4 native_rgbx_sample(ivec2 local) {
 		uint mask_byte=uint(floor(texelFetch(secondary_image,p.src.zw+local,0).r*255.0+0.5));
 		return mask_byte==0u ? uvec4(0) : uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
 	}
+	if(p.axis_bounds.w==-5){
+		// 40BD20 promotion then 417310 in-place auxiliary mask. The
+		// smaller clipped descriptor leaves the copied tail untouched.
+		uvec4 s=uvec4(floor(texelFetch(source_image,p.src.xy+local,0)*255.0+0.5));
+		if(p.axis.z==1)s.a=255u;
+		if(local.x<p.axis.x&&local.y<p.axis.y){
+			uvec4 m=uvec4(floor(texelFetch(secondary_image,p.src.zw+local,0)*255.0+0.5));
+			s.a=(s.a*(p.axis.w==3?m.r:m.a))>>8u;
+		}
+		return s;
+	}
 	if(p.axis_bounds.w==-1||p.axis_bounds.w==-4){
 		// 419500: format-2 intermediate sampled in-place by the final
 		// destination blitter. Threshold zero clears hidden RGB too.
@@ -389,7 +400,7 @@ void main() {
 	}
 	uint coverage=uint(p.level.x);
 	int operation=p.level.w;
-	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==14||p.axis_bounds.w==-3||p.axis_bounds.w==-4||p.axis_bounds.w==22||p.axis_bounds.w==17||p.axis_bounds.w==18
+	bool current_raw=(p.axis_bounds.w==13||p.axis_bounds.w==14||p.axis_bounds.w==-3||p.axis_bounds.w==-4||p.axis_bounds.w==-5||p.axis_bounds.w==22||p.axis_bounds.w==17||p.axis_bounds.w==18
 		||((p.axis_bounds.z&2)==2&&(p.axis_bounds.w>=1&&p.axis_bounds.w<=4||p.axis_bounds.w==11||p.axis_bounds.w==12)));
 	// FF p>=4 delegates to native mode0, not a fractional opacity.
 	// Reuse its exact source1/2 and ARGB pair/odd-tail branches below.

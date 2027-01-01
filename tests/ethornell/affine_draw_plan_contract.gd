@@ -723,6 +723,34 @@ func _initialize() -> void:
 	assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
 	print("NATIVE_SPRITE_MASK_FILTER_PLAN=PASS BOTH_FORMATS_ALL25_CURRENT_TEMP_NOOP_PROFILE_SLOT_ALIAS_DIRECT_NEGATIVES")
 
+	var aux:=legacy.duplicate(true)
+	aux.rect=[0,2,2,2];aux.clip=null;aux.src=[0,0,1,1];aux.sampling="nearest"
+	aux.native_rgbx_raw_profile="bgi_16562_argb_to_rgbx"
+	aux.native_rgbx_mask={"kind":"plain_aux","texture":"img_aaaaaaaaaaaaaaaa","texture_id":2,"revision":"2",
+		"src":[0,0,0.5,1],"format":3,"source_format":1}
+	aux.native_rgbx_mask.color_filters={"texture":"img_ffffffffffffffff","texture_id":4,"revision":"4","count":3}
+	for sf in [1,2]:
+		for mf in [2,3]:
+			aux.native_rgbx_mask.source_format=sf;aux.native_rgbx_mask.format=mf;legacy_plan.commands[1]=aux
+			var compiled_aux:=Plan.compile(legacy_plan,sprite_filter_packet.packet,11)
+			assert(compiled_aux.ok and compiled_aux.draws.size()==1)
+			var words:PackedInt32Array=compiled_aux.draws[0].constants.to_int32_array()
+			assert(words[12]==1 and words[13]==2 and words[14]==sf and words[15]==mf and words[22]==3<<8 and words[23]==-5)
+	for invalid:Array in [["source_format",3],["format",1],["texture",legacy.texture],["texture","img_9999999999999999"],
+		["src",[0,0,0,1]],["src",[0,0,1.5,1]],["src",[0,0,0.4,1]],["src",[0.5,0,1,1]],
+		["threshold",0],["shift",0],["direct",false],["coefficients",masked.native_rgbx_mask.coefficients]]:
+		var changed:=aux.duplicate(true);changed.native_rgbx_mask[invalid[0]]=invalid[1];legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	for invalid:Array in [["native_rgbx_raw_profile",null],["native_bitmap_format",1],["clip",[0,2,1,2]],["rect",[-1,2,2,2]],["sampling","linear"]]:
+		var changed:=aux.duplicate(true);changed[invalid[0]]=invalid[1];legacy_plan.commands[1]=changed
+		assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	aux.blend="legacy_rgbx_fade";aux.native_blend=0xc1;legacy_plan.commands[1]=aux
+	var aux_noop:=Plan.compile(legacy_plan,sprite_filter_packet.packet,11)
+	assert(aux_noop.ok and aux_noop.draws.is_empty())
+	aux.native_rgbx_mask.color_filters.texture=legacy.texture;legacy_plan.commands[1]=aux
+	assert(not Plan.compile(legacy_plan,sprite_filter_packet.packet,11).ok)
+	print("NATIVE_CURRENT_PLAIN_AUX_PLAN=PASS BOTH_SOURCE_MASK_FORMATS_PARTIAL_CLIPPED_TEMP_FILTER_NOOP_NEGATIVES")
+
 	# Binary native ARGB gate has independent direct Q7 and zero-word
 	# intermediate semantics, not the graded Sprite mode3 mask.
 	var binary_gate:=legacy.duplicate(true)

@@ -292,6 +292,72 @@ def write_current_back_masked_pair_reference(directory: Path)->None:
     write_exact_sparse_rgbx_reference(directory,"ethornell.native-current-back-masked-pair-oracle.v1",phases,(0,0,0,255),{5:(255,255,255,255),11:(255,255,255,255)})
 
 
+def write_current_plain_aux_reference(directory: Path)->None:
+    # Original 40BD20 copy, descriptor-local 417310 auxiliary mask,
+    # ordered in-place property11 and final actual current 40B6B0.
+    phases=[
+        (1, 'AAAAAGNgHwEAAABcaSQCAAAAPmcpAwAAADhvKyADAABDFzQhAwAAJBU5IgMAADUePiMDAAAwG0I=', '81cf7ab292a236bc7c916d5bcf463e296552a551850c318808b8c466b8ff8091'),
+        (2, 'AAAAADSKIAEAAAATvw4EAAAARaovIAMAAFajOiEDAABldUAiAwAAd5VPJAMAAJmIZUAGAACpgXBBBgAAunp7QgYAAMtzhUMGAADcbJBEBgAA7GWb', 'b6053d77845e10d5deb8962f2ac1fc167c91931d4a2f4b591d5e7003c95e2834'),
+        (4, 'IgMAAAy5CSMDAAAbsxMkAwAAKq0dJQMAADmnJiYDAABIoTBCBgAAV5s6QwYAAGaUQ0QGAAB1jk1FBgAAhIhXRgYAAJOCYWIJAACifGpjCQAAsXV0ZAkAAMBvfmUJAADPaYdmCQAA3mOR', 'eb7708ddace8d27f3a9372677a960b1ced01a2fb96232fb8134c37588f424c1e'),
+        (6, 'BAAAAIh6RAUAAACFeUYGAAAAdnhIBwAAAHN9SSQDAAB4UU4lAwAAaVBQJgMAAHJUUicDAABvU1Q=', 'b8acc116371222af8185a5110620ae25668acdcc15404223935cdccbe2c29788'),
+        (8, 'QAYAAAAAAEEGAAAAAABCBgAAAAAAQwYAAAAAAA==', '8cdb21719d627617a280dba02e5f64d78d26a380c934fad007a150cdd5978d59'),
+        (10, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (12, 'AgAAAGBRKwMAAABLTy8EAAAAXGgkBQAAAD5lKAYAAAA4byoiAwAARV08IwMAAD9bQCQDAAAkFDklAwAANR07JgMAADAaPw==', '76e0637d1e9d5632e58d8a6d120597f0c6940ff20bd600d9fe1e0dc995ce5768'),
+        (14, 'BAAAAGVePQUAAABmXT4GAAAAaF0/BwAAAGlcQCQDAABrW0IlAwAAbFtDJgMAAGxaQycDAABuWURDBgAAb1lFRAYAAHBZRkUGAABxWEZGBgAAclhHRwYAAHNXSA==', 'b6589e825e1d6945b93033d89954811d1e91239ad2e9c88f9fc98f58a44a9ec5'),
+        (16, 'QAYAADIoHkEGAAAyKB5CBgAAMigeQwYAADIoHmAJAAAyKB5hCQAAMigeYgkAADIoHmMJAAAyKB4=', '43326eb63866b1c63c82668bb82576cbb75e0d2494fc5b4c40447ba122c443db'),
+        (18, 'AAAAAFZCJAEAAABSQxYEAAAAMU0cIAMAAD5MHiEDAAA8SC4iAwAAIRQiJAMAACsYJQ==', '48eb3a10cfaac2664b5c5e0941db48f2c6b67cdf08ef2c04e98645b5d2ddf17e'),
+        (20, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (22, 'JAMAAHX/SSUDAACG/1QmAwAAl/9fJwMAAKf5akMGAAC48nVEBgAAyet/RQYAANrkikYGAADq3ZVHBgAA+9agYwkAAP/Pq2QJAAD/ybZlCQAA/8LAZgkAAP+7y2cJAAD/tNY=', 'cf048b8e349c35a760d1fc08e876c7bc66837ba8b2f381c45caaa04f9fc0aec9'),
+        (24, 'AAAAACQOLgEAAAApBikCAAAARAgmAwAAAEoAJCADAABAThshAwAAW1AXIgMAAEtIEyMDAABRSxE=', '8dc4e2a194f6e14253a7a91faa8e38e9f9f3ad75a9a9e161401767a4aaf942ce'),
+        (26, 'AAAAAEtLLQEAAAA2Rh8EAAAAP0IjIAMAAENBJCEDAABVSDEiAwAAST8nJAMAAFA9KUAGAABTPCtBBgAAVjssQgYAAFo6LUMGAABdOS9EBgAAYDcw', '38c9276619b373c1342f89a8d6fedda9adb92b2ea7c3e4521bbe74528dfa67da'),
+        (28, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (30, 'BAAAABkUDwUAAAAZFA8GAAAAGRQPBwAAABkUDyQDAAAZFA8lAwAAGRQPJgMAABkUDycDAAAZFA8=', '5a91ee93ddbd5189e1aaa331fe6067b11f34bf66351f5d8736d533f6a5e1ad8a'),
+        (32, 'AAAAADljIQEAAABAYSMCAAAARl8mAwAAAExdKSADAABaWC4hAwAAYFYwIgMAAGdUMyMDAABtUjVABgAAkUw6QQYAAJ9IPkIGAACsRENDBgAAuT9I', '55fbf26c3e5e8c74212560632a50b0b9e5bec34a9cd03bb0b45d9d431033aa17'),
+        (34, 'IAMAAAuoByEDAAA+eCQiAwAAI5cQJAMAADqHGkAGAABGfh5BBgAAUnYjQgYAAF1tJ0MGAABuZCtEBgAAgVwwYAkAAJRTNGEJAACmTDpiCQAAuEhGYwkAAMtFVWQJAADeQGQ=', 'fdd41808470998a4b91bca2cb581141694ce0f57c35dc4864234ee27fe951fd6'),
+        (36, 'BAAAAAAAAAUAAAAAAAAGAAAAAAAAJAMAAAAAACUDAAAAAAAmAwAAAAAA', '2d793ab43d5fe4fc4b26d4ae4c4113655a5948091016cfd3bf7d04a2fb0d9237'),
+        (38, 'AwAAAAAAAAQAAAAAAAAFAAAAAAAABgAAAAAAAAcAAAAAAAAjAwAAAAAAJAMAAAAAACUDAAAAAAAmAwAAAAAAJwMAAAAAAEMGAAAAAABEBgAAAAAARQYAAAAAAEYGAAAAAABHBgAAAAAA', '7f3b72a004d1ffa831883cc9125dbe927fb144ee027ee9901349455f6a75d258'),
+        (40, 'IAMAABG9DSEDAAAitxgiAwAAM7AjIwMAAEOpLkAGAABnnkVBBgAAeJdQQgYAAImQW0MGAACaiWZgCQAAvHt8YQkAAM10h2IJAADebZJjCQAA72ad', '27a0bd9a1cac04a4c9aaf3eff01aeb4df231c87c1bbbfe55c9d3a299e01cb207'),
+        (42, 'AAAAAGBRKwEAAABiXx8EAAAAOG8qIAMAAEhsLyEDAAA/W0AiAwAAJBQ5JAMAADAaPw==', '1ed6b6d623d6e1e7d3932f3b2323bbb68cb30dcc261f4e07b131a85557a96d6d'),
+        (44, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (46, 'IwMAADKMHyQDAAA7iCUlAwAAQ4UqJgMAAEyBMCcDAABUfjVDBgAAXXo7RAYAAGV3QEUGAABuc0ZGBgAAdnBLRwYAAH9sUWMJAACHaVZkCQAAkGVcZQkAAJhiYWYJAAChXmdnCQAAqVts', '2b3aee4b43aaa6a1a41350c506efa78f2cd0f9a65793af961e5171634df9fa6b'),
+        (48, 'AAAAAAAAAAEAAAAAAAACAAAAAAAAAwAAAAAAACADAAAAAAAhAwAAAAAAIgMAAAAAACMDAAAAAAA=', '058126946d8e7e977843930d4a344dbc9286ee97655fd4ce93a0fc192b228831'),
+        (50, 'AAAAAEtQLwEAAABcaSQgAwAAP1tAIQMAACQVOQ==', '8646bb7973341b44f18119a32c3dd408d23ca2264809a870715f141f035d367a'),
+        (52, 'AAAAADSKIAEAAAA8hiUgAwAAVqM6IQMAAGRiPiIDAAB3lU9ABgAAqYFwQQYAAI5kW0IGAADLc4U=', '1086936c99ac19f1c61a3a5e856e91a508942f6057ebb0b061984c5e312e1ffa'),
+        (54, 'IgMAAA25CiMDAABAgSckAwAAKq0dQgYAAFebOkMGAABlcj9EBgAAdY5NYgkAAKJ8amMJAACKYlhkCQAAwG9+', '7282756d346d62554f85c9a3d1ad017cc23111375086c478c39e3211b12b56c1'),
+        (56, 'BAAAAHBjRAUAAACFeUYkAwAAamlMJQMAAGlQUA==', 'a27fd34d348767b37e3eb8e8b6db22b1f93905b0ce774522006d8a967007b986'),
+        (58, 'QAYAAAkVAEEGAAAAAAA=', '5fdc6814010797b6649021518459ddfdf91a6cded08018249def5a146d42a0c6'),
+        (60, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (62, 'AgAAAGBRKwMAAABaTjcEAAAAXGgkIgMAAEVdPCMDAABSUj4kAwAAJBQ5', '1c3aba864a6a8cf370827778c96ba970c664dfb7253f4cfb277da25f95b5233b'),
+        (64, 'BAAAAGRXPAUAAABmXT4kAwAAaFY/JQMAAGxbQ0MGAABvWUVEBgAAalVBRQYAAHFYRg==', '68ebc17bdc1d6f3a41915d34c496fd36667d043503fa769ba8a598b5112dc96a'),
+        (66, 'QAYAAEs8LUEGAAAyKB5gCQAASzwtYQkAADIoHg==', '67a912044eef7e7973c4db94ae8946ee54b9c04e700f47904c5789cfbf330324'),
+        (68, 'AAAAAFZCJAEAAABGQSYgAwAAPkweIQMAAFJMNyIDAAAhFCI=', '78efb88aebea9eadd6c1d3b46cbb6d30abfd84cd7ffd04710f7a72254d38ff23'),
+        (70, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (72, 'JAMAAGytQiUDAACG/1RDBgAAuPJ1RAYAAJWcXUUGAADa5IpjCQAA/8+rZAkAAL+LeGUJAAD/wsA=', 'ee5118c7bd79ef95bf00f9308ea8a9014f8741bf07d881ed0a01d21cda060d90'),
+        (74, 'AAAAAE8uLQEAAAApBikgAwAAWiQeIQMAAFtQFw==', 'a6ed4fb3385d93b5468fdc05f7ff02f55fc3df04a207c15011af353e38392445'),
+        (76, 'AAAAAEtLLQEAAABNSy4gAwAAQ0EkIQMAAFxMNiIDAABJPydABgAAUzwrQQYAAF1FNEIGAABaOi0=', '9b371d574d42591285d418af49d6be201007a1c8e5440d5175fd16892b5d554d'),
+        (78, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (80, 'BAAAADIoHgUAAAAZFA8kAwAAMigeJQMAABkUDw==', 'e168ab7dcb5cce1a1f563af18a1d0514c5dd80a1fa2b6dcb8361e62f15669b26'),
+        (82, 'AAAAAE5ZLgEAAABAYSMgAwAAX1Q1IQMAAGBWMEAGAAB6TjtBBgAAn0g+QgYAAGRPPA==', 'eed96942c42ade50559978e555b20ebe0601478673035a1a7f9032d106729675'),
+        (84, 'IAMAAAuoCCEDAABRZDAiAwAAI5cQQAYAAEZ+HkEGAABbYy9CBgAAXW0nQwYAAGRQO2AJAACTUzRhCQAAhU47YgkAALhIRmMJAABkTzw=', 'b720e3a7599c9ba9451de0ff195235c7e56199905df39b21147a78396e2eb141'),
+        (86, 'BAAAAAAAACQDAAAAAAA=', 'e4acd9961b977c71eee02b736cdd393893dd2338e40ce8c6d90eef1885e9056a'),
+        (88, 'AwAAAAAAAAQAAAAAAAAFAAAAAAAABgAAAAAAAAcAAAAAAAAjAwAAAAAAJAMAAAAAACUDAAAAAAAmAwAAAAAAJwMAAAAAAEMGAAAAAABEBgAAAAAARQYAAAAAAEYGAAAAAABHBgAAAAAA', '7f3b72a004d1ffa831883cc9125dbe927fb144ee027ee9901349455f6a75d258'),
+        (90, 'IAMAAAheBiEDAAAitxgiAwAAAAAAIwMAAAAAAEAGAAAyTSFBBgAAeJdQQgYAAAAAAEMGAAAAAABgCQAAXDw9YQkAAM10h2IJAAAAAABjCQAAAAAA', '4b7f6ab467f165fb6a605afe31f81a04ba83b0c006cc7b7eb70d930e6cd6a034'),
+        (92, 'AAAAAGBRKwEAAABLTy8gAwAASGwvIQMAAFJSPiIDAAAkFDk=', '67bae9a98e0f43de167305c935dad0ffd639cd6f3e3fbacd876e6dbba7dc2445'),
+        (94, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (96, 'IwMAADKMHyQDAAA7iCUlAwAAQ4UqJgMAAEyBMCcDAABUfjVDBgAAXXo7RAYAAGV3QEUGAABuc0ZGBgAAdnBLRwYAAH9sUWMJAACHaVZkCQAAkGVcZQkAAJhiYWYJAAChXmdnCQAAqVts', '2b3aee4b43aaa6a1a41350c506efa78f2cd0f9a65793af961e5171634df9fa6b'),
+        (98, 'AAAAAAAAAAEAAAAAAAACAAAAAAAAAwAAAAAAACADAAAAAAAhAwAAAAAAIgMAAAAAACMDAAAAAAA=', '058126946d8e7e977843930d4a344dbc9286ee97655fd4ce93a0fc192b228831'),
+        (100, 'AAAAAALGAwEAAAA7hyUCAAAAI7oZIAMAAFajOiEDAABldkAiAwAAeJdQQAYAAKuCcUEGAACPZVtCBgAAzXSH', '8d3e5a1fea17336f60a3d0318e06917f0b72f7de807501a8df118f911bfb2949'),
+        (102, 'AAAAADOLHwEAAABQazACAAAARIQqIAMAAF15OyEDAABkYj4iAwAAbXJFQAYAAKuCcUEGAACPZVtCBgAAzXSH', '07bc9df77030e316016401e36fcfaf10bc72a2f027de250a1b08d89872eb6cbd'),
+        (104, 'AAAAADOLHwEAAABQazACAAAARIQqIAMAAF15OyEDAABkYj4iAwAAbXJFQAYAAKuCcUEGAACPZVtCBgAAzXSH', '07bc9df77030e316016401e36fcfaf10bc72a2f027de250a1b08d89872eb6cbd'),
+        (106, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (108, 'AAAAADOLHwEAAABQazACAAAARIQqIAMAAF15OyEDAABkYj4iAwAAbXJFQAYAAKuCcUEGAACPZVtCBgAAzXSH', '07bc9df77030e316016401e36fcfaf10bc72a2f027de250a1b08d89872eb6cbd'),
+        (110, '', '9f314b91b8ec1f3cd040c9b74534fbd2a1f15e070cac77f8ab00e8db720dfcf5'),
+        (112, 'AAAAADOLHwEAAABQazACAAAARIQqIAMAAF15OyEDAABkYj4iAwAAbXJFQAYAAKuCcUEGAACPZVtCBgAAzXSH', '07bc9df77030e316016401e36fcfaf10bc72a2f027de250a1b08d89872eb6cbd'),
+        (114, 'AAAAAAHIAwEAAAA7hyUCAAAAI7oZIAMAAFalOiEDAABldkAiAwAAeJdQQAYAAKuCcUEGAACPZVtCBgAAzXSH', '0da307e671bf11fbfc23c27bf8c5a4e88edf27f0f1193246a4adbaf23c7e4b5c'),
+    ]
+    write_exact_sparse_rgbx_reference(directory,"ethornell.native-current-plain-aux-oracle.v1",phases,(100,80,60,255))
+
+
 def write_mode6_projected_reference(directory: Path,kind:str,phases:list)->None:
     write_exact_sparse_rgbx_reference(directory,"ethornell.native-mode6-"+kind+"-oracle.v1",phases,(100,80,60,255))
 
@@ -1704,6 +1770,8 @@ def main() -> None:
         raise RuntimeError("Ordinary retained Rain source contract not witnessed")
     if "ETHORNELL_HOST_MESSAGES=PASS FORMS=5 CASES=16 EXACT_BRANCH_AND_SAVE PAUSED_CLOCK_OWNER" not in native:
         raise RuntimeError("Native host message contract not witnessed")
+    if "ETHORNELL_NATIVE_CURRENT_PLAIN_AUX=PASS BOTH_SOURCE_MASK_FORMATS_ALL25_RAW_PARTIAL_CLIP_FILTERS_LIVE_GENERATION 58_ACTUAL_PHASES" not in native:
+        raise RuntimeError("Native current plain auxiliary Sprite contract not witnessed")
     # Same exact authored fixture for normal launcher, two patch conditions.
     game = scratch / "game"
     run([proof, "--fixture", game, TONE], env=env, timeout=60)
@@ -1722,6 +1790,8 @@ def main() -> None:
     run([proof,"--current-back-pair-fixture",current_back_pair_game],env=env,timeout=60)
     current_back_masked_pair_game=scratch/"current-back-masked-pair-game"
     run([proof,"--current-back-masked-pair-fixture",current_back_masked_pair_game],env=env,timeout=60)
+    current_plain_aux_game=scratch/"current-plain-aux-game"
+    run([proof,"--current-plain-aux-fixture",current_plain_aux_game],env=env,timeout=60)
     mode2_game = scratch / "mode2-nearest-game"
     run([proof,"--mode2-nearest-fixture",mode2_game],env=env,timeout=60)
     mode5_game = scratch / "mode5-raw-game"
@@ -2551,6 +2621,16 @@ def main() -> None:
         if ("ETHORNELL_CURRENT_BACK_MASKED_PAIR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=25 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_RAW_SECONDARY_SPECIALIZED_PRIMARY_MISMATCH_CLIP_ALIAS" not in current_back_masked_pair_gpu
                 or "SCRIPT ERROR" in current_back_masked_pair_gpu or "ObjectDB instance" in current_back_masked_pair_gpu):
             raise RuntimeError("Actual ordinary current masked BackF native role matrix failed")
+        current_plain_aux_reference=scratch/"current-plain-aux-reference"
+        write_current_plain_aux_reference(current_plain_aux_reference)
+        current_plain_aux_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+            godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+            "--script","res://tests/ethornell/timed_native_transition.gd","--",current_plain_aux_game,scratch/"current-plain-aux-save",
+            launcher_core.parent,"current-plain-aux-vulkan",current_plain_aux_reference],env=env,capture=True,timeout=150)
+        print(current_plain_aux_gpu,end="")
+        if ("ETHORNELL_CURRENT_PLAIN_AUX_NORMAL=PASS BACKEND=VULKAN VM_STEPS=116 DIRTY_FRAMES=58 EXACT_RGBA CPU_SUBMISSIONS=0 BOTH_SOURCE_MASK_FORMATS_ALL25_RAW_PARTIAL_FILTER_GENERATION" not in current_plain_aux_gpu
+                or "SCRIPT ERROR" in current_plain_aux_gpu or "ObjectDB instance" in current_plain_aux_gpu):
+            raise RuntimeError("Actual ordinary current Sprite auxiliary mask matrix failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 

@@ -369,6 +369,13 @@ impl PlanHost {
                                         "revision":source.info().revision.to_string(),"count":filters.count});
                                 }
                             }
+                            NativeRgbxMaskKind::PlainAux{source_format,mask_format,color_filters}=>{
+                                value["kind"]=json!("plain_aux");value["source_format"]=json!(source_format);value["format"]=json!(mask_format);
+                                if let Some(filters)=color_filters{
+                                    let source=by_id.get(&filters.coefficient_texture).ok_or(BAD)?;
+                                    value["color_filters"]=json!({"texture":source.frame().key(),"texture_id":source.info().id,"revision":source.info().revision.to_string(),"count":filters.count});
+                                }
+                            }
                             NativeRgbxMaskKind::BinaryArgbGate{direct}=>{
                                 value["kind"]=json!("binary_argb_gate");value["direct"]=json!(direct);
                             }

@@ -1319,6 +1319,55 @@ void plain_filter_fixture(const fs::path& root,int variant=0,bool raw_matrix=fal
     bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
 }
 
+// Current unlinked plain Sprite auxiliary bitmap, real source and mask
+// allocations and property11 applied after the clipped native copy/mask.
+constexpr std::array<int,25> CURRENT_AUX_SELECTORS{0,1,0x20,2,3,4,5,6,7,8,9,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x40,0x41,0x80,0xc0,0xc1,0xf0,0xff};
+void current_plain_aux_fixture(const fs::path& root){
+    Bytes bp;
+    const auto push=[&](int32_t v){
+        if(v>=-128&&v<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(v)});
+        else if(v>=-32768&&v<=32767)bp.insert(bp.end(),{1,static_cast<uint8_t>(v),static_cast<uint8_t>(static_cast<uint32_t>(v)>>8)});
+        else{bp.push_back(2);for(unsigned i=0;i<4;++i)bp.push_back(static_cast<uint8_t>(static_cast<uint32_t>(v)>>(8*i)));}
+    };
+    const auto call=[&](uint8_t group,uint8_t op,std::initializer_list<int32_t> args={}){for(auto v:args)push(v);bp.insert(bp.end(),{group,op});};
+    const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    call(0x80,0x60,{2,0,0});call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0064503c});call(0x90,0x40,{10});call(0x90,0x4c,{1,1});
+    constexpr std::array<uint32_t,5> alpha{254,127,255,1,0};
+    for(int fmt:{1,2}){
+        call(0x90,0x11,{10+fmt,5,3,fmt});call(0x90,0x11,{13,1,1,fmt});
+        for(int i=0;i<15;++i){
+            const uint32_t color=((fmt==2?alpha.at(static_cast<size_t>(i%5)):0u)<<24)|(uint32_t(17*i+1)<<16)|(uint32_t(200-7*i)<<8)|uint32_t(3+11*i);
+            call(0x90,0x13,{13,static_cast<int32_t>(color)});call(0x90,0x18,{10+fmt,i%5,i/5,13,128,0});
+        }
+    }
+    call(0x90,0x11,{16,4,2,3});call(0x90,0x11,{17,4,2,2});call(0x90,0x11,{18,1,1,2});
+    for(int i=0;i<8;++i){
+        const uint32_t color=(alpha.at(static_cast<size_t>((i+1)%5))<<24)|(uint32_t(19*i+2)<<16)|(uint32_t(180-9*i)<<8)|uint32_t(13*i+7);
+        call(0x90,0x13,{18,static_cast<int32_t>(color)});call(0x90,0x18,{17,i%4,i/4,18,128,0});
+    }
+    call(0x90,0x50);constexpr int32_t sprite=std::numeric_limits<int32_t>::min();
+    const auto filter=[&](int slot,int kind,uint32_t strength,uint32_t color){call(0x90,0x38,{sprite,0x11,static_cast<int32_t>((strength<<16)|(uint32_t(kind)<<8)|uint32_t(slot)),static_cast<int32_t>(color)});};
+    for(int sf:{1,2})for(size_t i=0;i<CURRENT_AUX_SELECTORS.size();++i){
+        const int raw=CURRENT_AUX_SELECTORS.at(i),p=raw==0xff?3:std::array<int,5>{0,1,27,128,255}.at(i%5);
+        const int x=std::array<int,4>{-1,0,2,3}.at(i%4),y=std::array<int,3>{-1,0,1}.at(i%3);
+        call(0x90,0x56,{sprite,x,y,10+sf,raw,p,100});
+        call(0x90,0x13,{16,int(alpha.at(i%5))});call(0x90,0x55,{sprite,(i%2==0?16:17)});
+        if(i%3==0){filter(0,3,127,0);filter(1,1,256,0xef3801);filter(2,5,129,0x80f00419u);}
+        else{filter(0,0,0,0);filter(1,0,0,0);filter(2,0,0,0);}
+        call(0x90,0x54,{sprite,1});wait();
+    }
+    filter(0,0,0,0);filter(1,0,0,0);filter(2,0,0,0);
+    call(0x90,0x56,{sprite,0,0,12,1,0,100});call(0x90,0x55,{sprite,16});call(0x90,0x54,{sprite,1});call(0x90,0x13,{16,255});wait();
+    call(0x90,0x13,{16,128});wait(); // same bound generation, new mask content
+    call(0x90,0x13,{16,128});wait(); // explicit same-value write is a new source revision
+    call(0x90,0x33,{sprite,8,0});wait(); // disjoint mask, genuine no-draw
+    call(0x90,0x33,{sprite,0,0});wait();
+    call(0x90,0x11,{16,4,2,3});call(0x90,0x13,{16,127});wait(); // stale mask generation
+    call(0x90,0x55,{sprite,16});wait(); // explicit rebind
+    call(0x90,0x55,{sprite,-1});wait(); // ordinary unmasked again
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);write_bgi_version_resource(root,2,72);
+}
+
 // Native RGB1 modes2/5 use a format2 transformed intermediate before
 // property11; source2 direct-alpha is intentionally a separate branch.
 void fixed16_filter_fixture(const fs::path& root,int variant=0){
@@ -2826,6 +2875,9 @@ int main(int argc, char** argv) {
     }
     if (argc==3&&std::string_view(argv[1])=="--transformed-current-selectors-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));plain_filter_fixture(root,0,true,true);return 0;
+    }
+    if(argc==3&&std::string_view(argv[1])=="--current-plain-aux-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));current_plain_aux_fixture(root);return 0;
     }
     if (argc==3&&std::string_view(argv[1])=="--plain-current-selectors-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));plain_filter_fixture(root,0,true);return 0;
@@ -4582,6 +4634,43 @@ int main(int argc, char** argv) {
             assert(phases==15);
             if(argb){std::puts("ETHORNELL_NATIVE_MODE6_ARGB_DUAL_MIP=PASS FIFTEEN_ACTUAL_PHASES NAMED_RAW_RECIPROCAL_FOUR_ODD_RETAINED_LEVELS_EXPLICIT_PARTIAL_ALIAS_AND_RELEASE");continue;}
             std::puts("ETHORNELL_NATIVE_MODE6_DUAL_MIP=PASS FIFTEEN_ACTUAL_PHASES FOUR_RETAINED_LEVELS_ODD_PAVGB_EXPLICIT_PARTIAL_LIVE_RAW_ALIAS_RELEASE");
+        }
+        {
+            const auto game=root/"current-plain-aux";current_plain_aux_fixture(game);
+            Session strict(api,game,root/"current-plain-aux-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phase=0;
+            for(int tick=1;tick<=116;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);const bool dirty=tick==1||(tick<116&&tick%2==0);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==dirty&&bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==116));
+                if(!dirty)continue;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                const bool no_draw=tick==106||tick==110,unmasked=tick==114;
+                const bool masked=!no_draw&&!unmasked,filtered=phase<50&&(phase%25)%3==0;
+                assert(json.find(R"("logical_width":800)")!=std::string_view::npos&&json.find(R"("logical_height":600)")!=std::string_view::npos);
+                assert((json.find(R"("kind":"plain_aux")")!=std::string_view::npos)==masked);
+                assert((json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==!no_draw);
+                assert(view.texture_count==1u+static_cast<unsigned>(!no_draw)+static_cast<unsigned>(masked)+static_cast<unsigned>(filtered));
+                if(masked){
+                    const int sf=phase<25?1:2,mf=phase<50&&(phase%25)%2==1?2:3;
+                    const auto raw=phase<50?CURRENT_AUX_SELECTORS.at(phase%25):1;
+                    assert(json.find("\"native_blend\":"+std::to_string(raw)+",")!=std::string_view::npos);
+                    assert(json.find("\"source_format\":"+std::to_string(sf))!=std::string_view::npos);
+                    assert(json.find("\"format\":"+std::to_string(mf)+",")!=std::string_view::npos);
+                    size_t source=0,aux=0,table=0;
+                    for(uint32_t i=0;i<view.texture_count;++i){const auto& tx=view.textures[i];
+                        if(tx.width==5&&tx.height==3){++source;assert(tx.byte_len==60);}
+                        else if(tx.width==4&&tx.height==2){++aux;assert(tx.byte_len==32);}
+                        else if(tx.width==2&&tx.height==3){++table;assert(tx.byte_len==24);}
+                        else assert(tx.width==800&&tx.height==600);
+                    }
+                    assert(source==1&&aux==1&&table==static_cast<size_t>(filtered));
+                }
+                ++phase;api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==58);
+            std::puts("ETHORNELL_NATIVE_CURRENT_PLAIN_AUX=PASS BOTH_SOURCE_MASK_FORMATS_ALL25_RAW_PARTIAL_CLIP_FILTERS_LIVE_GENERATION 58_ACTUAL_PHASES");
         }
         for(bool transformed:{false,true}){
             const auto game=root/(transformed?"transformed-current-selectors":"plain-current-selectors");plain_filter_fixture(game,0,true,transformed);
