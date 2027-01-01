@@ -117,6 +117,20 @@ fn ordered_fields(fields: &storage::Fields) -> String {
     }
     ordered(fields.entries())
 }
+// Rust Debug escapes codepoints as \u{...}; JSON receipt strings need
+// standard JSON escapes for source control-character formatting cases.
+fn json_string(s:&str)->String{
+    let mut out=String::from("\"");
+    for c in s.chars(){
+        match c {
+            '\"'=>out.push_str("\\\""),
+            '\\'=>out.push_str("\\\\"),
+            c if c<='\u{1f}'=>out.push_str(&format!("\\u{:04x}",c as u32)),
+            c=>out.push(c)
+        }
+    }
+    out.push('\"');out
+}
 fn receipt(value: &Value) -> String {
     match value {
         Value::Integer(v) => format!("[\"int\",{v}]"),
@@ -127,11 +141,13 @@ fn receipt(value: &Value) -> String {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         ),
-        Value::String(v) => format!("[\"str\",{v:?}]"),
+        Value::String(v) if v.chars().any(|c| c<'\u{20}'||matches!(c,'\u{85}'|'\u{2028}'|'\u{2029}')) => format!("[\"str_hex\",\"{}\"]",v.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>()),
+        Value::String(v) => format!("[\"str\",{}]",json_string(v)),
         Value::Array(v) => format!(
             "[\"array\",[{}]]",
             v.iter().map(receipt).collect::<Vec<_>>().join(",")
         ),
+        Value::RuntimeArray(_) | Value::RuntimeHash(_) => panic!("live compound in admission-only receipt"),
         Value::Null => "[\"null\"]".into(),
         Value::Hash(v) | Value::Group(v) => format!("[\"dict\",{}]", ordered_fields(v)),
         Value::Object(v) => format!("[\"object\",{:?},{}]", v.class, ordered_fields(&v.fields)),
@@ -189,11 +205,20 @@ fn vm_error(error: pure_vm::Error) -> String {
         E::IpRange(ip) => format!("指令指针超出范围: 0x{ip:X}"),
         E::IpBoundary(ip) => format!("指令指针不在已验证的指令边界：0x{ip:X}"),
         E::StoreStackUnderflow { actual } => format!("store 指令栈元素不足（需要至少2个，实际 {actual}）"),
+        E::NewLocalFrameMissing(name) => format!("在全局作用域尝试创建本地变量 {name}"),
+        E::TryScope => "CSX 异常作用域无效或超过上限。".into(),
+        E::CatchInvalid => "CSX catch 参数或作用域无效。".into(),
+        E::InvalidExceptionTarget(target) => format!("异常处理目标不是有效指令边界：0x{target:X}"),
+        E::ThrowForm {name,argc} => format!("不支持的 CSX throw 形式: {name} ({argc})"),
+        E::ThrowCorruptStack => "CSX throw 损坏了调用方求值栈。".into(),
+        E::UnhandledException {code,message} => format!("未捕获的 CSX 异常 {code}: {message}"),
+        E::LocalLimit => "函数局部变量数量超过上限 (65536)。".into(),
         E::LocalFrameMissing => "无法读取栈变量，栈帧为空。".into(),
         E::LocalIndex(i) => format!("局部变量索引超出范围：{i}"),
         E::CallDepthLimit => "调用深度超过上限 (1000)。".into(),
         E::BlockLimit => "函数作用域或局部变量数量超过上限。".into(),
         E::CallStackUnderflow { name, required, actual } => format!("call {name} 指令求值栈不足（需要 {required}，实际 {actual}）。"),
+        E::ArrayConcatLimit => "数组拼接结果超过上限 (65536)。".into(),
         E::StoreIndexLimit => "store 数组/字段索引超过上限。".into(),
         E::StackLimit => "求值栈超过上限 (65536)。".into(),
         E::StackUnderflow {
@@ -214,21 +239,53 @@ fn vm_error(error: pure_vm::Error) -> String {
         _ => panic!("unqualified execution in corpus: {error:?}"),
     }
 }
-fn item_receipt(vm: &pure_vm::PureVm, item:&pure_vm::Item) -> String {
-    use pure_vm::{Item,Lane};
-    match item {
-        Item::Value(v)=>receipt(v),
-        Item::Ref{lane,name}=>format!("[\"ref\",\"{}\",{name:?},{}]",match lane{Lane::Global=>"global",Lane::Data=>"data"},receipt(&vm.resolve(item).unwrap())),
-        Item::LocalRef(r)=>format!("[\"localref\",{},{:?},{}]",r.id(),r.name(),receipt(&vm.resolve(item).unwrap())),
+fn key_receipt(key:&storage::HashKey)->String{
+    match key {storage::HashKey::Integer(i)=>receipt(&Value::Integer(*i)),storage::HashKey::String(s)=>receipt(&Value::String(s.clone()))}
+}
+fn same_owner(a:&Value,b:&Value)->bool{
+    match(a,b){
+        (Value::RuntimeArray(a),Value::RuntimeArray(b))=>a.same_owner(b),
+        (Value::RuntimeHash(a),Value::RuntimeHash(b))=>a.same_owner(b),
+        _=>false
     }
 }
-fn items(vm:&pure_vm::PureVm, items:&[pure_vm::Item])->String {
-    items.iter().map(|v|item_receipt(vm,v)).collect::<Vec<_>>().join(",")
+fn exec_value(value:&Value, arrays:&mut Vec<Value>)->String {
+    if matches!(value,Value::RuntimeArray(_)|Value::RuntimeHash(_)){
+        let id=if let Some(i)=arrays.iter().position(|a|same_owner(a,value)){i+1}else{arrays.push(value.clone());arrays.len()};
+        match value {
+            Value::RuntimeArray(array)=>{
+                let values=array.snapshot().iter().map(|v|exec_value(v,arrays)).collect::<Vec<_>>().join(",");
+                format!("[\"array_live\",{id},[{values}]]")
+            }
+            Value::RuntimeHash(hash)=>{
+                let values=hash.snapshot().iter().map(|(k,v)|format!("[{},{}]",key_receipt(k),exec_value(v,arrays))).collect::<Vec<_>>().join(",");
+                format!("[\"hash_live\",{id},[{values}]]")
+            }
+            _=>unreachable!()
+        }
+    } else {receipt(value)}
+}
+fn exec_names(fields:&storage::Fields,arrays:&mut Vec<Value>)->String {
+    format!("[{}]",fields.entries().iter().map(|e|format!("[{:?},{}]",e.name,exec_value(&e.value,arrays))).collect::<Vec<_>>().join(","))
+}
+fn item_receipt(vm: &pure_vm::PureVm, item:&pure_vm::Item, arrays:&mut Vec<Value>) -> String {
+    use pure_vm::{Item,Lane};
+    match item {
+        Item::Value(v)=>exec_value(v,arrays),
+        Item::Ref{lane,name}=>format!("[\"ref\",\"{}\",{name:?},{}]",match lane{Lane::Global=>"global",Lane::Data=>"data"},exec_value(&vm.resolve(item).unwrap(),arrays)),
+        Item::LocalRef(r)=>format!("[\"localref\",{},{:?},{}]",r.id(),r.name(),exec_value(&vm.resolve(item).unwrap(),arrays)),
+        Item::HashRef{owner,key}=>format!("[\"hashref\",{},{},{}]",exec_value(&Value::RuntimeHash(owner.clone()),arrays),key_receipt(key),exec_value(&vm.resolve(item).unwrap(),arrays)),
+        Item::ArrayRef{owner,index}=>format!("[\"arrayref\",{},{index},{}]",exec_value(&Value::RuntimeArray(owner.clone()),arrays),exec_value(&vm.resolve(item).unwrap(),arrays)),
+    }
+}
+fn items(vm:&pure_vm::PureVm, items:&[pure_vm::Item],arrays:&mut Vec<Value>)->String {
+    items.iter().map(|v|item_receipt(vm,v,arrays)).collect::<Vec<_>>().join(",")
 }
 fn execution_case(i: usize, bytes: &[u8]) {
     use pure_vm::{Lane, PureVm, Step};
     let mut vm = PureVm::new(admit_program(bytes).unwrap(), 0);
     let mut steps = Vec::new();
+    let mut arrays=Vec::new();
     for _ in 0..16 {
         let result = vm.step();
         let (status, error) = match result {
@@ -236,21 +293,21 @@ fn execution_case(i: usize, bytes: &[u8]) {
             Ok(Step::Halted) => ("halted", String::new()),
             Err(e) => ("error", vm_error(e)),
         };
-        let stack = items(&vm,vm.stack());
-        let pending = items(&vm,vm.pending_args());
         let frames = vm.frames().iter().map(|frame| {
-            let locals = frame.locals().iter().map(|(n,v)| format!("[{n:?},{}]",item_receipt(&vm,v))).collect::<Vec<_>>().join(",");
-            format!("[{},{:?},{},{:?},{:?},[{locals}]]",frame.id,frame.name,frame.return_ip,frame.local_order,frame.block_locals)
+            let locals = frame.locals().iter().map(|(n,v)| format!("[{n:?},{}]",item_receipt(&vm,v,&mut arrays))).collect::<Vec<_>>().join(",");
+            let handlers=frame.exception_handlers.iter().map(|h|format!("[{},{},{},{}]",h.target,h.depth,h.locals,h.stack)).collect::<Vec<_>>().join(",");
+            let pending=frame.pending_catch.as_ref().map(|p|format!("[{},{}]",p.code,receipt(&Value::String(p.message.clone())))).unwrap_or("null".into());
+            format!("[{},{:?},{},{:?},{:?},[{locals}],{:?},{},[{handlers}],{pending}]",frame.id,frame.name,frame.return_ip,frame.local_order,frame.block_locals,frame.last_new_var_name,frame.last_new_stack_size)
         }).collect::<Vec<_>>().join(",");
-        let returned = vm.returned().map(receipt).unwrap_or("null".into());
+        let stack = items(&vm,vm.stack(),&mut arrays);
+        let pending = items(&vm,vm.pending_args(),&mut arrays);
+        let returned = vm.returned().map(|v|exec_value(v,&mut arrays)).unwrap_or("null".into());
         steps.push(format!(
             "[{status:?},{},{},[{stack}],{returned},{error:?},{},{},[{frames}],{},[{pending}]]",
-            vm.ip(),vm.executed(),ordered_fields(vm.names(Lane::Global)),
-            ordered_fields(vm.names(Lane::Data)),vm.pending_return_ip()
+            vm.ip(),vm.executed(),exec_names(vm.names(Lane::Global),&mut arrays),
+            exec_names(vm.names(Lane::Data),&mut arrays),vm.pending_return_ip()
         ));
-        if status != "running" {
-            break;
-        }
+        if status != "running" { break; }
     }
     println!("EXECUTIONCASE\t{i}\t[{}]", steps.join(","));
 }

@@ -1,7 +1,9 @@
-//! Executable SR01 families: relative control transfer, operand stack,
+//! Executable SR01 families: relative and same-image named control transfer, operand stack,
 //! return register, signed arithmetic/logic, valid authored calendar and
 //! explicit text barriers. No external script lookup or actual host rendering.
 #![forbid(unsafe_code)]
+
+use std::{cell::Cell, rc::Rc};
 
 use super::{
     calendar::{Calendar, Date},
@@ -11,6 +13,7 @@ use super::{
 
 const STACK_LIMIT: usize = 256;
 const FRAME_LIMIT: usize = 64;
+const SLOT_BANK_LEN: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -22,9 +25,15 @@ pub enum Stop {
     CallStackLimit,
     InvalidJumpTarget,
     InvalidCallTarget,
+    /// Legacy CALL_EXT_UNRESOLVED is a successful terminal instruction.
+    UnresolvedNamedCall,
+    /// Direct same-image ASCII calls are qualified; external image lookup,
+    /// dynamic string targets and unqualified decoded names are not.
+    UnsupportedNamedTarget,
     /// Calendar arithmetic is qualified only with an explicitly bound valid date.
     CalendarNotBound,
     TextHostNotBound,
+    SystemFlagsNotBound,
     TextGenerationExhausted,
     /// Source can store invalid MMDD, outside the native valid-date domain.
     UnsupportedCalendarDate(i64),
@@ -32,9 +41,10 @@ pub enum Stop {
     UnsupportedOpcode(u16),
 }
 
-/// Relative CALL records exactly the six packed signed32 words used by SR01.
+/// CALL records exactly the six packed signed32 words used by SR01.
 /// In this qualified family stack_base is zero and call_stack's return PC is
-/// identical to frame word 2. RET_REL does not restore stack or return register.
+/// identical to frame word 2. Relative RET leaves live stack/register, named
+/// RET restores the saved signed32 register and uses the popped-cell history.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RelativeFrame {
     pub words: [i32; 6],
@@ -50,12 +60,53 @@ pub struct Snapshot<'a> {
     pub stop: Option<Stop>,
 }
 
+/// A host-owned, explicitly shareable subset of HySystemData. No save IO.
+/// Cell values allow one owner thread to share flags across VM sessions without
+/// a mutable borrow escaping or pretending slot reset is system reset.
+#[derive(Clone)]
+pub struct SystemFlags {
+    state: Rc<Cell<(u64, bool)>>,
+}
+
+impl SystemFlags {
+    pub fn new(bits: u64, dirty: bool) -> Self {
+        Self {
+            state: Rc::new(Cell::new((bits, dirty))),
+        }
+    }
+
+    pub fn snapshot(&self) -> (u64, bool) {
+        self.state.get()
+    }
+
+    fn get(&self, index: i64) -> bool {
+        (0..64).contains(&index) && self.state.get().0 & (1u64 << index) != 0
+    }
+
+    fn set(&self, index: i64, enabled: bool) {
+        if !(0..64).contains(&index) {
+            return;
+        }
+        let (bits, _) = self.state.get();
+        let mask = 1u64 << index;
+        let next = if enabled { bits | mask } else { bits & !mask };
+        if next != bits {
+            self.state.set((next, true));
+        }
+    }
+}
+
 pub struct Vm<'a> {
     image: ScriptImage<'a>,
     pc: i64,
     stack: Vec<i64>,
     frames: Vec<RelativeFrame>,
+    named_depths: Vec<usize>,
+    popped_cells: [i64; STACK_LIMIT],
     ret_reg: i64,
+    flags: [i32; SLOT_BANK_LEN],
+    vars: [i32; SLOT_BANK_LEN],
+    system_flags: Option<SystemFlags>,
     executed: u64,
     stop: Option<Stop>,
     calendar: Option<Calendar>,
@@ -72,7 +123,12 @@ impl<'a> Vm<'a> {
             pc,
             stack: Vec::with_capacity(STACK_LIMIT),
             frames: Vec::with_capacity(FRAME_LIMIT),
+            named_depths: Vec::new(),
+            popped_cells: [0; STACK_LIMIT],
             ret_reg: 0,
+            flags: [0; SLOT_BANK_LEN],
+            vars: [0; SLOT_BANK_LEN],
+            system_flags: None,
             executed: 0,
             stop: None,
             calendar: None,
@@ -92,6 +148,12 @@ impl<'a> Vm<'a> {
         let mut vm = Self::with_calendar(image, calendar);
         vm.text = Some(text);
         vm
+    }
+
+    /// Bind the active profile flag subset before any system opcode executes.
+    /// Shared handles remain independent of slot banks and execution resets.
+    pub fn bind_system_flags(&mut self, flags: SystemFlags) {
+        self.system_flags = Some(flags);
     }
 
     pub fn text(&self) -> Option<&TextSession> {
@@ -127,6 +189,16 @@ impl<'a> Vm<'a> {
         &self.image
     }
 
+    pub fn has_named_call(&self) -> bool {
+        !self.named_depths.is_empty()
+    }
+
+    /// The two independent slot-local signed32 banks. Execution reset does
+    /// not erase them; system/profile flags and dynamic strings are separate.
+    pub fn slot_banks(&self) -> (&[i32; SLOT_BANK_LEN], &[i32; SLOT_BANK_LEN]) {
+        (&self.flags, &self.vars)
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
             pc: self.pc,
@@ -147,6 +219,8 @@ impl<'a> Vm<'a> {
             .map_or(0, |f| f.entry_pc as i64);
         self.stack.clear();
         self.frames.clear();
+        self.named_depths.clear();
+        self.popped_cells.fill(0);
         self.ret_reg = 0;
         self.executed = 0;
         self.stop = None;
@@ -156,7 +230,102 @@ impl<'a> Vm<'a> {
     }
 
     fn pop(&mut self) -> i64 {
-        self.stack.pop().unwrap_or(0)
+        let Some(value) = self.stack.pop() else {
+            return 0;
+        };
+        if self.has_named_call() {
+            self.popped_cells[self.stack.len()] = value;
+        }
+        value
+    }
+
+    /// Resolve only the source's direct, same-image ASCII name domain. Source
+    /// unresolved (including malformed prefix) is distinct from an unported
+    /// external/dynamic target. Capacity failure happens before target lookup.
+    fn named_target(&self) -> Result<Option<i64>, Stop> {
+        if self.stack.is_empty()
+            || self.stack.len() >= STACK_LIMIT
+            || self.frames.len() >= FRAME_LIMIT
+        {
+            return Ok(None);
+        }
+        let index = *self.stack.last().expect("checked nonempty stack");
+        if index & 0x8000_0000 != 0 {
+            return Err(Stop::UnsupportedNamedTarget);
+        }
+        let raw = self.image.raw_string(index).unwrap_or_default();
+        if !raw.is_ascii()
+            || self
+                .image
+                .functions()
+                .iter()
+                .any(|f| !f.raw_name.is_ascii())
+        {
+            return Err(Stop::UnsupportedNamedTarget);
+        }
+        let target = std::str::from_utf8(raw).expect("qualified ASCII");
+        let name = if let Some((prefix, name)) = target.split_once("::") {
+            if !prefix.is_empty() {
+                if prefix.len() != 7
+                    || !prefix[..3].eq_ignore_ascii_case("scr")
+                    || !prefix[3..].bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Ok(None);
+                }
+                let id = prefix[3..].parse::<u32>().expect("four decimal digits");
+                if id != self.image.id() {
+                    return Err(Stop::UnsupportedNamedTarget);
+                }
+            }
+            name
+        } else {
+            target
+        };
+        Ok(self
+            .image
+            .functions()
+            .iter()
+            .find(|f| {
+                f.raw_name == name.as_bytes()
+                    && f.entry_pc + 2 <= f.end_pc
+                    && f.end_pc <= self.image.code().len()
+            })
+            .map(|f| f.entry_pc as i64))
+    }
+
+    fn push_frame(&mut self) {
+        self.frames.push(RelativeFrame {
+            words: [
+                self.image.id() as i32,
+                self.image.checksum() as i32,
+                self.pc as i32,
+                0,
+                self.stack.len() as i32,
+                self.ret_reg as i32,
+            ],
+        });
+    }
+
+    fn return_named(&mut self, frame: RelativeFrame) {
+        let saved = frame.words[4] as usize;
+        let value = if self.stack.len() > saved {
+            self.pop()
+        } else {
+            0
+        };
+        self.named_depths.pop();
+        self.pc = i64::from(frame.words[2]);
+        self.ret_reg = i64::from(frame.words[5]);
+        while self.stack.len() < saved {
+            self.stack.push(self.popped_cells[self.stack.len()]);
+        }
+        while self.stack.len() > saved {
+            self.pop();
+        }
+        self.stack.push(value);
+        if !self.has_named_call() {
+            self.popped_cells.fill(0);
+        }
     }
 
     fn fault(&mut self, pc: i64, reason: Stop) -> bool {
@@ -195,7 +364,7 @@ impl<'a> Vm<'a> {
             }
         };
         let op = ins.opcode;
-        if !matches!(op, 0x00..=0x06 | 0x08..=0x0b | 0x0e..=0x10 | 0x13..=0x1f | 0x29..=0x2b | 0x40..=0x42 | 0x45 | 0x49..=0x4a | 0x6d..=0x75 | 0x81..=0x82)
+        if !matches!(op, 0x00..=0x0b | 0x0e..=0x10 | 0x13..=0x27 | 0x29..=0x2b | 0x40..=0x42 | 0x45 | 0x49..=0x4a | 0x6d..=0x75 | 0x81..=0x82)
         {
             // Outside this slice do not pretend the instruction executed or
             // consume its operand; this is deliberately not a legacy fault
@@ -238,6 +407,17 @@ impl<'a> Vm<'a> {
                 return self.fault(cur_pc, Stop::TextGenerationExhausted);
             }
         }
+        if matches!(op, 0x22 | 0x23) && self.system_flags.is_none() {
+            return self.fault(cur_pc, Stop::SystemFlagsNotBound);
+        }
+        let named_target = if op == 0x07 {
+            match self.named_target() {
+                Ok(target) => target,
+                Err(reason) => return self.fault(cur_pc, reason),
+            }
+        } else {
+            None
+        };
         self.executed += 1;
         self.pc = ins.next_pc as i64;
         let imm = i64::from(ins.immediate.unwrap_or(0));
@@ -264,17 +444,19 @@ impl<'a> Vm<'a> {
                 if self.image.instruction_end(target).is_none() {
                     return self.fault(cur_pc, Stop::InvalidCallTarget);
                 }
-                self.frames.push(RelativeFrame {
-                    words: [
-                        self.image.id() as i32,
-                        self.image.checksum() as i32,
-                        self.pc as i32,
-                        0,
-                        self.stack.len() as i32,
-                        self.ret_reg as i32,
-                    ],
-                });
+                self.push_frame();
                 self.pc = target;
+            }
+            0x07 => {
+                if let Some(target) = named_target {
+                    self.push_frame();
+                    self.named_depths.push(self.frames.len());
+                    self.ret_reg = 0;
+                    self.pop();
+                    self.pc = target;
+                } else {
+                    self.stop = Some(Stop::UnresolvedNamedCall);
+                }
             }
             0x08 => {
                 if let Some(&top) = self.stack.last() {
@@ -284,7 +466,10 @@ impl<'a> Vm<'a> {
             0x09 => {
                 let n = self.stack.len();
                 if n >= 2 {
-                    self.stack.swap(n - 2, n - 1);
+                    let a = self.pop();
+                    let b = self.pop();
+                    self.stack.push(a);
+                    self.stack.push(b);
                 }
             }
             0x0a => {
@@ -296,13 +481,22 @@ impl<'a> Vm<'a> {
             0x0b => {
                 let n = self.stack.len();
                 if n >= 3 {
-                    // source pop a,b,c then push b,c,a: top unchanged.
-                    self.stack.swap(n - 3, n - 2);
+                    // Source pop order is visible to named caller restoration.
+                    let a = self.pop();
+                    let b = self.pop();
+                    let c = self.pop();
+                    self.stack.push(b);
+                    self.stack.push(c);
+                    self.stack.push(a);
                 }
             }
             0x0e => {
                 if let Some(frame) = self.frames.pop() {
-                    self.pc = i64::from(frame.words[2]);
+                    if self.named_depths.last() == Some(&(self.frames.len() + 1)) {
+                        self.return_named(frame);
+                    } else {
+                        self.pc = i64::from(frame.words[2]);
+                    }
                 } else {
                     self.stop = Some(Stop::Return);
                 }
@@ -346,6 +540,61 @@ impl<'a> Vm<'a> {
                     _ => unreachable!("qualified arithmetic selector"),
                 };
                 self.stack.push(result);
+            }
+            0x20 | 0x24 => {
+                // Source pops the value before the signed index; PackedInt32Array
+                // truncates a signed64 stack value to its low signed32 word.
+                let value = self.pop() as i32;
+                let index = self.pop();
+                let bank = if op == 0x20 {
+                    &mut self.flags
+                } else {
+                    &mut self.vars
+                };
+                if let Ok(index) = usize::try_from(index)
+                    && let Some(cell) = bank.get_mut(index)
+                {
+                    *cell = value;
+                }
+            }
+            0x21 | 0x27 => {
+                let index = self.pop();
+                let bank = if op == 0x21 { &self.flags } else { &self.vars };
+                let value = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| bank.get(i))
+                    .copied()
+                    .unwrap_or(0);
+                self.stack.push(i64::from(value));
+            }
+            0x22 => {
+                let enabled = self.pop() != 0;
+                let index = self.pop();
+                self.system_flags
+                    .as_ref()
+                    .expect("checked profile binding")
+                    .set(index, enabled);
+            }
+            0x23 => {
+                let index = self.pop();
+                self.stack.push(i64::from(
+                    self.system_flags
+                        .as_ref()
+                        .expect("checked profile binding")
+                        .get(index),
+                ));
+            }
+            0x25 | 0x26 => {
+                let index = self.pop();
+                if let Ok(index) = usize::try_from(index)
+                    && let Some(cell) = self.vars.get_mut(index)
+                {
+                    *cell = if op == 0x25 {
+                        cell.wrapping_add(1)
+                    } else {
+                        cell.wrapping_sub(1)
+                    };
+                }
             }
             0x29 => {
                 let value = self.pop();

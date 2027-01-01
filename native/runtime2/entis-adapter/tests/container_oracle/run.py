@@ -78,8 +78,8 @@ def main():
             shutil.copyfile(path, root / path.name)
         generator = "generate_execution.py" if execution else "generate_storage.py" if storage else "generate.py"
         corpus = "execution.tsv" if execution else "storage.tsv" if storage else "container.tsv"
-        count = 3348 if execution else 100 if storage else 240
-        expected = ("d90ba540412df11d5242ca9ba95ce3a3ef5164d5b9c3a91d3279252fde9639e3" if execution else
+        count = 5381 if execution else 100 if storage else 240
+        expected = ("090d2cf168c159f3676df6830143125bf2b011b1a366ee59d888de18e2cc56b2" if execution else
                     "07f5c781dddc09347efc52c11d371bfed85d99ef5f935fa60173f5936275210b" if storage
                     else "31242ebc6fd04f55f3542b88ea7aa0ea55d8bc151ab2065620c0329328060756")
         run([sys.executable, "-B", generator], root)
@@ -111,7 +111,7 @@ def main():
             halted = sum(value[-1][0] == "halted" for value in old.values())
             errors = sum(value[-1][0] == "error" for value in old.values())
             running = sum(value[-1][0] == "running" for value in old.values())
-            if (steps, halted, errors, running) != (13498, 3331, 16, 1):
+            if (steps, halted, errors, running) != (22127, 5319, 61, 1):
                 raise RuntimeError(f"unexpected bounded execution receipts: {steps}, {halted}, {errors}, {running}")
             print(f"ENTIS_CSX_EXECUTION_DIFFERENTIAL=PASS cases={count} steps={steps} halted={halted} errors={errors} running={running}")
             return

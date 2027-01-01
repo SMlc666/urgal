@@ -1165,9 +1165,9 @@ fn sr01_vm_growth_limits_and_unsupported_ops_are_explicit() {
             .all(|frame| frame.words[4] == 256)
     );
 
-    // Named calls, absent arithmetic selectors, TEXT, and unknown values are outside this
+    // Absent arithmetic selectors, mode switch, and unknown values are outside this
     // pure family. Refusal is explicit, not a fake executed instruction.
-    for op in [7, 0x11, 0x12, 0x46, 0x00ff] {
+    for op in [0x11, 0x12, 0x46, 0x00ff] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 5);
         emit_op(&mut body, op);
@@ -1800,4 +1800,392 @@ fn sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit() {
     assert!(no_host.step());
     assert!(!no_host.step());
     assert_eq!(no_host.snapshot().stop, Some(Stop::TextHostNotBound));
+}
+
+#[test]
+fn sr01_named_call_restores_popped_cells_and_truncated_register() {
+    let mut main = Vec::new();
+    emit_imm(&mut main, 1, 65536);
+    emit_imm(&mut main, 1, 65536);
+    emit_op(&mut main, 0x13);
+    emit_imm(&mut main, 1, 7);
+    emit_op(&mut main, 0x16);
+    emit_op(&mut main, 0x2a);
+    emit_imm(&mut main, 1, 100);
+    emit_imm(&mut main, 1, 200);
+    emit_imm(&mut main, 1, 1);
+    let call_pc = 12 + main.len();
+    emit_op(&mut main, 7);
+    emit_op(&mut main, 0x0f);
+    let mut f = Vec::new();
+    emit_op(&mut f, 0x09);
+    emit_op(&mut f, 2);
+    emit_op(&mut f, 2);
+    emit_imm(&mut f, 1, 5);
+    emit_op(&mut f, 2);
+    emit_imm(&mut f, 1, 42);
+    emit_op(&mut f, 0x2a); // replaces callee register and popped slot zero
+    emit_op(&mut f, 0x0e);
+    let raw = script_image(
+        &[function(b"", &main, &[]), function(b"F\0", &f, &[])],
+        &[string_record(b"SCR1000::F")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(9), 9);
+    assert_eq!(vm.snapshot().pc, call_pc as i64);
+    assert_eq!(vm.snapshot().ret_reg, (1i64 << 32) + 7);
+    assert!(vm.step());
+    assert!(vm.has_named_call());
+    assert_eq!(vm.snapshot().stack, &[100, 200]);
+    assert_eq!(vm.snapshot().ret_reg, 0);
+    assert_eq!(
+        vm.snapshot().frames[0].words,
+        [1000, 0xf51a3421u32 as i32, (call_pc + 2) as i32, 0, 3, 7]
+    );
+    assert_eq!(vm.run_steps(8), 8);
+    assert!(!vm.has_named_call());
+    assert!(vm.snapshot().frames.is_empty());
+    assert_eq!(vm.snapshot().stack, &[42, 100, 1, 0]);
+    assert_eq!(vm.snapshot().ret_reg, 7);
+    assert_eq!(vm.snapshot().pc, (call_pc + 2) as i64);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_named_call_failures_and_first_exact_definition_are_distinct() {
+    for (target, expected) in [
+        (b"F".as_slice(), None),
+        (b"::F", None),
+        (b"scr1000::F", None),
+        (b"f", Some(Stop::UnresolvedNamedCall)),
+        (b"bad::F", Some(Stop::UnresolvedNamedCall)),
+        (b"scr1001::F", Some(Stop::UnsupportedNamedTarget)),
+        (&[0x81, 0x40], Some(Stop::UnsupportedNamedTarget)),
+    ] {
+        let mut main = Vec::new();
+        emit_imm(&mut main, 1, 1);
+        emit_op(&mut main, 7);
+        emit_op(&mut main, 0x0f);
+        let first = [0x0f, 0];
+        let second = [0x0e, 0];
+        let raw = script_image(
+            &[
+                function(b"", &main, &[]),
+                function(b"F", &first, &[]),
+                function(b"F", &second, &[]),
+            ],
+            &[string_record(target)],
+            &[],
+            &[],
+        );
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert!(vm.step());
+        assert_eq!(vm.step(), expected != Some(Stop::UnsupportedNamedTarget));
+        assert_eq!(vm.snapshot().stop, expected);
+        if expected.is_none() {
+            assert_eq!(vm.snapshot().pc, vm.image().functions()[1].entry_pc as i64);
+        } else {
+            assert_eq!(vm.snapshot().stack, &[1]);
+            assert!(!vm.has_named_call());
+        }
+    }
+    for index in [None, Some(0), Some(-1)] {
+        let mut body = Vec::new();
+        if let Some(i) = index {
+            emit_imm(&mut body, 1, i);
+        }
+        emit_op(&mut body, 7);
+        let raw = script_image(&[function(b"Main", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        if index.is_some() {
+            assert!(vm.step());
+        }
+        let indirect = index == Some(-1);
+        assert_eq!(vm.step(), !indirect);
+        assert_eq!(
+            vm.snapshot().stop,
+            Some(if indirect {
+                Stop::UnsupportedNamedTarget
+            } else {
+                Stop::UnresolvedNamedCall
+            })
+        );
+        assert_eq!(
+            vm.snapshot().executed,
+            u64::from(index.is_some()) + u64::from(!indirect)
+        );
+    }
+    let mut body = Vec::new();
+    for _ in 0..256 {
+        emit_imm(&mut body, 1, 1);
+    }
+    emit_op(&mut body, 7);
+    let raw = script_image(
+        &[function(b"F", &body, &[])],
+        &[string_record(b"F")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(300), 257);
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert!(!vm.has_named_call());
+    let mut main = Vec::new();
+    emit_imm(&mut main, 1, 1);
+    emit_op(&mut main, 7);
+    let raw = script_image(
+        &[function(b"F", &main, &[])],
+        &[string_record(b"F")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(300), 130);
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+    assert_eq!(vm.snapshot().frames.len(), 64);
+    assert!(vm.has_named_call());
+    vm.reset(0);
+    assert!(!vm.has_named_call());
+    assert!(vm.snapshot().frames.is_empty());
+}
+
+#[test]
+fn sr01_named_call_uses_declared_record_geometry_not_body_length() {
+    let mut main = Vec::new();
+    emit_imm(&mut main, 1, 1);
+    emit_op(&mut main, 7);
+    emit_op(&mut main, 0x0f);
+    for short in [b"".as_slice(), b"x"] {
+        let mut good = Vec::new();
+        emit_imm(&mut good, 1, 42);
+        emit_op(&mut good, 0x0e);
+        let strings = [string_record(b"F")];
+        let raw = script_image(
+            &[
+                function(b"Main", &main, &[]),
+                function(b"F", short, &[]),
+                function(b"F", &good, &[]),
+            ],
+            &strings,
+            &[],
+            &[],
+        );
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(2), 2);
+        assert_eq!(vm.snapshot().pc, vm.image().functions()[2].entry_pc as i64);
+        assert!(vm.has_named_call());
+        let raw = script_image(
+            &[function(b"Main", &main, &[]), function(b"F", short, &[])],
+            &strings,
+            &[],
+            &[],
+        );
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(2), 2);
+        assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+        assert_eq!(vm.snapshot().stack, &[1]);
+        assert!(!vm.has_named_call());
+        let raw = script_image(
+            &[
+                function(b"Main", &main, &[]),
+                function(b"F", short, b"xx"),
+                function(b"F", &good, &[]),
+            ],
+            &strings,
+            &[],
+            &[],
+        );
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(2), 2);
+        assert_eq!(vm.snapshot().pc, vm.image().functions()[1].entry_pc as i64);
+        assert!(vm.has_named_call());
+        assert!(!vm.step());
+        assert_eq!(vm.snapshot().stop, Some(Stop::InvalidPc));
+        assert_eq!(vm.snapshot().executed, 2);
+    }
+}
+
+#[test]
+fn sr01_slot_banks_signed32_bounds_and_reset_preserve_values() {
+    let mut body = Vec::new();
+    for (index, value, op) in [
+        (0, i32::MAX, 0x24),
+        (511, i32::MIN, 0x24),
+        (0, -91, 0x20),
+        (511, 77, 0x20),
+        (-1, 56, 0x24),
+        (512, 88, 0x20),
+    ] {
+        emit_imm(&mut body, 1, index);
+        emit_imm(&mut body, 1, value);
+        emit_op(&mut body, op);
+    }
+    for (index, op) in [
+        (0, 0x25),
+        (511, 0x26),
+        (-1, 0x25),
+        (512, 0x26),
+        (0, 0x21),
+        (511, 0x21),
+        (0, 0x27),
+        (511, 0x27),
+        (-1, 0x21),
+        (512, 0x27),
+    ] {
+        emit_imm(&mut body, 1, index);
+        emit_op(&mut body, op);
+    }
+    // 2^32 + 1 is not a valid index and must not alias index one.
+    emit_imm(&mut body, 1, 65536);
+    emit_imm(&mut body, 1, 65536);
+    emit_op(&mut body, 0x13);
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x16);
+    emit_imm(&mut body, 1, 999);
+    emit_op(&mut body, 0x24);
+    // Signed64 value is packed to signed32, unlike the index.
+    emit_imm(&mut body, 1, 1);
+    emit_imm(&mut body, 1, 65536);
+    emit_imm(&mut body, 1, 65536);
+    emit_op(&mut body, 0x13);
+    emit_imm(&mut body, 1, -1);
+    emit_op(&mut body, 0x16);
+    emit_op(&mut body, 0x20);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.run_steps(100);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(
+        vm.snapshot().stack,
+        &[-91, 77, i32::MIN as i64, i32::MAX as i64, 0, 0]
+    );
+    let (flags, vars) = vm.slot_banks();
+    assert_eq!((flags[0], flags[1], flags[511]), (-91, -1, 77));
+    assert_eq!((vars[0], vars[1], vars[511]), (i32::MIN, 0, i32::MAX));
+    let expected = (*flags, *vars);
+    vm.reset(0);
+    assert_eq!(vm.slot_banks(), (&expected.0, &expected.1));
+    assert_eq!(vm.snapshot().executed, 0);
+}
+
+#[test]
+fn sr01_slot_banks_underflow_full_read_and_external_bank_refusal() {
+    let mut body = Vec::new();
+    emit_op(&mut body, 0x25); // underflow index 0
+    emit_op(&mut body, 0x20); // underflow index/value 0
+    emit_op(&mut body, 0x27);
+    emit_op(&mut body, 0x02);
+    for _ in 0..256 {
+        emit_imm(&mut body, 1, 0);
+    }
+    emit_op(&mut body, 0x27); // pop before push; no growing-stack guard
+    emit_op(&mut body, 0x22); // system profile bank is not a slot bank
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.run_steps(300);
+    assert_eq!(vm.snapshot().executed, 261);
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert_eq!(vm.snapshot().stack[255], 1);
+    assert_eq!(vm.snapshot().stop, Some(Stop::SystemFlagsNotBound));
+    assert_eq!(vm.slot_banks().1[0], 1);
+    for op in [0x23, 0x28] {
+        let mut body = Vec::new();
+        emit_imm(&mut body, 1, 4);
+        emit_op(&mut body, op);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(2), 1);
+        assert_eq!(
+            vm.snapshot().stop,
+            Some(if op == 0x23 {
+                Stop::SystemFlagsNotBound
+            } else {
+                Stop::UnsupportedOpcode(op)
+            })
+        );
+        assert_eq!(vm.snapshot().stack, &[4]);
+    }
+}
+
+#[test]
+fn sr01_system_flags_explicit_shared_profile_boolean_dirty_semantics() {
+    use vm::SystemFlags;
+    let mut body = Vec::new();
+    for (index, value) in [(0, -8), (63, 1), (62, 0), (-1, 1), (64, 1)] {
+        emit_imm(&mut body, 1, index);
+        emit_imm(&mut body, 1, value);
+        emit_op(&mut body, 0x22);
+    }
+    for index in [0, 63, 62, -1, 64] {
+        emit_imm(&mut body, 1, index);
+        emit_op(&mut body, 0x23);
+    }
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let profile = SystemFlags::new((1u64 << 62) | 1, false);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_system_flags(profile.clone());
+    // Redundant true assignment does not dirty the profile.
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(profile.snapshot(), ((1u64 << 62) | 1, false));
+    vm.run_steps(100);
+    assert_eq!(vm.snapshot().stack, &[1, 1, 0, 0, 0]);
+    assert_eq!(profile.snapshot(), ((1u64 << 63) | 1, true));
+    assert_eq!(vm.slot_banks().0, [0; 512].as_slice());
+    vm.reset(0);
+    assert_eq!(profile.snapshot(), ((1u64 << 63) | 1, true));
+    let second = SystemFlags::new(0, false);
+    let mut second_vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    second_vm.bind_system_flags(second.clone());
+    second_vm.run_steps(100);
+    assert_eq!(second.snapshot(), ((1u64 << 63) | 1, true));
+    let mut clear = Vec::new();
+    emit_imm(&mut clear, 1, 63);
+    emit_imm(&mut clear, 1, 0);
+    emit_op(&mut clear, 0x22);
+    emit_op(&mut clear, 0x0f);
+    let clear_raw = script_image(&[function(b"", &clear, &[])], &[], &[], &[]);
+    let mut shared = Vm::new(ScriptImage::parse(&clear_raw).unwrap());
+    shared.bind_system_flags(profile.clone());
+    shared.run_steps(100);
+    assert_eq!(profile.snapshot(), (1, true));
+    assert_eq!(second.snapshot(), ((1u64 << 63) | 1, true));
+}
+
+#[test]
+fn sr01_system_flags_underflow_full_read_invalid_wide_index_and_dirty_latch() {
+    use vm::SystemFlags;
+    let mut body = Vec::new();
+    emit_op(&mut body, 0x22);
+    emit_op(&mut body, 0x23);
+    emit_op(&mut body, 0x02);
+    emit_imm(&mut body, 1, 65536);
+    emit_imm(&mut body, 1, 65536);
+    emit_op(&mut body, 0x13);
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x22);
+    for _ in 0..256 {
+        emit_imm(&mut body, 1, 63);
+    }
+    emit_op(&mut body, 0x23);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let profile = SystemFlags::new(1u64 << 63, false);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_system_flags(profile.clone());
+    vm.run_steps(300);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert_eq!(vm.snapshot().stack[255], 1);
+    assert_eq!(profile.snapshot(), (1u64 << 63, false));
+    let dirty = SystemFlags::new(1u64 << 63, true);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_system_flags(dirty.clone());
+    vm.run_steps(300);
+    assert_eq!(dirty.snapshot(), (1u64 << 63, true));
 }

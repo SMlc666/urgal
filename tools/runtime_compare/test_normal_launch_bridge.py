@@ -32,6 +32,72 @@ finally:
 
 SIZE = (320, 200)
 
+# Generated no-client fixture diagnostics only. Never serialize identities,
+# paths, exceptions, payloads or input. Keep the ordinary observer's decision,
+# timing and cleanup; these bounded counters are updated without new queries.
+_NO_CLIENT_DIAG = "generated-no-client-diagnosis.json"
+_DIAG_OUTCOMES = ("unknown", OUTER_ONLY, CHILD_ONLY, CLIENT, "other")
+_DIAG_LIMIT = 10000
+
+
+def _generated_worker_diagnosis(root, observe):
+    counts = dict.fromkeys(_DIAG_OUTCOMES, 0)
+    record = {"init_root_qualified": False, "sample_retained_child": False,
+              "sample_exception": False, "outcomes": counts}
+    original_init = NormalLaunchObserver.__init__
+    original_sample = NormalLaunchObserver.sample
+
+    def init(observer, *args, **kwargs):
+        try:
+            return original_init(observer, *args, **kwargs)
+        finally:
+            record["init_root_qualified"] = bool(getattr(observer, "_known", {}))
+
+    def sample(observer):
+        try:
+            result = original_sample(observer)
+        except Exception:
+            record["sample_exception"] = True
+            raise
+        else:
+            bucket = result if result in _DIAG_OUTCOMES else "other"
+            counts[bucket] = min(_DIAG_LIMIT, counts[bucket] + 1)
+            record["sample_retained_child"] |= len(getattr(observer, "_known", {})) > 1
+            return result
+
+    with patch.object(NormalLaunchObserver, "__init__", init), \
+            patch.object(NormalLaunchObserver, "sample", sample):
+        outcome = observe()
+    if outcome != CHILD_ONLY:
+        try:
+            (root / _NO_CLIENT_DIAG).write_text(json.dumps(record, sort_keys=True), encoding="ascii")
+        except OSError:
+            pass  # diagnostic failure must not replace the original outcome
+    return outcome
+
+
+def _read_generated_worker_diagnosis(root):
+    try:
+        with (root / _NO_CLIENT_DIAG).open("rb") as stream:
+            raw = stream.read(2049)
+        if len(raw) > 2048:
+            return "diagnostic_unavailable"
+        record = json.loads(raw)
+        flags = {"init_root_qualified", "sample_retained_child", "sample_exception"}
+        if not isinstance(record, dict) or set(record) != flags | {"outcomes"}:
+            return "diagnostic_unavailable"
+        if any(type(record[key]) is not bool for key in flags):
+            return "diagnostic_unavailable"
+        counts = record["outcomes"]
+        if not isinstance(counts, dict) or set(counts) != set(_DIAG_OUTCOMES):
+            return "diagnostic_unavailable"
+        if any(type(value) is not int or not 0 <= value <= _DIAG_LIMIT for value in counts.values()):
+            return "diagnostic_unavailable"
+        return record
+    except (OSError, ValueError, UnicodeError):
+        return "diagnostic_unavailable"
+
+
 
 def _generated_pid_live(pid):
     state = _proc(pid)
@@ -182,6 +248,46 @@ def _compile(directory, name, linux, windows):
 def _pin(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+class GeneratedNoClientDiagnostics(unittest.TestCase):
+    def test_generated_failure_keeps_status_and_serializes_only_fixed_buckets(self):
+        def original_init(observer):
+            observer._known = {"private_generated_fixture_identifier": object()}
+
+        def original_sample(observer):
+            observer._known["another_private_generated_fixture_identifier"] = object()
+            return "unknown"
+
+        with TemporaryDirectory() as work, \
+                patch.object(NormalLaunchObserver, "__init__", original_init), \
+                patch.object(NormalLaunchObserver, "sample", original_sample):
+            root = Path(work)
+            def observe():
+                observer = NormalLaunchObserver()
+                return observer.sample()
+            self.assertEqual(_generated_worker_diagnosis(root, observe), "unknown")
+            record = _read_generated_worker_diagnosis(root)
+            self.assertEqual(record, {"init_root_qualified": True, "sample_retained_child": True,
+                                      "sample_exception": False, "outcomes":
+                                      dict.fromkeys(_DIAG_OUTCOMES, 0) | {"unknown": 1}})
+            self.assertNotIn("private_generated_fixture_identifier", (root / _NO_CLIENT_DIAG).read_text())
+
+    def test_generated_success_and_invalid_diagnostics_cannot_change_status_or_emit_data(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            self.assertEqual(_generated_worker_diagnosis(root, lambda: CHILD_ONLY), CHILD_ONLY)
+            self.assertFalse((root / _NO_CLIENT_DIAG).exists())
+            self.assertEqual(_read_generated_worker_diagnosis(root), "diagnostic_unavailable")
+            for bad in (b"x" * 2049, b"{", b'{"secret": "generated"}'):
+                (root / _NO_CLIENT_DIAG).write_bytes(bad)
+                self.assertEqual(_read_generated_worker_diagnosis(root), "diagnostic_unavailable")
+
+    def test_generated_parent_can_keep_existing_cleanup_even_when_diagnostics_fail(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            (root / _NO_CLIENT_DIAG).mkdir()
+            self.assertEqual(_generated_worker_diagnosis(root, lambda: "unknown"), "unknown")
 
 
 class NormalStartBridge(unittest.TestCase):
@@ -461,6 +567,8 @@ class NormalStartBridge(unittest.TestCase):
         from run_hy_paired_natural import _Job
         job = _Job()  # same existing caller-owned worker gate as the pair probe
         worker = None
+        status = None
+        diagnostic = None
         try:
             argv = [sys.executable, "-B", str(Path(__file__).resolve()), "--generated-worker",
                     str(self.root), *self.pins, str(job.handle)]
@@ -471,6 +579,10 @@ class NormalStartBridge(unittest.TestCase):
             output, _ = worker.communicate(b"go\n" + json.dumps(self.pair).encode("ascii") + b"\n", timeout=16)
             self.assertEqual(worker.returncode, 0)
             status = output.decode("ascii").strip()
+            if status != CHILD_ONLY and (self.root / "data/no-client.flag").is_file():
+                diagnostic = {"entry_marker": self.parent_pid.is_file(), "inner_marker": False,
+                              "retained_member_verified": False, "retained_running_verified": False,
+                              "retained_exit_verified": False}
         finally:
             # The worker reaps the nothing-injected direct Start executable.
             # The generated inner process remains in the caller's Job, and
@@ -481,24 +593,33 @@ class NormalStartBridge(unittest.TestCase):
                 inner = None
                 try:
                     if self.inner_pid.is_file():
+                        if diagnostic is not None:
+                            diagnostic["inner_marker"] = True
                         source = WindowsMetadata()
                         identity = source.identity(int(self.inner_pid.read_text()))
                         self.assertIsNotNone(identity)
                         self.assertEqual(identity.image, _image(self.inst_runtime))
                         inner = held.enter_context(source.retain_job_member(identity, job.handle))
+                        if diagnostic is not None:
+                            diagnostic["retained_member_verified"] = True
                         with self.assertRaisesRegex(OSError, "owned_process_exit_unverified"):
                             inner.wait_exit(0)  # actual generated runtime is still alive
+                        if diagnostic is not None:
+                            diagnostic["retained_running_verified"] = True
                 finally:
                     deadline = time.monotonic() + 5
                     try:
                         job.close()  # initiates termination, not completion
                         if inner is not None:
                             inner.wait_exit(max(0, int((deadline - time.monotonic()) * 1000)))
+                            if diagnostic is not None:
+                                diagnostic["retained_exit_verified"] = True
                     finally:
                         if worker is not None:
                             if worker.poll() is None:
                                 worker.kill()  # also retire a pre-gate worker if assignment refused
                             worker.wait(timeout=max(0, deadline - time.monotonic()))
+        self._generated_diag_parent = diagnostic
         return status
 
     def _linux(self, mode):
@@ -528,7 +649,11 @@ class NormalStartBridge(unittest.TestCase):
         if mode == "no-client":
             (self.root / "data/no-client.flag").touch()
         result = self._windows() if os.name == "nt" else self._linux(mode)
-        self.assertEqual(result, expected)
+        detail = None
+        if os.name == "nt" and mode == "no-client" and result != expected:
+            detail = json.dumps({"generated_observer": _read_generated_worker_diagnosis(self.root),
+                                 "generated_cleanup": self._generated_diag_parent}, sort_keys=True)
+        self.assertEqual(result, expected, detail)
         self.assertTrue(self.parent_pid.is_file())
         self.assertEqual(self.inner_pid.is_file(), mode != "outer")
         if os.name == "nt":
@@ -713,7 +838,12 @@ if __name__ == "__main__":
             raise SystemExit(2)
         root, first, second, handle = sys.argv[2:]
         pair = tuple(tuple(parts) for parts in json.loads(sys.stdin.buffer.readline()))
-        print(bridge.observe_in_owned_job(Path(root), pair, (first, second), SIZE, int(handle),
-                                          seconds=4), flush=True)
+        root = Path(root)
+        def observe():
+            return bridge.observe_in_owned_job(root, pair, (first, second), SIZE, int(handle),
+                                               seconds=4)
+        outcome = (_generated_worker_diagnosis(root, observe)
+                   if (root / "data/no-client.flag").is_file() else observe())
+        print(outcome, flush=True)
     else:
         unittest.main()

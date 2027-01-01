@@ -4,7 +4,12 @@
 //! No authored constructors, host objects or executable VM dispatch.
 
 use crate::container::{Function, Reader, utf16};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::{Ref, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    rc::Rc,
+};
 
 const MAX_VARS: u32 = 100_000;
 const MAX_NAME_UNITS: u32 = 65_536;
@@ -216,10 +221,113 @@ pub enum Value {
     Real(f64),
     String(String),
     Array(Vec<Value>),
+    /// Live VM-only array; descriptor admission never produces this variant.
+    RuntimeArray(RuntimeArray),
     Hash(Fields),
+    /// Live VM-only dictionary, distinct from immutable descriptors.
+    RuntimeHash(RuntimeHash),
     Null,
     Object(Instance),
     Group(Fields),
+}
+
+/// Runtime array identity is shared by assignment, call and references.
+#[derive(Clone)]
+pub struct RuntimeArray(Rc<RefCell<Vec<Value>>>);
+impl RuntimeArray {
+    pub(crate) fn new(values: Vec<Value>) -> Self {
+        Self(Rc::new(RefCell::new(values)))
+    }
+    pub(crate) fn entries(&self) -> Ref<'_, [Value]> {
+        Ref::map(self.0.borrow(), |v| v.as_slice())
+    }
+    pub fn snapshot(&self) -> Vec<Value> {
+        self.entries().to_vec()
+    }
+    pub(crate) fn identity_key(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+    pub fn same_owner(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub(crate) fn set(&self, index: usize, value: Value) {
+        let mut entries = self.0.borrow_mut();
+        if index >= entries.len() {
+            entries.resize(index + 1, Value::Null);
+        }
+        entries[index] = value;
+    }
+}
+impl fmt::Debug for RuntimeArray {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RuntimeArray")
+            .field(&self.entries().len())
+            .finish()
+    }
+}
+impl PartialEq for RuntimeArray {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_owner(other)
+    }
+}
+
+/// Qualified Godot dictionary key subset; integer and string remain distinct.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HashKey {
+    Integer(i64),
+    String(String),
+}
+
+#[derive(Default)]
+struct HashEntries {
+    entries: Vec<(HashKey, Value)>,
+    index: BTreeMap<HashKey, usize>,
+}
+/// Shared VM dictionary identity, preserving source insertion order.
+#[derive(Clone)]
+pub struct RuntimeHash(Rc<RefCell<HashEntries>>);
+impl RuntimeHash {
+    pub(crate) fn new() -> Self {
+        Self(Rc::new(RefCell::new(HashEntries::default())))
+    }
+    pub(crate) fn entries(&self) -> Ref<'_, [(HashKey, Value)]> {
+        Ref::map(self.0.borrow(), |v| v.entries.as_slice())
+    }
+    pub fn snapshot(&self) -> Vec<(HashKey, Value)> {
+        self.entries().to_vec()
+    }
+    pub(crate) fn identity_key(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+    pub fn same_owner(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub(crate) fn get(&self, key: &HashKey) -> Option<Value> {
+        let values = self.0.borrow();
+        values.index.get(key).map(|i| values.entries[*i].1.clone())
+    }
+    pub(crate) fn set(&self, key: HashKey, value: Value) {
+        let mut values = self.0.borrow_mut();
+        if let Some(&i) = values.index.get(&key) {
+            values.entries[i].1 = value;
+        } else {
+            let i = values.entries.len();
+            values.index.insert(key.clone(), i);
+            values.entries.push((key, value));
+        }
+    }
+}
+impl fmt::Debug for RuntimeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RuntimeHash")
+            .field(&self.entries().len())
+            .finish()
+    }
+}
+impl PartialEq for RuntimeHash {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_owner(other)
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

@@ -51,6 +51,7 @@ jobs:
       run_native2_siglus_upstream_group: ${{ steps.select.outputs.run_native2_siglus_upstream_group }}
       run_native2_ethornell_upstream_group: ${{ steps.select.outputs.run_native2_ethornell_upstream_group }}
       run_native2_flutter_group: ${{ steps.select.outputs.run_native2_flutter_group }}
+      run_native2_android_group: ${{ steps.select.outputs.run_native2_android_group }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -170,7 +171,7 @@ jobs:
           cargo +1.101.0 clippy --locked --all-targets -- -D warnings
           cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"
           # Hy is a normal root Cargo integration test. Require its actual
-          # twenty-seven named test passes from this same all-targets invocation.
+          # thirty-four named test passes from this same all-targets invocation.
           for test in subminute_signed_rollover_and_cap_match_generated_source \
             authored_year_limit_and_signed_endpoint_controls relative_and_authored_limits_remain_distinct \
             signed_native_millisecond_wrap_and_invalid_state_admission raw_cp932_units_match_independent_materialized_oracle \
@@ -186,12 +187,22 @@ jobs:
             sr01_vm_generated_stack_vectors_match_independent_materialized_oracle sr01_vm_nested_relative_return_is_lifo_and_does_not_prevalidate_saved_pc \
             sr01_vm_arithmetic_matches_signed_source_vectors sr01_vm_arithmetic_consumes_before_pushing_at_full_stack \
             sr01_vm_calendar_dispatches_bound_valid_states_and_preserves_reset sr01_vm_calendar_limits_and_unqualified_states_are_explicit \
-            sr01_vm_text_bound_host_commits_once_and_consumes_separate_click sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit; do
+            sr01_vm_text_bound_host_commits_once_and_consumes_separate_click sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit \
+            sr01_named_call_restores_popped_cells_and_truncated_register sr01_named_call_failures_and_first_exact_definition_are_distinct \
+            sr01_named_call_uses_declared_record_geometry_not_body_length \
+            sr01_slot_banks_signed32_bounds_and_reset_preserve_values sr01_slot_banks_underflow_full_read_and_external_bank_refusal \
+            sr01_system_flags_explicit_shared_profile_boolean_dirty_semantics sr01_system_flags_underflow_full_read_invalid_wide_index_and_dirty_latch; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
           done
-          grep -E '^test result: ok\. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -E '^test result: ok\. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test player_protocol::tests::positive_canonical_ids_and_matching_close_or_eof ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test player_protocol::tests::malformed_overlap_partial_and_long_input_are_refused ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test external_owner_uses_the_shared_session_and_target_gate ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          cargo +1.101.0 test --locked --doc | tee "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test src/session\.rs - session::Session \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test src/target_gate\.rs - target_gate::TargetGate \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
           cargo +1.101.0 build --locked
       - name: Require the independent locked Entis CSX semantics suite
         run: |
@@ -223,10 +234,16 @@ jobs:
             branches_preserve_source_taken_condition_and_stack_behavior admitted_storage_refs_conststr_and_missing_names \
             source_error_order_and_explicit_unsupported_stop \
             scalar_store_mutates_named_references_without_reindexing scalar_store_coercion_error_order_and_dictionary_capacity \
-            script_call_frames_and_reference_ownership script_frame_scopes_defaults_and_limits; do
+            script_call_frames_and_reference_ownership script_frame_scopes_defaults_and_limits \
+            scalar_local_declarations_and_initializer_latch scalar_local_reference_writes_and_capacity \
+            live_array_elements_and_retained_owner_identity live_array_growth_index_failures_and_explicit_cycle_stop \
+            live_hash_typed_keys_and_grouped_data_ownership live_hash_capacity_mixed_alias_and_cycle_refusals \
+            compound_array_add_shallow_ownership_and_error_side_effects compound_numeric_defaults_truthiness_and_explicit_comparison_boundary \
+            compound_structural_equality_is_type_strict_and_owner_aware compound_text_formatting_escapes_order_and_bounds \
+            script_exception_unwinds_frame_stack_and_lexical_ownership script_exception_ordinary_errors_and_scope_limits; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"
           done
-          grep -E '^test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          grep -E '^test result: ok\. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
       - name: Require actual Vulkan and surfaceless GL software GPU witnesses
         run: |
           set -euo pipefail
@@ -543,6 +560,125 @@ jobs:
           set -euo pipefail
           [[ "$(rustc +1.101.0 --version)" == rustc\ 1.101.0\ * ]]
           bash apps/urgal2_flutter/ci_linux.sh
+
+  public-native2-android:
+    name: Native2 generated Android (NDK dual ABI, Vulkan AVD lifecycle)
+    needs: scope
+    if: needs.scope.outputs.run_native2_android_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    defaults:
+      run:
+        working-directory: .
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+      RUN_NATIVE2_ANDROID: ${{ needs.scope.outputs.run_native2_android_group }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected generated Android route before tools
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, admit_caller, expected_groups
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          if os.environ['RUN_NATIVE2_ANDROID'] != 'true' or not expected_groups(policy, plan)['native2_android']:
+              raise ValueError('Unselected or malformed native2 Android route')
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed official host build and image inspection tools
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y build-essential libclang-dev python3-pil acl
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          /usr/bin/python3 -B native/runtime2/android-adapter/test_android_infra.py
+          cargo +1.101.0 fmt --manifest-path native/runtime2/android-adapter/Cargo.toml --all -- --check
+          rustc +1.101.0 --edition 2024 --test native/runtime2/android-adapter/src/lifetime.rs -o "$RUNNER_TEMP/android-lifetime-tests"
+          "$RUNNER_TEMP/android-lifetime-tests" | tee "$RUNNER_TEMP/android-lifetime.txt"
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/android-lifetime.txt"
+      - name: Build exact official Flutter generated Android release and verify native APK
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/native/runtime2/android-adapter"
+          [[ "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 12582912 ]]
+          work="$(mktemp -d -- "$RUNNER_TEMP/native2-android.XXXXXXXX")"
+          archive="$work/flutter_linux_3.50.4-stable.tar.xz"
+          url='https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz'
+          curl --fail --silent --show-error --location --max-time 700 "$url" -o "$archive"
+          echo "42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468  $archive" | sha256sum -c --strict
+          tar -xJf "$archive" -C "$work"
+          export PATH="$work/flutter/bin:$JAVA_HOME_17_X64/bin:$PATH" JAVA_HOME="$JAVA_HOME_17_X64"
+          export FLUTTER_SDK_ARCHIVE="$archive" FLUTTER_SUPPRESS_ANALYTICS=true CI=true PUB_CACHE="$work/pub-cache"
+          bash "$here/prepare_android_sdk.sh"
+          bash "$here/build_generated_apk.sh" "$work/out" | tee "$work/build.txt"
+          mapfile -t apks < <(sed -n 's/^ANDROID_GENERATED_APK_PATH=//p' "$work/build.txt")
+          [[ ${#apks[@]} == 1 && "${apks[0]}" == "$work/out/"*'/build/app/outputs/flutter-apk/app-release.apk' ]]
+          grep -E '^ANDROID_GENERATED_APK=PASS abis=2 sha256=[0-9a-f]{64}$' "$work/build.txt"
+          mapfile -t apk_hashes < <(sed -nE 's/^ANDROID_GENERATED_APK=PASS abis=2 sha256=([0-9a-f]{64})$/\1/p' "$work/build.txt")
+          [[ ${#apk_hashes[@]} == 1 ]]
+          for abi in arm64-v8a x86_64; do
+            grep -E "^ANDROID_ADAPTER_BUILD=PASS abi=$abi api=24 ndk=28\.2\.13676358 sha256=[0-9a-f]{64}$" "$work/build.txt"
+          done
+          printf 'NATIVE2_ANDROID_APK=%s\nNATIVE2_ANDROID_APK_SHA256=%s\n' "${apks[0]}" "${apk_hashes[0]}" >> "$GITHUB_ENV"
+      - name: Require actual dedicated API36 Vulkan software AVD lifecycle
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          test -s "$NATIVE2_ANDROID_APK"
+          bash native/runtime2/android-adapter/start_generated_avd.sh "$NATIVE2_ANDROID_APK" "$RUNNER_TEMP/native2-android-avd"
+          grep -E '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+      - name: Stage the same verified generated Android APK for download
+        if: success()
+        id: android_artifact
+        run: |
+          set -euo pipefail
+          test -f "$NATIVE2_ANDROID_APK" && test ! -L "$NATIVE2_ANDROID_APK"
+          [[ "$NATIVE2_ANDROID_APK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$NATIVE2_ANDROID_APK_SHA256" "$NATIVE2_ANDROID_APK" | sha256sum -c --strict
+          directory="$(mktemp -d -- "$RUNNER_TEMP/native2-android-artifact.XXXXXXXX")"
+          install -m 0644 -- "$NATIVE2_ANDROID_APK" "$directory/Urgal-Native2-Generated-Preview.apk"
+          printf '%s  Urgal-Native2-Generated-Preview.apk\n' "$NATIVE2_ANDROID_APK_SHA256" > "$directory/SHA256SUMS"
+          (cd "$directory" && sha256sum -c --strict SHA256SUMS)
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+      - name: Upload only the verified generated Android preview APK
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 3
+        with:
+          name: Urgal-Native2-generated-Android-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.android_artifact.outputs.directory }}/Urgal-Native2-Generated-Preview.apk
+            ${{ steps.android_artifact.outputs.directory }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   quick-guards:
     name: Quick safety guards
@@ -914,7 +1050,7 @@ jobs:
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public, public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream, public-native2-flutter]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public, public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream, public-native2-flutter, public-native2-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -997,7 +1133,7 @@ jobs:
         env:
           CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
           CI_GROUP_RESULTS_JSON: >-
-            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}","native2":"${{ needs.public-native2.result }}","native2_siglus_upstream":"${{ needs.public-native2-siglus-upstream.result }}","native2_ethornell_upstream":"${{ needs.public-native2-ethornell-upstream.result }}","native2_flutter":"${{ needs.public-native2-flutter.result }}"}
+            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}","native2":"${{ needs.public-native2.result }}","native2_siglus_upstream":"${{ needs.public-native2-siglus-upstream.result }}","native2_ethornell_upstream":"${{ needs.public-native2-ethornell-upstream.result }}","native2_flutter":"${{ needs.public-native2-flutter.result }}","native2_android":"${{ needs.public-native2-android.result }}"}
         run: python3 -B ../../tools/ci_route.py verify
 
   build-and-test-shards:

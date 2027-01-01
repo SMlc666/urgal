@@ -1,20 +1,30 @@
-//! Host-free pure CSX execution: qualified scalar and script frame families.
+//! Host-free pure CSX execution: qualified scalar, script frame and typed array/hash reference families.
 //! Source: csx_vm.gd::step, _apply_operate/_apply_unary/_apply_compare,
 //! _to_int/_to_float/is_truthy, scalar store and resolve_value. No host/constructor,
-//! compound alias mutation or asynchronous state is synthesized.
+//! other compound alias mutation or asynchronous state is synthesized.
 
 use crate::{
     container::{ProgramAdmission, utf16},
-    storage::{Fields, Value},
+    storage::{Fields, HashKey, RuntimeArray, RuntimeHash, Value},
 };
 
-use std::{cell::RefCell, collections::BTreeMap, fmt, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    fmt,
+    rc::Rc,
+};
 
 const MAX_STACK: usize = 65_536;
 const MAX_DICTIONARY_ENTRIES: usize = 65_536;
 const MAX_CALL_DEPTH: usize = 1000;
 const MAX_BLOCK_DEPTH: usize = 4096;
 const MAX_LOCALS: usize = 65_536;
+// Source recursively evaluates container equality/stringification. Stay
+// within an independently verified shallow domain and bound DAG expansion.
+const MAX_COMPOUND_DEPTH: usize = 32;
+const MAX_COMPARISON_PAIRS: usize = 1_048_576;
+const MAX_COMPOUND_TEXT_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
@@ -27,6 +37,8 @@ pub enum Item {
     Value(Value),
     Ref { lane: Lane, name: String },
     LocalRef(LocalRef),
+    ArrayRef { owner: RuntimeArray, index: i64 },
+    HashRef { owner: RuntimeHash, key: HashKey },
 }
 
 /// A source-local reference retains its dictionary after a frame leaves.
@@ -58,12 +70,29 @@ impl PartialEq for LocalRef {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExceptionHandler {
+    pub target: i64,
+    pub depth: usize,
+    pub locals: usize,
+    pub stack: usize,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCatch {
+    pub code: u16,
+    pub message: String,
+}
+
 pub struct Frame {
     pub id: u64,
     pub name: String,
     pub return_ip: i64,
     pub local_order: Vec<String>,
     pub block_locals: Vec<usize>,
+    pub exception_handlers: Vec<ExceptionHandler>,
+    pub pending_catch: Option<PendingCatch>,
+    pub last_new_var_name: String,
+    pub last_new_stack_size: i64,
     values: Rc<RefCell<BTreeMap<String, Item>>>,
 }
 impl Frame {
@@ -75,6 +104,13 @@ impl Frame {
         self.values.borrow_mut().insert(name, item);
     }
     fn leave_block(&mut self) {
+        if self
+            .exception_handlers
+            .last()
+            .is_some_and(|h| h.depth == self.block_locals.len())
+        {
+            self.exception_handlers.pop();
+        }
         let count = self.block_locals.pop().unwrap_or(0);
         while self.local_order.len() > count {
             self.values
@@ -94,13 +130,18 @@ pub enum Step {
 pub enum Unsupported {
     Opcode(u8),
     Call { mode: u8, name: String },
-    ExceptionScope,
     MemberFrame,
-    LocalWrite,
+    New { mode: u8, kind: u8 },
     CompoundFormal(u8),
     LocalReferenceChain,
+    ArrayKey,
+    ArrayCycle,
+    HashCycle,
+    ElementKey,
     Load { mode: u8, kind: u8 },
     CompoundValue,
+    CompoundComparisonLimit,
+    CompoundFormattingLimit,
     Utf16,
     StringNumericCoercion,
     RealStringFormat,
@@ -118,7 +159,22 @@ pub enum Error {
         actual: usize,
     },
     StoreIndexLimit,
+    ArrayConcatLimit,
     LocalFrameMissing,
+    NewLocalFrameMissing(String),
+    LocalLimit,
+    TryScope,
+    CatchInvalid,
+    InvalidExceptionTarget(i64),
+    ThrowForm {
+        name: String,
+        argc: usize,
+    },
+    ThrowCorruptStack,
+    UnhandledException {
+        code: u16,
+        message: String,
+    },
     LocalIndex(i32),
     CallStackUnderflow {
         name: String,
@@ -176,10 +232,10 @@ impl<'a> PureVm<'a> {
         let mut globals = Fields::default();
         let mut data = Fields::default();
         for entry in program.storage.globals.entries() {
-            globals.set(entry.name.clone(), entry.value.clone());
+            globals.set(entry.name.clone(), materialize(&entry.value));
         }
         for entry in program.storage.data.entries() {
-            data.set(entry.name.clone(), entry.value.clone());
+            data.set(entry.name.clone(), materialize(&entry.value));
         }
         Self {
             program,
@@ -237,14 +293,28 @@ impl<'a> PureVm<'a> {
                 return match reference.values.borrow().get(&reference.name) {
                     None => Ok(Value::Null),
                     Some(Item::Value(v)) => {
-                        scalar(v)?;
+                        qualified(v)?;
                         Ok(v.clone())
                     }
                     Some(_) => Err(Unsupported::LocalReferenceChain),
                 };
             }
+            Item::HashRef { owner, key } => {
+                let value = owner.get(key).unwrap_or(Value::Null);
+                qualified(&value)?;
+                return Ok(value);
+            }
+            Item::ArrayRef { owner, index } => {
+                let elements = owner.entries();
+                let v = usize::try_from(*index)
+                    .ok()
+                    .and_then(|i| elements.get(i))
+                    .unwrap_or(&Value::Null);
+                qualified(v)?;
+                return Ok(v.clone());
+            }
         };
-        scalar(value)?;
+        qualified(value)?;
         Ok(value.clone())
     }
 
@@ -278,6 +348,7 @@ impl<'a> PureVm<'a> {
         let op = self.u8();
         self.executed += 1;
         match op {
+            0 => self.new_local()?,
             1 => {
                 self.stack.pop();
             } // free on empty stack is a no-op
@@ -337,12 +408,39 @@ impl<'a> PureVm<'a> {
                     return Ok(Step::Halted);
                 }
             }
+            10 => {
+                let kind = self.u8();
+                let key = match kind {
+                    4 => HashKey::Integer(i64::from(self.i32())),
+                    6 => HashKey::String(self.string()?),
+                    _ => return Err(Unsupported::ElementKey.into()),
+                };
+                self.require(1, "element")?;
+                let owner = self.pop_resolved()?;
+                self.element(owner, key)?;
+            }
+            11 => {
+                self.require(2, "element_indirect")?;
+                let key = self.pop_resolved()?;
+                let owner = self.pop_resolved()?;
+                let key = match key {
+                    Value::Integer(i) => HashKey::Integer(i),
+                    Value::String(s) => HashKey::String(s),
+                    _ => return Err(Unsupported::ElementKey.into()),
+                };
+                self.element(owner, key)?;
+            }
             12 => {
                 let kind = self.u8();
                 self.require(2, "operate")?;
                 let rhs = self.pop_resolved()?;
                 let lhs = self.pop_resolved()?;
-                self.push(operate(kind, lhs, rhs)?);
+                let mut concat_limit = false;
+                let value = operation(kind, lhs, rhs, &mut concat_limit)?;
+                self.push(value);
+                if concat_limit {
+                    return Err(Error::ArrayConcatLimit);
+                }
             }
             13 => {
                 let kind = self.u8();
@@ -398,6 +496,8 @@ impl<'a> PureVm<'a> {
             0 => {
                 let value = match kind {
                     1 => Value::Null,
+                    2 => Value::RuntimeArray(RuntimeArray::new(Vec::new())),
+                    3 => Value::RuntimeHash(RuntimeHash::new()),
                     4 => Value::Integer(i64::from(self.i32())),
                     5 => Value::Real(f64::from_le_bytes(self.read())),
                     6 => Value::String(self.string()?),
@@ -426,7 +526,12 @@ impl<'a> PureVm<'a> {
                 };
                 let values = frame.values.borrow();
                 let item = match values.get(&name) {
-                    Some(item @ (Item::Ref { .. } | Item::LocalRef(_))) => item.clone(),
+                    Some(
+                        item @ (Item::Ref { .. }
+                        | Item::LocalRef(_)
+                        | Item::ArrayRef { .. }
+                        | Item::HashRef { .. }),
+                    ) => item.clone(),
                     _ => Item::LocalRef(LocalRef {
                         id: frame.id,
                         name,
@@ -460,8 +565,58 @@ impl<'a> PureVm<'a> {
         }
         Ok(())
     }
+    fn new_local(&mut self) -> Result<(), Error> {
+        let mode = self.u8();
+        let kind = self.u8();
+        if kind == 0 {
+            self.string()?;
+        }
+        let name = self.string()?;
+        if mode != 1 || !matches!(kind, 1 | 2 | 3 | 4 | 5 | 6) {
+            return Err(Unsupported::New { mode, kind }.into());
+        }
+        let Some(frame) = self.frames.last_mut() else {
+            return Err(Error::NewLocalFrameMissing(name));
+        };
+        if frame.local_order.len() >= MAX_LOCALS {
+            return Err(Error::LocalLimit);
+        }
+        frame.add(name.clone(), Item::Value(default_value(kind)?));
+        frame.last_new_var_name = name;
+        frame.last_new_stack_size = self.stack.len() as i64;
+        Ok(())
+    }
     fn store(&mut self) -> Result<(), Error> {
         let kind = self.u8();
+        let mut concat_limit = false;
+        if self.frames.last().is_some_and(|f| {
+            !f.last_new_var_name.is_empty() && f.last_new_stack_size + 1 == self.stack.len() as i64
+        }) {
+            let rhs = self.pop_resolved()?;
+            let frame = self.frames.last_mut().unwrap();
+            let name = std::mem::take(&mut frame.last_new_var_name);
+            frame.last_new_stack_size = -1;
+            let mut locals = frame.values.borrow_mut();
+            let current = match locals.get(&name) {
+                None => Value::Null,
+                Some(Item::Value(v)) => {
+                    qualified(v)?;
+                    v.clone()
+                }
+                Some(_) => return Err(Unsupported::LocalReferenceChain.into()),
+            };
+            let value = if kind == 255 {
+                rhs
+            } else {
+                operation(kind, current, rhs, &mut concat_limit)?
+            };
+            locals.insert(name, Item::Value(value));
+            return if concat_limit {
+                Err(Error::ArrayConcatLimit)
+            } else {
+                Ok(())
+            };
+        }
         if self.stack.len() < 2 {
             return Err(Error::StoreStackUnderflow {
                 actual: self.stack.len(),
@@ -469,15 +624,26 @@ impl<'a> PureVm<'a> {
         }
         let rhs = self.pop_resolved()?;
         let lhs = self.stack.last().expect("checked stack").clone();
+        if let Some(frame) = self.frames.last_mut() {
+            // The old VM preserves the declaration latch only during a
+            // scalar coercion at exactly the final initializer stack height.
+            if matches!(
+                lhs,
+                Item::Ref { .. } | Item::LocalRef(_) | Item::ArrayRef { .. } | Item::HashRef { .. }
+            ) || self.stack.len() as i64 != frame.last_new_stack_size + 1
+            {
+                frame.last_new_var_name.clear();
+                frame.last_new_stack_size = -1;
+            }
+        }
         let result = match lhs {
             Item::Ref { lane, name } => {
                 let current = self.names(lane).get(&name).unwrap_or(&Value::Null);
-                // Compound alias mutation is not part of this scalar slice.
-                scalar(current)?;
+                qualified(current)?;
                 let value = if kind == 255 {
                     rhs
                 } else {
-                    operate(kind, current.clone(), rhs)?
+                    operation(kind, current.clone(), rhs, &mut concat_limit)?
                 };
                 let names = match lane {
                     Lane::Global => &mut self.globals,
@@ -489,23 +655,105 @@ impl<'a> PureVm<'a> {
                 names.set(name, value.clone());
                 value
             }
-            Item::LocalRef(_) => return Err(Unsupported::LocalWrite.into()),
+            Item::LocalRef(reference) => {
+                let mut locals = reference.values.borrow_mut();
+                let current = match locals.get(&reference.name) {
+                    None => Value::Null,
+                    Some(Item::Value(v)) => {
+                        qualified(v)?;
+                        v.clone()
+                    }
+                    Some(_) => return Err(Unsupported::LocalReferenceChain.into()),
+                };
+                let value = if kind == 255 {
+                    rhs
+                } else {
+                    operation(kind, current, rhs, &mut concat_limit)?
+                };
+                if !locals.contains_key(&reference.name) && locals.len() >= MAX_DICTIONARY_ENTRIES {
+                    return Err(Error::StoreIndexLimit);
+                }
+                locals.insert(reference.name, Item::Value(value.clone()));
+                value
+            }
+            Item::ArrayRef { owner, index } => {
+                let elements = owner.entries();
+                let current = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| elements.get(i))
+                    .unwrap_or(&Value::Null);
+                qualified(current)?;
+                let value = if kind == 255 {
+                    rhs
+                } else {
+                    operation(kind, current.clone(), rhs, &mut concat_limit)?
+                };
+                let idx = usize::try_from(index)
+                    .ok()
+                    .filter(|i| *i < elements.len() || *i < MAX_DICTIONARY_ENTRIES)
+                    .ok_or(Error::StoreIndexLimit)?;
+                drop(elements);
+                // Circular array aliases are explicitly unqualified; do not
+                // introduce Rc cycles or infer source destructor behavior.
+                if reaches_container(&value, (0, owner.identity_key())) {
+                    return Err(Unsupported::ArrayCycle.into());
+                }
+                owner.set(idx, value.clone());
+                value
+            }
+            Item::HashRef { owner, key } => {
+                let existing = owner.get(&key);
+                let current = existing.as_ref().unwrap_or(&Value::Null);
+                qualified(current)?;
+                let value = if kind == 255 {
+                    rhs
+                } else {
+                    operation(kind, current.clone(), rhs, &mut concat_limit)?
+                };
+                if existing.is_none() && owner.entries().len() >= MAX_DICTIONARY_ENTRIES {
+                    return Err(Error::StoreIndexLimit);
+                }
+                if reaches_container(&value, (1, owner.identity_key())) {
+                    return Err(Unsupported::HashCycle.into());
+                }
+                owner.set(key, value.clone());
+                value
+            }
             Item::Value(Value::String(_)) => Value::String(text(&rhs)?),
             Item::Value(Value::Integer(_)) => Value::Integer(to_int(&rhs)?),
             Item::Value(Value::Real(_)) => Value::Real(to_float(&rhs)?),
-            Item::Value(Value::Null) => rhs,
+            Item::Value(Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_)) => rhs,
             Item::Value(_) => return Err(Unsupported::CompoundValue.into()),
         };
         *self.stack.last_mut().expect("checked stack") = Item::Value(result);
+        if concat_limit {
+            Err(Error::ArrayConcatLimit)
+        } else {
+            Ok(())
+        }
+    }
+    fn element(&mut self, owner: Value, key: HashKey) -> Result<(), Error> {
+        match owner {
+            Value::RuntimeArray(owner) => {
+                let HashKey::Integer(index) = key else {
+                    return Err(Unsupported::ArrayKey.into());
+                };
+                self.stack.push(Item::ArrayRef { owner, index });
+            }
+            Value::RuntimeHash(owner) => self.stack.push(Item::HashRef { owner, key }),
+            _ => return Err(Unsupported::CompoundValue.into()),
+        }
         Ok(())
     }
     fn call(&mut self) -> Result<(), Error> {
         let mode = self.u8();
         let argc = self.i32() as usize;
         let name = self.string()?;
-        if mode == 0 {
-            self.read::<2>();
-        }
+        let exception_code = if mode == 0 {
+            u16::from_le_bytes(self.read())
+        } else {
+            0
+        };
         if self.stack.len() < argc {
             return Err(Error::CallStackUnderflow {
                 name,
@@ -514,6 +762,22 @@ impl<'a> PureVm<'a> {
             });
         }
         let args = self.stack.split_off(self.stack.len() - argc);
+        if mode == 0 {
+            if name != "@CATCH" || argc > 1 {
+                return Err(Error::ThrowForm { name, argc });
+            }
+            let message = if let Some(arg) = args.first() {
+                let value = self.resolve(arg)?;
+                if matches!(value, Value::Null) {
+                    "<null>".into()
+                } else {
+                    text(&value)?
+                }
+            } else {
+                String::new()
+            };
+            return self.throw_script(exception_code, message);
+        }
         if !matches!(mode, 3 | 5) {
             return Err(Unsupported::Call { mode, name }.into());
         }
@@ -549,8 +813,26 @@ impl<'a> PureVm<'a> {
         let name = self.string()?;
         let count = self.i32();
         if count == -1 {
-            self.read::<5>();
-            return Err(Unsupported::ExceptionScope.into());
+            self.u8(); // source marker is unconstrained
+            let relative = self.i32();
+            let target = self.ip + i64::from(relative);
+            if !self.program.code.image().is_instruction_boundary(target) {
+                return Err(Error::InvalidExceptionTarget(target));
+            }
+            let Some(frame) = self.frames.last_mut() else {
+                return Err(Error::TryScope);
+            };
+            if frame.block_locals.len() >= MAX_BLOCK_DEPTH {
+                return Err(Error::TryScope);
+            }
+            frame.block_locals.push(frame.local_order.len());
+            frame.exception_handlers.push(ExceptionHandler {
+                target,
+                depth: frame.block_locals.len(),
+                locals: frame.local_order.len(),
+                stack: self.stack.len(),
+            });
+            return Ok(());
         }
         let mut formals = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -559,6 +841,29 @@ impl<'a> PureVm<'a> {
                 self.string()?;
             }
             formals.push((ty, self.string()?));
+        }
+        if name == "@CATCH" {
+            if let Some(frame) = self.frames.last_mut() {
+                if frame.pending_catch.is_some() {
+                    if frame.block_locals.len() >= MAX_BLOCK_DEPTH
+                        || frame.local_order.len() + formals.len() > MAX_LOCALS
+                        || formals.len() != 2
+                    {
+                        return Err(Error::CatchInvalid);
+                    }
+                    let pending = frame.pending_catch.take().unwrap();
+                    frame.block_locals.push(frame.local_order.len());
+                    frame.add(
+                        formals[0].1.clone(),
+                        Item::Value(Value::Integer(i64::from(pending.code))),
+                    );
+                    frame.add(
+                        formals[1].1.clone(),
+                        Item::Value(Value::String(pending.message)),
+                    );
+                    return Ok(());
+                }
+            }
         }
         let inner = self.pending_return_ip < 0 && !self.frames.is_empty() && name.is_empty();
         if inner {
@@ -570,7 +875,7 @@ impl<'a> PureVm<'a> {
             }
             let locals = formals
                 .into_iter()
-                .map(|(ty, n)| Ok((n, Item::Value(default_scalar(ty)?))))
+                .map(|(ty, n)| Ok((n, Item::Value(default_value(ty)?))))
                 .collect::<Result<Vec<_>, Error>>()?;
             frame.block_locals.push(frame.local_order.len());
             for (n, v) in locals {
@@ -589,6 +894,10 @@ impl<'a> PureVm<'a> {
                 return_ip: self.pending_return_ip,
                 local_order: Vec::new(),
                 block_locals: Vec::new(),
+                exception_handlers: Vec::new(),
+                pending_catch: None,
+                last_new_var_name: String::new(),
+                last_new_stack_size: -1,
                 values: Rc::new(RefCell::new(BTreeMap::new())),
             };
             for (i, (ty, n)) in formals.into_iter().enumerate() {
@@ -600,7 +909,7 @@ impl<'a> PureVm<'a> {
                         Item::Value(value)
                     }
                 } else {
-                    Item::Value(default_scalar(ty)?)
+                    Item::Value(default_value(ty)?)
                 };
                 frame.add(n, item);
             }
@@ -609,6 +918,39 @@ impl<'a> PureVm<'a> {
             self.next_frame_id += 1;
             self.frames.push(frame);
         }
+        Ok(())
+    }
+    fn throw_script(&mut self, code: u16, message: String) -> Result<(), Error> {
+        let Some(index) = self
+            .frames
+            .iter()
+            .rposition(|f| !f.exception_handlers.is_empty())
+        else {
+            return Err(Error::UnhandledException { code, message });
+        };
+        let handler = self.frames[index]
+            .exception_handlers
+            .last()
+            .unwrap()
+            .clone();
+        if self.stack.len() < handler.stack {
+            return Err(Error::ThrowCorruptStack);
+        }
+        self.frames.truncate(index + 1);
+        self.stack.truncate(handler.stack);
+        let frame = &mut self.frames[index];
+        frame.exception_handlers.pop();
+        frame.block_locals.truncate(handler.depth);
+        while frame.local_order.len() > handler.locals {
+            frame
+                .values
+                .borrow_mut()
+                .remove(&frame.local_order.pop().unwrap());
+        }
+        frame.pending_catch = Some(PendingCatch { code, message });
+        self.pending_return_ip = -1;
+        self.pending_args.clear();
+        self.ip = handler.target;
         Ok(())
     }
     fn target(&self, relative: i32, operation: &'static str) -> Result<i64, Error> {
@@ -637,14 +979,69 @@ impl<'a> PureVm<'a> {
     }
 }
 
-fn default_scalar(ty: u8) -> Result<Value, Unsupported> {
+fn default_value(ty: u8) -> Result<Value, Unsupported> {
     Ok(match ty {
         0 | 1 => Value::Null,
+        2 => Value::RuntimeArray(RuntimeArray::new(Vec::new())),
+        3 => Value::RuntimeHash(RuntimeHash::new()),
         4 => Value::Integer(0),
         5 => Value::Real(0.0),
         6 => Value::String(String::new()),
         _ => return Err(Unsupported::CompoundFormal(ty)),
     })
+}
+fn materialize(value: &Value) -> Value {
+    match value {
+        Value::Array(values) => {
+            Value::RuntimeArray(RuntimeArray::new(values.iter().map(materialize).collect()))
+        }
+        Value::Hash(fields) | Value::Group(fields) => {
+            let hash = RuntimeHash::new();
+            for entry in fields.entries() {
+                hash.set(
+                    HashKey::String(entry.name.clone()),
+                    materialize(&entry.value),
+                );
+            }
+            Value::RuntimeHash(hash)
+        }
+        other => other.clone(),
+    }
+}
+fn qualified(value: &Value) -> Result<(), Unsupported> {
+    if matches!(value, Value::RuntimeArray(_) | Value::RuntimeHash(_)) {
+        Ok(())
+    } else {
+        scalar(value)
+    }
+}
+fn reaches_container(value: &Value, target: (u8, usize)) -> bool {
+    let mut pending = vec![value.clone()];
+    let mut visited = HashSet::new();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::RuntimeArray(array) => {
+                let id = (0, array.identity_key());
+                if id == target {
+                    return true;
+                }
+                if visited.insert(id) {
+                    pending.extend(array.entries().iter().cloned());
+                }
+            }
+            Value::RuntimeHash(hash) => {
+                let id = (1, hash.identity_key());
+                if id == target {
+                    return true;
+                }
+                if visited.insert(id) {
+                    pending.extend(hash.entries().iter().map(|(_, v)| v.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 fn scalar(value: &Value) -> Result<(), Unsupported> {
     match value {
@@ -661,7 +1058,9 @@ fn truthy(value: &Value) -> bool {
         Value::Integer(v) => *v != 0,
         Value::Real(v) => *v != 0.0,
         Value::String(v) => !v.is_empty(),
-        _ => unreachable!("resolved scalar"),
+        Value::RuntimeArray(a) => !a.entries().is_empty(),
+        Value::RuntimeHash(h) => !h.entries().is_empty(),
+        _ => unreachable!("qualified value"),
     }
 }
 fn numeric(value: &Value) -> bool {
@@ -682,7 +1081,7 @@ fn decimal(value: &str) -> Result<i64, Unsupported> {
 }
 fn to_int(value: &Value) -> Result<i64, Unsupported> {
     match value {
-        Value::Null => Ok(0),
+        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) => Ok(0),
         Value::Integer(v) => Ok(*v),
         Value::Real(v)
             if v.is_finite() && *v >= i64::MIN as f64 && *v < 9_223_372_036_854_775_808.0 =>
@@ -696,7 +1095,7 @@ fn to_int(value: &Value) -> Result<i64, Unsupported> {
 }
 fn to_float(value: &Value) -> Result<f64, Unsupported> {
     match value {
-        Value::Null => Ok(0.0),
+        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) => Ok(0.0),
         Value::Integer(v) => Ok(*v as f64),
         Value::Real(v) => Ok(*v),
         Value::String(v) => {
@@ -723,10 +1122,165 @@ fn text(value: &Value) -> Result<String, Unsupported> {
         Value::String(v) => Ok(v.clone()),
         Value::Integer(v) => Ok(v.to_string()),
         Value::Real(_) => Err(Unsupported::RealStringFormat),
+        Value::RuntimeArray(_) | Value::RuntimeHash(_) => {
+            let mut out = String::new();
+            compound_text(value, 0, &mut out)?;
+            Ok(out)
+        }
         _ => Err(Unsupported::CompoundValue),
     }
 }
+fn append_qualified(out: &mut String, text: &str) -> Result<(), Unsupported> {
+    if out.len().saturating_add(text.len()) > MAX_COMPOUND_TEXT_BYTES {
+        return Err(Unsupported::CompoundFormattingLimit);
+    }
+    out.push_str(text);
+    Ok(())
+}
+fn quoted(text: &str, out: &mut String) -> Result<(), Unsupported> {
+    append_qualified(out, "\"")?;
+    for c in text.chars() {
+        let escaped = match c {
+            '\u{0007}' => "\\a",
+            '\u{0008}' => "\\b",
+            '\t' => "\\t",
+            '\n' => "\\n",
+            '\u{000b}' => "\\v",
+            '\u{000c}' => "\\f",
+            '\r' => "\\r",
+            '\"' => "\\\"",
+            '\'' => "\\'",
+            '\\' => "\\\\",
+            _ => {
+                let mut bytes = [0; 4];
+                append_qualified(out, c.encode_utf8(&mut bytes))?;
+                continue;
+            }
+        };
+        append_qualified(out, escaped)?;
+    }
+    append_qualified(out, "\"")
+}
+fn compound_text(value: &Value, depth: usize, out: &mut String) -> Result<(), Unsupported> {
+    if depth > MAX_COMPOUND_DEPTH {
+        return Err(Unsupported::CompoundFormattingLimit);
+    }
+    match value {
+        Value::Null => append_qualified(out, "<null>"),
+        Value::Integer(i) => append_qualified(out, &i.to_string()),
+        Value::String(s) => quoted(s, out),
+        Value::Real(_) => Err(Unsupported::RealStringFormat),
+        Value::RuntimeArray(a) => {
+            append_qualified(out, "[")?;
+            for (i, v) in a.entries().iter().enumerate() {
+                if i > 0 {
+                    append_qualified(out, ", ")?;
+                }
+                compound_text(v, depth + 1, out)?;
+            }
+            append_qualified(out, "]")
+        }
+        Value::RuntimeHash(h) => {
+            append_qualified(out, "{ ")?;
+            for (i, (k, v)) in h.entries().iter().enumerate() {
+                if i > 0 {
+                    append_qualified(out, ", ")?;
+                }
+                match k {
+                    HashKey::Integer(i) => append_qualified(out, &i.to_string())?,
+                    HashKey::String(s) => quoted(s, out)?,
+                }
+                append_qualified(out, ": ")?;
+                compound_text(v, depth + 1, out)?;
+            }
+            append_qualified(out, " }")
+        }
+        _ => Err(Unsupported::CompoundValue),
+    }
+}
+fn structural_equal(
+    a: &Value,
+    b: &Value,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<bool, Unsupported> {
+    if depth > MAX_COMPOUND_DEPTH || *remaining == 0 {
+        return Err(Unsupported::CompoundComparisonLimit);
+    }
+    *remaining -= 1;
+    qualified(a)?;
+    qualified(b)?;
+    Ok(match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Integer(a), Value::Integer(b)) => a == b,
+        (Value::Real(a), Value::Real(b)) => a == b,
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::RuntimeArray(a), Value::RuntimeArray(b)) => {
+            if a.same_owner(b) {
+                return Ok(true);
+            }
+            let a = a.entries();
+            let b = b.entries();
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (a, b) in a.iter().zip(b.iter()) {
+                if !structural_equal(a, b, depth + 1, remaining)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        (Value::RuntimeHash(a), Value::RuntimeHash(b)) => {
+            if a.same_owner(b) {
+                return Ok(true);
+            }
+            let a = a.entries();
+            if a.len() != b.entries().len() {
+                return Ok(false);
+            }
+            for (k, v) in a.iter() {
+                let Some(other) = b.get(k) else {
+                    return Ok(false);
+                };
+                if !structural_equal(v, &other, depth + 1, remaining)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        _ => false, // source nested Variant equality is type-strict
+    })
+}
+// Legacy array Add reports an ordinary error but returns a fresh empty
+// array, which the caller pushes/stores before step observes last_error.
+fn operation(op: u8, a: Value, b: Value, concat_limit: &mut bool) -> Result<Value, Unsupported> {
+    qualified(&a)?;
+    qualified(&b)?;
+    if op == 0 {
+        if let Value::RuntimeArray(left) = &a {
+            let left = left.entries();
+            let count = match &b {
+                Value::RuntimeArray(right) => right.entries().len(),
+                _ => 1,
+            };
+            if left.len().saturating_add(count) > MAX_DICTIONARY_ENTRIES {
+                *concat_limit = true;
+                return Ok(Value::RuntimeArray(RuntimeArray::new(Vec::new())));
+            }
+            let mut result = left.to_vec();
+            match b {
+                Value::RuntimeArray(right) => result.extend(right.entries().iter().cloned()),
+                other => result.push(other),
+            }
+            return Ok(Value::RuntimeArray(RuntimeArray::new(result)));
+        }
+    }
+    operate(op, a, b)
+}
 fn operate(op: u8, a: Value, b: Value) -> Result<Value, Unsupported> {
+    qualified(&a)?;
+    qualified(&b)?;
     use Value::{Integer as I, Real as R};
     Ok(match op {
         0 if matches!(a, Value::String(_)) || matches!(b, Value::String(_)) => {
@@ -784,6 +1338,7 @@ fn operate(op: u8, a: Value, b: Value) -> Result<Value, Unsupported> {
     })
 }
 fn unary(op: u8, a: Value) -> Result<Value, Unsupported> {
+    qualified(&a)?;
     use Value::{Integer as I, Real as R};
     Ok(match op {
         0 if matches!(a, Value::Null) => I(0),
@@ -799,6 +1354,8 @@ fn unary(op: u8, a: Value) -> Result<Value, Unsupported> {
     })
 }
 fn compare(op: u8, mut a: Value, mut b: Value) -> Result<Value, Unsupported> {
+    qualified(&a)?;
+    qualified(&b)?;
     use Value::{Integer as I, Real as R};
     if matches!(a, Value::Null) && matches!(b, Value::Null) {
         return Ok(boolean(matches!(op, 1 | 3 | 5)));
@@ -824,6 +1381,11 @@ fn compare(op: u8, mut a: Value, mut b: Value) -> Result<Value, Unsupported> {
                 (R(x), R(y)) => x == y,
                 (I(_), R(_)) | (R(_), I(_)) => to_float(&a)? == to_float(&b)?,
                 (Value::String(x), Value::String(y)) => x == y,
+                (Value::RuntimeArray(_), Value::RuntimeArray(_))
+                | (Value::RuntimeHash(_), Value::RuntimeHash(_)) => {
+                    let mut remaining = MAX_COMPARISON_PAIRS;
+                    structural_equal(&a, &b, 0, &mut remaining)?
+                }
                 _ => false,
             };
             if op == 1 { equal } else { !equal }

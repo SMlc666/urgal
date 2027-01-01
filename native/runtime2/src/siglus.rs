@@ -9,7 +9,8 @@ use siglus_scene_vm::{
     storage::{Directory, RemoteStorage},
 };
 
-use crate::{session::Step, siglus_time::delta_ms};
+use crate::siglus_time::delta_ms;
+use urgal_native_runtime::Step;
 
 pub(crate) struct SiglusSession {
     host: SiglusHost,

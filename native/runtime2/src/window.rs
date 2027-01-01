@@ -20,12 +20,8 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::{
-    gpu::fixture_pipeline,
-    player_protocol::{self, Control},
-    session::Session,
-    target_gate::{Extent, TargetGate},
-};
+use crate::player_protocol::{self, Control};
+use urgal_native_runtime::{Extent, FixtureRenderer, Session, TargetGate};
 
 const FRAME_LIMIT: u32 = 120;
 const PERIOD: Duration = Duration::from_millis(16);
@@ -72,7 +68,7 @@ struct Presentation {
     device_lost: Arc<AtomicBool>,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
+    renderer: FixtureRenderer,
     gate: TargetGate<wgpu::Surface<'static>>,
     epoch: u64,
     size: Extent,
@@ -131,7 +127,7 @@ impl Presentation {
         let config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("surface is incompatible with adapter")?;
-        let pipeline = fixture_pipeline(&device, config.format);
+        let renderer = FixtureRenderer::new(&device, config.format);
         let mut gate = TargetGate::new();
         gate.attach(1, size, surface)
             .map_err(|_| anyhow::anyhow!("initial surface attach rejected"))?;
@@ -146,7 +142,7 @@ impl Presentation {
             device_lost,
             queue,
             config,
-            pipeline,
+            renderer,
             gate,
             epoch: 1,
             size,
@@ -295,33 +291,8 @@ impl Presentation {
                 }
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::RED),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        ..Default::default()
-                    });
-                    let half = (self.size.width / 2).max(1);
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_scissor_rect(
-                        if self.draw_right {
-                            self.size.width - half
-                        } else {
-                            0
-                        },
-                        0,
-                        half,
-                        self.size.height,
-                    );
-                    pass.draw(0..3, 0..1);
-                }
+                self.renderer
+                    .encode(&mut encoder, &view, self.size, self.draw_right)?;
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 self.window.pre_present_notify();
                 self.queue.present(frame);
@@ -418,7 +389,7 @@ impl Presentation {
                 self.size.height.max(1),
             )
             .context("new surface is incompatible with the existing adapter")?;
-        self.pipeline = fixture_pipeline(&self.device, self.config.format);
+        self.renderer = FixtureRenderer::new(&self.device, self.config.format);
         self.gate
             .attach(epoch, self.size, surface)
             .map_err(|_| anyhow::anyhow!("replacement surface attach rejected"))?;

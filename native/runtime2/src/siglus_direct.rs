@@ -19,8 +19,8 @@ use std::{
 };
 
 use super::SiglusSession;
-use crate::session::Session;
 use scene_fixture::{Code, gameexe, scene_chunk, scene_pack};
+use urgal_native_runtime::Session;
 
 struct Memory(Arc<[u8]>);
 impl AssetReader for Memory {

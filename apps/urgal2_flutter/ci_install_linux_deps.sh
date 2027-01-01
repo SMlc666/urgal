@@ -4,8 +4,14 @@ set -euo pipefail
 [[ "${RUNNER_OS:-}" == Linux ]]
 source /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+# Use the same explicit signed Noble archive/security configuration as the
+# Wine-input profile, instead of the runner's mirror-list indirection.
+source_list="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)/tools/ci_wine_input.sources"
+test -s "$source_list"
+readonly source_list
+printf 'FLUTTER_LINUX_APT_SOURCE=CANONICAL_NOBLE_DIRECT\n' >&2
 apt_options=(
-  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+  -o Dir::Etc::sourcelist="$source_list"
   -o Dir::Etc::sourceparts=-
   -o Acquire::AllowInsecureRepositories=false
   -o Acquire::AllowWeakRepositories=false

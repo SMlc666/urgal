@@ -245,3 +245,20 @@ Generated Scene.pck/Gameexe.dat are built in memory solely by upstream's
 public fixture; no real game data/audio or additional renderer.
 The follow-up downstream test still requires hosted execution. It does not
 assert exact game pixels or original parity.
+
+
+## Reusable safe generated presentation core
+
+`urgal_native_runtime` now exposes `Session`, `Step`, `TargetGate`, `Extent`
+and `FixtureRenderer` as a safe Rust library. The existing offscreen and
+native window/player commands use the same shader, pipeline and encoder;
+there is no duplicate platform shader or render IR. A future platform adapter
+imports these types without running the CLI. `FixtureRenderer::encode` only
+records the generated draw into a caller-proven view/extent. It does not own
+or acquire a platform surface, submit a queue, perform a readback, present, or
+acknowledge target cleanup. Session and target gate remain owner-thread-only.
+The platform owns the device/queue/target, exact epoch, submission and drain;
+its presenter must establish valid texture format and extent before encoding.
+No Android JNI/NDK surface integration, APK or device acceptance is claimed
+by this library extraction. Existing software GPU/desktop contracts remain
+unchanged, including odd and single-pixel window scissor geometry.
