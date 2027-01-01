@@ -1,0 +1,376 @@
+//! CSX global/data descriptor decoding and pure initial storage values.
+//! Source: csx_index.gd::_read_globals/_read_data/_read_object_desc and
+//! csx_vm.gd::_init_storage/_instantiate_storage_object/create_object.
+//! No authored constructors, host objects or executable VM dispatch.
+
+use crate::container::{Function, Reader, utf16};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_VARS: u32 = 100_000;
+const MAX_NAME_UNITS: u32 = 65_536;
+// Source has recursive parsing. Deep inputs outside this bounded native
+// recursion domain are explicitly unqualified, not claimed legacy parity.
+const MAX_DESCRIPTOR_DEPTH: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    GlobalCountMissing,
+    GlobalCountLimit,
+    DataCountMissing,
+    DataCountLimit,
+    StringLengthMissing,
+    StringReferenceMissing,
+    StringRange,
+    OutsideQualifiedUtf16,
+    DataLengthMissing,
+    ObjectTypeMissing,
+    ArrayLengthMissing,
+    IntegerMissing,
+    RealMissing,
+    UnknownType(u32),
+    OutsideQualifiedDepth,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Descriptor {
+    Object(String),
+    Reference,
+    Array(Vec<Descriptor>),
+    Hash,
+    Integer(u32),
+    Real(f64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named<T> {
+    pub name: String,
+    pub value: T,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataDescriptor {
+    Value(Descriptor),
+    Group(Vec<Named<Descriptor>>),
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct StorageDescriptors {
+    globals: Vec<Named<Descriptor>>,
+    data: Vec<Named<DataDescriptor>>,
+}
+
+impl StorageDescriptors {
+    pub fn globals(&self) -> &[Named<Descriptor>] {
+        &self.globals
+    }
+    pub fn data(&self) -> &[Named<DataDescriptor>] {
+        &self.data
+    }
+
+    pub(crate) fn read_section(&mut self, section: &str, bytes: &[u8]) -> Result<(), ParseError> {
+        use ParseError as E;
+        let mut reader = Reader::new(bytes);
+        match section {
+            "global" => {
+                let count = reader.u32().ok_or(E::GlobalCountMissing)?;
+                if count > MAX_VARS {
+                    return Err(E::GlobalCountLimit);
+                }
+                for _ in 0..count {
+                    let name = string(&mut reader)?;
+                    let value = descriptor(&mut reader, 0)?;
+                    self.globals.push(Named { name, value });
+                }
+            }
+            "data" => {
+                let count = reader.u32().ok_or(E::DataCountMissing)?;
+                if count > MAX_VARS {
+                    return Err(E::DataCountLimit);
+                }
+                for _ in 0..count {
+                    let name = string(&mut reader)?;
+                    let len = reader.u32().ok_or(E::DataLengthMissing)?;
+                    let value = if len & 0x8000_0000 == 0 {
+                        let mut fields = Vec::new();
+                        for _ in 0..len {
+                            let name = string(&mut reader)?;
+                            let value = descriptor(&mut reader, 0)?;
+                            fields.push(Named { name, value });
+                        }
+                        DataDescriptor::Group(fields)
+                    } else {
+                        // Source treats any high-bit marker as a single value.
+                        DataDescriptor::Value(descriptor(&mut reader, 0)?)
+                    };
+                    self.data.push(Named { name, value });
+                }
+            }
+            _ => unreachable!("only storage sections selected"),
+        }
+        // CsxIndex seeks to section end and ignores remaining bytes.
+        Ok(())
+    }
+
+    /// Pure initial values only. Host/constructor classes cannot be admitted
+    /// until a native VM/host actually executes their construction semantics.
+    pub fn initialize(&self, functions: &[Function]) -> Result<Storage, InitError> {
+        let functions: BTreeSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+        let mut globals = Slots::default();
+        let mut data = Slots::default();
+        for var in &self.globals {
+            let scope = InitScope::Global(var.name.clone());
+            let value = instantiate(&var.value, &functions, &scope)?;
+            globals.append(var.name.clone(), value);
+        }
+        for var in &self.data {
+            let value = match &var.value {
+                DataDescriptor::Value(desc) => {
+                    instantiate(desc, &functions, &InitScope::Data(var.name.clone()))?
+                }
+                DataDescriptor::Group(fields) => {
+                    let mut group = Fields::default();
+                    for field in fields {
+                        let scope = InitScope::Group {
+                            name: var.name.clone(),
+                            tag: field.name.clone(),
+                        };
+                        let value = instantiate(&field.value, &functions, &scope)?;
+                        group.set(field.name.clone(), value);
+                    }
+                    Value::Group(group)
+                }
+            };
+            data.append(var.name.clone(), value);
+        }
+        Ok(Storage { globals, data })
+    }
+}
+
+fn string(r: &mut Reader<'_>) -> Result<String, ParseError> {
+    use ParseError as E;
+    let units = r.u32().ok_or(E::StringLengthMissing)?;
+    if units >= 0x8000_0000 {
+        let index = r.u32().ok_or(E::StringReferenceMissing)?;
+        return Ok(format!("[conststr #{index}]"));
+    }
+    if units > MAX_NAME_UNITS {
+        return Err(E::StringRange);
+    }
+    let bytes = r.take(units as usize * 2).ok_or(E::StringRange)?;
+    utf16(bytes).map_err(|_| E::OutsideQualifiedUtf16)
+}
+
+fn descriptor(r: &mut Reader<'_>, depth: usize) -> Result<Descriptor, ParseError> {
+    use ParseError as E;
+    if depth >= MAX_DESCRIPTOR_DEPTH {
+        return Err(E::OutsideQualifiedDepth);
+    }
+    let kind = r.u32().ok_or(E::ObjectTypeMissing)?;
+    match kind {
+        0 => Ok(Descriptor::Object(string(r)?)),
+        1 => Ok(Descriptor::Reference),
+        2 => {
+            let count = r.u32().ok_or(E::ArrayLengthMissing)?;
+            let mut items = Vec::new();
+            for _ in 0..count {
+                items.push(descriptor(r, depth + 1)?);
+            }
+            Ok(Descriptor::Array(items))
+        }
+        3 => Ok(Descriptor::Hash),
+        4 => Ok(Descriptor::Integer(r.u32().ok_or(E::IntegerMissing)?)),
+        5 => {
+            let bytes = r.take(8).ok_or(E::RealMissing)?;
+            Ok(Descriptor::Real(f64::from_le_bytes(
+                bytes.try_into().expect("checked span"),
+            )))
+        }
+        6 => Ok(Descriptor::String(string(r)?)),
+        _ => Err(E::UnknownType(kind)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitScope {
+    Global(String),
+    Data(String),
+    Group { name: String, tag: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsupportedClass {
+    Host(String),
+    Constructor(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitError {
+    pub scope: InitScope,
+    pub class: UnsupportedClass,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Integer(i64),
+    Real(f64),
+    String(String),
+    Array(Vec<Value>),
+    Hash(Fields),
+    Null,
+    Object(Instance),
+    Group(Fields),
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Fields {
+    entries: Vec<Named<Value>>,
+    index: BTreeMap<String, usize>,
+}
+
+impl Fields {
+    fn set(&mut self, name: String, value: Value) {
+        if let Some(&i) = self.index.get(&name) {
+            self.entries[i].value = value;
+        } else {
+            self.index.insert(name.clone(), self.entries.len());
+            self.entries.push(Named { name, value });
+        }
+    }
+    pub fn entries(&self) -> &[Named<Value>] {
+        &self.entries
+    }
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.index.get(name).map(|&i| &self.entries[i].value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instance {
+    pub class: String,
+    pub fields: Fields,
+}
+
+/// Indexed globals/data keep every original entry; exact names point to
+/// the last entry. Lookup borrows that entry, never clones a separate value.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Slots {
+    entries: Vec<Named<Value>>,
+    index: BTreeMap<String, usize>,
+}
+impl Slots {
+    fn append(&mut self, name: String, value: Value) {
+        self.index.insert(name.clone(), self.entries.len());
+        self.entries.push(Named { name, value });
+    }
+    pub fn entries(&self) -> &[Named<Value>] {
+        &self.entries
+    }
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.index.get(name).map(|&i| &self.entries[i].value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Storage {
+    pub globals: Slots,
+    pub data: Slots,
+}
+
+fn instantiate(
+    desc: &Descriptor,
+    functions: &BTreeSet<&str>,
+    scope: &InitScope,
+) -> Result<Value, InitError> {
+    Ok(match desc {
+        Descriptor::Integer(value) => Value::Integer(i64::from(*value)),
+        Descriptor::Real(value) => Value::Real(*value),
+        Descriptor::String(value) => Value::String(value.clone()),
+        Descriptor::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| instantiate(item, functions, scope))
+                .collect::<Result<_, _>>()?,
+        ),
+        Descriptor::Hash => Value::Hash(Fields::default()),
+        Descriptor::Reference => Value::Null,
+        Descriptor::Object(class) => object(class, functions, scope)?,
+    })
+}
+
+fn instance(class: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    let mut object = Instance {
+        class: class.to_owned(),
+        fields: Fields::default(),
+    };
+    for (name, value) in fields {
+        object.fields.set(name.to_owned(), value);
+    }
+    Value::Object(object)
+}
+fn zero_fields(class: &str, names: &[&'static str]) -> Value {
+    instance(class, names.iter().map(|&name| (name, Value::Integer(0))))
+}
+fn point() -> Value {
+    zero_fields("Point", &["x", "y"])
+}
+
+fn object(class: &str, functions: &BTreeSet<&str>, scope: &InitScope) -> Result<Value, InitError> {
+    use Value::{Integer as I, Real as R};
+    Ok(match class {
+        "ResourceManager" | "Sprite" | "SuperSprite" | "MessageSprite" | "MovieSprite"
+        | "Window" | "WndSpriteCmd" | "InputFilter" | "ToneFilter" | "Resource" | "File" => {
+            return Err(InitError {
+                scope: scope.clone(),
+                class: UnsupportedClass::Host(class.to_owned()),
+            });
+        }
+        "Time" => zero_fields(
+            class,
+            &[
+                "nYear",
+                "nMonth",
+                "nDay",
+                "nWeek",
+                "nHour",
+                "nMinute",
+                "nSecond",
+                "nMilliSecond",
+                "nDayOfWeek",
+            ],
+        ),
+        "Size" => zero_fields(class, &["w", "h"]),
+        "Point" => point(),
+        "Rect" => zero_fields(class, &["left", "top", "right", "bottom"]),
+        "SpriteParam" => instance(
+            class,
+            [
+                ("nFlags", I(0)),
+                ("ptDstPos", point()),
+                ("ptRevCenter", point()),
+                ("rHorzUnit", R(1.0)),
+                ("rVertUnit", R(1.0)),
+                ("rRevAngle", R(0.0)),
+                ("rCrossingAngle", R(90.0)),
+                ("rgbDimColor", I(0)),
+                ("rgbLightColor", I(0xffffff)),
+                ("nTransparency", I(0)),
+                ("rZOrder", R(0.0)),
+                ("rgbColorParam1", I(0)),
+                ("rZScale", R(0.0)),
+            ],
+        ),
+        _ => {
+            // Legacy create_object uses exact-case functions.has, not the
+            // case-folded fallback used by ordinary get_function_address.
+            let ctor = format!("{class}::{class}");
+            if functions.contains(ctor.as_str()) {
+                return Err(InitError {
+                    scope: scope.clone(),
+                    class: UnsupportedClass::Constructor(ctor),
+                });
+            }
+            instance(class, [])
+        }
+    })
+}

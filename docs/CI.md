@@ -441,7 +441,7 @@ The existing direct Siglus workflow can explicitly enable `fingerprint_diagnosti
 - `tools/ci_cargo_fresh.py`: bounded Cargo compilation-unit summary; no Cargo JSON archive or untrusted field is emitted.
 - `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
 
-- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory.
+- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
@@ -670,3 +670,23 @@ Unrecognized files still take the conservative shared/full route. No
 upstream engine group can be skipped on a full or shared change merely
 because the cumulative diff also includes a P4 file. These are
 source-fidelity slices, not gameplay/VM/platform acceptance.
+
+The next P4 increment extends the same exact allowlist and foundation checks:
+Hy has fifteen mandatory named calendar/text/image tests; Entis has six
+image, five container and five pure storage tests, separately locked and
+offline with exact named receipts. The native2
+Siglus group additionally requires its downstream generated direct-host test
+while preserving the independent upstream embedded test. Neither fixture
+claims stock game parity.
+
+### Independent heavy Runtime admission
+
+Full runtime and codec sanitizer workers are allocated directly from the
+same selected parent scope, instead of waiting for a separate Quick guard
+runner allocation. Each checks its exact typed selected phase and actual
+asset-free checkout, then runs the identical complete Quick guard suite on
+its own checkout before package setup, cache restoration or Godot use.
+The independent Quick job still runs every check, and the existing strict
+final result requires its actual success and every selected heavy result.
+No test is removed; this trades a small duplicated local guard cost for less
+runner-queue dependency. It does not guarantee a particular wall time.

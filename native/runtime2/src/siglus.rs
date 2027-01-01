@@ -89,3 +89,7 @@ impl SiglusSession {
         self.host.try_save_before_exit()
     }
 }
+
+#[cfg(all(test, feature = "siglus-upstream-fixture"))]
+#[path = "siglus_direct.rs"]
+mod direct;

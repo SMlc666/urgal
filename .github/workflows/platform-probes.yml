@@ -383,37 +383,42 @@ jobs:
     needs: route
     if: ${{ needs.route.outputs.wine_input == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    # Signed plan/restore/install (3+1+8m), the three existing bounded
+    # witnesses (4+12+3m), optional seed (2m), and checkout/cleanup (2m).
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble Wine input dependency plan
+        id: wine_plan
+        timeout-minutes: 3
+        run: bash tools/ci_wine32_apt.sh plan wine-input
+      - name: Restore optional signed Wine input dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 1
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          key: urgal-apt-noble-x64-wine-input-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-wine-input-debs-v1-
       - name: Install Ubuntu Wine32 and isolated X11 utilities
         id: install_wine
-        run: |
-          sudo dpkg --add-architecture i386
-          # Match the qualified Ubuntu 24.04 Wine build used by the other
-          # generated observers. The previous explicit mirror selector stalled
-          # before package transfer; use the runner's normal apt sources.
-          apt_limits=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
-          packages=(-y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6)
-          sudo timeout --kill-after=5s 70s apt-get "${apt_limits[@]}" -o APT::Update::Error-Mode=any update -qq
-          for attempt in 1 2; do
-            echo "Wine input dependencies: download attempt $attempt/2."
-            if sudo timeout --kill-after=5s 115s apt-get "${apt_limits[@]}" install --download-only "${packages[@]}"; then
-              break
-            else
-              status=$?
-              case "$attempt:$status" in
-                1:100|1:124|1:137) continue ;;
-                *) echo 'Wine input dependencies: download failed; no install attempted.' >&2; exit "$status" ;;
-              esac
-            fi
-          done
-          sudo apt-get "${apt_limits[@]}" install --no-download "${packages[@]}"
-          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}:${Version}' wine32:i386)" = 'i386:ii :9.0~repack-4build3'
+        timeout-minutes: 8
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-wine-input-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install wine-input
       - name: Independently check Win32 receipt and the Wine trace
         run: |
           set -euo pipefail
@@ -481,6 +486,27 @@ jobs:
           else
             timeout --foreground --kill-after=35s 80s python3 -B tools/hosted_synthetic/check_wine_gdi.py "$work"
           fi
+      - name: Prepare verified Wine input bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.install_wine.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine-input-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine-input-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine input dependency bytes after all witnesses succeed
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          key: urgal-apt-noble-x64-wine-input-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   rgb565-source:
     needs: route

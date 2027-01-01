@@ -201,7 +201,10 @@ class RuntimeMesaProfile(unittest.TestCase):
     def test_runtime_mesa_cold_partial_warm_and_unqualified_plan(self):
         helper = Path(__file__).with_name("ci_wine32_apt.sh")
         base = helper.parent.parent
-        for mode in ("cold", "partial", "warm", "invalid"):
+        modes = ("cold", "partial", "warm", "invalid")
+        if self.PROFILE == "wine-input":
+            modes += ("wrong-pin", "not-seed")
+        for mode in modes:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 sources = root / "ubuntu.sources"
@@ -262,7 +265,27 @@ elif "--no-download" in a:
                 for exe in (sudo, apt):
                     exe.chmod(0o755)
                 dpkg = scripts / "dpkg"
-                dpkg.write_text("#!/bin/sh\necho forbidden-architecture >&2\nexit 9\n")
+                if self.PROFILE == "wine-input":
+                    dpkg.write_text(r"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+a = sys.argv[1:]
+with open(os.environ["MOCK_DPKG_LOG"], "a") as f:
+    f.write(json.dumps([name, *a]) + "\n")
+if name == "dpkg":
+    assert a == ["--add-architecture", "i386"]
+elif a == ["-W", "-f=${Architecture}:${db:Status-Abbrev}", "wine32:i386"]:
+    print("i386:ii ")
+elif a[:2] == ["-W", "-f=${db:Status-Abbrev}:${Version}"] and a[2:] in (["wine"], ["wine32:i386"], ["libwine:i386"]):
+    if a[2] == "libwine:i386" and os.environ["MOCK_MODE"] == "wrong-pin":
+        print("ii :9.0~repack-4build4")
+    else:
+        print("ii :9.0~repack-4build3")
+else:
+    raise AssertionError(a)
+""")
+                else:
+                    dpkg.write_text("#!/bin/sh\necho forbidden-architecture >&2\nexit 9\n")
                 dpkg.chmod(0o755)
                 for name in ("dpkg-query",):
                     (scripts / name).symlink_to(dpkg)
@@ -274,11 +297,11 @@ elif "--no-download" in a:
                 script.write_text(body)
                 env = {**os.environ, "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
                        "GITHUB_OUTPUT": str(output), "MOCK_MODE": mode,
-                       "MOCK_APT_LOG": str(log)}
-                def run(phase):
+                       "MOCK_APT_LOG": str(log), "MOCK_DPKG_LOG": str(root / "dpkg.jsonl")}
+                def run(phase, status=0):
                     result = subprocess.run(["bash", str(script), phase, self.PROFILE],
                                              cwd=base, env=env, capture_output=True, text=True, timeout=10)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.returncode, status, result.stderr)
                     return result
                 run("plan")
                 values = dict(x.split("=", 1) for x in output.read_text().splitlines())
@@ -286,10 +309,10 @@ elif "--no-download" in a:
                 self.assertEqual(values["qualified"], str(qualified).lower())
                 env.update(WINE_APT_WORK=values["work"], WINE_APT_QUALIFIED=values["qualified"],
                            WINE_APT_CACHE_DIR=str(cache), WINE_APT_SEED_DIR=str(seed),
-                           WINE_APT_SEED="true")
-                completed = run("install")
+                           WINE_APT_SEED=str(mode != "not-seed").lower())
+                completed = run("install", 1 if mode == "wrong-pin" else 0)
                 self.assertIn(self.DOWNLOAD_MARKER, completed.stderr)
-                if qualified:
+                if qualified and mode not in ("wrong-pin", "not-seed"):
                     count = {"cold":0,"partial":1,"warm":2}[mode]
                     self.assertIn(f"verified {count}/2 packages", completed.stdout)
                     self.assertIn("cache_ready=true", output.read_text())
@@ -310,6 +333,12 @@ elif "--no-download" in a:
                 self.assertIn("Acquire::ForceHash=SHA256", commands[1])
                 self.assertIn("--download-only", commands[2])
                 self.assertIn("--no-download", commands[3])
+                if self.PROFILE == "wine-input":
+                    checks = [json.loads(line) for line in (root / "dpkg.jsonl").read_text().splitlines()]
+                    self.assertEqual(checks, [["dpkg", "--add-architecture", "i386"],
+                        ["dpkg-query", "-W", "-f=${Architecture}:${db:Status-Abbrev}", "wine32:i386"],
+                        *[["dpkg-query", "-W", "-f=${db:Status-Abbrev}:${Version}", name]
+                          for name in ("wine", "wine32:i386", "libwine:i386")]])
 
 
 
@@ -329,10 +358,13 @@ class RGB565Provisioning(RuntimeMesaProfile):
                          "xauth", "x11-utils", "--", "60/20/20/40/40", "urgal-rgb565-apt"])
         for name in ("synthetic", "copyarea"):
             self.assertEqual(profile(name)[-2], "90/30/30/180/180")
-        self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then\n      bounded architecture', helper)
-        self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then\n      test "$(dpkg-query', helper)
+        self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then\n      bounded architecture', helper)
+        self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then\n      test "$(dpkg-query', helper)
 
     def test_rgb565_metadata_retry_requires_full_authenticated_update(self):
+        self.metadata_retry("rgb565", "RGB565_APT", 60, "urgal-rgb565-apt")
+
+    def metadata_retry(self, profile, prefix, budget, work_prefix):
         helper = Path(__file__).with_name("ci_wine32_apt.sh")
         base = helper.parent.parent
         for mode, status, attempts in (
@@ -394,23 +426,26 @@ elif "--print-uris" in a:
 else:
     sys.exit(9)
 """)
-                for exe in (sudo, apt):
+                dpkg = scripts / "dpkg"
+                dpkg.write_text("#!/bin/sh\ntest \"$*\" = '--add-architecture i386'\n" if profile == "wine-input"
+                                else "#!/bin/sh\nexit 9\n")
+                for exe in (sudo, apt, dpkg):
                     exe.chmod(0o755)
                 body = helper.read_text()
                 body = body.replace("/var/cache/apt/", str(root) + "/")
                 body = body.replace("/etc/apt/sources.list.d/ubuntu.sources", str(sources))
                 body = body.replace('== 0 ]]', f'== {os.getuid()} ]]')
                 # Accelerate only the real outer GNU timeout boundary.
-                self.assertIn("metadata_budget=60", body)
+                self.assertIn(f"metadata_budget={budget}", body)
                 self.assertNotIn("--foreground --kill-after=2s 25s", body)
-                body = body.replace("metadata_budget=60", "metadata_budget=1")
+                body = body.replace(f"metadata_budget={budget}", "metadata_budget=1")
                 body = body.replace("--kill-after=5s", "--kill-after=0.1s")
                 script = root / "helper.sh"
                 script.write_text(body)
                 env = {**os.environ, "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
                        "GITHUB_OUTPUT": str(output), "MOCK_MODE": mode,
                        "MOCK_APT_LOG": str(log), "MOCK_AUTHENTICATED": str(root / "authenticated")}
-                completed = subprocess.run(["bash", str(script), "plan", "rgb565"],
+                completed = subprocess.run(["bash", str(script), "plan", profile],
                                            cwd=base, env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(completed.returncode, status, completed.stderr)
                 commands = [json.loads(line) for line in log.read_text().splitlines()]
@@ -425,21 +460,21 @@ else:
                     self.assertIn("-q", command)
                     self.assertNotIn("-qq", command)
                 if attempts == 2:
-                    self.assertIn("RGB565_APT_METADATA=FIRST_FAIL", completed.stderr)
-                    self.assertIn("RGB565_APT_METADATA=RETRY_FRESH", completed.stderr)
+                    self.assertIn(f"{prefix}_METADATA=FIRST_FAIL", completed.stderr)
+                    self.assertIn(f"{prefix}_METADATA=RETRY_FRESH", completed.stderr)
                 if status == 0:
                     self.assertEqual(len(commands), attempts + 1)
                     self.assertIn("--print-uris", commands[-1])
                     self.assertIn("Acquire::ForceHash=SHA256", commands[-1])
                     self.assertIn("qualified=true", output.read_text())
                     if attempts == 1:
-                        self.assertIn("RGB565_APT_METADATA=FIRST_PASS", completed.stderr)
+                        self.assertIn(f"{prefix}_METADATA=FIRST_PASS", completed.stderr)
                 else:
                     self.assertEqual(len(commands), attempts)
                     self.assertEqual(output.read_text(), "")
                     self.assertFalse((root / "authenticated").exists())
-                    self.assertFalse(list(root.glob("urgal-rgb565-apt.*")))
-                    self.assertIn("RGB565_APT_PHASE=metadata FAIL", completed.stderr)
+                    self.assertFalse(list(root.glob(f"{work_prefix}.*")))
+                    self.assertIn(f"{prefix}_PHASE=metadata FAIL", completed.stderr)
 
     def test_rgb565_transport_is_optional_and_fixture_is_required(self):
         root = Path(__file__).resolve().parents[1]
@@ -455,6 +490,44 @@ else:
         self.assertNotIn("continue-on-error", witness)
         self.assertIn('"$1/witness" --generated-xvfb', witness)
         self.assertIn('if: success() && github.repository', lane)
+
+class WineInputProvisioning(RuntimeMesaProfile):
+    PROFILE = "wine-input"
+    DOWNLOAD_MARKER = "WINE_INPUT_APT_PHASE=download START budget_s=230"
+    PACKAGES = ("wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 "
+                "libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth "
+                "x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6").split()
+
+    def test_wine_input_metadata_only_retries_real_apt_error(self):
+        RGB565Provisioning.metadata_retry(self, "wine-input", "WINE_INPUT_APT", 70,
+                                          "urgal-wine32-input")
+
+    def test_wine_input_preserves_exact_pins_packages_and_cache_ownership(self):
+        root = Path(__file__).resolve().parents[1]
+        helper = (root / "tools/ci_wine32_apt.sh").read_text()
+        setup = helper.split("\nbounded() {", 1)[0]
+        command = setup + '\nprintf "%s\\n" "${packages[@]}" -- "$metadata_budget/$plan_budget/$restore_budget/$download_seconds/$install_budget" "$work_prefix"'
+        self.assertEqual(subprocess.check_output(["bash", "-c", command, "profile", "plan", "wine-input"],
+                                                 text=True).splitlines(),
+                         [*self.PACKAGES, "--", "70/30/30/230/180", "urgal-wine32-input"])
+        workflow = (root / ".github/workflows/platform-probes.yml").read_text()
+        lane = workflow.split("  synthetic-input:\n", 1)[1].split("  rgb565-source:\n", 1)[0]
+        self.assertIn("needs.route.outputs.wine_input == 'true'", lane)
+        self.assertIn("plan wine-input", lane)
+        self.assertIn("id: install_wine", lane)
+        self.assertIn("install wine-input", lane)
+        self.assertEqual(lane.count("path: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1"), 2)
+        self.assertNotIn("urgal-apt-noble-x64-wine32", lane)
+        witness = lane.split("Independently check Win32 receipt and the Wine trace", 1)[1].split(
+            "Prepare verified Wine input bytes", 1)[0]
+        self.assertNotIn("continue-on-error", witness)
+        self.assertEqual(witness.count("steps.install_wine.outcome == 'success'"), 2)
+        for required in ("check_wine_input.py", "check_escape_x11.py", "check_wine_gdi.py"):
+            self.assertIn(required, witness)
+        self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", lane)
+        self.assertIn("steps.install_wine.outputs.cache_ready == 'true'", lane)
+        self.assertIn("if: steps.wine_publish.outcome == 'success'", lane)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,42 @@ const SHADER: &str = r#"
 }
 "#;
 
+/// Same generated draw fixture for offscreen and native-window targets.
+pub(crate) fn fixture_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("native smoke fixture"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("native smoke rectangle"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vert"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("frag"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Render actual GPU work into a retained native target. Readback is only for
 /// the smoke oracle; it is not the future Flutter presentation path.
 pub(crate) fn smoke() -> Result<()> {
@@ -71,35 +107,7 @@ pub(crate) fn smoke() -> Result<()> {
         .attach(1, size, create_target())
         .map_err(|_| anyhow::anyhow!("initial target rejected"))?;
     let mut epoch = 1;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("native smoke fixture"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("native smoke rectangle"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vert"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("frag"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    let pipeline = fixture_pipeline(&device, FORMAT);
 
     let mut session = Session::start(Duration::ZERO);
     let mut draw_right = false;

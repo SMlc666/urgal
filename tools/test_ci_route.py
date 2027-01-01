@@ -14,7 +14,7 @@ from unittest import mock
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
 from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, comparison_paths, expected_groups, glob_matches,
-                      admit_caller, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
+                      admit_caller, admit_runtime_phase, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
 class CiRoutes(unittest.TestCase):
@@ -531,7 +531,7 @@ class CiRoutes(unittest.TestCase):
     def test_native2_engine_routes_require_independent_parallel_results(self):
         siglus_files = ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
                         "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
-                        "native/runtime2/src/siglus_time.rs")
+                        "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs")
         eth_files = ("native/runtime2/ethornell-adapter/Cargo.toml",
                      "native/runtime2/ethornell-adapter/Cargo.lock",
                      "native/runtime2/ethornell-adapter/src/lib.rs",
@@ -641,8 +641,70 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_image | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-tests.txt"', lane)
         self.assertIn("6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("authored_table_truncates_at_first_nul_before_cp932_unit_count", lane)
+        self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_container | tee", lane)
+        self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-container-tests.txt"', lane)
+        self.assertIn("5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        for receipt in (
+                "sr01_image_admits_exact_generated_halt_and_reserved_string",
+                "sr01_image_text_table_feeds_authored_novel_commit",
+                "sr01_function_body_admission_respects_padding_and_signed_immediates",
+                "sr01_image_rejects_malformed_size_count_overlap_and_records_transactionally",
+                "sr01_image_accepts_nonoverlapping_reversed_tables_and_exact_count_limits",
+                "initialized_primitive_storage_and_duplicate_lookup",
+                "exact_pure_instance_defaults_and_case_sensitive_constructor",
+                "explicit_host_and_constructor_refusal_after_code_admission",
+                "descriptor_errors_and_physical_section_precedence",
+                "unresolved_placeholders_tail_and_bounded_depth"):
+            self.assertIn(receipt, lane)
+        self.assertIn("15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee", lane)
+        self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"', lane)
+        self.assertNotIn("tests/container_oracle/run.py", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
+
+    def test_native2_desktop_window_gate_requires_real_backend_and_input_receipts(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
+        self.assertIn("needs.scope.outputs.run_native2_group == 'true'", lane)
+        self.assertIn("APT::Update::Error-Mode=any", lane)
+        self.assertIn("APT::Get::AllowUnauthenticated=false", lane)
+        self.assertIn("xvfb xauth xdotool libx11-6 libxkbcommon-x11-0", lane)
+        self.assertIn("cargo +1.101.0 clippy --locked --all-targets --features desktop-window -- -D warnings", lane)
+        self.assertIn("cargo +1.101.0 build --locked --features desktop-window", lane)
+        self.assertIn("VK_DRIVER_FILES=", lane)
+        self.assertIn("VK_ICD_FILENAMES=", lane)
+        self.assertIn("EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1", lane)
+        self.assertEqual(lane.count("timeout --kill-after=5s 45s xvfb-run -a"), 2)
+        for arg, backend in (("vulkan", "Vulkan"), ("gl", "Gl")):
+            self.assertIn(f'bash spikes/window-smoke-x11.sh "$bin" {arg} | tee', lane)
+            self.assertIn(f"window PASS backend={backend} type=Cpu adapter=.*llvmpipe.* presents=120 "
+                          "resizes=([2-9]|[1-9][0-9]+) confirm_edges=2 recoveries=[0-9]+", lane)
+        self.assertNotIn("continue-on-error", lane)
+        self.assertNotIn("secrets.", lane)
+        driver = (root / "native/runtime2/spikes/window-smoke-x11.sh").read_text()
+        self.assertIn("window READY present=1 focused=(true|false)", driver)
+        self.assertIn("latest observed focus is not true", driver)
+        self.assertIn("window CONFIRM edge=1 present=", driver)
+        self.assertIn("window CONFIRM edge=2 present=", driver)
+        self.assertIn("width=480 height=280 present=", driver)
+        self.assertIn("width=360 height=220 present=", driver)
+        self.assertEqual(driver.count("timeout 3 xdotool key Return"), 2)
+        self.assertEqual(driver.count("timeout 3 xdotool windowsize"), 2)
+        # The new window gate participates in the already mandatory foundation
+        # group. Window/shared paths still select the two upstream groups.
+        for path in ("native/runtime2/src/window.rs", "native/runtime2/spikes/window-smoke-x11.sh"):
+            plan = public_plan(self.rules, "pull_request", "main", [path])
+            selected = expected_groups(self.rules, plan)
+            self.assertEqual({g for g, v in selected.items() if v},
+                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
+            actual = {g: "success" if v else "skipped" for g, v in selected.items()}
+            validate_group_results(self.rules, plan, actual)
+            for status in ("failure", "cancelled", "skipped"):
+                with self.assertRaises(ValueError):
+                    validate_group_results(self.rules, plan, {**actual, "native2": status})
 
     def test_native2_engine_jobs_preserve_exact_witness_commands(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
@@ -666,6 +728,11 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("--features embedded --test embedded sessions_share_a_gpu_and_keep_separate_mixers", sig)
         self.assertIn("-- --exact --test-threads=1 | tee", sig)
         self.assertIn("test sessions_share_a_gpu_and_keep_separate_mixers ... ok", sig)
+        self.assertIn("SIGLUS_FIXTURE_MODULE", sig)
+        self.assertIn("crates/siglus_scene_vm/tests/support/scene_fixture.rs", sig)
+        self.assertIn("--features siglus-upstream-fixture --bin urgal-native-runtime", sig)
+        self.assertIn("test siglus::direct::native2_direct_generated_sessions ... ok", sig)
+        self.assertIn("Siglus native2 generated downstream direct host test passed.", sig)
         self.assertIn("1 passed; 0 failed; 0 ignored; 0 measured;", sig)
         self.assertIn('[[ "$RUN_ETHORNELL_UPSTREAM" == true ]]', eth)
         self.assertIn("fonts-noto-cjk fontconfig", eth)
@@ -779,6 +846,76 @@ class CiRoutes(unittest.TestCase):
         self.assertLess(wine.index("run: bash tools/hosted_synthetic/run.sh"), wine.index("uses: actions/cache/save@"))
         self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", wine)
         self.assertIn("steps.wine_install.outputs.cache_ready == 'true'", wine)
+
+    def test_heavy_runtime_phases_admit_exact_selection_before_tools(self):
+        modes = (
+            public_plan(self.rules, "pull_request", "main", None),
+            public_plan(self.rules, "workflow_dispatch", "", [], "full-regression",
+                        runtime_only_dispatch=True),
+            public_plan(self.rules, "workflow_dispatch", "", [], "quick-guards",
+                        runtime_only_dispatch=True),
+            public_plan(self.rules, "pull_request", "main", ["docs/CI.md"]),
+            public_plan(self.rules, "pull_request", "main", ["native/runtime2/hy/calendar.rs"]),
+            public_plan(self.rules, "pull_request", "main", ["engines/kogado_hy/main_player.gd"]),
+        )
+        phases = ("run_full_regression", "run_codec_sanitizers")
+        for plan in modes:
+            for phase in phases:
+                if plan["runtime"][phase]:
+                    admit_runtime_phase(self.rules, plan, phase, "true")
+                else:
+                    with self.assertRaises(ValueError):
+                        admit_runtime_phase(self.rules, plan, phase, "true")
+                for output in ("", "false", "True", True, None):
+                    with self.assertRaises(ValueError):
+                        admit_runtime_phase(self.rules, plan, phase, output)
+            for phase in ("unknown", "", "run_quick_guards"):
+                with self.assertRaises(ValueError):
+                    admit_runtime_phase(self.rules, plan, phase, "true")
+        malformed = copy.deepcopy(modes[0])
+        malformed["runtime"]["run_full_regression"] = "true"
+        with self.assertRaises(ValueError):
+            admit_runtime_phase(self.rules, malformed, "run_full_regression", "true")
+
+    def test_heavy_runtime_jobs_run_identical_quick_guards_before_tools(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        quick = workflow.split("\n  quick-guards:\n", 1)[1].split("\n  full-regression:", 1)[0]
+        full = workflow.split("\n  full-regression:\n", 1)[1].split("\n  codec-sanitizers:", 1)[0]
+        codec = workflow.split("\n  codec-sanitizers:\n", 1)[1].split("\n  codec-arm64:", 1)[0]
+        self.assertIn("run: &runtime_quick_guards |", quick)
+        for command in (
+                "python3 -B ../../tools/check_ci_layout.py",
+                "python3 -B -m unittest discover -s ../../tools -p test_ci_route.py",
+                "python3 ../../tests/test_prepare_entis.py",
+                "./godot_port/tests/asset_free_ci_guard_smoke.sh",
+                "./godot_port/tests/native_real_resource_runner_guard_smoke.sh --policy-only",
+                "./godot_port/tests/asset_readonly_guard_failure_smoke.sh",
+                "python3 -B ./godot_port/tests/profile_story_lifecycle_test.py",
+                "python3 -B -m unittest discover -s godot_port/tests/codec_golden -v",
+                "python3 -B ./godot_port/tests/runtime_observations_smoke.py",
+                "./godot_port/tests/tone_pixel_asset_guard_smoke.sh",
+                "./godot_port/tests/runtime_ci_scope_smoke.sh",
+                "./godot_port/tests/play_launcher_smoke.sh"):
+            self.assertIn(command, quick)
+        for lane, flag, first_tool in (
+                (full, "run_full_regression", "Prepare current signed Ubuntu Noble Mesa dependency plan"),
+                (codec, "run_codec_sanitizers", "Install native compiler and sanitizer runtimes")):
+            self.assertIn("needs: scope", lane)
+            self.assertNotIn("needs.quick-guards", lane)
+            self.assertIn(f"CI_RUNTIME_FLAG: {flag}", lane)
+            self.assertIn(f"CI_RUNTIME_SELECTED: ${{{{ needs.scope.outputs.{flag} }}}}", lane)
+            self.assertIn("run: *runtime_quick_guards", lane)
+            self.assertLess(lane.index("Admit exact selected runtime phase before tools"),
+                            lane.index("run: *runtime_quick_guards"))
+            self.assertLess(lane.index("run: *runtime_quick_guards"), lane.index(first_tool))
+        self.assertIn("run: &runtime_phase_admit |", full)
+        self.assertIn("bash tools/asset_free_ci_guard.sh", full)
+        self.assertIn("run: *runtime_phase_admit", codec)
+        final = workflow.split("    name: Runtime CI result", 1)[1].split("\n  build-and-test-shards:", 1)[0]
+        self.assertIn("needs: [scope, quick-guards, full-regression, codec-sanitizers", final)
+        self.assertIn('[[ "$RUN_QUICK_GUARDS" == true && "$QUICK_GUARDS_RESULT" != success ]]', final)
+        self.assertIn('[[ "$RUN_FULL_REGRESSION" == true && "$FULL_REGRESSION_RESULT" != success ]]', final)
+        self.assertIn('[[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_SANITIZERS_RESULT" != success ]]', final)
 
     def test_runtime_mesa_cache_requires_fresh_plan_and_full_regression(self):
         for event in ("pull_request", "push"):
