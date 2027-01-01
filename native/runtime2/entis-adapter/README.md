@@ -122,3 +122,63 @@ slot/order/name-lookup values and exact legacy parse diagnostics. Unsupported
 host/script/depth cases are covered by explicit negative Rust tests, not
 counted in the parity corpus. Five storage test groups plus prior 11 pass;
 no commercial data, media, renderer or new production Godot glue.
+
+## Frame-free pure native execution
+
+`PureVm` executes the first actual pure CSX opcode family directly from an
+admitted immutable ProgramAdmission: free; scalar immediate load; global/data
+references by validated index or exact name; scalar store; jump/cjump; top-level return;
+operate, unary and compare. Each step updates actual IP, stack, instruction
+count and return state; it is not an image inspector. It preserves the
+legacy duplicate-name reference behavior, missing-name null, signed immediate
+read, constant string resolution, stack/target admission, source underflow
+and source default selectors. Conditional jumps preserve the source's taken-only
+boolean re-push; backward jumps have no host idle side effects in this
+frame-free domain.
+
+All numeric selectors are supported for qualified null/integer/real operands,
+including signed wrapping arithmetic, division by zero type, integer/floating
+comparison distinctions, and exact signed float zero. Strings are admitted as
+text; concatenation with null/int/string and ordinal textual comparison are
+qualified. Numeric string coercion is bounded to ASCII signed decimal integers
+(i64 for integer conversion; at most ten ASCII digits excluding the optional sign,
+within i32, for real conversion with signed zero). Long leading-zero decimal
+strings can produce a different or non-finite real in the source parser despite
+a valid integer conversion; they remain qualified for integer conversion only. All
+other string numeric coercions and real-to-string formatting are explicitly
+unsupported, not imitated. Nonfinite/out-of-range float-to-int conversion,
+shift counts outside 0..63 and signed division/remainder overflow are also
+unqualified rather than assuming one platform's behavior.
+
+Scalar store replaces its left stack item with the assigned result. Direct
+assignment uses selector 255; other selectors apply the verified arithmetic
+family to the live named entry. Non-reference scalar targets instead coerce
+to the left value's type regardless of selector. Global and data names each
+use their own mutable ordered dictionary; retained name references observe
+writes, duplicates resolve to the same name, and new names are not new
+descriptor indices. A full dictionary still permits existing-name updates
+but refuses new names after consuming the RHS. Compound target values,
+frame declarations and host-mediated mutations remain outside this slice.
+
+This is deliberately a frame-free, scalar-storage interpreter: no locals,
+call/enter/leave, exceptions, host classes, constructors, mutable compound
+values or compound reference writes/aliasing have been implemented. Unsupported cases
+stop the qualified machine explicitly. No prologue or function is implicitly
+executed. Source ordinary stack errors retain consumed operands/IP/count as
+observed; no claim is made for resuming unsupported domains.
+
+```sh
+cargo +1.101.0 test --locked --offline --all-targets
+python3 -B tests/container_oracle/run.py --execution
+```
+
+Seven native execution integration groups cover arithmetic, unary/compare, branch
+paths, storage refs, scalar store/update/coercion, explicit refusals and source error/stack/dictionary bounds. The
+existing temporary tracked-source-only oracle directly invokes unchanged
+legacy `CsxVM.step` and compares each typed stack item/read reference, IP,
+instruction count, status, error, return and both ordered name dictionaries from
+3,207 generated full CSX programs (12,682 actual step receipts). Local Godot
+4.8/Rust 1.101.0 proof: 3,195 halted, eleven source errors, one deliberately
+bounded loop, all exact.
+The corpus excludes unqualified host/compound/platform coercion domains.
+No game resources, legacy runtime glue or original parity claim.

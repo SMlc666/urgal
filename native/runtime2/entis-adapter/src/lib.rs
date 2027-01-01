@@ -7,3 +7,5 @@ pub mod image;
 pub mod container;
 
 pub mod storage;
+
+pub mod pure_vm;

@@ -40,6 +40,7 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	var input = FileAccess.open(args[0], FileAccess.READ)
 	var storage_mode := args.has("--storage")
+	var execution_mode := args.has("--execution")
 	var i := 0
 	while not input.eof_reached():
 		var line := input.get_line()
@@ -50,6 +51,29 @@ func _initialize() -> void:
 		temporary.close()
 		var vm = VM.new()
 		var result = vm.load_csx("user://container-oracle.csx")
+		if execution_mode:
+			assert(result.get("ok", false))
+			vm.ip = 0
+			vm.is_halted = false
+			var steps: Array = []
+			for _step in range(16):
+				var ok: bool = vm.step()
+				var status := "error" if not ok else ("halted" if vm.is_halted else "running")
+				var stack: Array = []
+				for item in vm.eval_stack:
+					if item is VM.CsxRef:
+						var lane := "global" if is_same(item.container, vm.globals_by_name) else "data"
+						stack.append(["ref", lane, str(item.key), receipt(vm.resolve_value(item))])
+					else:
+						stack.append(receipt(item))
+				steps.append([status, vm.ip, vm.executed_instructions, stack,
+					receipt(vm.last_return_value) if vm.is_halted else null, vm.last_error,
+					named_lookup(vm.globals_by_name), named_lookup(vm.data_by_name)])
+				if status != "running":
+					break
+			print("EXECUTIONCASE\t%d\t%s" % [i, JSON.stringify(steps)])
+			i += 1
+			continue
 		if storage_mode:
 			if result.get("ok",false):
 				print("STORAGECASE\t%d\t%s" % [i, JSON.stringify([named_slots(vm.global_vars),

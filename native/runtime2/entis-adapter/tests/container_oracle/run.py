@@ -25,16 +25,16 @@ def run(command, cwd, **kwargs):
 def norm(value):
     return tuple(norm(item) for item in value) if isinstance(value, (list, tuple)) else value
 
-def receipts(lines, old, storage=False):
+def receipts(lines, old, storage=False, execution=False):
     results = {}
     for line in lines:
-        if not line.startswith("STORAGECASE\t" if storage else "CONTAINERCASE\t"):
+        if not line.startswith("EXECUTIONCASE\t" if execution else "STORAGECASE\t" if storage else "CONTAINERCASE\t"):
             continue
         fields = line.split("\t")
         index = int(fields[1])
         if index in results:
             raise RuntimeError(f"duplicate case {index}")
-        if old or storage:
+        if old or storage or execution:
             if len(fields) != 3:
                 raise RuntimeError("invalid legacy receipt")
             result = json.loads(fields[2]) if fields[2].startswith("[") else fields[2]
@@ -49,8 +49,9 @@ def receipts(lines, old, storage=False):
 
 def main():
     storage = sys.argv[1:] == ["--storage"]
-    if sys.argv[1:] and not storage:
-        raise RuntimeError("expected optional --storage")
+    execution = sys.argv[1:] == ["--execution"]
+    if sys.argv[1:] and not (storage or execution):
+        raise RuntimeError("expected optional --storage or --execution")
     for filename, expected in SOURCE_HASHES.items():
         actual = hashlib.sha256((REPO / APP / "scripts" / filename).read_bytes()).hexdigest()
         if actual != expected:
@@ -71,21 +72,22 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
         run([sys.executable, "-B", "tools/prepare_entis.py"], root)
-        for path in (HERE / "generate.py", HERE / "generate_storage.py", HERE / "probe.rs", HERE / "oracle.gd",
+        for path in (HERE / "generate.py", HERE / "generate_storage.py", HERE / "generate_execution.py", HERE / "probe.rs", HERE / "oracle.gd",
                      ADAPTER / "src/image.rs", ADAPTER / "src/container.rs",
-                     ADAPTER / "src/storage.rs"):
+                     ADAPTER / "src/storage.rs", ADAPTER / "src/pure_vm.rs"):
             shutil.copyfile(path, root / path.name)
-        generator = "generate_storage.py" if storage else "generate.py"
-        corpus = "storage.tsv" if storage else "container.tsv"
-        count = 100 if storage else 240
-        expected = ("07f5c781dddc09347efc52c11d371bfed85d99ef5f935fa60173f5936275210b" if storage
+        generator = "generate_execution.py" if execution else "generate_storage.py" if storage else "generate.py"
+        corpus = "execution.tsv" if execution else "storage.tsv" if storage else "container.tsv"
+        count = 3207 if execution else 100 if storage else 240
+        expected = ("87775c6e93af49a1583588e14e4e4f997858620bb4b40dad6b8f1c8b63091362" if execution else
+                    "07f5c781dddc09347efc52c11d371bfed85d99ef5f935fa60173f5936275210b" if storage
                     else "31242ebc6fd04f55f3542b88ea7aa0ea55d8bc151ab2065620c0329328060756")
         run([sys.executable, "-B", generator], root)
         data = (root / corpus).read_bytes()
         if len(data.splitlines()) != count or hashlib.sha256(data).hexdigest() != expected:
             raise RuntimeError("generated corpus changed")
         run(["rustc", "+1.101.0", "--edition", "2024", "probe.rs", "-o", "probe"], root)
-        mode = ["--storage"] if storage else []
+        mode = ["--execution"] if execution else ["--storage"] if storage else []
         native = run([str(root / "probe"), *mode], root, input=data,
                      stdout=subprocess.PIPE).stdout.decode().splitlines()
         env = os.environ.copy()
@@ -96,7 +98,7 @@ def main():
                       str(root / APP), "--script", str(root / "oracle.gd"), "--",
                       str(root / corpus), *mode], root, env=env,
                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode().splitlines()
-        old, new = receipts(legacy, True, storage), receipts(native, False, storage)
+        old, new = receipts(legacy, True, storage, execution), receipts(native, False, storage, execution)
         if old.keys() != new.keys() or old.keys() != set(range(count)):
             raise RuntimeError("incomplete container differential")
         different = [i for i in old if old[i] != new[i]]
@@ -104,6 +106,15 @@ def main():
             print(f"case {i}: old={old[i]!r} new={new[i]!r}",file=sys.stderr)
         if different:
             raise RuntimeError(f"{len(different)} container differences")
+        if execution:
+            steps = sum(map(len, old.values()))
+            halted = sum(value[-1][0] == "halted" for value in old.values())
+            errors = sum(value[-1][0] == "error" for value in old.values())
+            running = sum(value[-1][0] == "running" for value in old.values())
+            if (steps, halted, errors, running) != (12682, 3195, 11, 1):
+                raise RuntimeError(f"unexpected bounded execution receipts: {steps}, {halted}, {errors}, {running}")
+            print(f"ENTIS_CSX_EXECUTION_DIFFERENTIAL=PASS cases={count} steps={steps} halted={halted} errors={errors} running={running}")
+            return
         accepted = sum(isinstance(value, tuple) for value in old.values())
         label = "STORAGE" if storage else "CONTAINER"
         print(f"ENTIS_CSX_{label}_DIFFERENTIAL=PASS cases={count} accepted={accepted} rejected={count-accepted}")

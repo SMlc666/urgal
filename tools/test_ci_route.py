@@ -657,9 +657,28 @@ class CiRoutes(unittest.TestCase):
                 "descriptor_errors_and_physical_section_precedence",
                 "unresolved_placeholders_tail_and_bounded_depth"):
             self.assertIn(receipt, lane)
-        self.assertIn("15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"', lane)
+        for receipt in ("sr01_vm_relative_call_preserves_stack_and_live_return_register",
+                        "sr01_vm_branch_targets_are_signed_opcode_relative_and_condition_pop_is_exact",
+                        "sr01_vm_bounds_and_fault_order_match_generated_recursive_fixture",
+                        "sr01_vm_growth_limits_and_unsupported_ops_are_explicit",
+                        "sr01_vm_generated_stack_vectors_match_independent_materialized_oracle",
+                        "sr01_vm_nested_relative_return_is_lifo_and_does_not_prevalidate_saved_pc",
+                        "executes_all_scalar_arithmetic_selectors_and_types",
+                        "executes_scalar_unary_compare_and_source_defaults",
+                        "branches_preserve_source_taken_condition_and_stack_behavior",
+                        "admitted_storage_refs_conststr_and_missing_names",
+                        "source_error_order_and_explicit_unsupported_stop",
+                        "sr01_vm_arithmetic_matches_signed_source_vectors",
+                        "sr01_vm_arithmetic_consumes_before_pushing_at_full_stack",
+                        "scalar_store_mutates_named_references_without_reindexing",
+                        "scalar_store_coercion_error_order_and_dictionary_capacity"):
+            self.assertIn(receipt, lane)
+        self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee", lane)
+        self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"', lane)
+        self.assertIn("7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertNotIn("tests/container_oracle/run.py", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
@@ -705,6 +724,30 @@ class CiRoutes(unittest.TestCase):
             for status in ("failure", "cancelled", "skipped"):
                 with self.assertRaises(ValueError):
                     validate_group_results(self.rules, plan, {**actual, "native2": status})
+
+    def test_native2_player_process_requires_actual_protocol_and_both_backends(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
+        for name in ("positive_canonical_ids_and_matching_close_or_eof",
+                     "malformed_overlap_partial_and_long_input_are_refused"):
+            self.assertIn(f"test player_protocol::tests::{name} ... ok", lane)
+        self.assertEqual(lane.count("timeout --kill-after=5s 120s xvfb-run -a"), 2)
+        for backend in ("vulkan", "gl"):
+            self.assertIn(f'python3 -B spikes/window-player-x11.py "$bin" {backend} | tee', lane)
+            self.assertIn(f"native2 player PASS backend={backend} close=1 eof=1 refused=2", lane)
+        driver = (root / "native/runtime2/spikes/window-player-x11.py").read_text()
+        self.assertIn('str(binary), "window-player", "--session-id", str(session), "--generated"', driver)
+        self.assertIn("subprocess.Popen", driver)
+        self.assertIn("URGAL/1 READY", driver)
+        self.assertIn("URGAL/1 CLOSED", driver)
+        self.assertIn("URGAL/1 ERROR", driver)
+        self.assertIn("process.wait(timeout=", driver)
+        self.assertNotIn("shell=True", driver)
+        for path in ("native/runtime2/src/player_protocol.rs", "native/runtime2/spikes/window-player-x11.py"):
+            plan = public_plan(self.rules, "pull_request", "main", [path])
+            self.assertEqual({g for g, selected in expected_groups(self.rules, plan).items() if selected},
+                             {"native2", "native2_siglus_upstream", "native2_ethornell_upstream"})
 
     def test_native2_engine_jobs_preserve_exact_witness_commands(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()

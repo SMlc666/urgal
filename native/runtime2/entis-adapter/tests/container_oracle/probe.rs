@@ -2,6 +2,8 @@
 mod container;
 #[path = "image.rs"]
 mod image;
+#[path = "pure_vm.rs"]
+mod pure_vm;
 #[path = "storage.rs"]
 mod storage;
 use container::{ContainerError as C, ProgramError, admit_code, admit_program};
@@ -180,14 +182,87 @@ fn storage_case(i: usize, bytes: &[u8]) {
         }
     }
 }
+
+fn vm_error(error: pure_vm::Error) -> String {
+    use pure_vm::{Error as E, Lane};
+    match error {
+        E::IpRange(ip) => format!("指令指针超出范围: 0x{ip:X}"),
+        E::IpBoundary(ip) => format!("指令指针不在已验证的指令边界：0x{ip:X}"),
+        E::StoreStackUnderflow { actual } => format!("store 指令栈元素不足（需要至少2个，实际 {actual}）"),
+        E::StoreIndexLimit => "store 数组/字段索引超过上限。".into(),
+        E::StackLimit => "求值栈超过上限 (65536)。".into(),
+        E::StackUnderflow {
+            operation,
+            required,
+            actual,
+        } => format!("{operation} 指令求值栈不足（需要 {required}，实际 {actual}）。"),
+        E::StorageIndex { lane, index } => format!(
+            "{}变量索引超出范围：{index}",
+            match lane {
+                Lane::Global => "全局",
+                Lane::Data => "数据",
+            }
+        ),
+        E::InvalidTarget { operation, target } => {
+            format!("{operation} 目标不是有效指令边界：0x{target:X}")
+        }
+        _ => panic!("unqualified execution in corpus: {error:?}"),
+    }
+}
+fn execution_case(i: usize, bytes: &[u8]) {
+    use pure_vm::{Item, Lane, PureVm, Step};
+    let mut vm = PureVm::new(admit_program(bytes).unwrap(), 0);
+    let mut steps = Vec::new();
+    for _ in 0..16 {
+        let result = vm.step();
+        let (status, error) = match result {
+            Ok(Step::Running) => ("running", String::new()),
+            Ok(Step::Halted) => ("halted", String::new()),
+            Err(e) => ("error", vm_error(e)),
+        };
+        let stack = vm
+            .stack()
+            .iter()
+            .map(|item| match item {
+                Item::Value(v) => receipt(v),
+                Item::Ref { lane, name } => format!(
+                    "[\"ref\",\"{}\",{name:?},{}]",
+                    match lane {
+                        Lane::Global => "global",
+                        Lane::Data => "data",
+                    },
+                    receipt(&vm.resolve(item).unwrap())
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let returned = vm.returned().map(receipt).unwrap_or("null".into());
+        steps.push(format!(
+            "[{status:?},{},{},[{stack}],{returned},{error:?},{},{}]",
+            vm.ip(),
+            vm.executed(),
+            ordered_fields(vm.names(Lane::Global)),
+            ordered_fields(vm.names(Lane::Data))
+        ));
+        if status != "running" {
+            break;
+        }
+    }
+    println!("EXECUTIONCASE\t{i}\t[{}]", steps.join(","));
+}
 fn main() {
     let storage_mode = std::env::args().any(|arg| arg == "--storage");
+    let execution_mode = std::env::args().any(|arg| arg == "--execution");
     for (i, line) in io::stdin().lock().lines().enumerate() {
         let hex = line.unwrap();
         let bytes = (0..hex.len())
             .step_by(2)
             .map(|p| u8::from_str_radix(&hex[p..p + 2], 16).unwrap())
             .collect::<Vec<_>>();
+        if execution_mode {
+            execution_case(i, &bytes);
+            continue;
+        }
         if storage_mode {
             storage_case(i, &bytes);
             continue;

@@ -229,7 +229,7 @@ pub struct Fields {
 }
 
 impl Fields {
-    fn set(&mut self, name: String, value: Value) {
+    pub(crate) fn set(&mut self, name: String, value: Value) {
         if let Some(&i) = self.index.get(&name) {
             self.entries[i].value = value;
         } else {
