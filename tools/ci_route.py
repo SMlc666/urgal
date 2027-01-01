@@ -16,7 +16,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 POLICY = Path(__file__).with_name("ci_route_policy.json")
 RUNTIME_FLAGS = ("run_quick_guards", "run_full_regression", "run_codec_sanitizers")
 CORE_LANES = ("siglus", "ethornell", "native_public", "native2")
-NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream", "flutter")
+NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream", "flutter", "android")
 # Reviewed standalone generated Flutter shell files. Unknown additions do not
 # silently inherit a reduced route: explicitly classify them before skipping.
 NATIVE2_FLUTTER_FILES = frozenset({
@@ -34,6 +34,26 @@ NATIVE2_FLUTTER_FILES = frozenset({
     "apps/urgal2_flutter/test/session_test.dart",
     "apps/urgal2_flutter/test_live_shell_x11.py",
 })
+# Exact generated Android host and separate adapter inputs. Unknown additions
+# remain conservative; shared root GPU/session/manifest and Flutter lock cover
+# both shells. No legacy product Android lane is selected by these exact files.
+NATIVE2_ANDROID_HOST_FILES = frozenset({
+    "apps/urgal2_flutter/lib/android_generated.dart",
+    "apps/urgal2_flutter/android_host/test/generated_reconcile_test.dart",
+    "apps/urgal2_flutter/android_host/app/src/main/kotlin/org/urgal/player/preview/native2/MainActivity.kt",
+    "apps/urgal2_flutter/android_host/app/src/main/kotlin/org/urgal/player/preview/native2/NativeGeneratedBridge.kt",
+    "apps/urgal2_flutter/android_host/app/src/main/kotlin/org/urgal/player/preview/native2/GeneratedNativePlugin.kt",
+})
+NATIVE2_ANDROID_ADAPTER_FILES = frozenset({
+    "native/runtime2/android-adapter/" + name for name in (
+        "Cargo.toml", "Cargo.lock", "src/lib.rs", "src/lifetime.rs",
+        "build_android.sh", "build_generated_apk.sh", "check_generated_apk.py",
+        "observe_generated_avd.py", "prepare_android_sdk.sh", "start_generated_avd.sh",
+        "test_android_infra.py",
+    )
+})
+NATIVE2_ANDROID_FILES = NATIVE2_ANDROID_HOST_FILES | NATIVE2_ANDROID_ADAPTER_FILES
+NATIVE2_SHARED_SHELL_FILES = frozenset({"apps/urgal2_flutter/pubspec.yaml", "apps/urgal2_flutter/pubspec.lock"})
 # Exact isolated, dependency-free P4 paths; an unclassified future file
 # must still select the shared upstream gates rather than guessing isolation.
 NATIVE2_SEMANTICS_FILES = frozenset({
@@ -48,6 +68,15 @@ NATIVE2_SEMANTICS_FILES = frozenset({
     "native/runtime2/hy/source_oracle/generate_text.py",
     "native/runtime2/hy/source_oracle/text.gd",
     "native/runtime2/hy/source_oracle/text.rs",
+    "native/runtime2/hy/source_oracle/generate_named.py",
+    "native/runtime2/hy/source_oracle/named.gd",
+    "native/runtime2/hy/source_oracle/named.rs",
+    "native/runtime2/hy/source_oracle/banks.gd",
+    "native/runtime2/hy/source_oracle/banks.rs",
+    "native/runtime2/hy/source_oracle/generate_banks.py",
+    "native/runtime2/hy/source_oracle/generate_system.py",
+    "native/runtime2/hy/source_oracle/system.gd",
+    "native/runtime2/hy/source_oracle/system.rs",
     "native/runtime2/hy/source_oracle/generate_arithmetic.py",
     "native/runtime2/tests/hy_calendar.rs",
     "native/runtime2/entis-adapter/.gitignore",
@@ -206,7 +235,7 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
     native2_paths = core["native2"]
     legacy_paths = (None if paths is None else
                     [path for path in paths if not matches_any(path, native2_paths)
-                     and path not in NATIVE2_FLUTTER_FILES])
+                     and path not in NATIVE2_FLUTTER_FILES | NATIVE2_ANDROID_HOST_FILES])
     runtime = runtime_scope(policy, event, legacy_paths, manual)
     runtime_only = event == "workflow_dispatch" and runtime_only_dispatch
     full = paths is None or (event == "workflow_dispatch" and manual == "full-regression"
@@ -226,7 +255,7 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
             if path.startswith("engines/") and path.count("/") >= 2:
                 if path.split("/")[1] not in known_engines:
                     return True
-            return path not in NATIVE2_FLUTTER_FILES and not matches_any(path, known)
+            return path not in NATIVE2_FLUTTER_FILES | NATIVE2_ANDROID_HOST_FILES and not matches_any(path, known)
         full = (full or any(matches_any(path, controls) for path in non_docs)
                 or any(unknown(path) for path in non_docs))
     legacy_non_docs = [path for path in (legacy_paths or []) if not path.endswith(".md")]
@@ -244,9 +273,10 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                 (event == "push" and branch == "main" and
                  selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
     native2_source = [path for path in non_docs if matches_any(path, native2_paths)]
-    upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES]
+    upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES | NATIVE2_ANDROID_ADAPTER_FILES]
     flutter_source = [path for path in non_docs if path in NATIVE2_FLUTTER_FILES]
-    semantics_only = native2_only and not upstream_source and not flutter_source
+    android_source = [path for path in non_docs if path in NATIVE2_ANDROID_FILES | NATIVE2_SHARED_SHELL_FILES]
+    semantics_only = native2_only and not upstream_source and not flutter_source and not android_source
     ethornell_source = [path for path in upstream_source
                          if path.startswith("native/runtime2/ethornell-adapter/")]
     siglus_source = [path for path in upstream_source if path not in ethornell_source]
@@ -264,7 +294,7 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
         "native/runtime2/src/main.rs",
     } for path in native2_source)
     return {
-        "version": 4,
+        "version": 5,
         "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
                   else "quick" if event == "workflow_dispatch"
                   else "native2-semantics-only" if semantics_only else "native2-only" if native2_only
@@ -278,6 +308,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                                             (bool(ethornell_source) or shared_native)),
             "flutter": full or (event != "workflow_dispatch" and
                                 (bool(flutter_source) or flutter_shared)),
+            "android": full or (event != "workflow_dispatch" and
+                                (bool(android_source) or flutter_shared)),
         },
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
@@ -294,7 +326,7 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         "platform": set(policy["platform"]), "core": set(CORE_LANES),
     }
     if (not isinstance(plan, dict) or set(plan) != {"version", "scope", "native2_features", *schemas}
-            or plan.get("version") != 4
+            or plan.get("version") != 5
             or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "native2-only", "native2-semantics-only", "docs")):
         raise ValueError("Unknown CI route plan")
     features = plan.get("native2_features")

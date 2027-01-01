@@ -4,7 +4,13 @@ use anyhow::{Context, Result, ensure};
 
 /// The platform/engine owner advances this clock and snapshots game input.
 /// Flutter or device callbacks must not step the session.
-pub(crate) struct Session {
+///
+/// ```compile_fail,E0277
+/// use urgal_native_runtime::Session;
+/// fn requires_send<T: Send>() {}
+/// requires_send::<Session>();
+/// ```
+pub struct Session {
     last: Duration,
     elapsed: Duration,
     pending_delta: Duration,
@@ -16,7 +22,7 @@ pub(crate) struct Session {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Step {
+pub struct Step {
     pub delta: Duration,
     pub elapsed: Duration,
     pub confirm_pressed: bool,

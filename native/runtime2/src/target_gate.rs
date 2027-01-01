@@ -20,7 +20,7 @@ struct Live<T> {
 /// Even a thread-safe T must not make this owner transferable.
 ///
 /// ```compile_fail,E0277
-/// use target_gate::TargetGate;
+/// use urgal_native_runtime::TargetGate;
 /// fn requires_send<T: Send>() {}
 /// requires_send::<TargetGate<u8>>();
 /// ```

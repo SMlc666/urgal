@@ -1,0 +1,521 @@
+//! Generated Vulkan presentation JNI boundary. All native windows, surfaces,
+//! sessions and GPU work remain on the single Kotlin owner worker.
+//! Only scalar session/epoch admission is shared with the main thread.
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod lifetime;
+use anyhow::{Context, Result, ensure};
+use lifetime::*;
+use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use urgal_native_runtime::{Extent, FixtureRenderer, Session, TargetGate};
+
+// Public NDK native_window_jni.h/native_window.h ABI. JNIEnv and jobject are
+// opaque here; the only native use of the Java Surface is fromSurface while
+// that JNI invocation is alive. Never keep a JNI pointer in the owner.
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    fn ANativeWindow_release(window: *mut c_void);
+    fn ANativeWindow_getWidth(window: *mut c_void) -> i32;
+    fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
+}
+
+struct WindowRef(NonNull<c_void>);
+impl WindowRef {
+    /// SAFETY: both values must originate from this JNI call and surface must
+    /// be a live android.view.Surface. NDK returns one owned reference.
+    unsafe fn acquire(env: *mut c_void, surface: *mut c_void) -> Option<Self> {
+        if env.is_null() || surface.is_null() {
+            return None;
+        }
+        // SAFETY: caller supplies the current JNI environment and Surface.
+        NonNull::new(unsafe { ANativeWindow_fromSurface(env, surface) }).map(Self)
+    }
+    fn matches_extent(&self, extent: Extent) -> bool {
+        // SAFETY: this owned native reference is alive throughout both calls.
+        unsafe {
+            ANativeWindow_getWidth(self.0.as_ptr()) == extent.width as i32
+                && ANativeWindow_getHeight(self.0.as_ptr()) == extent.height as i32
+        }
+    }
+}
+impl Drop for WindowRef {
+    fn drop(&mut self) {
+        // SAFETY: exactly one fromSurface-acquired reference is owned here.
+        unsafe {
+            ANativeWindow_release(self.0.as_ptr());
+        }
+    }
+}
+
+/// Drop order matters: the raw-handle-created surface must be destroyed before
+/// releasing the acquired ANativeWindow. The owner drains before dropping.
+struct LiveSurface {
+    epoch: u64,
+    surface: wgpu::Surface<'static>,
+    renderer: FixtureRenderer,
+    window: WindowRef,
+}
+
+struct Owner {
+    id: u64,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
+    gate: TargetGate<LiveSurface>,
+    active: Option<(u64, Extent)>,
+    retained: Option<(u64, LiveSurface)>, // failed drain; never claim cleanup
+    last_submission: Option<wgpu::SubmissionIndex>,
+    session: Session,
+    origin: Instant,
+    draw_right: bool,
+}
+
+static LIFE: Mutex<Lifetime> = Mutex::new(Lifetime::new());
+// Main retire publishes its scalar watermark first, then observes this guard.
+// No actual configure/acquire/submit/present occurs without this guard.
+static GPU_OPERATION: Mutex<()> = Mutex::new(());
+thread_local! { static OWNER_SLOT: RefCell<Option<Owner>> = const { RefCell::new(None) }; }
+const INVALIDATE_TIMEOUT: Duration = Duration::from_millis(40);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn status(id: u64, epoch: u64) -> i32 {
+    LIFE.lock()
+        .map_or(QUARANTINED, |life| life.draw_status(id, epoch))
+}
+fn quarantine(id: u64) {
+    if let Ok(mut life) = LIFE.lock() {
+        life.quarantine(id);
+    }
+}
+
+impl Owner {
+    fn prepare(id: u64) -> Result<Self> {
+        // Only Vulkan is admitted. No environment override or GLES fallback.
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .context("request Vulkan adapter")?;
+        let info = adapter.get_info();
+        ensure!(info.backend == wgpu::Backend::Vulkan, "non-Vulkan adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .context("request Vulkan device")?;
+        let lost = Arc::new(AtomicBool::new(false));
+        device.set_device_lost_callback({
+            let lost = Arc::clone(&lost);
+            move |_, _| lost.store(true, Ordering::Release)
+        });
+        let origin = Instant::now();
+        let mut session = Session::start(Duration::ZERO);
+        session.set_running(false, Duration::ZERO)?;
+        eprintln!(
+            "urgal generated Android backend=Vulkan type={:?}",
+            info.device_type
+        );
+        Ok(Self {
+            id,
+            instance,
+            adapter,
+            device,
+            queue,
+            lost,
+            gate: TargetGate::new(),
+            active: None,
+            retained: None,
+            last_submission: None,
+            session,
+            origin,
+            draw_right: false,
+        })
+    }
+
+    /// The caller holds GPU_OPERATION, owns the JNI call's WindowRef and has
+    /// already checked scalar session/epoch admission. No pending target may
+    /// be silently replaced.
+    fn attach(&mut self, epoch: u64, extent: Extent, window: WindowRef) -> Result<i32> {
+        if self.active.is_some() || self.retained.is_some() {
+            return Ok(REPLACE);
+        }
+        let admission = status(self.id, epoch);
+        if admission != OK {
+            return Ok(admission);
+        }
+        // SAFETY: LiveSurface owns window until its Surface is dropped, field
+        // order is explicit, and the target never crosses the owner thread.
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(AndroidDisplayHandle::new().into()),
+                    raw_window_handle: AndroidNdkWindowHandle::new(window.0).into(),
+                })
+        }?;
+        let config = surface
+            .get_default_config(&self.adapter, extent.width, extent.height)
+            .context("Vulkan adapter incompatible with Android surface")?;
+        let renderer = FixtureRenderer::new(&self.device, config.format);
+        // A cleanup can publish while creating the surface. Recheck before
+        // configure; any abandoned surface drops before its owned window.
+        let admission = status(self.id, epoch);
+        if admission != OK {
+            return Ok(admission);
+        }
+        surface.configure(&self.device, &config);
+        let target = LiveSurface {
+            epoch,
+            surface,
+            renderer,
+            window,
+        };
+        if let Err(target) = self.gate.attach(epoch, extent, target) {
+            drop(target);
+            return Ok(STALE);
+        }
+        self.active = Some((epoch, extent));
+        self.session.set_running(true, self.origin.elapsed())?;
+        Ok(OK)
+    }
+
+    /// Caller has the GPU-operation guard for the whole method. Retry/replace
+    /// leaves the supplied pending edge unconsumed. Only actual queue.present
+    /// commits input and generated scene state.
+    fn draw(
+        &mut self,
+        epoch: u64,
+        extent: Extent,
+        window: WindowRef,
+        confirm: bool,
+    ) -> Result<i32> {
+        ensure!(!self.lost.load(Ordering::Acquire), "Vulkan device lost");
+        if !window.matches_extent(extent) {
+            return Ok(REPLACE);
+        }
+        if let Some((current, size)) = self.active {
+            if current != epoch || size != extent {
+                return Ok(REPLACE);
+            }
+            let same = self
+                .gate
+                .draw(epoch, extent, |target| target.window.0 == window.0)
+                .context("active target lost")?;
+            if !same {
+                return Ok(REPLACE);
+            }
+            drop(window); // duplicate acquisition, not the target's reference
+        } else {
+            let attached = self.attach(epoch, extent, window)?;
+            if attached != OK {
+                return Ok(attached);
+            }
+        }
+        let admission = status(self.id, epoch);
+        if admission != OK {
+            return Ok(admission);
+        }
+        let next_right = self.draw_right ^ confirm;
+        let result = self
+            .gate
+            .draw(epoch, extent, |target| -> Result<i32> {
+                let frame = match target.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                        drop(frame);
+                        return Ok(REPLACE);
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => return Ok(RETRY),
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        return Ok(REPLACE);
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        anyhow::bail!("Android surface validation error")
+                    }
+                };
+                if frame.texture.width() != extent.width || frame.texture.height() != extent.height
+                {
+                    return Ok(REPLACE);
+                }
+                let view = frame.texture.create_view(&Default::default());
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                target
+                    .renderer
+                    .encode(&mut encoder, &view, extent, next_right)?;
+                let admission = status(self.id, epoch);
+                if admission != OK {
+                    return Ok(admission);
+                }
+                self.last_submission = Some(self.queue.submit([encoder.finish()]));
+                // If cleanup arrived after submit, do not present; retire drains
+                // the tracked actual submission before releasing the target.
+                let admission = status(self.id, epoch);
+                if admission != OK {
+                    return Ok(admission);
+                }
+                self.queue.present(frame);
+                Ok(OK)
+            })
+            .context("active target rejected draw")??;
+        if result == OK {
+            self.session.confirm(false);
+            self.session.confirm(confirm);
+            let step = self
+                .session
+                .step(self.origin.elapsed())?
+                .context("presented suspended session")?;
+            ensure!(step.confirm_pressed == confirm, "generated edge mismatch");
+            self.session.confirm(false);
+            self.draw_right = next_right;
+        }
+        Ok(result)
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        // This is the only submission owner. Wait for the actual most recent
+        // submission, including an index not returned to us if a call panicked.
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(DRAIN_TIMEOUT),
+        })?;
+        ensure!(
+            !self.lost.load(Ordering::Acquire),
+            "Vulkan device lost while draining"
+        );
+        self.last_submission = None;
+        Ok(())
+    }
+    fn retire(&mut self, epoch: u64) -> Result<i32> {
+        if self.active.is_some_and(|(live, _)| live > epoch)
+            || self
+                .retained
+                .as_ref()
+                .is_some_and(|(live, _)| *live > epoch)
+        {
+            return Ok(STALE);
+        }
+        let retired = self.gate.retire_through(epoch);
+        if let Some(target) = retired {
+            let live = target.epoch;
+            self.retained = Some((live, target)); // preserve ownership before any error
+            ensure!(
+                self.active.take().is_some_and(|(active, _)| active == live),
+                "retired target absent from owner"
+            );
+        }
+        // Retiring an absent target also waits the actual device queue. This
+        // covers a configure/submit panic that never returned a local receipt.
+        self.session.set_running(false, self.origin.elapsed())?;
+        self.session.confirm(false);
+        self.drain()?;
+        drop(self.retained.take()); // Surface before WindowRef
+        Ok(OK)
+    }
+    fn can_close(&self) -> bool {
+        self.active.is_none() && self.retained.is_none() && self.last_submission.is_none()
+    }
+}
+
+fn boundary(id: i64, call: impl FnOnce(u64) -> i32) -> i32 {
+    let Ok(id) = u64::try_from(id) else {
+        return INVALID;
+    };
+    if id == 0 {
+        return INVALID;
+    }
+    match catch_unwind(AssertUnwindSafe(|| call(id))) {
+        Ok(code) => code,
+        Err(_) => {
+            quarantine(id);
+            PANIC
+        }
+    }
+}
+fn on_owner(id: u64, call: impl FnOnce(&mut Owner) -> Result<i32>) -> i32 {
+    OWNER_SLOT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(owner) = slot.as_mut().filter(|owner| owner.id == id) else {
+            return OWNER;
+        };
+        match call(owner) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("urgal generated Android owner error: {error:#}");
+                quarantine(id);
+                GPU
+            }
+        }
+    })
+}
+
+// Exact instance JNI symbols for Kotlin NativeGeneratedBridge, no overloads.
+// SAFETY: the caller is the declared JNI method; opaque receiver/env are not
+// dereferenced. Only nativeDraw forwards the live env/Surface to public NDK.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeStart(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+) -> i32 {
+    boundary(id, |id| {
+        OWNER_SLOT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_some() {
+                return OWNER;
+            }
+            let admission = LIFE.lock().map_or(QUARANTINED, |mut life| life.start(id));
+            if admission != OK {
+                return admission;
+            }
+            match Owner::prepare(id) {
+                Ok(owner) => {
+                    *slot = Some(owner);
+                    OK
+                }
+                Err(_) => {
+                    if let Ok(mut life) = LIFE.lock() {
+                        life.finish(id);
+                    }
+                    GPU
+                }
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `env` must be the current JNI environment and `surface` the live Surface
+/// argument supplied by the declared JNI method, on the owner worker.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeDraw(
+    env: *mut c_void,
+    _this: *mut c_void,
+    surface: *mut c_void,
+    id: i64,
+    epoch: i64,
+    width: i32,
+    height: i32,
+    confirm: u8,
+) -> i32 {
+    boundary(id, |id| {
+        if epoch <= 0 || !valid_extent(width, height, MAX_EXTENT) || confirm > 1 {
+            return INVALID;
+        }
+        let epoch = epoch as u64;
+        let extent = Extent {
+            width: width as u32,
+            height: height as u32,
+        };
+        on_owner(id, |owner| {
+            if !valid_extent(
+                width,
+                height,
+                owner.device.limits().max_texture_dimension_2d,
+            ) {
+                return Ok(INVALID);
+            }
+            let _guard = GPU_OPERATION
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GPU operation guard poisoned"))?;
+            let admission = status(id, epoch);
+            if admission != OK {
+                return Ok(admission);
+            }
+            // SAFETY: live JNI arguments remain valid for this call only.
+            let Some(window) = (unsafe { WindowRef::acquire(env, surface) }) else {
+                return Ok(RETRY);
+            };
+            owner.draw(epoch, extent, window, confirm != 0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeInvalidate(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+    epoch: i64,
+) -> i32 {
+    boundary(id, |id| {
+        if epoch <= 0 {
+            return INVALID;
+        }
+        let admission = LIFE
+            .lock()
+            .map_or(QUARANTINED, |mut life| life.invalidate(id, epoch as u64));
+        if admission != OK {
+            return admission;
+        }
+        // Main thread never accesses the TLS owner or waits for GPU drain.
+        // A successful short barrier means any in-progress operation has
+        // left the guard and no later one can admit this retired epoch.
+        if await_operation_barrier(&GPU_OPERATION, INVALIDATE_TIMEOUT) {
+            OK
+        } else {
+            quarantine(id);
+            QUARANTINED
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeRetire(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+    epoch: i64,
+) -> i32 {
+    boundary(id, |id| {
+        if epoch <= 0 {
+            return INVALID;
+        }
+        let epoch = epoch as u64;
+        if !LIFE.lock().is_ok_and(|life| life.may_retire(id, epoch)) {
+            return STALE;
+        }
+        on_owner(id, |owner| {
+            // Only this TLS owner can submit. Main invalidation checks a short
+            // operation guard; GPU drain is deliberately not under that guard.
+            owner.retire(epoch)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeClose(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+) -> i32 {
+    boundary(id, |id| {
+        OWNER_SLOT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(owner) = slot.as_ref().filter(|owner| owner.id == id) else {
+                return OWNER;
+            };
+            if !owner.can_close() {
+                return OWNER;
+            }
+            drop(slot.take());
+            LIFE.lock().map_or(QUARANTINED, |mut life| life.finish(id))
+        })
+    })
+}

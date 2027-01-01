@@ -79,9 +79,9 @@ frame limits fault before incrementing. Relative return retains the live
 operand stack and return register (not the saved values of its frame).
 Terminal RET/HALT count as successful steps; execution after stop is refused.
 
-This remains a relative-only control family: no named script lookup,
-external control, graphics, audio, host
-waits or save restore. Unsupported opcodes stop at their source PC without
+This control family is extended below with direct same-image named calls;
+external script lookup, graphics, audio, host waits and save restore remain
+unsupported. Unsupported opcodes stop at their source PC without
 pretending to execute or consuming operands. The existing calendar/text
 semantics remain available on the admitted image; calendar execution is
 described below along with the explicit text-host contract. Native GUI
@@ -207,3 +207,122 @@ cmp /tmp/hy-text-native.log /tmp/hy-text-old.log
 
 These are source-level generated VM state witnesses, never an actual
 commercial title, physical display scanout or device experience claim.
+
+
+## Executable direct same-image named calls
+
+Opcode 0x07 now actually resolves direct ASCII names in the admitted image,
+including `::name` and an exact same-script `scrNNNN::name` prefix (prefix
+case-insensitive, function name exact). First matching definition with
+`entry_pc + 2 <= end_pc <= code.size()` wins, as in the predecessor. Declared
+record geometry, not code length, governs named admission; a padded but empty
+body can transfer then fault at decode, whereas a short unpadded duplicate
+is skipped. Named CALL saves the caller's six packed signed32 words
+with the target index still on the stack, resets the live return register,
+pops the target while recording its cell, and enters the named function body.
+While any named call is active every ordinary pop preserves the last value at
+its operand-cell index; SWAP and ROT therefore use the actual source pop/push
+sequence. Named RET optionally pops a result only when above the saved depth,
+restores the caller PC and signed32 return register, rebuilds discarded cells
+from their recorded positions, then appends the result. Relative CALL/RET
+inside that scope still uses the live stack/register. Popped-cell history is
+retained for outer nested named frames and cleared when the last one exits or
+execution resets.
+
+Stack/frame limit, missing direct name, malformed prefix and missing operand
+produce the predecessor's terminal `CALL_EXT_UNRESOLVED` after a successful
+counted instruction, leaving its operands and frames unchanged. Dynamic
+string-variable targets, external script resolution/ownership and non-ASCII
+name decoding are unqualified; they explicitly refuse without inventing a
+source failure or consuming the operand. This port does not implement string
+variable interpolation, named cross-image transfer or save migration yet.
+
+Three new native integration tests cover exact register truncation and popped
+cell recovery, first identical name, prefix/case, underflow, capacity/error
+and declared-record geometry. The direct generated oracle compares 146 full
+SR01 programs with 11,432 executed instructions, 146 terminal refused steps
+and 146 resets.
+Across randomized nested named/relative calls, arithmetic/pop/dup/swap/rot,
+first-match names and unresolved controls the old/new PC, typed stack, packed
+frames, live register, named state and terminal reason match byte-for-byte.
+Reproduce from the repository root:
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_named.py /tmp/hy-named.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/named.rs -o /tmp/hy-named-probe
+/tmp/hy-named-probe /tmp/hy-named.tsv > /tmp/hy-named-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/named.gd -- /tmp/hy-named.tsv > /tmp/hy-named-godot.log 2>&1
+grep -E '^(NAMED|HY_NAMED_ORACLE=)' /tmp/hy-named-godot.log > /tmp/hy-named-old.log
+cmp /tmp/hy-named-native.log /tmp/hy-named-old.log
+```
+
+All fixtures are generated and run against unchanged predecessor source; no
+commercial original, profile save or host/runtime rendering claim.
+
+## Executable signed32 slot-local flags and variables
+
+The independent 512-cell slot-local banks now execute 0x20/0x21 (flag
+write/read), 0x24/0x27 (integer variable write/read), and 0x25/0x26
+(variable increment/decrement). The predecessor's PackedInt32Array truncates
+signed64 stack values to signed32, while the signed64 index is checked before
+conversion (negative and >=512 do not access the bank). Invalid writes and
+increments consume operands but change nothing; invalid reads consume the
+index and return zero. Missing operands use the existing zero underflow and
+pop history; reads at a full stack pop before pushing. Increment and decrement
+wrap signed32. New banks start at zero and execution reset preserves both.
+The system/profile boolean bank (0x22/0x23), string variables (0x28), save
+migration and cross-image ownership are not implemented by this slice.
+
+Two new focused tests cover independent banks, signed32 and signed64 boundaries,
+underflow/full stack and reset. The generated source oracle compares 98
+complete programs, including nested named calls and packed bank changes,
+against the unchanged GDScript VM. Every receipt includes both lossless
+sparse banks (omitted cells are zero), stack, frames, PC, register, named
+state and halt reason, followed by terminal and reset receipts.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_banks.py /tmp/hy-banks.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/banks.rs -o /tmp/hy-banks-probe
+/tmp/hy-banks-probe /tmp/hy-banks.tsv > /tmp/hy-banks-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/banks.gd -- /tmp/hy-banks.tsv > /tmp/hy-banks-godot.log 2>&1
+grep -E '^(BANKS|HY_BANKS_ORACLE=)' /tmp/hy-banks-godot.log > /tmp/hy-banks-old.log
+cmp /tmp/hy-banks-native.log /tmp/hy-banks-old.log
+```
+
+This is generated old/native VM state evidence, not a commercial original,
+save compatibility or host rendering claim.
+
+## Executable explicit profile boolean flag subset
+
+0x22/0x23 now actually write/read the separate 64-bit system boolean bank,
+when explicitly bound to a host-owned `SystemFlags` handle. The two popped
+signed64 values are consumed value-first then index; nonzero means true.
+Out-of-range writes do nothing, reads return false. Redundant writes leave
+the dirty latch unchanged, actual changes set it true, and reset preserves
+the profile. Explicitly cloned handles share the same owner-thread state
+across VMs; distinct handles remain isolated. Slot-local flag and variable
+banks remain independent. A missing profile binding refuses before executing
+or consuming operands, instead of inventing a persistent profile. The
+in-memory handle is not a save codec or a full implementation of HySystemData.
+
+Two focused additional tests exercise exact boolean and dirty semantics,
+seeded profile sharing/independence, reset, invalid wide index, underflow and
+full-stack read. A separate generated oracle runs the unchanged GDScript
+VM for 98 programs, seeded bit 0 and bit 63 with alternating initial dirty
+flags. It compares complete stack/PC/control and both slot banks, all set
+profile bits and dirty latch after every instruction and reset.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_system.py /tmp/hy-system.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/system.rs -o /tmp/hy-system-probe
+/tmp/hy-system-probe /tmp/hy-system.tsv > /tmp/hy-system-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/system.gd -- /tmp/hy-system.tsv > /tmp/hy-system-godot.log 2>&1
+grep -E '^(SYSTEM|HY_SYSTEM_ORACLE=)' /tmp/hy-system-godot.log > /tmp/hy-system-old.log
+cmp /tmp/hy-system-native.log /tmp/hy-system-old.log
+```
+
+The oracle uses generated in-memory profile state only; no persistent save,
+commercial original or host rendering was opened or tested.

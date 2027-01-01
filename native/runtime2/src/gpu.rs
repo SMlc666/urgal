@@ -2,62 +2,13 @@ use std::{sync::mpsc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{
-    session::Session,
-    target_gate::{Extent, TargetGate},
-};
+use urgal_native_runtime::{Extent, FixtureRenderer, Session, TargetGate};
 
 const WIDTH: u32 = 16;
 const HEIGHT: u32 = 8;
 const ROW: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const BYTES: u64 = (ROW * HEIGHT) as u64;
-
-const SHADER: &str = r#"
-@vertex fn vert(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    let vertices = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return vec4f(vertices[i], 0, 1);
-}
-@fragment fn frag() -> @location(0) vec4f {
-    return vec4f(0, 1, 0, 1);
-}
-"#;
-
-/// Same generated draw fixture for offscreen and native-window targets.
-pub(crate) fn fixture_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("native smoke fixture"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("native smoke rectangle"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vert"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("frag"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
-}
 
 /// Render actual GPU work into a retained native target. Readback is only for
 /// the smoke oracle; it is not the future Flutter presentation path.
@@ -107,7 +58,7 @@ pub(crate) fn smoke() -> Result<()> {
         .attach(1, size, create_target())
         .map_err(|_| anyhow::anyhow!("initial target rejected"))?;
     let mut epoch = 1;
-    let pipeline = fixture_pipeline(&device, FORMAT);
+    let renderer = FixtureRenderer::new(&device, FORMAT);
 
     let mut session = Session::start(Duration::ZERO);
     let mut draw_right = false;
@@ -178,33 +129,7 @@ pub(crate) fn smoke() -> Result<()> {
                     mapped_at_creation: false,
                 });
                 let mut encoder = device.create_command_encoder(&Default::default());
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 1.0,
-                                    g: 0.0,
-                                    b: 0.0,
-                                    a: 1.0,
-                                }),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        ..Default::default()
-                    });
-                    pass.set_pipeline(&pipeline);
-                    pass.set_scissor_rect(
-                        if draw_right { WIDTH / 2 } else { 0 },
-                        0,
-                        WIDTH / 2,
-                        HEIGHT,
-                    );
-                    pass.draw(0..3, 0..1);
-                }
+                renderer.encode(&mut encoder, &view, size, draw_right)?;
                 encoder.copy_texture_to_buffer(
                     target.as_image_copy(),
                     wgpu::TexelCopyBufferInfo {

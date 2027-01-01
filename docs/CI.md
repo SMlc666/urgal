@@ -694,9 +694,9 @@ runner-queue dependency. It does not guarantee a particular wall time.
 
 ### Native execution and generated-player lifecycle (next increment)
 
-The existing native2 foundation admits twenty-seven Hy integration tests and
+The existing native2 foundation admits thirty-four Hy integration tests and
 four independently locked offline Entis suites (6 image, 5 container,
-5 storage, 9 execution), with exact named receipts. The exact isolated
+5 storage, 21 execution), with exact named receipts. The exact isolated
 source allowlist expands only for these reviewed VM paths. Shared player
 control and presentation paths continue to require both upstream groups.
 The generated desktop player protocol has two mandatory root unit tests;
@@ -709,13 +709,13 @@ generated-only lifecycle and VM semantics, not original-game acceptance.
 
 ### Independent generated Flutter Linux bundle gate
 
-The unified public route uses typed plan version 4 and adds
+The unified public route uses typed plan version 5 and retains
 `native2_flutter` as a separate selected/required group. Reviewed exact shell
 files run native2 foundation and this group without forcing legacy or upstream
 engine checks. Shared/unknown runtime2 source and root Cargo/entry changes
 select the bundle too; isolated Hy/Entis VM and independent upstream adapter
 paths do not require the SDK. Unknown files outside these reviewed dependency
-domains and public control-plane changes conservatively run all ten groups.
+domains and public control-plane changes conservatively run all eleven groups.
 Existing runtime-only manual and Markdown scopes remain unchanged.
 
 The independent worker first admits its exact selected route and asset-free
@@ -729,3 +729,29 @@ reopening/persistence. It does not claim physical GPU, mobile or actual game
 acceptance. No SDK, generated bundle or game data is committed or shared
 across runs. The final strict result requires the selected Flutter job and
 all other selected groups, never treating a skipped or missing job as pass.
+
+### Independent generated Flutter Android gate
+
+The typed public plan adds `native2_android`, independently required in the
+same unified Runtime CI final result. Exact Android adapter and Flutter
+Android host paths select native2 foundation and this group, not Linux
+Flutter or the legacy product Android gate. Shared root GPU/owner/manifest
+changes select both native2 shells; the tracked Flutter package manifest and
+lock select both shells. Known unrelated desktop shell files and isolated
+Hy/Entis semantics or independent upstream paths do not install Android SDKs.
+Unclassified runtime2 paths conservatively run both shells and upstream
+checks; unclassified Flutter paths and control-plane changes run all groups.
+The eleven typed results must each be present, with selected groups successful
+and unselected ones skipped; old ten group requirements remain unchanged.
+
+The worker uses the verified official Flutter archive/framework/Dart, JDK17,
+Rust1.101, signed Ubuntu compiler/Pillow dependencies and Android SDK36,
+NDK28.2 API24. Both Android ABI libraries must be actual linked and byte-equal
+inside the inspected generated APK; signatures, 16 KiB segments, zip alignment
+and restricted generated package identity are checked. Dedicated uniquely
+named API36 x86_64 SwiftShader/Vulkan KVM AVD, not a physical device, exercises
+20 actual UI tap, rotate, Home/relaunch and close cycles with generated color
+screenshots and native epoch/retire receipts. No real game content, production
+signer, publishing, credentials or legacy storage privileges are involved.
+The source-only host controls are not substitutes for actual Android build and
+lifecycle success.

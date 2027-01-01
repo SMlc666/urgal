@@ -4,12 +4,10 @@ mod audio;
 mod gpu;
 #[cfg(any(feature = "desktop-window", test))]
 mod player_protocol;
-mod session;
 #[cfg(feature = "siglus-upstream")]
 mod siglus;
 #[cfg(any(feature = "siglus-upstream", test))]
 mod siglus_time;
-mod target_gate;
 #[cfg(feature = "desktop-window")]
 mod window;
 

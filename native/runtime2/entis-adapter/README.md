@@ -128,7 +128,10 @@ no commercial data, media, renderer or new production Godot glue.
 `PureVm` executes the first actual pure CSX opcode family directly from an
 admitted immutable ProgramAdmission: free; scalar immediate load; global/data
 references by validated index or exact name; scalar store; jump/cjump; named
-script calls, local reference reads, frame/block enter/leave and return;
+script calls, scalar local declarations, local reference reads/writes,
+frame/block enter/leave and return; local script exception continuation;
+initialized/immediate/local arrays and
+hashes with typed element reference access;
 operate, unary and compare. Each step updates actual IP, stack, instruction
 count and return state; it is not an image inspector. It preserves the
 legacy duplicate-name reference behavior, missing-name null, signed immediate
@@ -158,8 +161,7 @@ to the left value's type regardless of selector. Global and data names each
 use their own mutable ordered dictionary; retained name references observe
 writes, duplicates resolve to the same name, and new names are not new
 descriptor indices. A full dictionary still permits existing-name updates
-but refuses new names after consuming the RHS. Compound target values,
-frame declarations/local writes and host-mediated mutations remain outside this slice.
+but refuses new names after consuming the RHS. Non-array/hash compound target values and host-mediated mutations remain outside this slice.
 
 Script-call mode 3/5 dispatch uses the admitted function table, exact spelling
 before qualified ASCII case-fold fallback (last exact duplicate and last colliding name win, respectively).
@@ -173,12 +175,96 @@ not restoring earlier duplicates). Function return resolves the top item,
 pops the frame, restores the saved IP and pushes only a non-void result; kind1
 preserves the pre-existing eval stack. Source depth/locals/block limits and
 ordinary missing-frame/index/call-arity errors are enforced. Host-free cases
-with absent function, unsupported member/exception call, this-bearing frame,
-compound default or non-ASCII uncertain case fallback stop explicitly.
+with absent function, unsupported member call, this-bearing frame,
+unsupported object/host defaults or non-ASCII uncertain case fallback stop explicitly.
 
-No authored local declarations or direct local writes, exceptions, host
-classes, constructors, mutable compound values or compound reference
-writes/aliasing have been implemented. Unsupported cases
+Scalar local declarations (new mode1, reference/integer/real/string defaults)
+append the source's ordered local index and overwrite the exact dictionary
+entry, including duplicates. Each frame records the pending declaration name
+and stack depth; a one-RHS declaration initializer clears the latch, performs
+selector255 assignment or qualified arithmetic, and consumes the RHS without
+pushing a result. Intermediate scalar-coercion stores preserve the latch only
+at the exact source stack height; ordinary reference stores clear it. Local
+references and reference formals mutate the actual caller/retained dictionary,
+not a snapshot, even after the source frame has returned. A named-only write
+does not create an indexed local; declaration-list capacity and dictionary
+capacity are distinct, and existing-name updates remain legal. Source
+anonymous-block leave erases names (not restoring shadows); the declaration
+latch may survive block leave and initialize a new named-only entry.
+
+Arrays are the first live compound family. Admitted immutable storage array
+values materialize into VM-only shared owners (separate from descriptor slots);
+immediate load, local declaration and missing array formals create fresh owners.
+Assignment, arguments, returns and element references share the actual owner:
+by-value array parameters still retain identity, and an escaped element
+reference still owns the old array after its variable is replaced. Opcodes
+10/11 accept direct or indirect signed integer keys; negative/out-of-range
+reads yield null, valid writes grow with null holes up to index65535, invalid
+new indices fail after consuming the RHS while retaining the reference on
+the stack. Existing initialized entries beyond the growth limit remain
+indexable. Scalar arithmetic updates of array elements use the existing
+source arithmetic family. Nested array values can be shared; cycles are
+explicitly unqualified rather than creating reference-count leaks.
+
+Live hashes use the same owner/reference model, separate from immutable
+admitted descriptors. A grouped-data field list materializes as an ordered
+dictionary; duplicate names replace the existing slot without moving it.
+Immediate load, local declaration and absent hash formals create fresh owners.
+Direct/indirect integer and string keys are distinct typed values (including
+empty/Unicode strings and signed integers). Missing keys read null; assignment
+and scalar update selectors preserve insertion order, refuse new keys at
+65,536 entries after consuming RHS, and still update existing keys.
+Assignments/calls/returns and retained references share the original owner.
+Mixed nested hash/array aliases are supported; cycle detection traverses both
+owner types and refuses a back-edge before modifying the established graph.
+
+The source's array Add creates a fresh shallow-copy outer owner, appends an
+array's elements or a single qualified value, and preserves nested owner
+identity. The 65,536 result cap is checked before copying. On overflow the
+source both returns a fresh empty array and reports an ordinary step error:
+operate pushes that empty result; reference updates replace their target
+and declaration initializers consume RHS and clear the pending latch before
+the error. Ordinary step continuation remains possible. Existing compound
+numeric/default conversions use source 0/0.0, so binary arithmetic, bitwise,
+logical and unary selectors preserve type and signed zero through the same
+scalar engine. Array/hash truthiness follows nonempty state, including cjump
+and logical-not. Cross-type equality/inequality and unknown comparison
+selectors are qualified without stringification. Same-compound equality now
+follows the source Variant semantics: same owner is equal even with NaN;
+distinct owners compare recursively with strict nested types (integer1
+differs from real1.0), scalar real equality including signed zero/NaN, array
+order, and hash typed keys independent of insertion order. The comparison
+stops explicitly outside the verified acyclic depth32 / 1,048,576 value-pair
+budget, not pretending to implement the source recursion-limit fallback.
+
+Compound formatting supports null/int/string leaves and nested array/hash
+owners in the verified depth32 / 1,048,576 UTF-8 byte domain. The exact
+source representation uses <null> inside collections, quoted escaped strings
+(including apostrophe and C escapes), ordered hash entries with spaces and
+comma delimiters. This format is used by source string concatenation,
+nonreference text stores and lexicographic comparison when qualified;
+numeric/real formatting remains explicitly unsupported rather than
+inventing Godot float display. Control and line-separator strings in the
+oracle use UTF-8 hex receipts to preserve exact bytes through JSON framing.
+
+Script exception continuation uses the source's count-minus-one enter
+handler record, independent of the marker spelling. Each try owns the catch
+IP, lexical block depth, local count and evaluation-stack watermark.
+Ordinary leave removes only its matching handler. Call mode0 reads its
+unsigned16 exception code, consumes arguments in source order, accepts
+@CATCH with zero/one message, and selects the nearest live handler across
+call frames. It truncates frames, stack, locals and block scopes to the
+record, preserving source declaration latch and existing references. The
+pending code/message bind to the two authored catch parameter names
+regardless of declared type. Bad throw form, missing/corrupt stack, invalid
+catch arity and scope limit, or uncaught exceptions are ordinary source
+errors, preserving preceding side effects rather than a fake host exception.
+Throw message conversion uses the qualified source text domain (null is
+<null>, zero args is empty); real formatting remains unqualified.
+
+Object/member compound declarations, other new modes, noninteger array keys,
+noninteger/nonstring hash keys, cyclic graphs, host classes, constructors
+and unqualified deep/real compound formatting remain outside this slice. Unsupported cases
 stop the qualified machine explicitly. No prologue or function is implicitly
 executed. Source ordinary stack errors retain consumed operands/IP/count as
 observed; no claim is made for resuming unsupported domains.
@@ -188,15 +274,22 @@ cargo +1.101.0 test --locked --offline --all-targets
 python3 -B tests/container_oracle/run.py --execution
 ```
 
-Nine native execution integration groups cover arithmetic, unary/compare, branch
+Twenty-one native execution integration groups cover arithmetic, unary/compare, branch
 paths, storage refs, scalar store/update/coercion, frame/argument/reference
-ownership, explicit refusals and source error/stack/dictionary/block limits. The
+ownership, local declaration-latch behavior, direct/byref/dropped-frame writes,
+live array/hash aliases, nested ownership/typed keys/index growth/capacity
+and cycle refusals, shallow array-add overflow, numeric/boolean/branch semantics,
+structural equality, bounded exact compound text formatting, script
+exception ownership/unwind/ordinary error and scope limits,
+explicit refusals and source error/stack/dictionary/block limits. The
 existing temporary tracked-source-only oracle directly invokes unchanged
 legacy `CsxVM.step` and compares each typed stack item/read reference, IP,
 instruction count, status, error, return, both ordered name dictionaries,
-frame IDs/ordered local indices/maps/block depths, pending arguments and
-return IP from 3,348 generated full CSX programs (13,498 actual step receipts).
-Local Godot 4.8/Rust 1.101.0 proof: 3,331 halted, sixteen source errors, one
+frame IDs/ordered local indices/maps/block depths/declaration latches,
+exception handler ownership and pending catch, pending
+arguments and return IP plus recursive array/hash-owner identities and typed snapshots
+from 5,381 generated full CSX programs (22,127 actual step receipts). Local
+Godot 4.8/Rust 1.101.0 proof: 5,319 halted, sixty-one source errors, one
 deliberately bounded loop, all exact.
 The corpus excludes unqualified host/compound/platform coercion domains.
 No game resources, legacy runtime glue or original parity claim.
