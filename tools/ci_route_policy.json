@@ -650,6 +650,9 @@
         "tools/runtime_compare/**",
         "native/**",
         "urgal.gdextension"
+      ],
+      "native2": [
+        "native/runtime2/**"
       ]
     },
     "runtime_only_paths": [
