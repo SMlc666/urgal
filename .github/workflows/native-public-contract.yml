@@ -1,0 +1,161 @@
+# Temporary migration bridge: exact generated public steps only.
+# Existing Native runtime profile keeps its direct PR/manual routes until
+# this full public caller is hosted-qualified; then remove duplicate routing.
+name: Native public generated contracts
+on:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    name: Select reusable native_public lane
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.select.outputs.native_public }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Admit explicit owner/main full public pilot only
+        id: select
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = SMlc666/urgal
+          test "$GITHUB_REF" = refs/heads/main
+          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
+          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
+          python3 -B tools/ci_route.py emit --lane-group native_public --require-full
+
+  cache_canary_seed:
+    needs: route
+    if: needs.route.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cache_key: ${{ steps.canary_key.outputs.key }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -B tools/runtime_compare/native_hy_cache.py canary-seed .urgal-native-hy-cache/generated.gpg
+      - run: python3 -B tools/runtime_compare/native_hy_cache.py canary-verify .urgal-native-hy-cache/generated.gpg
+      - name: Record the exact key for this seed execution
+        id: canary_key
+        shell: bash
+        run: printf 'key=urgal-native-hy-portable-canary-v1-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-hy-cache/generated.gpg
+          key: ${{ steps.canary_key.outputs.key }}
+          enableCrossOsArchive: true
+  contract:
+    needs: [route, cache_canary_seed]
+    if: needs.route.outputs.selected == 'true' && needs.cache_canary_seed.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate generated seed key and select bundled Windows cache tools
+        env:
+          CACHE_CANARY_KEY: ${{ needs.cache_canary_seed.outputs.cache_key }}
+        shell: pwsh
+        run: |
+          $keyPattern = '\Aurgal-native-hy-portable-canary-v1-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-[1-9][0-9]*\z'
+          if ([string]::IsNullOrEmpty($env:CACHE_CANARY_KEY) -or $env:CACHE_CANARY_KEY -cnotmatch $keyPattern) { Write-Output 'HY_CACHE_CANARY=INVALID_SEED_KEY'; exit 2 }
+          ./tools/runtime_compare/native/windows_cache_tools.ps1
+      - name: Restore an exact generated Ubuntu cache entry
+        id: canary
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-hy-cache/generated.gpg
+          key: ${{ needs.cache_canary_seed.outputs.cache_key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Verify generated GPG authentication and pin negatives on Windows
+        env:
+          CACHE_EXACT: ${{ needs.cache_canary_seed.outputs.cache_key != '' && steps.canary.outputs.cache-hit == 'true' && steps.canary.outputs.cache-matched-key == needs.cache_canary_seed.outputs.cache_key }}
+        shell: pwsh
+        run: |
+          if ($env:CACHE_EXACT -cne 'true') { Write-Output 'HY_CACHE_CANARY=MISS'; exit 2 }
+          py -3.12 -B tools/runtime_compare/native_hy_cache.py canary-verify .urgal-native-hy-cache/generated.gpg
+      - name: Verify generated Entis static locator before other runtime process tests
+        id: entis_static_locator
+        run: py -3.12 -B -m unittest discover -s tools/runtime_compare -p test_inspect_entis_title_static.py -q
+      - name: Run every remaining generated native runtime test
+        if: ${{ !cancelled() && (steps.entis_static_locator.outcome == 'success' || steps.entis_static_locator.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          @'
+          import unittest
+          from collections import Counter
+
+          def flatten(suite):
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from flatten(item)
+                  else:
+                      yield item
+
+          root = "tools/runtime_compare"
+          all_tests = list(flatten(unittest.TestLoader().discover(root)))
+          isolated = list(flatten(unittest.TestLoader().discover(root, pattern="test_inspect_entis_title_static.py")))
+          prefix = "test_inspect_entis_title_static."
+          excluded = [test.id() for test in all_tests if test.id().startswith(prefix)]
+          rest = [test for test in all_tests if not test.id().startswith(prefix)]
+          all_ids = [test.id() for test in all_tests]
+          rest_ids = [test.id() for test in rest]
+          if (not excluded or excluded != [test.id() for test in isolated] or len(set(excluded)) != len(excluded)
+                  or Counter(all_ids) != Counter(excluded + rest_ids)):
+              raise RuntimeError("native runtime test partition does not match discovery")
+          print(f"NATIVE_RUNTIME_TEST_PARTITION isolated={len(isolated)} remaining={len(rest)} total={len(all_tests)}", flush=True)
+          raise SystemExit(not unittest.TextTestRunner(verbosity=0, warnings="default").run(unittest.TestSuite(rest)).wasSuccessful())
+          '@ | py -3.12 -B -
+          exit $LASTEXITCODE
+      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js tools/runtime_compare/test_hy_sr_canvas.js tools/runtime_compare/test_siglus_spss_wait.js
+      - name: Measure Japanese code-page compatibility in Win32
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_codepage/run.ps1
+      - name: Discriminate creator-thread Win32 dispatch with generated windows
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_codepage/run.ps1 -CreatorDispatchFixture
+      - name: Build the Windows Hy codec
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'urgal-native-contract'
+          cmake -S native -B "$build" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$build" --config Release --target urgal_native test_hy_codec --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $build 'Release/test_hy_codec.exe')
+          exit $LASTEXITCODE
+
+  reusable-result:
+    name: Require selected native_public jobs
+    if: always()
+    needs: [route, cache_canary_seed, contract]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "cache_canary_seed":"${{ needs.cache_canary_seed.result }}", "contract":"${{ needs.contract.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group native_public --require-full

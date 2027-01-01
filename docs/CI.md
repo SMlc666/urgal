@@ -1,6 +1,6 @@
 # CI entry points
 
-Use one of the five public, asset-free workflows. A one-time diagnostic belongs
+Use one of the five direct public, asset-free workflows. A one-time diagnostic belongs
 in an existing lane or a reproducible script, not a new persistent workflow.
 
 | Workflow | What it verifies |
@@ -17,7 +17,7 @@ The existing approved workflows `manual-opening-draft.yml`,
 `native-runtime-profile.yml`, `seed-opening-original-cache.yml`,
 `verify-private-asset-release.yml` and `windows-original-opening.yml` retain
 their own owner/ref/preflight/environment boundaries. They are not required for asset-free runs. The native-profile
-workflow also keeps its generated cross-OS cache/contract preflight. Do not
+workflow also keeps its generated cross-OS cache/contract preflight until the staged public caller is hosted-qualified. Do not
 move original asset, credential, cache-warming or release checks into the
 unprivileged workflows.
 
@@ -94,6 +94,38 @@ command stages a complete, typed public plan for a future unified caller;
 `verify` checks exact required group outcomes. Existing workflow triggers
 are not removed in this stage. The public core path sets are checked
 against the direct-trigger files until those files become reusable jobs.
+
+The complete public reusable pilot is opt-in: dispatch Runtime CI on main
+as the repository owner with `regression_mode: full-regression` and
+`public_routing_pilot: true`. It runs the unchanged Runtime inventory plus
+all normal required Android, Platform, Siglus, Ethornell and generated
+Native public lanes using the typed route plan. The Android matrix
+requires both ordinary and Siglus packaging audits as separate APKs.
+Every called workflow checks exact selected job results and requires
+skipped unselected jobs; the unchanged Runtime CI result additionally
+verifies every typed public group. Quick mode, external repositories,
+non-owner dispatch, and non-main refs cannot activate this pilot. No
+secrets are passed, and no private original/profile lane is called.
+The generated private-bundle transport unit test still runs within
+Platform route. Optional SAF/performance/Wine-relay diagnostics and
+private originals remain separate manual modes, not normal public lanes.
+
+During this staged qualification, existing direct PR/push and manual
+triggers remain active; normal PR/push do not run the pilot calls. Core
+jobs preserve their existing direct source/CPU/independent GPU tests.
+`native-public-contract.yml` is callable-only and copies exactly the
+existing generated seed/Windows contract steps; the four PR-only canary
+and creator-dispatch steps are mandatory in the full pilot. A drift test
+compares these steps against the existing protected workflow, which
+remains unchanged. **This duplication is temporary**: after the hosted
+full caller succeeds, remove the duplicate direct PR route and consolidate
+the shared generated contract while preserving the existing manual
+profile conditions. Do not expose the protected workflow via
+`workflow_call` or move any original/private branch into the public one.
+
+Local source tests and actionlint qualify the graph, not hosted execution.
+Before changing any triggers, run the exact same-revision full caller on
+hosted Actions and verify all applicable lane outcomes.
 
 | Changed source | Required public consumers in the cumulative plan |
 | --- | --- |

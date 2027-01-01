@@ -1,6 +1,12 @@
 name: Platform Probes CI
 
 on:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
   push:
     branches: [main]
   pull_request:
@@ -28,8 +34,8 @@ permissions:
 # Superseded revisions of one PR no longer need runner time. Push and
 # manual dispatches remain independent, including owner-only profiles.
 concurrency:
-  group: platform-probes-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: platform-probes-${{ inputs.scope_json != '' && format('caller-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 jobs:
   route:
@@ -60,9 +66,22 @@ jobs:
         id: select
         env:
           CI_LANE: ${{ inputs.probe }}
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
-          python3 -B tools/ci_route.py platform
+          if [[ -n "$CI_SCOPE_JSON" ]]; then
+            # Until the caller is the public PR/push authority, reusable
+            # execution is only admitted for the reviewed manual main pilot.
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REPOSITORY" = SMlc666/urgal
+            test "$GITHUB_REF" = refs/heads/main
+            test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
+            test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
+            python3 -B tools/ci_route.py emit --lane-group platform --require-full
+          else
+            python3 -B tools/ci_route.py platform
+          fi
       - name: Verify generated private Release packer and transport
         if: steps.select.outputs.private_bundle == 'true'
         run: |
@@ -699,3 +718,19 @@ jobs:
           CHECK_SIGLUS: ${{ needs.route.outputs.windows_siglus }}
         shell: pwsh
         run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-save-contract') -CheckSiglus:($env:CHECK_SIGLUS -ceq 'true')
+
+  reusable-result:
+    name: Require selected platform jobs
+    if: always() && inputs.scope_json != ''
+    needs: [route, hy-native, virtual-mixer, synthetic-glx, synthetic, copyarea, synthetic-input, rgb565-source, synthetic-pointer, diagnostic, canary, endpoint, codec, windows-save]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --require-full

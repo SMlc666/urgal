@@ -229,6 +229,68 @@ def validate_group_results(policy: dict, plan: dict, results: dict) -> None:
         raise ValueError(f"CI groups did not meet selected scope: {failures}")
 
 
+# Job-level acceptance for each reusable public group. The
+# generated private-bundle control is a step of route, not a private run.
+PUBLIC_JOB_LANES = {
+    "android": {
+        "debug-apk": ("urgal", "siglus_packaging"),
+        "entis-debug-apk": ("entis",),
+        "ndk-build": ("bionic",),
+        "native-run": ("bionic",),
+        "lot-gdextension": ("bionic",),
+    },
+    "platform": {
+        "hy-native": ("hypack",),
+        "virtual-mixer": ("audio",),
+        "synthetic-glx": ("glx",),
+        "synthetic": ("win32",),
+        "copyarea": ("copyarea",),
+        "synthetic-input": ("wine_input",),
+        "rgb565-source": ("rgb565",),
+        "synthetic-pointer": ("xrecord",),
+        "diagnostic": ("directsound",),
+        "canary": ("windows_desktop",),
+        "endpoint": ("windows_render",),
+        "codec": ("windows_entis",),
+        "windows-save": ("windows_save", "windows_siglus"),
+    },
+    "siglus": {"siglus-rust-core": ("siglus",), "siglus-wgpu-godot-diff": ("siglus",)},
+    "ethornell": {"embedded-core": ("ethornell",), "existing-gpu-host": ("ethornell",),
+                  "android-core": ("ethornell",)},
+    "native_public": {"cache_canary_seed": ("native_public",), "contract": ("native_public",)},
+}
+
+
+def selected_jobs(policy: dict, plan: dict, group: str) -> dict[str, bool]:
+    expected_groups(policy, plan)
+    lanes = {group: plan["core"][group]} if group in CORE_LANES else plan[group]
+    jobs = PUBLIC_JOB_LANES[group]
+    covered = {lane for members in jobs.values() for lane in members}
+    if group == "platform":
+        covered.add("private_bundle")
+    if covered != set(lanes):
+        raise ValueError(f"Reusable {group} lane schema differs from its actual jobs")
+    return {"route": True, **{job: any(lanes[lane] for lane in members)
+                              for job, members in jobs.items()}}
+
+
+def validate_job_results(policy: dict, plan: dict, group: str, results: dict) -> None:
+    expected = selected_jobs(policy, plan, group)
+    if not isinstance(results, dict) or set(results) != set(expected):
+        raise ValueError(f"Reusable {group} result omitted an expected job")
+    failures = {job: results[job] for job, enabled in expected.items()
+                if results[job] != ("success" if enabled else "skipped")}
+    if failures:
+        raise ValueError(f"Reusable {group} jobs did not meet selected scope: {failures}")
+
+
+def apk_modes(lanes: dict[str, bool], *, reusable: bool) -> list[str]:
+    # Standalone workflows retain the historical single debug APK choice.
+    # Unified full acceptance requires two real, separately audited APKs.
+    modes = [name for name in ("urgal", "siglus_packaging") if lanes[name]]
+    return modes if reusable else modes[-1:]
+
+
 def write_outputs(outputs: dict[str, bool | str]) -> None:
     lines = [f"{name}={str(value).lower() if type(value) is bool else value}"
              for name, value in outputs.items()]
@@ -240,9 +302,29 @@ def write_outputs(outputs: dict[str, bool | str]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("android", "platform", "runtime", "all", "verify"))
+    parser.add_argument("group", choices=("android", "platform", "runtime", "all", "verify", "emit", "verify-jobs"))
+    parser.add_argument("--lane-group", choices=tuple(PUBLIC_JOB_LANES))
+    parser.add_argument("--require-full", action="store_true")
     args = parser.parse_args()
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    if args.group in ("emit", "verify-jobs"):
+        if args.lane_group is None:
+            parser.error("--lane-group is required")
+        plan = json.loads(os.environ["CI_SCOPE_JSON"])
+        selected_jobs(policy, plan, args.lane_group)
+        if args.require_full and plan["scope"] != "full":
+            raise ValueError("Manual reusable pilot requires full public scope")
+        if args.group == "verify-jobs":
+            results = json.loads(os.environ["CI_JOB_RESULTS_JSON"])
+            validate_job_results(policy, plan, args.lane_group, results)
+            print(f"Every selected {args.lane_group} job passed.")
+        else:
+            picked = ({args.lane_group: plan["core"][args.lane_group]}
+                      if args.lane_group in CORE_LANES else dict(plan[args.lane_group]))
+            if args.lane_group == "android":
+                picked["apk_matrix"] = json.dumps(apk_modes(picked, reusable=True) or ["urgal"])
+            write_outputs(picked)
+        return
     if args.group == "verify":
         validate_group_results(policy, json.loads(os.environ["CI_SCOPE_JSON"]),
                                json.loads(os.environ["CI_GROUP_RESULTS_JSON"]))
@@ -278,6 +360,8 @@ def main() -> None:
     picked = {lane: selects(rule, event_name, branch, paths, manual, lane)
               for lane, rule in rules.items()}
     write_outputs(picked)
+    if args.group == "android":
+        write_outputs({"apk_matrix": json.dumps(apk_modes(picked, reusable=False) or ["urgal"])})
     for lane, enabled in picked.items():
         if enabled:
             print(f"Selected {args.group}/{lane}")
