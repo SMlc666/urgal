@@ -228,6 +228,8 @@ pub enum Value {
     RuntimeHash(RuntimeHash),
     Null,
     Object(Instance),
+    /// Live constructor-free script object; descriptor admission never produces it.
+    RuntimeObject(RuntimeObject),
     Group(Fields),
 }
 
@@ -353,6 +355,91 @@ impl Fields {
     }
 }
 
+#[derive(Default)]
+struct ObjectEntries {
+    fields: Fields,
+    names: Vec<String>,
+}
+/// A pure script instance retains object identity and ordered field indices,
+/// including placeholder names that do not have a dictionary value yet.
+#[derive(Clone)]
+pub struct RuntimeObject {
+    class: Rc<str>,
+    entries: Rc<RefCell<ObjectEntries>>,
+}
+impl RuntimeObject {
+    pub(crate) fn new(class: &str) -> Self {
+        Self {
+            class: Rc::from(class),
+            entries: Rc::new(RefCell::new(ObjectEntries::default())),
+        }
+    }
+    pub fn class(&self) -> &str {
+        &self.class
+    }
+    pub fn same_owner(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.entries, &other.entries)
+    }
+    pub(crate) fn identity_key(&self) -> usize {
+        Rc::as_ptr(&self.entries) as usize
+    }
+    pub(crate) fn field_values(&self) -> Ref<'_, [Named<Value>]> {
+        Ref::map(self.entries.borrow(), |v| v.fields.entries())
+    }
+    pub fn snapshot(&self) -> (Vec<String>, Vec<Named<Value>>) {
+        let e = self.entries.borrow();
+        (e.names.clone(), e.fields.entries().to_vec())
+    }
+    pub(crate) fn get(&self, key: &HashKey) -> Option<Value> {
+        let e = self.entries.borrow();
+        let n = match key {
+            HashKey::Integer(i) => e.names.get(usize::try_from(*i).ok()?).map(String::as_str)?,
+            HashKey::String(s) => s.as_str(),
+        };
+        e.fields.get(n).cloned()
+    }
+    pub(crate) fn set_named(&self, name: String, value: Value) -> bool {
+        let mut e = self.entries.borrow_mut();
+        if e.fields.get(&name).is_none() {
+            if e.fields.entries().len() >= 65_536 {
+                return false;
+            }
+            e.names.push(name.clone());
+        }
+        e.fields.set(name, value);
+        true
+    }
+    pub(crate) fn set_index(&self, index: i64, value: Value) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        if index >= 65_536 {
+            return false;
+        }
+        let mut e = self.entries.borrow_mut();
+        while e.names.len() <= index {
+            let name = format!("__f_{}", e.names.len());
+            e.names.push(name);
+        }
+        let name = e.names[index].clone();
+        e.fields.set(name, value);
+        true
+    }
+}
+impl fmt::Debug for RuntimeObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RuntimeObject")
+            .field(&self.class)
+            .field(&self.entries.borrow().names.len())
+            .finish()
+    }
+}
+impl PartialEq for RuntimeObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_owner(other)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
     pub class: String,
@@ -423,7 +510,11 @@ fn point() -> Value {
     zero_fields("Point", &["x", "y"])
 }
 
-fn object(class: &str, functions: &BTreeSet<&str>, scope: &InitScope) -> Result<Value, InitError> {
+pub(crate) fn object(
+    class: &str,
+    functions: &BTreeSet<&str>,
+    scope: &InitScope,
+) -> Result<Value, InitError> {
     use Value::{Integer as I, Real as R};
     Ok(match class {
         "ResourceManager" | "Sprite" | "SuperSprite" | "MessageSprite" | "MovieSprite"

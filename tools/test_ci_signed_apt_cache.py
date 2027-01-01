@@ -204,6 +204,8 @@ class RuntimeMesaProfile(unittest.TestCase):
         modes = ("cold", "partial", "warm", "invalid")
         if self.PROFILE == "wine-input":
             modes += ("wrong-pin", "not-seed")
+        if self.PROFILE == "siglus-oracle":
+            modes += ("changed", "not-seed")
         for mode in modes:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -220,7 +222,7 @@ class RuntimeMesaProfile(unittest.TestCase):
                 payloads = (b"generated mesa first", b"generated mesa second")
                 for idx, payload in enumerate(payloads):
                     blob = cache / (hashlib.sha256(payload).hexdigest() + ".deb")
-                    if mode == "warm" or (mode == "partial" and idx == 0):
+                    if mode in ("warm", "changed") or (mode == "partial" and idx == 0):
                         blob.write_bytes(payload)
                     elif mode == "partial":
                         blob.write_bytes(b"x" * len(payload))
@@ -246,6 +248,8 @@ with open(os.environ["MOCK_APT_LOG"], "a") as f:
     f.write(json.dumps(a) + "\n")
 archive = next((pathlib.Path(x.split("=",1)[1]) for x in a if x.startswith("Dir::Cache::Archives=")), None)
 payloads = (b"generated mesa first", b"generated mesa second")
+if os.environ["MOCK_MODE"] == "changed":
+    payloads = (payloads[0], b"generated mesa update")
 if "--print-uris" in a:
     for i,p in enumerate(payloads):
         sha = hashlib.sha256(p).hexdigest()
@@ -313,10 +317,14 @@ else:
                 completed = run("install", 1 if mode == "wrong-pin" else 0)
                 self.assertIn(self.DOWNLOAD_MARKER, completed.stderr)
                 if qualified and mode not in ("wrong-pin", "not-seed"):
-                    count = {"cold":0,"partial":1,"warm":2}[mode]
+                    count = {"cold":0,"partial":1,"warm":2,"changed":1}[mode]
                     self.assertIn(f"verified {count}/2 packages", completed.stdout)
                     self.assertIn("cache_ready=true", output.read_text())
                     self.assertEqual(len(list(seed.iterdir())), 2)
+                    if mode == "changed":
+                        expected = {hashlib.sha256(payloads[0]).hexdigest() + ".deb",
+                                    hashlib.sha256(b"generated mesa update").hexdigest() + ".deb"}
+                        self.assertEqual({entry.name for entry in seed.iterdir()}, expected)
                 else:
                     self.assertFalse(seed.exists())
                     self.assertNotIn("cache_ready=true", output.read_text())
@@ -331,6 +339,11 @@ else:
                     self.assertIn("Acquire::AllowWeakRepositories=false", command)
                     self.assertIn("Acquire::AllowInsecureRepositories=false", command)
                     self.assertIn("APT::Get::AllowUnauthenticated=false", command)
+                    retries, wait = ("2", "45") if self.PROFILE == "siglus-oracle" else ("1", "20")
+                    for option in (f"Acquire::Retries={retries}", f"Acquire::http::Timeout={wait}",
+                                   f"Acquire::https::Timeout={wait}"):
+                        if self.PROFILE == "siglus-oracle":
+                            self.assertIn(option, command)
                     if "install" in command:
                         self.assertEqual(command[-len(self.PACKAGES):], self.PACKAGES)
                         self.assertIn("--no-install-recommends", command)
@@ -560,6 +573,26 @@ class WineInputProvisioning(RuntimeMesaProfile):
         self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", lane)
         self.assertIn("steps.install_wine.outputs.cache_ready == 'true'", lane)
         self.assertIn("if: steps.wine_publish.outcome == 'success'", lane)
+
+
+class SiglusOracleProvisioning(RuntimeMesaProfile):
+    PROFILE = "siglus-oracle"
+    DOWNLOAD_MARKER = "SIGLUS_ORACLE_APT_PHASE=download START budget_s=720"
+    PACKAGES = ("build-essential cmake pkg-config libasound2-dev xvfb xauth libx11-6 libx11-xcb1 "
+                "libxcb-dri3-0 libxcb-present0 libxkbcommon-x11-0 libxkbcommon0 libvulkan1 "
+                "mesa-vulkan-drivers vulkan-tools libegl1 libgles2 libgl1-mesa-dri libglx-mesa0 "
+                "unzip curl fonts-dejavu-core ffmpeg").split()
+
+    def test_exact_original_oracle_profile_with_bounded_real_observed_margin(self):
+        root = Path(__file__).resolve().parents[1]
+        helper = (root / "tools/ci_wine32_apt.sh").read_text()
+        setup = helper.split("\nbounded() {", 1)[0]
+        command = setup + '\nprintf "%s\\n" "${packages[@]}" -- "$metadata_budget/$plan_budget/$restore_budget/$download_seconds/$install_budget" "$work_prefix" "$source_list" "$apt_retries/$apt_transport_timeout"'
+        self.assertEqual(subprocess.check_output(["bash", "-c", command, "profile", "plan", self.PROFILE],
+                                                 text=True).splitlines(),
+                         [*self.PACKAGES, "--", "180/30/30/720/180", "urgal-siglus-oracle",
+                          "/etc/apt/sources.list.d/ubuntu.sources", "2/45"])
+        self.assertIn('elif [[ "$profile" == siglus-oracle ]]; then\n      bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q', helper)
 
 
 if __name__ == "__main__":

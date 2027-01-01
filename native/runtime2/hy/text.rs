@@ -5,6 +5,7 @@
 use super::{
     calendar::{Calendar, text_time_ms, text_units},
     image::ScriptImage,
+    vm::timer::delivery_ticks,
 };
 
 /// Existing UHR1 ledger entry payload: exact image digest + packed native pair.
@@ -186,7 +187,8 @@ impl TextFlow {
 /// string table and queries the persistent read ledger. It does not own VM PC,
 /// operand stack, authored timing or dispatch barriers.
 pub trait TextHost {
-    fn resolve_display(&self, index: usize, raw: &[u8]) -> String;
+    /// Decoded or translated template, before VM string-variable interpolation.
+    fn resolve_display(&self, image: &ScriptImage<'_>, index: usize, raw: &[u8]) -> String;
     fn has_read(&self, key: &ReadKey) -> bool;
 }
 
@@ -196,13 +198,47 @@ pub trait TextHost {
 pub enum TextBarrier {
     Panel(u64),
     Reveal(u64),
-    Click { generation: u64, source_epoch: u64 },
+    Click {
+        generation: u64,
+        source_epoch: u64,
+    },
+    Presentation {
+        generation: u64,
+        phase: PresentationPhase,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationPhase {
+    VisibilityYield,
+    NovelIn,
+    NovelOut,
+    Released,
+    ModeSwitch,
+    ModeSwitchReleased,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentationSnapshot {
+    pub generation: u64,
+    pub phase: PresentationPhase,
+    pub ticks: i64,
+    pub mode_switch_confirm: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationAdvance {
+    Rejected,
+    NoTick,
+    Waiting,
+    Released { cut: bool },
+    Resume,
 }
 
 /// The native VM text owner. Hosted identity is supplied by the caller from
 /// the exact image digest; None means analysis, never a read-ledger write.
-/// Initial novel/visibility is explicitly bound; mode switch animation is
-/// not synthesized by this slice.
+/// Initial novel/visibility is explicitly bound; logical presentation delivery
+/// does not synthesize physical panel rendering.
 pub struct TextSession {
     flow: TextFlow,
     digest: Option<[u8; 32]>,
@@ -212,6 +248,10 @@ pub struct TextSession {
     generation: u64,
     click_epoch: u64,
     waiting_click: bool,
+    presentation: Option<PresentationPhase>,
+    presentation_ticks: i64,
+    presentation_elapsed: f64,
+    mode_switch_confirm: bool,
 }
 
 impl TextSession {
@@ -225,7 +265,21 @@ impl TextSession {
             generation: 0,
             click_epoch: 0,
             waiting_click: false,
+            presentation: None,
+            presentation_ticks: 0,
+            presentation_elapsed: 0.0,
+            mode_switch_confirm: false,
         }
+    }
+
+    pub fn image_digest(&self) -> Option<[u8; 32]> {
+        self.digest
+    }
+
+    pub(crate) fn replace_image_digest(&mut self, digest: Option<[u8; 32]>) -> Option<[u8; 32]> {
+        assert!(self.barrier().is_none());
+        assert_eq!(self.digest.is_some(), digest.is_some());
+        std::mem::replace(&mut self.digest, digest)
     }
 
     pub fn message(&self) -> &str {
@@ -243,7 +297,26 @@ impl TextSession {
     pub fn dispatch_override(&self) -> bool {
         self.dispatch_override
     }
+    pub fn novel_mode(&self) -> bool {
+        self.novel
+    }
+
+    pub fn presentation_snapshot(&self) -> Option<PresentationSnapshot> {
+        self.presentation.map(|phase| PresentationSnapshot {
+            generation: self.generation,
+            phase,
+            ticks: self.presentation_ticks,
+            mode_switch_confirm: self.mode_switch_confirm,
+        })
+    }
+
     pub fn barrier(&self) -> Option<TextBarrier> {
+        if let Some(phase) = self.presentation {
+            return Some(TextBarrier::Presentation {
+                generation: self.generation,
+                phase,
+            });
+        }
         match self.flow.phase {
             Phase::PanelOpening { .. } => Some(TextBarrier::Panel(self.generation)),
             Phase::Revealing => Some(TextBarrier::Reveal(self.generation)),
@@ -261,13 +334,165 @@ impl TextSession {
         self.speed = 100;
         self.dispatch_override = false;
         self.waiting_click = false;
+        self.presentation = None;
+        self.presentation_ticks = 0;
+        self.presentation_elapsed = 0.0;
+        self.mode_switch_confirm = false;
         // Source click_wait_epoch survives reset; generation also must not
         // reuse an earlier host receipt.
     }
 
-    pub(crate) fn can_dispatch(&self, op: u16) -> bool {
-        !matches!(op, 0x40 | 0x49)
+    pub(crate) fn can_dispatch(&self, op: u16, top: i64) -> bool {
+        let new_generation = match op {
+            0x40 | 0x49 => true,
+            0x43 | 0x44 => self.visible() != (op == 0x43),
+            0x46 => self.digest.is_some() && self.novel != (top != 0),
+            _ => false,
+        };
+        !new_generation
             || (self.generation < u64::MAX && (op != 0x49 || self.click_epoch < u64::MAX))
+    }
+
+    fn begin_presentation(&mut self, phase: PresentationPhase, ticks: i64) {
+        self.generation += 1; // admitted by VM
+        self.presentation = Some(phase);
+        self.presentation_ticks = ticks;
+        self.presentation_elapsed = 0.0;
+    }
+
+    pub(crate) fn set_visible(&mut self, show: bool) {
+        if self.visible() == show {
+            return;
+        }
+        self.flow.message_visible = show;
+        if self.digest.is_some() && self.novel {
+            self.begin_presentation(
+                if show {
+                    PresentationPhase::NovelIn
+                } else {
+                    PresentationPhase::NovelOut
+                },
+                5,
+            );
+        } else {
+            self.begin_presentation(PresentationPhase::VisibilityYield, 0);
+        }
+    }
+
+    pub(crate) fn set_novel_mode(&mut self, novel: bool) {
+        if self.novel == novel {
+            return;
+        }
+        self.novel = novel;
+        self.flow.message_buffer.clear();
+        self.mode_switch_confirm = false;
+        if self.digest.is_some() {
+            if self.visible() {
+                self.begin_presentation(PresentationPhase::ModeSwitch, 5);
+            } else {
+                self.begin_presentation(PresentationPhase::Released, self.presentation_ticks);
+            }
+        }
+    }
+
+    pub(crate) fn position(&mut self, x: i64, y: i64) {
+        if !(0..26).contains(&x) || !(0..16).contains(&y) {
+            return;
+        }
+        let y = y as usize;
+        let mut rows = self
+            .flow
+            .message_buffer
+            .split('\n')
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let current = rows.len() - 1;
+        let used = if y == current {
+            rows[current]
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii() || ('\u{ff61}'..='\u{ff9f}').contains(&ch) {
+                        1
+                    } else {
+                        2
+                    }
+                })
+                .sum::<usize>()
+        } else {
+            0
+        };
+        if y < current || (y == current && ((2 * x) as usize) < used) {
+            rows.clear();
+        }
+        rows.resize(y + 1, String::new());
+        rows[y] = "　".repeat(x as usize);
+        self.flow.message_buffer = rows.join("\n");
+    }
+
+    pub(crate) fn consume_visibility_yield(&mut self, generation: u64) -> bool {
+        if self.generation != generation
+            || self.presentation != Some(PresentationPhase::VisibilityYield)
+        {
+            return false;
+        }
+        self.presentation = None;
+        true
+    }
+
+    pub(crate) fn request_mode_confirm(&mut self, generation: u64) -> bool {
+        if self.generation != generation || self.presentation != Some(PresentationPhase::ModeSwitch)
+        {
+            return false;
+        }
+        self.mode_switch_confirm = true;
+        true
+    }
+
+    pub(crate) fn advance_presentation(
+        &mut self,
+        generation: u64,
+        delta: f64,
+        skipping: bool,
+    ) -> PresentationAdvance {
+        let Some(phase) = self.presentation.filter(|phase| {
+            *phase != PresentationPhase::VisibilityYield && generation == self.generation
+        }) else {
+            return PresentationAdvance::Rejected;
+        };
+        let Some(ticks) = delivery_ticks(&mut self.presentation_elapsed, delta) else {
+            return PresentationAdvance::Rejected;
+        };
+        if ticks == 0 {
+            return PresentationAdvance::NoTick;
+        }
+        match phase {
+            PresentationPhase::Released | PresentationPhase::ModeSwitchReleased => {
+                self.presentation = None;
+                PresentationAdvance::Resume
+            }
+            PresentationPhase::NovelIn | PresentationPhase::NovelOut => {
+                if self.presentation_ticks == 0 || skipping {
+                    self.presentation = Some(PresentationPhase::Released);
+                    PresentationAdvance::Released { cut: skipping }
+                } else {
+                    self.presentation_ticks -= 1;
+                    PresentationAdvance::Waiting
+                }
+            }
+            PresentationPhase::ModeSwitch => {
+                let cut = skipping || (self.mode_switch_confirm && !self.dispatch_override);
+                if self.presentation_ticks == 0 || cut {
+                    self.presentation_ticks = 0;
+                    self.mode_switch_confirm = false;
+                    self.presentation = Some(PresentationPhase::ModeSwitchReleased);
+                    PresentationAdvance::Released { cut }
+                } else {
+                    self.presentation_ticks -= 1;
+                    PresentationAdvance::Waiting
+                }
+            }
+            PresentationPhase::VisibilityYield => unreachable!(),
+        }
     }
 
     pub(crate) fn dispatch(
@@ -276,6 +501,7 @@ impl TextSession {
         operand: i64,
         host: &dyn TextHost,
         calendar: &mut Calendar,
+        interpolate: impl FnOnce(String) -> String,
     ) {
         self.generation += 1; // preflight verified
         let outcome = self.flow.dispatch(
@@ -287,10 +513,11 @@ impl TextSession {
             self.digest.is_some(),
             self.novel,
             |index| {
-                host.resolve_display(
+                interpolate(host.resolve_display(
+                    image,
                     index,
                     image.raw_string(operand).expect("admitted text index"),
-                )
+                ))
             },
             |key| host.has_read(key),
             calendar,

@@ -1,16 +1,19 @@
-//! Host-free pure CSX execution: qualified scalar, script frame and typed array/hash reference families.
+//! Host-free pure CSX execution: qualified scalar, script frame and typed array/hash/object reference families.
 //! Source: csx_vm.gd::step, _apply_operate/_apply_unary/_apply_compare,
-//! _to_int/_to_float/is_truthy, scalar store and resolve_value. No host/constructor,
-//! other compound alias mutation or asynchronous state is synthesized.
+//! _to_int/_to_float/is_truthy, scalar store and resolve_value. No host,
+//! host-specific compound mutation or asynchronous state is synthesized.
 
 use crate::{
-    container::{ProgramAdmission, utf16},
-    storage::{Fields, HashKey, RuntimeArray, RuntimeHash, Value},
+    container::{CodeAdmission, ProgramAdmission, ProgramError, admit_descriptors, utf16},
+    storage::{
+        self, DataDescriptor, Descriptor, Fields, HashKey, InitScope, Named, RuntimeArray,
+        RuntimeHash, RuntimeObject, StorageDescriptors, UnsupportedClass, Value,
+    },
 };
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     rc::Rc,
 };
@@ -20,6 +23,10 @@ const MAX_DICTIONARY_ENTRIES: usize = 65_536;
 const MAX_CALL_DEPTH: usize = 1000;
 const MAX_BLOCK_DEPTH: usize = 4096;
 const MAX_LOCALS: usize = 65_536;
+const CONSTRUCTOR_STEPS: u64 = 1_000_000;
+const MAX_SYNC_STEPS: u64 = 10_000_000;
+const MAX_CALL_ARGUMENTS: usize = 4096;
+const MAX_SYNC_NESTED_DEPTH: usize = 32;
 // Source recursively evaluates container equality/stringification. Stay
 // within an independently verified shallow domain and bound DAG expansion.
 const MAX_COMPOUND_DEPTH: usize = 32;
@@ -39,6 +46,8 @@ pub enum Item {
     LocalRef(LocalRef),
     ArrayRef { owner: RuntimeArray, index: i64 },
     HashRef { owner: RuntimeHash, key: HashKey },
+    ObjectRef { owner: RuntimeObject, key: HashKey },
+    NullRef(HashKey),
 }
 
 /// A source-local reference retains its dictionary after a frame leaves.
@@ -89,6 +98,7 @@ pub struct Frame {
     pub return_ip: i64,
     pub local_order: Vec<String>,
     pub block_locals: Vec<usize>,
+    pub this_obj: Option<RuntimeObject>,
     pub exception_handlers: Vec<ExceptionHandler>,
     pub pending_catch: Option<PendingCatch>,
     pub last_new_var_name: String,
@@ -131,12 +141,15 @@ pub enum Unsupported {
     Opcode(u8),
     Call { mode: u8, name: String },
     MemberFrame,
+    FunctionLookupCase(String),
     New { mode: u8, kind: u8 },
     CompoundFormal(u8),
     LocalReferenceChain,
     ArrayKey,
     ArrayCycle,
     HashCycle,
+    ObjectCycle,
+    ObjectClass(String),
     ElementKey,
     Load { mode: u8, kind: u8 },
     CompoundValue,
@@ -163,6 +176,26 @@ pub enum Error {
     LocalFrameMissing,
     NewLocalFrameMissing(String),
     LocalLimit,
+    ObjectFieldLimit,
+    ConstructorFailure {
+        class: String,
+        cause: Box<Error>,
+        possible_effects: bool,
+    },
+    SyncDepthLimit,
+    SyncTimeout {
+        budget: u64,
+        ip: i64,
+    },
+    SyncBudget,
+    SyncArguments,
+    EntryArguments,
+    FunctionMissing(String),
+    MemberReceiverMissing(String),
+    MemberMissing {
+        class: String,
+        name: String,
+    },
     TryScope,
     CatchInvalid,
     InvalidExceptionTarget(i64),
@@ -198,6 +231,7 @@ pub enum Error {
     },
     Unsupported(Unsupported),
     AlreadyHalted,
+    InitializationStopped,
     UnsupportedStopped,
 }
 
@@ -207,8 +241,57 @@ impl From<Unsupported> for Error {
     }
 }
 
+/// A failed load exposes only evidence of the already-observed effects.
+/// Its machine is stopped and cannot execute a subsequent entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageError {
+    pub scope: InitScope,
+    pub cause: Error,
+}
+pub enum PureLoad<'a> {
+    Ready(PureVm<'a>),
+    Failed { vm: PureVm<'a>, error: StorageError },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncResult {
+    pub result: Value,
+    pub steps: u64,
+    pub possible_effects: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncFailure {
+    pub cause: Error,
+    pub steps: u64,
+    pub possible_effects: bool,
+    pub ip: Option<i64>,
+}
+impl SyncFailure {
+    fn preflight(cause: Error) -> Self {
+        Self {
+            cause,
+            steps: 0,
+            possible_effects: false,
+            ip: None,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrologueFailure {
+    pub address: u32,
+    pub executed: usize,
+    pub failure: SyncFailure,
+}
+struct SyncScope {
+    deadline: u64,
+    nested_effects: bool,
+}
+
 pub struct PureVm<'a> {
-    program: ProgramAdmission<'a>,
+    code: CodeAdmission<'a>,
+    global_slots: Vec<Named<Value>>,
+    data_slots: Vec<Named<Value>>,
+    initialization_failed: bool,
     frames: Vec<Frame>,
     pending_args: Vec<Item>,
     pending_return_ip: i64,
@@ -220,37 +303,218 @@ pub struct PureVm<'a> {
     executed: u64,
     returned: Option<Value>,
     unsupported_stopped: bool,
+    sync_ticks: u64,
+    sync_scopes: Vec<SyncScope>,
+    completed_entry_name: String,
 }
 
 impl<'a> PureVm<'a> {
-    /// Starts a frame-free, host-free instruction entry; no prologue or
-    /// constructor is automatically dispatched.
+    /// Starts a frame-free, host-free instruction entry from immutable
+    /// preadmitted storage; no prologue or constructor is automatically
+    /// dispatched. Use load_pure for actual fresh authored initialization.
     pub fn new(program: ProgramAdmission<'a>, ip: i64) -> Self {
-        // Legacy initialization keeps the ordered indexed descriptor slots
-        // distinct from its mutable name dictionaries. A duplicate name
-        // updates the first dictionary position without altering slot order.
-        let mut globals = Fields::default();
-        let mut data = Fields::default();
+        let mut vm = Self::empty(program.code, ip);
         for entry in program.storage.globals.entries() {
-            globals.set(entry.name.clone(), materialize(&entry.value));
+            vm.append_storage(Lane::Global, entry.name.clone(), materialize(&entry.value));
         }
         for entry in program.storage.data.entries() {
-            data.set(entry.name.clone(), materialize(&entry.value));
+            vm.append_storage(Lane::Data, entry.name.clone(), materialize(&entry.value));
         }
+        vm
+    }
+
+    fn empty(code: CodeAdmission<'a>, ip: i64) -> Self {
         Self {
-            program,
+            code,
+            global_slots: Vec::new(),
+            data_slots: Vec::new(),
+            initialization_failed: false,
             frames: Vec::new(),
             pending_args: Vec::new(),
             pending_return_ip: -1,
             next_frame_id: 1,
-            globals,
-            data,
+            globals: Fields::default(),
+            data: Fields::default(),
             ip,
             stack: Vec::new(),
             executed: 0,
             returned: None,
             unsupported_stopped: false,
+            sync_ticks: 0,
+            sync_scopes: Vec::new(),
+            completed_entry_name: String::new(),
         }
+    }
+
+    /// Fresh source load: validate the full image/descriptors first, then
+    /// construct globals in physical order, then data (group fields in order).
+    /// A constructor sees only already-committed indexed slots; named
+    /// dictionary effects may precede a later slot's authored insertion.
+    pub fn load_pure(source: &'a [u8]) -> Result<PureLoad<'a>, ProgramError> {
+        let (code, descriptors) = admit_descriptors(source)?;
+        let mut vm = Self::empty(code, 0);
+        match vm.initialize_storage(&descriptors) {
+            Ok(()) => Ok(PureLoad::Ready(vm)),
+            Err(error) => {
+                vm.initialization_failed = true;
+                Ok(PureLoad::Failed { vm, error })
+            }
+        }
+    }
+
+    fn append_storage(&mut self, lane: Lane, name: String, value: Value) {
+        let (slots, names) = match lane {
+            Lane::Global => (&mut self.global_slots, &mut self.globals),
+            Lane::Data => (&mut self.data_slots, &mut self.data),
+        };
+        slots.push(Named {
+            name: name.clone(),
+            value: value.clone(),
+        });
+        names.set(name, value);
+    }
+    pub fn slots(&self, lane: Lane) -> &[Named<Value>] {
+        match lane {
+            Lane::Global => &self.global_slots,
+            Lane::Data => &self.data_slots,
+        }
+    }
+    fn instantiate_descriptor(&mut self, desc: &Descriptor) -> Result<Value, Error> {
+        Ok(match desc {
+            Descriptor::Integer(v) => Value::Integer(i64::from(*v)),
+            Descriptor::Real(v) => Value::Real(*v),
+            Descriptor::String(v) => Value::String(v.clone()),
+            Descriptor::Reference => Value::Null,
+            Descriptor::Hash => Value::RuntimeHash(RuntimeHash::new()),
+            Descriptor::Array(items) => Value::RuntimeArray(RuntimeArray::new(
+                items
+                    .iter()
+                    .map(|item| self.instantiate_descriptor(item))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
+            Descriptor::Object(class) => self.create_pure_object(class)?,
+        })
+    }
+    fn initialize_storage(&mut self, descriptors: &StorageDescriptors) -> Result<(), StorageError> {
+        for entry in descriptors.globals() {
+            let value =
+                self.instantiate_descriptor(&entry.value)
+                    .map_err(|cause| StorageError {
+                        scope: InitScope::Global(entry.name.clone()),
+                        cause,
+                    })?;
+            self.append_storage(Lane::Global, entry.name.clone(), value);
+        }
+        for entry in descriptors.data() {
+            let value = match &entry.value {
+                DataDescriptor::Value(desc) => {
+                    self.instantiate_descriptor(desc)
+                        .map_err(|cause| StorageError {
+                            scope: InitScope::Data(entry.name.clone()),
+                            cause,
+                        })?
+                }
+                DataDescriptor::Group(fields) => {
+                    let group = RuntimeHash::new();
+                    for field in fields {
+                        let value = self.instantiate_descriptor(&field.value).map_err(|cause| {
+                            StorageError {
+                                scope: InitScope::Group {
+                                    name: entry.name.clone(),
+                                    tag: field.name.clone(),
+                                },
+                                cause,
+                            }
+                        })?;
+                        group.set(HashKey::String(field.name.clone()), value);
+                    }
+                    Value::RuntimeHash(group)
+                }
+            };
+            self.append_storage(Lane::Data, entry.name.clone(), value);
+        }
+        Ok(())
+    }
+    fn ensure_runnable(&self) -> Result<(), Error> {
+        if self.initialization_failed {
+            Err(Error::InitializationStopped)
+        } else if self.unsupported_stopped {
+            Err(Error::UnsupportedStopped)
+        } else {
+            Ok(())
+        }
+    }
+    /// Replace the pure script continuation with a named ordinary entry,
+    /// retaining initialized storage and cumulative instruction accounting.
+    /// Host interaction/shutdown and suspended host resources are outside
+    /// this pure runtime, not simulated by this API.
+    pub fn start_entry(&mut self, name: &str, args: Vec<Value>) -> Result<(), Error> {
+        self.ensure_runnable()?;
+        if args.len() > MAX_CALL_ARGUMENTS {
+            return Err(Error::EntryArguments);
+        }
+        let address = self
+            .lookup_function(name, true)?
+            .ok_or_else(|| Error::FunctionMissing(name.into()))?;
+        for value in &args {
+            qualified(value)?;
+        }
+        self.ip = i64::from(address);
+        self.frames.clear();
+        self.stack.clear();
+        self.pending_args = args.into_iter().map(Item::Value).collect();
+        self.pending_return_ip = -1;
+        self.returned = None;
+        self.completed_entry_name.clear();
+        Ok(())
+    }
+    /// Pure synchronous named call, with source budget accounting and no
+    /// retirement of the caller continuation. A failed unsupported call
+    /// stops the qualified VM; ordinary source errors remain observable.
+    pub fn call_function_sync(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        budget: u64,
+    ) -> Result<SyncResult, SyncFailure> {
+        self.ensure_runnable().map_err(SyncFailure::preflight)?;
+        let address = self
+            .lookup_function(name, true)
+            .map_err(|e| SyncFailure::preflight(e.into()))?
+            .ok_or_else(|| SyncFailure::preflight(Error::FunctionMissing(name.into())))?;
+        let result = self.run_sync(address, args, budget);
+        if matches!(&result,Err(e) if matches!(e.cause, Error::Unsupported(_))) {
+            self.unsupported_stopped = true;
+        }
+        result
+    }
+    /// Run the authored prologue addresses in stored order. The first
+    /// error stops the list, preserving earlier/shared effects and count.
+    pub fn execute_prologues(&mut self) -> Result<usize, PrologueFailure> {
+        let addresses = self.code.prologues().to_vec();
+        if let Err(cause) = self.ensure_runnable() {
+            return Err(PrologueFailure {
+                address: addresses.first().copied().unwrap_or(0),
+                executed: 0,
+                failure: SyncFailure::preflight(cause),
+            });
+        }
+        for (executed, address) in addresses.iter().copied().enumerate() {
+            if let Err(failure) = self.run_sync(address, Vec::new(), CONSTRUCTOR_STEPS) {
+                if matches!(failure.cause, Error::Unsupported(_)) {
+                    self.unsupported_stopped = true;
+                }
+                return Err(PrologueFailure {
+                    address,
+                    executed,
+                    failure,
+                });
+            }
+        }
+        Ok(addresses.len())
+    }
+    pub fn completed_entry_name(&self) -> &str {
+        &self.completed_entry_name
     }
     pub fn ip(&self) -> i64 {
         self.ip
@@ -299,6 +563,12 @@ impl<'a> PureVm<'a> {
                     Some(_) => Err(Unsupported::LocalReferenceChain),
                 };
             }
+            Item::NullRef(_) => return Ok(Value::Null),
+            Item::ObjectRef { owner, key } => {
+                let value = owner.get(key).unwrap_or(Value::Null);
+                qualified(&value)?;
+                return Ok(value);
+            }
             Item::HashRef { owner, key } => {
                 let value = owner.get(key).unwrap_or(Value::Null);
                 qualified(&value)?;
@@ -319,6 +589,9 @@ impl<'a> PureVm<'a> {
     }
 
     pub fn step(&mut self) -> Result<Step, Error> {
+        if self.initialization_failed {
+            return Err(Error::InitializationStopped);
+        }
         if self.unsupported_stopped {
             return Err(Error::UnsupportedStopped);
         }
@@ -335,7 +608,7 @@ impl<'a> PureVm<'a> {
     }
 
     fn step_inner(&mut self) -> Result<Step, Error> {
-        let image = self.program.code.image();
+        let image = self.code.image();
         if self.ip < 0 || self.ip >= image.bytes().len() as i64 {
             return Err(Error::IpRange(self.ip));
         }
@@ -400,6 +673,9 @@ impl<'a> PureVm<'a> {
                             self.push(value);
                         }
                     } else {
+                        if self.sync_scopes.is_empty() {
+                            self.completed_entry_name = frame.name;
+                        }
                         self.returned = Some(value);
                         return Ok(Step::Halted);
                     }
@@ -466,7 +742,7 @@ impl<'a> PureVm<'a> {
     // Admission proves the consumed instruction operands are present.
     fn read<const N: usize>(&mut self) -> [u8; N] {
         let start = self.ip as usize;
-        let bytes = self.program.code.image().bytes()[start..start + N]
+        let bytes = self.code.image().bytes()[start..start + N]
             .try_into()
             .expect("validated immediate span");
         self.ip += N as i64;
@@ -482,12 +758,12 @@ impl<'a> PureVm<'a> {
         let length = self.i32();
         if length == i32::MIN {
             let index = self.i32() as usize;
-            return Ok(self.program.code.const_strings()[index].clone());
+            return Ok(self.code.const_strings()[index].clone());
         }
         let start = self.ip as usize;
         let end = start + length as usize * 2;
         self.ip = end as i64;
-        utf16(&self.program.code.image().bytes()[start..end]).map_err(|_| Unsupported::Utf16.into())
+        utf16(&self.code.image().bytes()[start..end]).map_err(|_| Unsupported::Utf16.into())
     }
     fn load(&mut self) -> Result<(), Error> {
         let mode = self.u8();
@@ -495,6 +771,10 @@ impl<'a> PureVm<'a> {
         match mode {
             0 => {
                 let value = match kind {
+                    0 => {
+                        let class = self.string()?;
+                        self.create_pure_object(&class)?
+                    }
                     1 => Value::Null,
                     2 => Value::RuntimeArray(RuntimeArray::new(Vec::new())),
                     3 => Value::RuntimeHash(RuntimeHash::new()),
@@ -530,7 +810,9 @@ impl<'a> PureVm<'a> {
                         item @ (Item::Ref { .. }
                         | Item::LocalRef(_)
                         | Item::ArrayRef { .. }
-                        | Item::HashRef { .. }),
+                        | Item::HashRef { .. }
+                        | Item::ObjectRef { .. }
+                        | Item::NullRef(_)),
                     ) => item.clone(),
                     _ => Item::LocalRef(LocalRef {
                         id: frame.id,
@@ -541,15 +823,30 @@ impl<'a> PureVm<'a> {
                 drop(values);
                 self.stack.push(item);
             }
+            2 => {
+                if kind == 1 {
+                    self.push(
+                        self.current_this()
+                            .map_or(Value::Null, Value::RuntimeObject),
+                    );
+                } else {
+                    let key = match kind {
+                        4 => HashKey::Integer(i64::from(self.i32())),
+                        6 => HashKey::String(self.string()?),
+                        _ => return Err(Unsupported::Load { mode, kind }.into()),
+                    };
+                    self.stack.push(match self.current_this() {
+                        Some(owner) => Item::ObjectRef { owner, key },
+                        None => Item::NullRef(key),
+                    });
+                }
+            }
             3 | 4 => {
                 let lane = if mode == 3 { Lane::Global } else { Lane::Data };
                 let name = match kind {
                     4 => {
                         let index = self.i32();
-                        let entries = match lane {
-                            Lane::Global => self.program.storage.globals.entries(),
-                            Lane::Data => self.program.storage.data.entries(),
-                        };
+                        let entries = self.slots(lane);
                         let entry = usize::try_from(index)
                             .ok()
                             .and_then(|i| entries.get(i))
@@ -565,15 +862,165 @@ impl<'a> PureVm<'a> {
         }
         Ok(())
     }
+    fn create_pure_object(&mut self, class: &str) -> Result<Value, Error> {
+        let functions: BTreeSet<&str> = self
+            .code
+            .functions()
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        match storage::object(class, &functions, &InitScope::Global(String::new())) {
+            Ok(admitted) => Ok(materialize(&admitted)),
+            Err(error) => match error.class {
+                UnsupportedClass::Host(_) => Err(Unsupported::ObjectClass(class.to_owned()).into()),
+                UnsupportedClass::Constructor(ctor) => {
+                    let address = self
+                        .lookup_function(&ctor, false)?
+                        .expect("exact constructor admitted");
+                    let owner = RuntimeObject::new(class);
+                    self.run_constructor(class, address, owner.clone())?;
+                    Ok(Value::RuntimeObject(owner))
+                }
+            },
+        }
+    }
+
+    fn run_constructor(
+        &mut self,
+        class: &str,
+        address: u32,
+        owner: RuntimeObject,
+    ) -> Result<(), Error> {
+        match self.run_sync(
+            address,
+            vec![Value::RuntimeObject(owner)],
+            CONSTRUCTOR_STEPS,
+        ) {
+            Ok(_) => Ok(()),
+            Err(failure) if matches!(failure.cause, Error::Unsupported(_)) => Err(failure.cause),
+            Err(failure) => Err(Error::ConstructorFailure {
+                class: class.into(),
+                cause: Box::new(failure.cause),
+                possible_effects: failure.possible_effects,
+            }),
+        }
+    }
+
+    // Source call_address_sync retires only the temporary continuation. Shared
+    // global/data/object effects and cumulative count survive every outcome.
+    // A nested constructor inherits the tighter outer deadline.
+    fn run_sync(
+        &mut self,
+        address: u32,
+        args: Vec<Value>,
+        budget: u64,
+    ) -> Result<SyncResult, SyncFailure> {
+        if args.len() > MAX_CALL_ARGUMENTS {
+            return Err(SyncFailure::preflight(Error::SyncArguments));
+        }
+        if !(1..=MAX_SYNC_STEPS).contains(&budget) {
+            return Err(SyncFailure::preflight(Error::SyncBudget));
+        }
+        if self.sync_scopes.len() >= MAX_SYNC_NESTED_DEPTH {
+            return Err(SyncFailure::preflight(Error::SyncDepthLimit));
+        }
+        for arg in &args {
+            qualified(arg).map_err(|e| SyncFailure::preflight(e.into()))?;
+        }
+        if self.sync_scopes.is_empty() {
+            self.sync_ticks = 0;
+        }
+        let mut deadline = self.sync_ticks + budget;
+        if let Some(parent) = self.sync_scopes.last() {
+            deadline = deadline.min(parent.deadline);
+        }
+        self.sync_scopes.push(SyncScope {
+            deadline,
+            nested_effects: false,
+        });
+        let saved_ip = std::mem::replace(&mut self.ip, i64::from(address));
+        let saved_args = std::mem::replace(
+            &mut self.pending_args,
+            args.into_iter().map(Item::Value).collect(),
+        );
+        let saved_return_ip = std::mem::replace(&mut self.pending_return_ip, -1);
+        let saved_frames = std::mem::take(&mut self.frames);
+        let saved_stack = std::mem::take(&mut self.stack);
+        let saved_return = self.returned.take();
+        let saved_frame_id = self.next_frame_id;
+        let mut steps = 0;
+        let result = loop {
+            if self.sync_ticks >= deadline {
+                break Err(Error::SyncTimeout {
+                    budget,
+                    ip: self.ip,
+                });
+            }
+            self.sync_ticks += 1;
+            match self.step_inner() {
+                Ok(Step::Halted) => {
+                    steps += 1;
+                    break Ok(self.returned.take().expect("halted return"));
+                }
+                Ok(Step::Running) => steps += 1,
+                Err(error) => break Err(error),
+            }
+        };
+        let error_ip = self.ip;
+        self.ip = saved_ip;
+        self.pending_args = saved_args;
+        self.pending_return_ip = saved_return_ip;
+        self.frames = saved_frames;
+        self.stack = saved_stack;
+        self.returned = saved_return;
+        self.next_frame_id = saved_frame_id;
+        let scope = self.sync_scopes.pop().expect("sync scope");
+        let possible_effects = steps > 0 || scope.nested_effects;
+        if let Some(parent) = self.sync_scopes.last_mut() {
+            parent.nested_effects |= possible_effects;
+        } else {
+            self.sync_ticks = 0;
+        }
+        result
+            .map(|result| SyncResult {
+                result,
+                steps,
+                possible_effects,
+            })
+            .map_err(|cause| SyncFailure {
+                cause,
+                steps,
+                possible_effects,
+                ip: Some(error_ip),
+            })
+    }
     fn new_local(&mut self) -> Result<(), Error> {
         let mode = self.u8();
         let kind = self.u8();
-        if kind == 0 {
-            self.string()?;
-        }
+        let class = if kind == 0 {
+            Some(self.string()?)
+        } else {
+            None
+        };
         let name = self.string()?;
-        if mode != 1 || !matches!(kind, 1 | 2 | 3 | 4 | 5 | 6) {
+        if !matches!(mode, 0..=2) {
             return Err(Unsupported::New { mode, kind }.into());
+        }
+        let value = if let Some(class) = class {
+            self.create_pure_object(&class)?
+        } else {
+            default_value(kind)?
+        };
+        if mode == 0 {
+            return Ok(());
+        }
+        if mode == 2 {
+            if let Some(owner) = self.current_this() {
+                if !owner.set_named(name, value) {
+                    return Err(Error::ObjectFieldLimit);
+                }
+            }
+            return Ok(());
         }
         let Some(frame) = self.frames.last_mut() else {
             return Err(Error::NewLocalFrameMissing(name));
@@ -581,7 +1028,7 @@ impl<'a> PureVm<'a> {
         if frame.local_order.len() >= MAX_LOCALS {
             return Err(Error::LocalLimit);
         }
-        frame.add(name.clone(), Item::Value(default_value(kind)?));
+        frame.add(name.clone(), Item::Value(value));
         frame.last_new_var_name = name;
         frame.last_new_stack_size = self.stack.len() as i64;
         Ok(())
@@ -629,7 +1076,12 @@ impl<'a> PureVm<'a> {
             // scalar coercion at exactly the final initializer stack height.
             if matches!(
                 lhs,
-                Item::Ref { .. } | Item::LocalRef(_) | Item::ArrayRef { .. } | Item::HashRef { .. }
+                Item::Ref { .. }
+                    | Item::LocalRef(_)
+                    | Item::ArrayRef { .. }
+                    | Item::HashRef { .. }
+                    | Item::ObjectRef { .. }
+                    | Item::NullRef(_)
             ) || self.stack.len() as i64 != frame.last_new_stack_size + 1
             {
                 frame.last_new_var_name.clear();
@@ -719,10 +1171,50 @@ impl<'a> PureVm<'a> {
                 owner.set(key, value.clone());
                 value
             }
+            Item::NullRef(_) => {
+                if kind != 255 {
+                    operation(kind, Value::Null, rhs, &mut concat_limit)?;
+                }
+                return Err(Error::StoreIndexLimit);
+            }
+            Item::ObjectRef { owner, key } => {
+                let existing = owner.get(&key);
+                let current = existing.as_ref().unwrap_or(&Value::Null);
+                qualified(current)?;
+                let value = if kind == 255 {
+                    rhs
+                } else {
+                    operation(kind, current.clone(), rhs, &mut concat_limit)?
+                };
+                if matches!(key,HashKey::Integer(i) if !(0..65_536).contains(&i)) {
+                    return Err(Error::StoreIndexLimit);
+                }
+                if reaches_container(&value, (2, owner.identity_key())) {
+                    return Err(Unsupported::ObjectCycle.into());
+                }
+                match key {
+                    HashKey::Integer(i) => {
+                        if !owner.set_index(i, value.clone()) {
+                            return Err(Error::StoreIndexLimit);
+                        }
+                    }
+                    // Source CsxRef ignores the boolean from set_field for
+                    // named instance keys, unlike the indexed branch.
+                    HashKey::String(s) => {
+                        owner.set_named(s, value.clone());
+                    }
+                }
+                value
+            }
             Item::Value(Value::String(_)) => Value::String(text(&rhs)?),
             Item::Value(Value::Integer(_)) => Value::Integer(to_int(&rhs)?),
             Item::Value(Value::Real(_)) => Value::Real(to_float(&rhs)?),
-            Item::Value(Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_)) => rhs,
+            Item::Value(
+                Value::Null
+                | Value::RuntimeArray(_)
+                | Value::RuntimeHash(_)
+                | Value::RuntimeObject(_),
+            ) => rhs,
             Item::Value(_) => return Err(Unsupported::CompoundValue.into()),
         };
         *self.stack.last_mut().expect("checked stack") = Item::Value(result);
@@ -741,6 +1233,7 @@ impl<'a> PureVm<'a> {
                 self.stack.push(Item::ArrayRef { owner, index });
             }
             Value::RuntimeHash(owner) => self.stack.push(Item::HashRef { owner, key }),
+            Value::RuntimeObject(owner) => self.stack.push(Item::ObjectRef { owner, key }),
             _ => return Err(Unsupported::CompoundValue.into()),
         }
         Ok(())
@@ -778,36 +1271,98 @@ impl<'a> PureVm<'a> {
             };
             return self.throw_script(exception_code, message);
         }
-        if !matches!(mode, 3 | 5) {
+        if !matches!(mode, 2 | 3 | 5) {
             return Err(Unsupported::Call { mode, name }.into());
         }
-        // The source resolves all actual arguments before script lookup,
-        // but hands raw reference items to the formal binder.
-        for arg in &args {
-            self.resolve(arg)?;
+        // Source resolves member receiver and actual args for dispatch, but
+        // transfers original raw reference arguments to the formal binder.
+        if mode == 2 && args.is_empty() {
+            return Err(Error::MemberReceiverMissing(name));
         }
-        let functions = self.program.code.functions();
-        let exact = functions.iter().rev().find(|f| f.name == name);
-        // Godot last exact duplicate wins, then its last lowercase dictionary
-        // entry. Only ASCII fallback is qualified; Unicode mappings can
-        // differ between Rust and the source's String.to_lower.
-        let fallback = || {
-            if name.is_ascii() && functions.iter().all(|f| f.name.is_ascii()) {
-                functions
-                    .iter()
-                    .rev()
-                    .find(|f| f.name.eq_ignore_ascii_case(&name))
-            } else {
-                None
+        let resolved = args
+            .iter()
+            .map(|arg| self.resolve(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        if mode == 2 {
+            if name == "GetType" {
+                let ty = match &resolved[0] {
+                    Value::Null => "",
+                    Value::String(_) => "String",
+                    Value::Integer(_) => "Integer",
+                    Value::Real(_) => "Real",
+                    Value::RuntimeArray(_) => "Array",
+                    Value::RuntimeHash(_) => "Hash",
+                    Value::RuntimeObject(object) => object.class(),
+                    _ => return Err(Unsupported::CompoundValue.into()),
+                };
+                self.push(Value::String(ty.into()));
+                return Ok(());
             }
-        };
-        let Some(function) = exact.or_else(fallback) else {
+            if matches!(name.as_str(), "hitret" | "GetCursorPos" | "GetRectangle") {
+                return Err(Unsupported::Call { mode, name }.into());
+            }
+            let Value::RuntimeObject(receiver) = &resolved[0] else {
+                return Err(Unsupported::Call { mode, name }.into());
+            };
+            let full = format!("{}::{name}", receiver.class());
+            let address = self.lookup_function(&full, true)?;
+            if let Some(address) = address {
+                let mut pending = vec![Item::Value(Value::RuntimeObject(receiver.clone()))];
+                pending.extend(args.into_iter().skip(1));
+                self.transfer_call(address, pending);
+                return Ok(());
+            }
+            return Err(Error::MemberMissing {
+                class: receiver.class().into(),
+                name,
+            });
+        }
+        if mode == 5 {
+            if let Some(receiver) = self.current_this() {
+                if name == "hitret" {
+                    return Err(Unsupported::Call { mode, name }.into());
+                }
+                let full = format!("{}::{name}", receiver.class());
+                // Unlike explicit member mode2, implicit current-this
+                // dispatch checks the exact authored name only.
+                if let Some(address) = self.lookup_function(&full, false)? {
+                    let mut pending = vec![Item::Value(Value::RuntimeObject(receiver))];
+                    pending.extend(args);
+                    self.transfer_call(address, pending);
+                    return Ok(());
+                }
+            }
+        }
+        let Some(address) = self.lookup_function(&name, true)? else {
             return Err(Unsupported::Call { mode, name }.into());
         };
-        self.pending_return_ip = self.ip;
-        self.ip = i64::from(function.address);
-        self.pending_args = args;
+        self.transfer_call(address, args);
         Ok(())
+    }
+    fn current_this(&self) -> Option<RuntimeObject> {
+        self.frames.iter().rev().find_map(|f| f.this_obj.clone())
+    }
+    fn lookup_function(&self, name: &str, fold: bool) -> Result<Option<u32>, Unsupported> {
+        let functions = self.code.functions();
+        if let Some(function) = functions.iter().rev().find(|f| f.name == name) {
+            return Ok(Some(function.address));
+        }
+        if !fold {
+            return Ok(None);
+        }
+        if !name.is_ascii() || !functions.iter().all(|f| f.name.is_ascii()) {
+            return Err(Unsupported::FunctionLookupCase(name.into()));
+        }
+        Ok(functions
+            .iter()
+            .rev()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .map(|f| f.address))
+    }
+    fn transfer_call(&mut self, address: u32, args: Vec<Item>) {
+        self.pending_return_ip = self.ip;
+        self.ip = i64::from(address);
+        self.pending_args = args;
     }
     fn enter(&mut self) -> Result<(), Error> {
         let name = self.string()?;
@@ -816,7 +1371,7 @@ impl<'a> PureVm<'a> {
             self.u8(); // source marker is unconstrained
             let relative = self.i32();
             let target = self.ip + i64::from(relative);
-            if !self.program.code.image().is_instruction_boundary(target) {
+            if !self.code.image().is_instruction_boundary(target) {
                 return Err(Error::InvalidExceptionTarget(target));
             }
             let Some(frame) = self.frames.last_mut() else {
@@ -885,15 +1440,24 @@ impl<'a> PureVm<'a> {
             if self.frames.len() >= MAX_CALL_DEPTH {
                 return Err(Error::CallDepthLimit);
             }
-            if !self.pending_args.is_empty() && formals.first().is_some_and(|(_, n)| n == "this") {
-                return Err(Unsupported::MemberFrame.into());
-            }
+            let this_obj = if !self.pending_args.is_empty()
+                && formals.first().is_some_and(|(_, n)| n == "this")
+            {
+                match &self.pending_args[0] {
+                    Item::Value(Value::RuntimeObject(object)) => Some(object.clone()),
+                    Item::Value(Value::Null) => None,
+                    _ => return Err(Unsupported::MemberFrame.into()),
+                }
+            } else {
+                None
+            };
             let mut frame = Frame {
                 id: self.next_frame_id,
                 name,
                 return_ip: self.pending_return_ip,
                 local_order: Vec::new(),
                 block_locals: Vec::new(),
+                this_obj,
                 exception_handlers: Vec::new(),
                 pending_catch: None,
                 last_new_var_name: String::new(),
@@ -903,7 +1467,7 @@ impl<'a> PureVm<'a> {
             for (i, (ty, n)) in formals.into_iter().enumerate() {
                 let item = if let Some(arg) = self.pending_args.get(i) {
                     let value = self.resolve(arg)?;
-                    if ty == 1 && n != "this" {
+                    if ty == 1 && n != "this" && !matches!(value, Value::RuntimeObject(_)) {
                         arg.clone()
                     } else {
                         Item::Value(value)
@@ -955,7 +1519,7 @@ impl<'a> PureVm<'a> {
     }
     fn target(&self, relative: i32, operation: &'static str) -> Result<i64, Error> {
         let target = self.ip + i64::from(relative);
-        if !self.program.code.image().is_instruction_boundary(target) {
+        if !self.code.image().is_instruction_boundary(target) {
             return Err(Error::InvalidTarget { operation, target });
         }
         Ok(target)
@@ -1005,11 +1569,21 @@ fn materialize(value: &Value) -> Value {
             }
             Value::RuntimeHash(hash)
         }
+        Value::Object(instance) => {
+            let object = RuntimeObject::new(&instance.class);
+            for entry in instance.fields.entries() {
+                object.set_named(entry.name.clone(), materialize(&entry.value));
+            }
+            Value::RuntimeObject(object)
+        }
         other => other.clone(),
     }
 }
 fn qualified(value: &Value) -> Result<(), Unsupported> {
-    if matches!(value, Value::RuntimeArray(_) | Value::RuntimeHash(_)) {
+    if matches!(
+        value,
+        Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_)
+    ) {
         Ok(())
     } else {
         scalar(value)
@@ -1038,6 +1612,15 @@ fn reaches_container(value: &Value, target: (u8, usize)) -> bool {
                     pending.extend(hash.entries().iter().map(|(_, v)| v.clone()));
                 }
             }
+            Value::RuntimeObject(object) => {
+                let id = (2, object.identity_key());
+                if id == target {
+                    return true;
+                }
+                if visited.insert(id) {
+                    pending.extend(object.field_values().iter().map(|e| e.value.clone()));
+                }
+            }
             _ => {}
         }
     }
@@ -1060,6 +1643,7 @@ fn truthy(value: &Value) -> bool {
         Value::String(v) => !v.is_empty(),
         Value::RuntimeArray(a) => !a.entries().is_empty(),
         Value::RuntimeHash(h) => !h.entries().is_empty(),
+        Value::RuntimeObject(_) => true,
         _ => unreachable!("qualified value"),
     }
 }
@@ -1081,7 +1665,9 @@ fn decimal(value: &str) -> Result<i64, Unsupported> {
 }
 fn to_int(value: &Value) -> Result<i64, Unsupported> {
     match value {
-        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) => Ok(0),
+        Value::Null | Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_) => {
+            Ok(0)
+        }
         Value::Integer(v) => Ok(*v),
         Value::Real(v)
             if v.is_finite() && *v >= i64::MIN as f64 && *v < 9_223_372_036_854_775_808.0 =>
@@ -1215,6 +1801,7 @@ fn structural_equal(
         (Value::Integer(a), Value::Integer(b)) => a == b,
         (Value::Real(a), Value::Real(b)) => a == b,
         (Value::String(a), Value::String(b)) => a == b,
+        (Value::RuntimeObject(a), Value::RuntimeObject(b)) => a.same_owner(b),
         (Value::RuntimeArray(a), Value::RuntimeArray(b)) => {
             if a.same_owner(b) {
                 return Ok(true);
@@ -1381,6 +1968,7 @@ fn compare(op: u8, mut a: Value, mut b: Value) -> Result<Value, Unsupported> {
                 (R(x), R(y)) => x == y,
                 (I(_), R(_)) | (R(_), I(_)) => to_float(&a)? == to_float(&b)?,
                 (Value::String(x), Value::String(y)) => x == y,
+                (Value::RuntimeObject(a), Value::RuntimeObject(b)) => a.same_owner(b),
                 (Value::RuntimeArray(_), Value::RuntimeArray(_))
                 | (Value::RuntimeHash(_), Value::RuntimeHash(_)) => {
                     let mut remaining = MAX_COMPARISON_PAIRS;

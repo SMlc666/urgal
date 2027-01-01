@@ -1165,9 +1165,9 @@ fn sr01_vm_growth_limits_and_unsupported_ops_are_explicit() {
             .all(|frame| frame.words[4] == 256)
     );
 
-    // Absent arithmetic selectors, mode switch, and unknown values are outside this
+    // Absent arithmetic selectors, scene transfer, and unknown values are outside this
     // pure family. Refusal is explicit, not a fake executed instruction.
-    for op in [0x11, 0x12, 0x46, 0x00ff] {
+    for op in [0x11, 0x12, 0x30, 0x00ff] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 5);
         emit_op(&mut body, op);
@@ -1600,7 +1600,7 @@ struct GeneratedTextHost {
     expected: [u8; 36],
 }
 impl text::TextHost for GeneratedTextHost {
-    fn resolve_display(&self, index: usize, raw: &[u8]) -> String {
+    fn resolve_display(&self, _: &ScriptImage<'_>, index: usize, raw: &[u8]) -> String {
         self.resolves.set(self.resolves.get() + 1);
         match index {
             1 => {
@@ -1863,7 +1863,7 @@ fn sr01_named_call_failures_and_first_exact_definition_are_distinct() {
         (b"f", Some(Stop::UnresolvedNamedCall)),
         (b"bad::F", Some(Stop::UnresolvedNamedCall)),
         (b"scr1001::F", Some(Stop::UnsupportedNamedTarget)),
-        (&[0x81, 0x40], Some(Stop::UnsupportedNamedTarget)),
+        (&[0x81, 0x40], Some(Stop::UnresolvedNamedCall)),
     ] {
         let mut main = Vec::new();
         emit_imm(&mut main, 1, 1);
@@ -1903,20 +1903,11 @@ fn sr01_named_call_failures_and_first_exact_definition_are_distinct() {
         if index.is_some() {
             assert!(vm.step());
         }
-        let indirect = index == Some(-1);
-        assert_eq!(vm.step(), !indirect);
-        assert_eq!(
-            vm.snapshot().stop,
-            Some(if indirect {
-                Stop::UnsupportedNamedTarget
-            } else {
-                Stop::UnresolvedNamedCall
-            })
-        );
-        assert_eq!(
-            vm.snapshot().executed,
-            u64::from(index.is_some()) + u64::from(!indirect)
-        );
+        // Missing dynamic variable resolves to empty just like a missing
+        // direct target (the fixture has no empty function name).
+        assert!(vm.step());
+        assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+        assert_eq!(vm.snapshot().executed, u64::from(index.is_some()) + 1);
     }
     let mut body = Vec::new();
     for _ in 0..256 {
@@ -2093,7 +2084,7 @@ fn sr01_slot_banks_underflow_full_read_and_external_bank_refusal() {
     assert_eq!(vm.snapshot().stack[255], 1);
     assert_eq!(vm.snapshot().stop, Some(Stop::SystemFlagsNotBound));
     assert_eq!(vm.slot_banks().1[0], 1);
-    for op in [0x23, 0x28] {
+    for op in [0x23, 0x30] {
         let mut body = Vec::new();
         emit_imm(&mut body, 1, 4);
         emit_op(&mut body, op);
@@ -2188,4 +2179,878 @@ fn sr01_system_flags_underflow_full_read_invalid_wide_index_and_dirty_latch() {
     vm.bind_system_flags(dirty.clone());
     vm.run_steps(300);
     assert_eq!(dirty.snapshot(), (1u64 << 63, true));
+}
+
+#[test]
+fn sr01_string_variables_canonical_interpolation_and_dynamic_named_call() {
+    let mut body = Vec::new();
+    // Source data contains literal tokens; expansion is one pass at assignment.
+    for (idx, source) in [(1, 1), (2, 2), (-1, 3), (10, 4), (2, 5)] {
+        emit_imm(&mut body, 1, idx);
+        emit_imm(&mut body, 1, source);
+        emit_op(&mut body, 0x28);
+    }
+    emit_imm(&mut body, 1, 0x80000001u32 as i32);
+    emit_op(&mut body, 7);
+    emit_op(&mut body, 0x0f);
+    let mut named = Vec::new();
+    emit_imm(&mut named, 1, 42);
+    emit_op(&mut named, 0x0e);
+    let raw = script_image(
+        &[function(b"Main", &body, &[]), function(b"F", &named, &[])],
+        &[
+            string_record(b"F"),
+            string_record(b"$s1"),
+            string_record(&[0x81, 0x40]),
+            string_record(b"$s-1/$s1"),
+            string_record(b"$s2"),
+            string_record(b"$s1|$s01|$s-0|$s-1|$s10|$s99999999999999999999"),
+        ],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(100), 20);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(vm.string_vars().get(&1).unwrap(), "F");
+    assert_eq!(vm.string_vars().get(&2).unwrap(), "F");
+    assert_eq!(vm.string_vars().get(&-1).unwrap(), "　");
+    assert_eq!(
+        vm.resolve_string(6),
+        "F|$s01|$s-0|　|　/F|$s99999999999999999999"
+    );
+    assert_eq!(vm.snapshot().stack.last(), Some(&0));
+    let before = vm.string_vars().clone();
+    vm.reset(0);
+    assert_eq!(vm.string_vars(), &before);
+}
+
+#[test]
+fn sr01_string_interpolation_nonrecursive_wide_index_and_display_template() {
+    use text::{ReadKey, TextBarrier, TextHost, TextSession};
+    struct Host;
+    impl TextHost for Host {
+        fn resolve_display(&self, _: &ScriptImage<'_>, _: usize, _: &[u8]) -> String {
+            "Translated $s1 / $s2".into()
+        }
+        fn has_read(&self, _: &ReadKey) -> bool {
+            false
+        }
+    }
+    let mut b = Vec::new();
+    for (idx, source) in [(1, 1), (2, 2)] {
+        emit_imm(&mut b, 1, idx);
+        emit_imm(&mut b, 1, source);
+        emit_op(&mut b, 0x28);
+    }
+    emit_imm(&mut b, 1, 65536);
+    emit_imm(&mut b, 1, 65536);
+    emit_op(&mut b, 0x13);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x16);
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x28);
+    emit_imm(&mut b, 1, 3);
+    emit_op(&mut b, 0x40);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"", &b, &[])],
+        &[
+            string_record(b"$s2"),
+            string_record(b"second"),
+            string_record(&[0x81, 0x40]),
+            string_record(b"$s4294967297"),
+        ],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        TextSession::new(None, false, false),
+    );
+    while vm.step_with_text(&Host) {}
+    let t = vm.text().unwrap();
+    assert_eq!(t.message(), "Translated $s2 / second");
+    assert!(matches!(t.barrier(), Some(TextBarrier::Reveal(_))));
+    assert_eq!(vm.resolve_string(4), "　");
+    assert_eq!(vm.string_vars().get(&4294967297).unwrap(), "　");
+}
+
+#[test]
+fn sr01_string_unicode_scalar_expansion_limit_and_original_template_fallback() {
+    let mut body = Vec::new();
+    for (idx, source) in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+        emit_imm(&mut body, 1, idx);
+        emit_imm(&mut body, 1, source);
+        emit_op(&mut body, 0x28);
+    }
+    emit_op(&mut body, 0x0f);
+    // 32,768 double-byte characters would not fit the u16 record; use 32,000.
+    let base = [0x81, 0x40].repeat(32000);
+    let eight = b"$s1".repeat(8);
+    let nine = b"$s1".repeat(9);
+    // Cap counts scheduled replacements, not the unmatched final suffix.
+    let mut suffix = eight.clone();
+    suffix.extend(b"x".repeat(10000));
+    let raw = script_image(
+        &[function(b"", &body, &[])],
+        &[
+            string_record(&base),
+            string_record(&eight),
+            string_record(&nine),
+            string_record(&suffix),
+        ],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.run_steps(30);
+    assert_eq!(vm.string_vars()[&1].chars().count(), 32000);
+    assert_eq!(vm.string_vars()[&2].chars().count(), 256000);
+    assert_eq!(vm.string_vars()[&3], String::from_utf8(nine).unwrap());
+    assert_eq!(vm.string_vars()[&4].chars().count(), 266000);
+}
+
+struct GeneratedScriptResolver<'a> {
+    entries: std::collections::BTreeMap<u32, &'a [u8]>,
+    calls: std::cell::Cell<usize>,
+}
+impl<'a> vm::ScriptResolver<'a> for GeneratedScriptResolver<'a> {
+    fn image(&self, id: u32) -> Option<vm::ResolvedScript<'a>> {
+        self.calls.set(self.calls.get() + 1);
+        self.entries.get(&id).map(|&bytes| vm::ResolvedScript {
+            bytes,
+            authored_digest: None,
+        })
+    }
+}
+
+#[test]
+fn sr01_cross_image_calls_restore_exact_image_and_nested_same_image_frame() {
+    // Main -> external F -> same-image G -> external H from main image.
+    let mut main = Vec::new();
+    emit_imm(&mut main, 1, 1);
+    emit_op(&mut main, 0x07);
+    emit_op(&mut main, 0x0f);
+    let mut h = Vec::new();
+    emit_imm(&mut h, 1, 77);
+    emit_op(&mut h, 0x0e);
+    let raw = script_image(
+        &[function(b"Main", &main, &[]), function(b"H", &h, &[])],
+        &[string_record(b"SCR1001::F")],
+        &[],
+        &[],
+    );
+    let mut f = Vec::new();
+    emit_imm(&mut f, 1, 1);
+    emit_op(&mut f, 0x07);
+    emit_op(&mut f, 0x0e);
+    let mut g = Vec::new();
+    emit_imm(&mut g, 1, 2);
+    emit_op(&mut g, 0x07);
+    emit_op(&mut g, 0x0e);
+    let mut foreign = script_image(
+        &[function(b"F", &f, &[]), function(b"G", &g, &[])],
+        &[string_record(b"G"), string_record(b"scr1000::H")],
+        &[],
+        &[],
+    );
+    put_u32(&mut foreign, 8, 1001);
+    put_u32(&mut foreign, 12, 0x11112222);
+    let resolver = GeneratedScriptResolver {
+        entries: std::collections::BTreeMap::from([
+            (1000, raw.as_slice()),
+            (1001, foreign.as_slice()),
+        ]),
+        calls: 0.into(),
+    };
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_script_resolver(&resolver);
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(vm.image().id(), 1001);
+    assert_eq!(vm.snapshot().frames[0].words[0], 1000);
+    assert_eq!(vm.snapshot().frames[0].words[1], 0xf51a3421_u32 as i32);
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(vm.image().id(), 1001);
+    assert_eq!(vm.snapshot().frames[1].words[1], 0x11112222);
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(vm.image().id(), 1000);
+    assert_eq!(resolver.calls.get(), 2);
+    assert_eq!(vm.run_steps(2), 2);
+    assert_eq!(vm.image().id(), 1001);
+    assert_eq!(vm.run_steps(1), 1);
+    assert_eq!(vm.image().id(), 1001);
+    assert_eq!(vm.run_steps(1), 1);
+    assert_eq!(vm.image().id(), 1000);
+    assert!(!vm.has_named_call());
+    assert_eq!(vm.run_steps(1), 1);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(vm.image().image_bytes(), raw);
+}
+
+#[test]
+fn sr01_cross_image_admission_failure_and_reset_do_not_install_wrong_image() {
+    let mut main = Vec::new();
+    emit_imm(&mut main, 1, 1);
+    emit_op(&mut main, 0x07);
+    emit_op(&mut main, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &main, &[])],
+        &[string_record(b"scr1001::F")],
+        &[],
+        &[],
+    );
+    let mut foreign = script_image(&[function(b"F", &[0x0f, 0], &[])], &[], &[], &[]);
+    // Wrong ID is a counted unresolved call, not partial installation.
+    let mut correct = foreign.clone();
+    put_u32(&mut correct, 8, 1001);
+    put_u32(&mut foreign, 8, 999);
+    for entries in [
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::from([(1001, b"broken".as_slice())]),
+        std::collections::BTreeMap::from([(1001, foreign.as_slice())]),
+    ] {
+        let resolver = GeneratedScriptResolver {
+            entries,
+            calls: 0.into(),
+        };
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        vm.bind_script_resolver(&resolver);
+        assert_eq!(vm.run_steps(3), 2);
+        assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+        assert_eq!(vm.snapshot().stack, &[1]);
+        assert!(vm.snapshot().frames.is_empty());
+        assert_eq!(vm.image().id(), 1000);
+        assert_eq!(resolver.calls.get(), 1);
+    }
+    let resolver = GeneratedScriptResolver {
+        entries: std::collections::BTreeMap::from([(1001, correct.as_slice())]),
+        calls: 0.into(),
+    };
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_script_resolver(&resolver);
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    assert_eq!(vm.image().id(), 1001);
+    assert!(vm.has_named_call());
+    vm.reset(0);
+    assert_eq!(vm.image().id(), 1001);
+    assert!(!vm.has_named_call());
+    assert!(vm.snapshot().frames.is_empty());
+    assert_eq!(vm.run_steps(1), 1);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    // Missing external digest refuses without borrowing the caller identity.
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        text::TextSession::new(Some([42; 32]), false, false),
+    );
+    vm.bind_script_resolver(&resolver);
+    let before = resolver.calls.get();
+    assert_eq!(vm.run_steps(3), 1);
+    assert_eq!(vm.snapshot().stop, Some(Stop::ExternalTextDigestNotBound));
+    assert_eq!(vm.snapshot().stack, &[1]);
+    assert_eq!(resolver.calls.get(), before + 1);
+}
+
+#[test]
+fn sr01_cross_image_capacity_preflight_never_calls_resolver() {
+    let mut main = Vec::new();
+    for _ in 0..256 {
+        emit_imm(&mut main, 1, 1);
+    }
+    emit_op(&mut main, 0x07);
+    let raw = script_image(
+        &[function(b"Main", &main, &[])],
+        &[string_record(b"scr1001::F")],
+        &[],
+        &[],
+    );
+    let resolver = GeneratedScriptResolver {
+        entries: std::collections::BTreeMap::new(),
+        calls: 0.into(),
+    };
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_script_resolver(&resolver);
+    assert_eq!(vm.run_steps(300), 257);
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+    assert_eq!(vm.snapshot().stack.len(), 256);
+    assert_eq!(vm.image().id(), 1000);
+    assert_eq!(resolver.calls.get(), 0);
+
+    // Alternating external calls with unchanged stack depth reach exact frame
+    // capacity; the terminal call must not lookup/parse a 65th image.
+    let mut body = Vec::new();
+    emit_imm(&mut body, 1, 1);
+    emit_op(&mut body, 0x07);
+    let raw = script_image(
+        &[function(b"F", &body, &[])],
+        &[string_record(b"scr1001::F")],
+        &[],
+        &[],
+    );
+    let mut foreign = script_image(
+        &[function(b"F", &body, &[])],
+        &[string_record(b"scr1000::F")],
+        &[],
+        &[],
+    );
+    put_u32(&mut foreign, 8, 1001);
+    let resolver = GeneratedScriptResolver {
+        entries: std::collections::BTreeMap::from([
+            (1000, raw.as_slice()),
+            (1001, foreign.as_slice()),
+        ]),
+        calls: 0.into(),
+    };
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    vm.bind_script_resolver(&resolver);
+    assert_eq!(vm.run_steps(200), 130);
+    assert_eq!(vm.snapshot().stop, Some(Stop::UnresolvedNamedCall));
+    assert_eq!(vm.snapshot().frames.len(), 64);
+    assert_eq!(vm.snapshot().stack, &[1]);
+    assert_eq!(resolver.calls.get(), 64);
+}
+
+#[test]
+fn sr01_cross_image_text_exact_digest_and_generation_restore() {
+    use text::{ReadKey, TextBarrier, TextHost, TextSession};
+    struct Host {
+        images: std::cell::RefCell<Vec<u32>>,
+        reads: std::cell::RefCell<std::collections::BTreeSet<ReadKey>>,
+    }
+    impl TextHost for Host {
+        fn resolve_display(&self, image: &ScriptImage<'_>, _: usize, raw: &[u8]) -> String {
+            self.images.borrow_mut().push(image.id());
+            String::from_utf8(raw.to_vec()).unwrap()
+        }
+        fn has_read(&self, key: &ReadKey) -> bool {
+            self.reads.borrow().contains(key)
+        }
+    }
+    struct Resolver<'a>(&'a [u8], [u8; 32]);
+    impl<'a> vm::ScriptResolver<'a> for Resolver<'a> {
+        fn image(&self, id: u32) -> Option<vm::ResolvedScript<'a>> {
+            (id == 1001).then_some(vm::ResolvedScript {
+                bytes: self.0,
+                authored_digest: Some(self.1),
+            })
+        }
+    }
+    fn sha(hex: &str) -> [u8; 32] {
+        hex.as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    }
+    fn key(digest: [u8; 32], id: u32) -> ReadKey {
+        let mut k = [0; 36];
+        k[..32].copy_from_slice(&digest);
+        k[32..].copy_from_slice(&((id << 16) | 1).to_le_bytes());
+        k
+    }
+    let mut root_body = Vec::new();
+    for (operand, op) in [(1, 0x40), (2, 7), (1, 0x40)] {
+        emit_imm(&mut root_body, 1, operand);
+        emit_op(&mut root_body, op);
+    }
+    emit_op(&mut root_body, 0x0f);
+    let root = script_image(
+        &[function(b"Main", &root_body, &[])],
+        &[string_record(b"ROOT"), string_record(b"scr1001::F")],
+        &[],
+        &[],
+    );
+    let mut child_body = Vec::new();
+    emit_imm(&mut child_body, 1, 1);
+    emit_op(&mut child_body, 0x40);
+    emit_op(&mut child_body, 0x0e);
+    let mut child = script_image(
+        &[function(b"F", &child_body, &[])],
+        &[string_record(b"CHILD")],
+        &[],
+        &[],
+    );
+    put_u32(&mut child, 8, 1001);
+    // SHA-256 independently generated from these exact authored fixtures;
+    // old parser independently checks all corpus digests in cross_text.gd.
+    let root_sha = sha("3bd004c149fde56ff21109b9a178f9a83ea2b8bd48ed6bcf2b4513d6f938127a");
+    let child_sha = sha("270e66c1b502ab70b57f265953c2481244469c842e547686740fe22512a83879");
+    let root_key = key(root_sha, 1000);
+    let child_key = key(child_sha, 1001);
+    let resolver = Resolver(&child, child_sha);
+    let host = Host {
+        images: Vec::new().into(),
+        reads: std::collections::BTreeSet::from([root_key]).into(),
+    };
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&root).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        TextSession::new(Some(root_sha), true, false),
+    );
+    vm.bind_script_resolver(&resolver);
+    assert!(vm.step_with_text(&host));
+    assert!(vm.step_with_text(&host));
+    assert_eq!(vm.text().unwrap().barrier(), Some(TextBarrier::Panel(1)));
+    assert!(vm.text().unwrap().was_read());
+    assert!(!vm.step_with_text(&host));
+    assert!(vm.commit_text_panel(1));
+    assert_eq!(vm.release_text_reveal(1, true), Some(Some(root_key)));
+    assert!(vm.step_with_text(&host));
+    assert!(vm.step_with_text(&host));
+    assert_eq!(vm.image().id(), 1001);
+    assert_eq!(vm.text().unwrap().image_digest(), Some(child_sha));
+    assert!(vm.step_with_text(&host));
+    assert!(vm.step_with_text(&host));
+    assert!(!vm.text().unwrap().was_read());
+    assert_eq!(vm.text().unwrap().barrier(), Some(TextBarrier::Reveal(2)));
+    assert_eq!(vm.release_text_reveal(1, true), None);
+    assert!(!vm.step_with_text(&host));
+    assert_eq!(vm.release_text_reveal(2, true), Some(Some(child_key)));
+    host.reads.borrow_mut().insert(child_key);
+    assert!(vm.step_with_text(&host)); // RET
+    assert_eq!(vm.image().id(), 1000);
+    assert_eq!(vm.text().unwrap().image_digest(), Some(root_sha));
+    assert!(vm.step_with_text(&host));
+    assert!(vm.step_with_text(&host));
+    assert!(vm.text().unwrap().was_read());
+    assert_eq!(vm.release_text_reveal(3, true), Some(Some(root_key)));
+    assert_eq!(&*host.images.borrow(), &[1000, 1001, 1000]);
+    assert_eq!(vm.text().unwrap().message(), "ROOTCHILDROOT");
+    assert!(vm.step_with_text(&host));
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+
+    // An analysis text session never acquires hosted identity from resolver.
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&root).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        TextSession::new(None, false, false),
+    );
+    vm.bind_script_resolver(&resolver);
+    let mut releases = 0;
+    while vm.step_with_text(&host) {
+        if let Some(TextBarrier::Reveal(generation)) = vm.text().unwrap().barrier() {
+            assert_eq!(vm.release_text_reveal(generation, true), Some(None));
+            releases += 1;
+        }
+        assert_eq!(vm.text().unwrap().image_digest(), None);
+    }
+    assert_eq!(releases, 3);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_choice_authored_operands_mask_navigation_and_one_shot_receipt() {
+    let mut b = Vec::new();
+    // Slot 0 is empty but enabled, 1 is empty/disabled, 2 is substituted,
+    // 3 is invalid signed index/disabled. Source pushes selected index only.
+    emit_imm(&mut b, 1, 7);
+    emit_op(&mut b, 0x2a);
+    emit_imm(&mut b, 1, 1);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x28);
+    for i in [0, 99, 2, -1] {
+        emit_imm(&mut b, 1, i);
+    }
+    emit_op(&mut b, 0x78);
+    emit_op(&mut b, 0x2a);
+    emit_op(&mut b, 0x2b);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(b"chosen"), string_record(b"$s1")],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(20), 10);
+    let choice = vm.choice_wait().unwrap();
+    assert_eq!(
+        (choice.epoch, choice.script_id, choice.site),
+        (1, 1000, vm.snapshot().pc - 2)
+    );
+    assert_eq!(choice.operands, [0, 99, 2, -1]);
+    assert_eq!(choice.labels, ["", "", "chosen", ""]);
+    assert_eq!(choice.enabled_mask(), 0b0101);
+    assert_eq!(choice.next_choice(0, 1), 2);
+    assert_eq!(choice.next_choice(2, -1), 0);
+    assert_eq!(choice.next_choice(2, 1), 2);
+    assert_eq!(choice.next_choice(0, -1), 0);
+    assert_eq!(choice.next_choice(0, 3), 0);
+    assert!(!vm.step());
+    assert!(!vm.consume_choice(0, 2));
+    assert!(!vm.consume_choice(1, 1));
+    assert!(!vm.consume_choice(1, -1));
+    assert!(!vm.consume_choice(1, 4));
+    assert!(vm.consume_choice(1, 2));
+    assert!(!vm.consume_choice(1, 0));
+    assert_eq!(vm.snapshot().stack, &[2]);
+    assert_eq!(vm.snapshot().ret_reg, 7);
+    assert_eq!(vm.run_steps(5), 3);
+    assert_eq!(vm.snapshot().ret_reg, 2);
+    assert_eq!(vm.snapshot().stack, &[2]);
+}
+
+#[test]
+fn sr01_choice_underflow_full_stack_and_reset_epoch_remain_distinct() {
+    let raw = script_image(
+        &[function(b"Main", &[0x78, 0, 0x78, 0, 0x0f, 0], &[])],
+        &[],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert!(vm.step());
+    assert_eq!(vm.choice_wait().unwrap().operands, [0; 4]);
+    assert_eq!(vm.choice_wait().unwrap().enabled_mask(), 1);
+    assert!(vm.consume_choice(1, 0));
+    assert!(vm.step());
+    assert_eq!(vm.choice_wait().unwrap().epoch, 2);
+    vm.reset(0);
+    assert!(vm.choice_wait().is_none());
+    assert!(vm.step());
+    assert_eq!(vm.choice_wait().unwrap().epoch, 3);
+    assert!(!vm.consume_choice(2, 0));
+    assert!(vm.consume_choice(3, 0));
+
+    let mut body = Vec::new();
+    for i in 0..256 {
+        emit_imm(&mut body, 1, i);
+    }
+    emit_op(&mut body, 0x78);
+    emit_op(&mut body, 0x0f);
+    let raw = script_image(&[function(b"Main", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(300), 257);
+    assert_eq!(vm.choice_wait().unwrap().operands, [252, 253, 254, 255]);
+    assert_eq!(vm.snapshot().stack.len(), 252);
+    assert!(vm.consume_choice(1, 0));
+    assert_eq!(vm.snapshot().stack.len(), 253);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_hosted_timer_requires_negative_unlock_and_separate_resume_delivery() {
+    use vm::timer::{TimerAdvance as A, TimerMode, TimerPhase as P};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1000);
+    emit_op(&mut b, 0x48);
+    emit_imm(&mut b, 1, 321);
+    emit_op(&mut b, 0x48);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let cal = Calendar::new(date(11, 1, 23, 59), 59000, None).unwrap();
+    let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), cal);
+    assert!(vm.set_timer_mode(TimerMode::Hosted));
+    assert_eq!(vm.run_steps(20), 2);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 2, 0, 0), 0, None)
+    );
+    let timer = vm.timer_snapshot();
+    assert_eq!(
+        (
+            timer.generation,
+            timer.phase,
+            timer.remaining_ms,
+            timer.pause_ticks
+        ),
+        (1, P::Hosted, 1000, 30)
+    );
+    assert!(!vm.set_timer_mode(TimerMode::Analysis));
+    assert!(!vm.step());
+    assert_eq!(vm.advance_timer(1, 0.999, false), A::Waiting);
+    assert_eq!(vm.timer_snapshot().remaining_ms, 1);
+    assert_eq!(vm.advance_timer(1, 0.001, false), A::Waiting);
+    assert_eq!(vm.timer_snapshot().pause_ticks, 0);
+    assert_eq!(vm.timer_snapshot().remaining_ms, 0);
+    assert!(!vm.step());
+    assert_eq!(vm.advance_timer(1, 1.0 / 30.0, false), A::Released);
+    assert_eq!(vm.timer_snapshot().phase, P::Released);
+    assert!(!vm.step());
+    assert_eq!(vm.advance_timer(1, 0.0, true), A::NoTick);
+    assert_eq!(vm.advance_timer(1, 1.0 / 30.0, false), A::Resume);
+    assert_eq!(vm.run_steps(20), 2);
+    let next = vm.timer_snapshot();
+    assert_eq!(
+        (
+            next.generation,
+            next.phase,
+            next.remaining_ms,
+            next.pause_ticks
+        ),
+        (2, P::Hosted, 321, 9)
+    );
+    assert_eq!(vm.advance_timer(1, 100.0, true), A::Rejected);
+    assert_eq!(vm.advance_timer(2, f64::NAN, false), A::Rejected);
+    assert_eq!(vm.advance_timer(2, -1.0, false), A::Rejected);
+    assert_eq!(vm.timer_snapshot(), next);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 2, 0, 0), 321, None)
+    );
+    assert_eq!(vm.advance_timer(2, 0.0, true), A::NoTick);
+    assert_eq!(vm.advance_timer(2, 1.0 / 30.0, true), A::Released);
+    assert!(!vm.step());
+    assert_eq!(vm.advance_timer(2, 1.0 / 30.0, false), A::Resume);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_timer_analysis_signed_charge_underflow_and_reset_generation() {
+    use vm::timer::{TimerAdvance as A, TimerMode, TimerPhase as P};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, -100);
+    emit_op(&mut b, 0x48);
+    emit_imm(&mut b, 1, 20);
+    emit_op(&mut b, 0x48);
+    emit_op(&mut b, 0x48); // underflow zero
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let cal = Calendar::new(date(11, 1, 0, 1), 0, None).unwrap();
+    let mut vm = Vm::with_calendar(ScriptImage::parse(&raw).unwrap(), cal.clone());
+    assert_eq!(vm.run_steps(20), 4);
+    assert_eq!(
+        vm.calendar().unwrap().snapshot(),
+        (date(11, 1, 0, 0), 59920, None)
+    );
+    assert_eq!(vm.timer_snapshot().phase, P::Analysis);
+    assert_eq!(vm.advance_timer(2, 1.0, false), A::Rejected);
+    assert!(vm.tick_wait_ms(2, -5));
+    assert_eq!(vm.timer_snapshot().remaining_ms, 25);
+    assert!(vm.tick_wait_ms(2, 25));
+    assert_eq!(vm.run_steps(20), 2);
+    assert_eq!(vm.timer_snapshot().generation, 3);
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    vm.reset(0);
+    assert!(vm.set_timer_mode(TimerMode::Hosted));
+    assert_eq!(vm.run_steps(10), 2);
+    assert_eq!(
+        (
+            vm.timer_snapshot().generation,
+            vm.timer_snapshot().pause_ticks,
+            vm.timer_snapshot().remaining_ms
+        ),
+        (4, 1, 0)
+    );
+    assert!(!vm.tick_wait_ms(4, 100));
+    assert_eq!(vm.advance_timer(3, 1.0, true), A::Rejected);
+
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(20), 1);
+    assert_eq!(vm.snapshot().stop, Some(Stop::CalendarNotBound));
+    assert_eq!(vm.snapshot().stack, &[-100]);
+}
+
+#[test]
+fn sr01_text_visibility_novel_motion_uses_nonzero_delivery_not_batch_ticks() {
+    use text::{PresentationAdvance as A, PresentationPhase as P, TextSession};
+    let mut b = Vec::new();
+    emit_op(&mut b, 0x43);
+    emit_op(&mut b, 0x43);
+    emit_op(&mut b, 0x44);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x46);
+    emit_op(&mut b, 0x43);
+    emit_op(&mut b, 0x44);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let cal = Calendar::new(date(1, 1, 0, 0), 0, None).unwrap();
+    // Logical hosted mode only; no read ledger operations in this fixture.
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        cal,
+        TextSession::new(
+            Some([
+                45, 201, 73, 20, 196, 237, 68, 37, 114, 206, 89, 164, 230, 174, 145, 248, 61, 13,
+                209, 98, 216, 17, 8, 145, 97, 234, 45, 140, 148, 51, 224, 222,
+            ]),
+            false,
+            false,
+        ),
+    );
+    assert!(vm.step());
+    let p = vm.text().unwrap().presentation_snapshot().unwrap();
+    assert_eq!((p.generation, p.phase), (1, P::VisibilityYield));
+    assert!(vm.text().unwrap().visible());
+    assert!(!vm.step());
+    assert!(!vm.consume_visibility_yield(0));
+    assert!(vm.consume_visibility_yield(1));
+    assert!(vm.step()); // redundant show
+    assert!(vm.text().unwrap().barrier().is_none());
+    assert!(vm.step()); // hide
+    assert!(vm.consume_visibility_yield(2));
+    assert!(vm.step());
+    assert!(vm.step()); // hidden mode switch
+    assert!(vm.text().unwrap().novel_mode());
+    let p = vm.text().unwrap().presentation_snapshot().unwrap();
+    assert_eq!((p.generation, p.phase), (3, P::Released));
+    assert_eq!(vm.advance_text_presentation(3, 0.0, false), A::NoTick);
+    assert_eq!(
+        vm.advance_text_presentation(3, 1.0 / 30.0, false),
+        A::Resume
+    );
+    assert!(vm.step());
+    let p = vm.text().unwrap().presentation_snapshot().unwrap();
+    assert_eq!((p.generation, p.phase, p.ticks), (4, P::NovelIn, 5));
+    assert_eq!(vm.advance_text_presentation(4, 0.0, true), A::NoTick);
+    for expected in (0..5).rev() {
+        assert_eq!(vm.advance_text_presentation(4, 1.0, false), A::Waiting);
+        assert_eq!(
+            vm.text().unwrap().presentation_snapshot().unwrap().ticks,
+            expected
+        );
+    }
+    assert!(!vm.step());
+    assert_eq!(
+        vm.advance_text_presentation(4, 1.0 / 30.0, false),
+        A::Released { cut: false }
+    );
+    assert!(!vm.step());
+    assert_eq!(
+        vm.advance_text_presentation(4, 1.0 / 30.0, false),
+        A::Resume
+    );
+    assert!(vm.step());
+    let p = vm.text().unwrap().presentation_snapshot().unwrap();
+    assert_eq!((p.generation, p.phase, p.ticks), (5, P::NovelOut, 5));
+    assert_eq!(vm.advance_text_presentation(4, 1.0, true), A::Rejected);
+    assert_eq!(
+        vm.advance_text_presentation(5, 1.0 / 30.0, true),
+        A::Released { cut: true }
+    );
+    assert_eq!(
+        vm.advance_text_presentation(5, 1.0 / 30.0, false),
+        A::Resume
+    );
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_text_mode_confirm_override_and_separate_release_delivery() {
+    use text::{PresentationAdvance as A, PresentationPhase as P, TextSession};
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x4a);
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x46);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x4a);
+    emit_imm(&mut b, 1, 0);
+    emit_op(&mut b, 0x46);
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(&[function(b"Main", &b, &[])], &[], &[], &[]);
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        TextSession::new(
+            Some([
+                176, 179, 118, 115, 22, 204, 157, 15, 225, 102, 57, 25, 154, 54, 21, 75, 7, 182,
+                141, 204, 28, 164, 194, 217, 207, 126, 193, 46, 229, 211, 147, 240,
+            ]),
+            false,
+            true,
+        ),
+    );
+    assert_eq!(vm.run_steps(20), 4);
+    assert!(vm.text().unwrap().novel_mode());
+    assert!(vm.request_text_mode_confirm(1));
+    assert_eq!(vm.advance_text_presentation(1, 1.0, false), A::Waiting);
+    assert_eq!(vm.text().unwrap().presentation_snapshot().unwrap().ticks, 4);
+    assert!(
+        vm.text()
+            .unwrap()
+            .presentation_snapshot()
+            .unwrap()
+            .mode_switch_confirm
+    );
+    for _ in 0..4 {
+        assert_eq!(vm.advance_text_presentation(1, 1.0, false), A::Waiting);
+    }
+    assert_eq!(
+        vm.advance_text_presentation(1, 1.0, false),
+        A::Released { cut: false }
+    );
+    assert!(!vm.request_text_mode_confirm(1));
+    assert_eq!(
+        vm.text().unwrap().presentation_snapshot().unwrap().phase,
+        P::ModeSwitchReleased
+    );
+    assert!(!vm.step());
+    assert_eq!(vm.advance_text_presentation(1, 0.0, false), A::NoTick);
+    assert_eq!(
+        vm.advance_text_presentation(1, 1.0 / 30.0, false),
+        A::Resume
+    );
+    assert_eq!(vm.run_steps(20), 4);
+    assert!(!vm.text().unwrap().novel_mode());
+    assert!(vm.request_text_mode_confirm(2));
+    assert_eq!(vm.advance_text_presentation(2, 0.0, true), A::NoTick);
+    assert_eq!(
+        vm.advance_text_presentation(2, 1.0 / 30.0, false),
+        A::Released { cut: true }
+    );
+    assert_eq!(vm.text().unwrap().presentation_snapshot().unwrap().ticks, 0);
+    assert_eq!(
+        vm.advance_text_presentation(2, 1.0 / 30.0, false),
+        A::Resume
+    );
+    assert!(vm.step());
+}
+
+#[test]
+fn sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates() {
+    use text::{ReadKey, TextBarrier, TextHost, TextSession};
+    struct Host;
+    impl TextHost for Host {
+        fn resolve_display(&self, image: &ScriptImage<'_>, index: usize, _: &[u8]) -> String {
+            image.decoded_string(index as i64).unwrap().into()
+        }
+        fn has_read(&self, _: &ReadKey) -> bool {
+            false
+        }
+    }
+    let mut b = Vec::new();
+    emit_imm(&mut b, 1, 1);
+    emit_op(&mut b, 0x40);
+    for (x, y) in [(2, 0), (3, 2), (26, 1), (1, 1)] {
+        emit_imm(&mut b, 1, x);
+        emit_imm(&mut b, 1, y);
+        emit_op(&mut b, 0x47);
+    }
+    emit_op(&mut b, 0x0f);
+    let raw = script_image(
+        &[function(b"Main", &b, &[])],
+        &[string_record(&[b'A', 0xa1, 0x81, 0x40, b'B'])],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::with_text(
+        ScriptImage::parse(&raw).unwrap(),
+        Calendar::new(date(1, 1, 0, 0), 0, None).unwrap(),
+        TextSession::new(None, false, true),
+    );
+    assert!(vm.step());
+    assert!(vm.step_with_text(&Host));
+    assert!(matches!(
+        vm.text().unwrap().barrier(),
+        Some(TextBarrier::Reveal(1))
+    ));
+    assert_eq!(vm.release_text_reveal(1, true), Some(None));
+    assert_eq!(vm.run_steps(3), 3); // same row, 2*x=4 < used5, clear
+    assert_eq!(vm.text().unwrap().message(), "　　");
+    assert_eq!(vm.run_steps(3), 3);
+    assert_eq!(vm.text().unwrap().message(), "　　\n\n　　　");
+    assert_eq!(vm.run_steps(3), 3); // invalid x
+    assert_eq!(vm.text().unwrap().message(), "　　\n\n　　　");
+    assert_eq!(vm.run_steps(3), 3); // backward row clears all
+    assert_eq!(vm.text().unwrap().message(), "\n　");
 }

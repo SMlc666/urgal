@@ -1,15 +1,19 @@
 //! Executable SR01 families: relative and same-image named control transfer, operand stack,
 //! return register, signed arithmetic/logic, valid authored calendar and
-//! explicit text barriers. No external script lookup or actual host rendering.
+//! explicit text barriers. Explicit generated script resolver; no actual host rendering.
 #![forbid(unsafe_code)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use super::{
     calendar::{Calendar, Date},
-    image::{DecodeError, ScriptImage},
-    text::{ReadKey, TextHost, TextSession},
+    image::{DecodeError, ScriptImage, strings},
+    text::{PresentationAdvance, ReadKey, TextHost, TextSession},
 };
+
+#[path = "timer.rs"]
+pub mod timer;
+use timer::{Timer, TimerAdvance, TimerMode, TimerSnapshot};
 
 const STACK_LIMIT: usize = 256;
 const FRAME_LIMIT: usize = 64;
@@ -27,14 +31,17 @@ pub enum Stop {
     InvalidCallTarget,
     /// Legacy CALL_EXT_UNRESOLVED is a successful terminal instruction.
     UnresolvedNamedCall,
-    /// Direct same-image ASCII calls are qualified; external image lookup,
-    /// dynamic string targets and unqualified decoded names are not.
+    /// External image lookup requires an explicit bounded resolver.
     UnsupportedNamedTarget,
+    /// Hosted external call lacks the exact immutable image digest.
+    ExternalTextDigestNotBound,
     /// Calendar arithmetic is qualified only with an explicitly bound valid date.
     CalendarNotBound,
     TextHostNotBound,
     SystemFlagsNotBound,
     TextGenerationExhausted,
+    ChoiceGenerationExhausted,
+    TimerGenerationExhausted,
     /// Source can store invalid MMDD, outside the native valid-date domain.
     UnsupportedCalendarDate(i64),
     /// Explicit port boundary, not a claim that the predecessor lacked the op.
@@ -96,17 +103,86 @@ impl SystemFlags {
     }
 }
 
+/// Host-owned read-only lookup of an exact authored script image by SR01 ID.
+/// The VM owns parsing/admission; no arbitrary filename or filesystem access.
+pub struct ResolvedScript<'a> {
+    pub bytes: &'a [u8],
+    /// The same host owns the exact SHA-256 of these immutable image bytes.
+    /// Optional only outside hosted read-ledger mode.
+    pub authored_digest: Option<[u8; 32]>,
+}
+
+pub trait ScriptResolver<'a> {
+    fn image(&self, script_id: u32) -> Option<ResolvedScript<'a>>;
+}
+
+struct NamedTarget<'a> {
+    pc: i64,
+    external: Option<(ScriptImage<'a>, Option<[u8; 32]>)>,
+}
+
+struct NamedCaller<'a> {
+    depth: usize,
+    // Same-image call does not duplicate admitted immutable tables.
+    image: Option<(ScriptImage<'a>, Option<[u8; 32]>)>,
+}
+
+/// Exact authored four-slot choice wait. The host may display the labels, but
+/// only the current one-shot epoch can submit an enabled source index.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChoiceWait {
+    pub epoch: u64,
+    pub script_id: u32,
+    pub site: i64,
+    pub operands: [i64; 4],
+    pub labels: [String; 4],
+}
+
+impl ChoiceWait {
+    pub fn enabled(&self, index: i64) -> bool {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.labels.get(i).map(|label| i == 0 || !label.is_empty()))
+            .unwrap_or(false)
+    }
+
+    pub fn enabled_mask(&self) -> u8 {
+        (0..4)
+            .filter(|&index| self.enabled(index))
+            .fold(0, |mask, index| mask | (1 << index))
+    }
+
+    pub fn next_choice(&self, current: i64, direction: i64) -> i64 {
+        if !matches!(direction, -1 | 1) {
+            return current;
+        }
+        let mut target = current.wrapping_add(direction);
+        while (0..4).contains(&target) {
+            if self.enabled(target) {
+                return target;
+            }
+            target += direction;
+        }
+        current
+    }
+}
+
 pub struct Vm<'a> {
     image: ScriptImage<'a>,
     pc: i64,
     stack: Vec<i64>,
     frames: Vec<RelativeFrame>,
-    named_depths: Vec<usize>,
+    named_callers: Vec<NamedCaller<'a>>,
+    script_resolver: Option<&'a dyn ScriptResolver<'a>>,
     popped_cells: [i64; STACK_LIMIT],
     ret_reg: i64,
     flags: [i32; SLOT_BANK_LEN],
     vars: [i32; SLOT_BANK_LEN],
     system_flags: Option<SystemFlags>,
+    str_vars: BTreeMap<i64, String>,
+    choice: Option<ChoiceWait>,
+    choice_epoch: u64,
+    timer: Timer,
     executed: u64,
     stop: Option<Stop>,
     calendar: Option<Calendar>,
@@ -123,12 +199,17 @@ impl<'a> Vm<'a> {
             pc,
             stack: Vec::with_capacity(STACK_LIMIT),
             frames: Vec::with_capacity(FRAME_LIMIT),
-            named_depths: Vec::new(),
+            named_callers: Vec::new(),
+            script_resolver: None,
             popped_cells: [0; STACK_LIMIT],
             ret_reg: 0,
             flags: [0; SLOT_BANK_LEN],
             vars: [0; SLOT_BANK_LEN],
             system_flags: None,
+            str_vars: BTreeMap::new(),
+            choice: None,
+            choice_epoch: 0,
+            timer: Timer::new(),
             executed: 0,
             stop: None,
             calendar: None,
@@ -146,6 +227,9 @@ impl<'a> Vm<'a> {
 
     pub fn with_text(image: ScriptImage<'a>, calendar: Calendar, text: TextSession) -> Self {
         let mut vm = Self::with_calendar(image, calendar);
+        if text.image_digest().is_some() {
+            vm.timer.set_mode(TimerMode::Hosted);
+        }
         vm.text = Some(text);
         vm
     }
@@ -175,6 +259,28 @@ impl<'a> Vm<'a> {
     ) -> Option<Option<ReadKey>> {
         self.text.as_mut()?.release_reveal(generation, completed)
     }
+    pub fn consume_visibility_yield(&mut self, generation: u64) -> bool {
+        self.text
+            .as_mut()
+            .is_some_and(|text| text.consume_visibility_yield(generation))
+    }
+    pub fn request_text_mode_confirm(&mut self, generation: u64) -> bool {
+        self.text
+            .as_mut()
+            .is_some_and(|text| text.request_mode_confirm(generation))
+    }
+    pub fn advance_text_presentation(
+        &mut self,
+        generation: u64,
+        delta: f64,
+        skipping: bool,
+    ) -> PresentationAdvance {
+        self.text
+            .as_mut()
+            .map_or(PresentationAdvance::Rejected, |text| {
+                text.advance_presentation(generation, delta, skipping)
+            })
+    }
     pub fn consume_text_click(&mut self, generation: u64) -> bool {
         self.text
             .as_mut()
@@ -189,14 +295,79 @@ impl<'a> Vm<'a> {
         &self.image
     }
 
+    pub fn bind_script_resolver(&mut self, resolver: &'a dyn ScriptResolver<'a>) {
+        self.script_resolver = Some(resolver);
+    }
+
     pub fn has_named_call(&self) -> bool {
-        !self.named_depths.is_empty()
+        !self.named_callers.is_empty()
     }
 
     /// The two independent slot-local signed32 banks. Execution reset does
     /// not erase them; system/profile flags and dynamic strings are separate.
     pub fn slot_banks(&self) -> (&[i32; SLOT_BANK_LEN], &[i32; SLOT_BANK_LEN]) {
         (&self.flags, &self.vars)
+    }
+
+    pub fn string_vars(&self) -> &BTreeMap<i64, String> {
+        &self.str_vars
+    }
+
+    /// Raw authored table lookup, then exactly one interpolation pass.
+    pub fn resolve_string(&self, index: i64) -> String {
+        self.image
+            .decoded_string(index)
+            .map_or_else(String::new, |decoded| {
+                strings::interpolate(decoded, &self.str_vars)
+            })
+    }
+
+    /// A host without TEXT can explicitly bind its ordinary timer delivery.
+    /// Mode changes cannot reinterpret a live or already executed wait.
+    pub fn set_timer_mode(&mut self, mode: TimerMode) -> bool {
+        if self.executed != 0
+            || self.timer.blocked()
+            || self
+                .text
+                .as_ref()
+                .is_some_and(|text| text.image_digest().is_some() != (mode == TimerMode::Hosted))
+        {
+            return false;
+        }
+        self.timer.set_mode(mode);
+        true
+    }
+    pub fn timer_snapshot(&self) -> TimerSnapshot {
+        self.timer.snapshot()
+    }
+    pub fn tick_wait_ms(&mut self, generation: u64, delta_ms: i64) -> bool {
+        self.timer.tick_ms(generation, delta_ms)
+    }
+    pub fn advance_timer(
+        &mut self,
+        generation: u64,
+        delta_seconds: f64,
+        skipping: bool,
+    ) -> TimerAdvance {
+        self.timer.advance(generation, delta_seconds, skipping)
+    }
+
+    pub fn choice_wait(&self) -> Option<&ChoiceWait> {
+        self.choice.as_ref()
+    }
+
+    pub fn consume_choice(&mut self, epoch: u64, index: i64) -> bool {
+        if !self
+            .choice
+            .as_ref()
+            .is_some_and(|choice| choice.epoch == epoch && choice.enabled(index))
+        {
+            return false;
+        }
+        self.choice = None;
+        // Source pushes the slot index; 0x2a, not selection, owns ret_reg.
+        self.stack.push(index);
+        true
     }
 
     pub fn snapshot(&self) -> Snapshot<'_> {
@@ -219,11 +390,13 @@ impl<'a> Vm<'a> {
             .map_or(0, |f| f.entry_pc as i64);
         self.stack.clear();
         self.frames.clear();
-        self.named_depths.clear();
+        self.named_callers.clear();
         self.popped_cells.fill(0);
         self.ret_reg = 0;
         self.executed = 0;
         self.stop = None;
+        self.choice = None;
+        self.timer.reset();
         if let Some(text) = &mut self.text {
             text.reset();
         }
@@ -239,10 +412,10 @@ impl<'a> Vm<'a> {
         value
     }
 
-    /// Resolve only the source's direct, same-image ASCII name domain. Source
-    /// unresolved (including malformed prefix) is distinct from an unported
-    /// external/dynamic target. Capacity failure happens before target lookup.
-    fn named_target(&self) -> Result<Option<i64>, Stop> {
+    /// Resolve source decoded direct/dynamic names. Cross-image resolution
+    /// is bounded by parsed image admission and the explicit host resolver.
+    /// Capacity failure precedes lookup and no partial image is installed.
+    fn named_target(&self) -> Result<Option<NamedTarget<'a>>, Stop> {
         if self.stack.is_empty()
             || self.stack.len() >= STACK_LIMIT
             || self.frames.len() >= FRAME_LIMIT
@@ -250,23 +423,19 @@ impl<'a> Vm<'a> {
             return Ok(None);
         }
         let index = *self.stack.last().expect("checked nonempty stack");
-        if index & 0x8000_0000 != 0 {
-            return Err(Stop::UnsupportedNamedTarget);
-        }
-        let raw = self.image.raw_string(index).unwrap_or_default();
-        if !raw.is_ascii()
-            || self
-                .image
-                .functions()
-                .iter()
-                .any(|f| !f.raw_name.is_ascii())
-        {
-            return Err(Stop::UnsupportedNamedTarget);
-        }
-        let target = std::str::from_utf8(raw).expect("qualified ASCII");
+        let target = if index & 0x8000_0000 != 0 {
+            self.str_vars
+                .get(&(index & 0x7fff_ffff))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            self.resolve_string(index)
+        };
+        let mut external = None;
         let name = if let Some((prefix, name)) = target.split_once("::") {
             if !prefix.is_empty() {
-                if prefix.len() != 7
+                if !prefix.is_ascii()
+                    || prefix.len() != 7
                     || !prefix[..3].eq_ignore_ascii_case("scr")
                     || !prefix[3..].bytes().all(|b| b.is_ascii_digit())
                 {
@@ -274,23 +443,49 @@ impl<'a> Vm<'a> {
                 }
                 let id = prefix[3..].parse::<u32>().expect("four decimal digits");
                 if id != self.image.id() {
-                    return Err(Stop::UnsupportedNamedTarget);
+                    let Some(resolver) = self.script_resolver else {
+                        return Err(Stop::UnsupportedNamedTarget);
+                    };
+                    let Some(resolved) = resolver.image(id) else {
+                        return Ok(None);
+                    };
+                    let Some(image) = ScriptImage::parse(resolved.bytes) else {
+                        return Ok(None);
+                    };
+                    if image.id() != id {
+                        return Ok(None);
+                    }
+                    external = Some((image, resolved.authored_digest));
                 }
             }
             name
         } else {
-            target
+            &target
         };
-        Ok(self
-            .image
+        let image = external.as_ref().map_or(&self.image, |(image, _)| image);
+        let pc = image
             .functions()
             .iter()
-            .find(|f| {
-                f.raw_name == name.as_bytes()
+            .enumerate()
+            .find(|(index, f)| {
+                image.decoded_function_name(*index) == Some(name)
                     && f.entry_pc + 2 <= f.end_pc
-                    && f.end_pc <= self.image.code().len()
+                    && f.end_pc <= image.code().len()
             })
-            .map(|f| f.entry_pc as i64))
+            .map(|(_, f)| f.entry_pc as i64);
+        if pc.is_some()
+            && let Some((_, digest)) = &external
+            && self
+                .text
+                .as_ref()
+                .is_some_and(|text| text.image_digest().is_some())
+            && digest.is_none()
+        {
+            // A real target was found, but hosted identity is unavailable.
+            // Refuse before consuming operands or installing the new image.
+            return Err(Stop::ExternalTextDigestNotBound);
+        }
+        Ok(pc.map(|pc| NamedTarget { pc, external }))
     }
 
     fn push_frame(&mut self) {
@@ -313,7 +508,16 @@ impl<'a> Vm<'a> {
         } else {
             0
         };
-        self.named_depths.pop();
+        let caller = self
+            .named_callers
+            .pop()
+            .expect("named caller at matching frame depth");
+        if let Some((image, digest)) = caller.image {
+            self.image = image;
+            if let Some(text) = &mut self.text {
+                text.replace_image_digest(digest);
+            }
+        }
         self.pc = i64::from(frame.words[2]);
         self.ret_reg = i64::from(frame.words[5]);
         while self.stack.len() < saved {
@@ -348,6 +552,8 @@ impl<'a> Vm<'a> {
 
     fn step_inner(&mut self, host: Option<&dyn TextHost>) -> bool {
         if self.stop.is_some()
+            || self.choice.is_some()
+            || self.timer.blocked()
             || self
                 .text
                 .as_ref()
@@ -364,7 +570,7 @@ impl<'a> Vm<'a> {
             }
         };
         let op = ins.opcode;
-        if !matches!(op, 0x00..=0x0b | 0x0e..=0x10 | 0x13..=0x27 | 0x29..=0x2b | 0x40..=0x42 | 0x45 | 0x49..=0x4a | 0x6d..=0x75 | 0x81..=0x82)
+        if !matches!(op, 0x00..=0x0b | 0x0e..=0x10 | 0x13..=0x2b | 0x40..=0x4a | 0x6d..=0x75 | 0x78 | 0x81..=0x82)
         {
             // Outside this slice do not pretend the instruction executed or
             // consume its operand; this is deliberately not a legacy fault
@@ -380,7 +586,7 @@ impl<'a> Vm<'a> {
         if op == 0x06 && (self.frames.len() >= FRAME_LIMIT || self.stack.len() > STACK_LIMIT) {
             return self.fault(cur_pc, Stop::CallStackLimit);
         }
-        if matches!(op, 0x6d..=0x75 | 0x81..=0x82) {
+        if matches!(op, 0x48 | 0x6d..=0x75 | 0x81..=0x82) {
             let Some(calendar) = &self.calendar else {
                 return self.fault(cur_pc, Stop::CalendarNotBound);
             };
@@ -396,19 +602,25 @@ impl<'a> Vm<'a> {
                 }
             }
         }
-        if matches!(op, 0x40..=0x42 | 0x45 | 0x49..=0x4a) {
+        if matches!(op, 0x40..=0x47 | 0x49..=0x4a) {
             let Some(text) = &self.text else {
                 return self.fault(cur_pc, Stop::TextHostNotBound);
             };
             if op == 0x40 && host.is_none() {
                 return self.fault(cur_pc, Stop::TextHostNotBound);
             }
-            if !text.can_dispatch(op) {
+            if !text.can_dispatch(op, *self.stack.last().unwrap_or(&0)) {
                 return self.fault(cur_pc, Stop::TextGenerationExhausted);
             }
         }
         if matches!(op, 0x22 | 0x23) && self.system_flags.is_none() {
             return self.fault(cur_pc, Stop::SystemFlagsNotBound);
+        }
+        if op == 0x78 && self.choice_epoch == u64::MAX {
+            return self.fault(cur_pc, Stop::ChoiceGenerationExhausted);
+        }
+        if op == 0x48 && !self.timer.can_start() {
+            return self.fault(cur_pc, Stop::TimerGenerationExhausted);
         }
         let named_target = if op == 0x07 {
             match self.named_target() {
@@ -450,10 +662,21 @@ impl<'a> Vm<'a> {
             0x07 => {
                 if let Some(target) = named_target {
                     self.push_frame();
-                    self.named_depths.push(self.frames.len());
+                    let caller = target.external.map(|(image, digest)| {
+                        let old_digest = self.text.as_mut().and_then(|text| {
+                            // An analysis session never acquires hosted read identity.
+                            let next = text.image_digest().and(digest);
+                            text.replace_image_digest(next)
+                        });
+                        (std::mem::replace(&mut self.image, image), old_digest)
+                    });
+                    self.named_callers.push(NamedCaller {
+                        depth: self.frames.len(),
+                        image: caller,
+                    });
                     self.ret_reg = 0;
                     self.pop();
-                    self.pc = target;
+                    self.pc = target.pc;
                 } else {
                     self.stop = Some(Stop::UnresolvedNamedCall);
                 }
@@ -492,7 +715,11 @@ impl<'a> Vm<'a> {
             }
             0x0e => {
                 if let Some(frame) = self.frames.pop() {
-                    if self.named_depths.last() == Some(&(self.frames.len() + 1)) {
+                    if self
+                        .named_callers
+                        .last()
+                        .is_some_and(|caller| caller.depth == self.frames.len() + 1)
+                    {
                         self.return_named(frame);
                     } else {
                         self.pc = i64::from(frame.words[2]);
@@ -596,6 +823,12 @@ impl<'a> Vm<'a> {
                     };
                 }
             }
+            0x28 => {
+                let source = self.pop();
+                let index = self.pop();
+                let value = self.resolve_string(source);
+                self.str_vars.insert(index, value);
+            }
             0x29 => {
                 let value = self.pop();
                 self.stack.push(value);
@@ -609,16 +842,45 @@ impl<'a> Vm<'a> {
                     operand,
                     host.expect("checked text host"),
                     self.calendar.as_mut().expect("calendar with text binding"),
+                    |template| strings::interpolate(&template, &self.str_vars),
                 );
             }
             0x41 => self.text.as_mut().expect("checked text binding").newline(),
             0x42 => self.text.as_mut().expect("checked text binding").clear(),
+            0x43 | 0x44 => self
+                .text
+                .as_mut()
+                .expect("checked text binding")
+                .set_visible(op == 0x43),
             0x45 => {
                 let speed = self.pop();
                 self.text
                     .as_mut()
                     .expect("checked text binding")
                     .set_speed(speed);
+            }
+            0x46 => {
+                let novel = self.pop() != 0;
+                self.text
+                    .as_mut()
+                    .expect("checked text binding")
+                    .set_novel_mode(novel);
+            }
+            0x47 => {
+                let row = self.pop();
+                let column = self.pop();
+                self.text
+                    .as_mut()
+                    .expect("checked text binding")
+                    .position(column, row);
+            }
+            0x48 => {
+                let ms = self.pop();
+                self.calendar
+                    .as_mut()
+                    .expect("checked timer calendar")
+                    .add_script_time(ms);
+                self.timer.start(ms);
             }
             0x49 => self
                 .text
@@ -631,6 +893,22 @@ impl<'a> Vm<'a> {
                     .as_mut()
                     .expect("checked text binding")
                     .set_override(enabled);
+            }
+            0x78 => {
+                let c3 = self.pop();
+                let c2 = self.pop();
+                let c1 = self.pop();
+                let c0 = self.pop();
+                let operands = [c0, c1, c2, c3];
+                let labels = operands.map(|operand| self.resolve_string(operand));
+                self.choice_epoch += 1;
+                self.choice = Some(ChoiceWait {
+                    epoch: self.choice_epoch,
+                    script_id: self.image.id(),
+                    site: cur_pc,
+                    operands,
+                    labels,
+                });
             }
             0x6d | 0x72 | 0x81 | 0x82 => {
                 let value = self.pop();

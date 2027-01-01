@@ -15,6 +15,13 @@ if [[ "$profile" == wine-input ]]; then
   source_list="$(pwd -P)/tools/ci_wine_input.sources"
 fi
 readonly source_list
+# Siglus Oracle retains its existing image mirror transport, retry count and
+# per-request timeout; only the complete signed plan and phase bounds change.
+apt_retries=1 apt_transport_timeout=20
+if [[ "$profile" == siglus-oracle ]]; then
+  apt_retries=2 apt_transport_timeout=45
+fi
+readonly apt_retries apt_transport_timeout
 readonly -a apt_sources=(
   -o Dir::Etc::sourcelist="$source_list"
   -o Dir::Etc::sourceparts=-
@@ -22,9 +29,9 @@ readonly -a apt_sources=(
   -o Acquire::AllowWeakRepositories=false
   -o APT::Get::AllowUnauthenticated=false
   -o Acquire::Languages=none
-  -o Acquire::Retries=1
-  -o Acquire::http::Timeout=20
-  -o Acquire::https::Timeout=20
+  -o Acquire::Retries="$apt_retries"
+  -o Acquire::http::Timeout="$apt_transport_timeout"
+  -o Acquire::https::Timeout="$apt_transport_timeout"
 )
 case "$profile" in
   synthetic)
@@ -46,6 +53,15 @@ case "$profile" in
       python3-pil python3-numpy libxtst6)
     readonly work_prefix=urgal-wine32-input
     ;;
+  siglus-oracle)
+    readonly -a packages=(build-essential cmake pkg-config libasound2-dev
+      xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0
+      libxkbcommon-x11-0 libxkbcommon0
+      libvulkan1 mesa-vulkan-drivers vulkan-tools
+      libegl1 libgles2 libgl1-mesa-dri libglx-mesa0
+      unzip curl fonts-dejavu-core ffmpeg)
+    readonly work_prefix=urgal-siglus-oracle
+    ;;
   runtime-mesa)
     readonly -a packages=(build-essential binutils cmake curl git patch python3 unzip
       xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils)
@@ -62,6 +78,11 @@ readonly helper=tools/ci_signed_apt_cache.py
 # successful 226s package transfer on a slow mirror; allow bounded longer
 # acquisition without turning that success into an artificial failure.
 case "$profile" in
+  siglus-oracle)
+    # Hosted #2256 media metadata took 60s and remaining package bytes took
+    # 488s. Keep a bounded substantial margin inside its original 30m job.
+    readonly metadata_budget=180 plan_budget=30 restore_budget=30 download_seconds=720 install_budget=180 phase_prefix=SIGLUS_ORACLE_APT
+    ;;
   runtime-mesa)
     readonly metadata_budget=90 plan_budget=30 restore_budget=30 download_seconds=360 install_budget=180 phase_prefix=RUNTIME_MESA_APT
     ;;
@@ -133,6 +154,8 @@ case "${1:-}" in
       ' signed-metadata "$phase_prefix" apt-get "${apt_sources[@]}" \
         -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 \
         -o APT::Update::Error-Mode=any update -q
+    elif [[ "$profile" == siglus-oracle ]]; then
+      bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
     else
       bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
     fi
@@ -204,5 +227,5 @@ case "${1:-}" in
       fi
     fi
     ;;
-  *) echo 'usage: ci_wine32_apt.sh {plan|install} [synthetic|copyarea|wine-input|runtime-mesa|rgb565]' >&2; exit 2 ;;
+  *) echo 'usage: ci_wine32_apt.sh {plan|install} [synthetic|copyarea|wine-input|runtime-mesa|rgb565|siglus-oracle]' >&2; exit 2 ;;
 esac
