@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -8,10 +9,12 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
-from ci_route import POLICY, glob_matches, selects
+from ci_route import (POLICY, comparison_paths, expected_groups, glob_matches,
+                      group_rules, public_plan, selects, validate_group_results)
 
 
 class CiRoutes(unittest.TestCase):
@@ -19,7 +22,7 @@ class CiRoutes(unittest.TestCase):
 
     def selected(self, group, event, branch="main", paths=(), manual=""):
         return {
-            lane for lane, rule in self.rules[group].items()
+            lane for lane, rule in group_rules(self.rules, group).items()
             if selects(rule, event, branch, paths, manual, lane)
         }
 
@@ -47,7 +50,9 @@ class CiRoutes(unittest.TestCase):
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text(encoding="utf-8")
         self.assertIn("phase: [direct, generated-0, generated-1, generated-2, generated-3]", workflow)
         self.assertIn("fail-fast: false", workflow)
-        self.assertIn("needs: build-and-test-shards", workflow)
+        self.assertIn("needs: [scope, build-and-test-shards]", workflow)
+        self.assertIn("needs: scope\n    if: needs.scope.outputs.run_full_regression == 'true'", workflow)
+        self.assertIn("always() && needs.scope.result == 'success' && needs.scope.outputs.run_full_regression == 'true'", workflow)
         self.assertIn('test "$SHARDS_RESULT" = success', workflow)
         self.assertIn("BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}", workflow)
 
@@ -94,13 +99,178 @@ class CiRoutes(unittest.TestCase):
                    RUN_FULL_REGRESSION="false", RUN_CODEC_SANITIZERS="false",
                    QUICK_GUARDS_RESULT="skipped", FULL_REGRESSION_RESULT="skipped",
                    CODEC_SANITIZERS_RESULT="skipped", CODEC_ARM64_RESULT="skipped")
-        for required in ("true", "false"):
+        for label, quick, full, sanitized in (
+                ("docs-only", "false", "false", "false"),
+                ("quick-only", "true", "false", "false"),
+                ("full", "true", "true", "false"),
+                ("full-policy-or-unknown", "true", "true", "true")):
+            selected = dict(RUN_QUICK_GUARDS=quick, RUN_FULL_REGRESSION=full,
+                            RUN_CODEC_SANITIZERS=sanitized,
+                            QUICK_GUARDS_RESULT="success" if quick == "true" else "skipped",
+                            FULL_REGRESSION_RESULT="success" if full == "true" else "skipped",
+                            CODEC_SANITIZERS_RESULT="success" if sanitized == "true" else "skipped",
+                            CODEC_ARM64_RESULT="success" if sanitized == "true" else "skipped")
             for result in ("failure", "cancelled", "skipped", "success"):
                 proc = subprocess.run(["bash", "-c", check],
-                    env=dict(env, BUILD_AND_TEST_REQUIRED=required, BUILD_AND_TEST_RESULT=result),
+                    env=dict(env, **selected, BUILD_AND_TEST_RESULT=result),
                     capture_output=True)
-                self.assertEqual(proc.returncode == 0,
-                                 result == ("success" if required == "true" else "skipped"))
+                with self.subTest(scope=label, result=result):
+                    self.assertEqual(proc.returncode == 0,
+                                     result == ("success" if full == "true" else "skipped"))
+        for bad in (dict(RUN_FULL_REGRESSION=""), dict(RUN_QUICK_GUARDS=""),
+                    dict(RUN_CODEC_SANITIZERS="unknown"),
+                    dict(RUN_FULL_REGRESSION="true", RUN_QUICK_GUARDS="false"),
+                    dict(RUN_CODEC_SANITIZERS="true", RUN_FULL_REGRESSION="false"),
+                    dict(SCOPE_RESULT="failure")):
+            proc = subprocess.run(["bash", "-c", check],
+                env=dict(env, **bad, BUILD_AND_TEST_RESULT="skipped"), capture_output=True)
+            self.assertNotEqual(proc.returncode, 0, bad)
+
+    def test_unified_scope_docs_unknown_control_manual_and_results(self):
+        cases = [
+            ("docs", "pull_request", ["docs/CI.md", "native/cores/siglus/README.md"], "full-regression"),
+            ("docs", "push", [], "full-regression"),
+            ("full", "pull_request", None, "full-regression"),
+            ("full", "pull_request", ["new_unclassified_engine.dat"], "full-regression"),
+            ("full", "pull_request", ["engines/new_engine/core.gd"], "full-regression"),
+            ("full", "pull_request", ["tools/ci_route_policy.json"], "full-regression"),
+            ("full", "push", [".github/workflows/platform-probes.yml"], "full-regression"),
+            ("full", "workflow_dispatch", [], "full-regression"),
+            ("quick", "workflow_dispatch", [], "quick-guards"),
+        ]
+        for scope, event, paths, manual in cases:
+            with self.subTest(event=event, paths=paths, manual=manual):
+                plan = public_plan(self.rules, event, "main", paths, manual)
+                self.assertEqual(plan["scope"], scope)
+                picked = expected_groups(self.rules, plan)
+                self.assertEqual(sum(picked.values()), len(picked) if scope == "full" else
+                                 1 if scope == "quick" else 0)
+                actual = {lane: "success" if enabled else "skipped" for lane, enabled in picked.items()}
+                validate_group_results(self.rules, plan, actual)
+                for lane, enabled in picked.items():
+                    for status in ("failure", "cancelled", "skipped" if enabled else "success"):
+                        with self.assertRaises(ValueError):
+                            validate_group_results(self.rules, plan, {**actual, lane: status})
+                with self.assertRaises(ValueError):
+                    validate_group_results(self.rules, plan, {})
+        plan = public_plan(self.rules, "workflow_dispatch", "main", [])
+        plan["core"]["siglus"] = False
+        with self.assertRaises(ValueError):
+            expected_groups(self.rules, plan)
+        plan = public_plan(self.rules, "workflow_dispatch", "main", [])
+        del plan["android"]["urgal"]
+        with self.assertRaises(ValueError):
+            expected_groups(self.rules, plan)
+
+    def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
+        root = POLICY.parents[1]
+        for lane, name in (("siglus", "siglus-core-ci"), ("ethornell", "ethornell-core-ci"),
+                           ("native_public", "native-runtime-profile")):
+            source = (root / ".github/workflows" / (name + ".yml")).read_text(encoding="utf-8")
+            match = re.search(r"(?m)^  pull_request:\n    paths:\n((?:      - [^\n]+\n)+)", source)
+            self.assertIsNotNone(match, lane)
+            paths = [line.removeprefix("      - ").strip("\"'") for line in match[1].splitlines()]
+            self.assertEqual(set(paths), set(self.rules["public"]["core_paths"][lane]))
+        for event in ("pull_request", "push"):
+            siglus = public_plan(self.rules, event, "main", ["native/cores/siglus/src/lib.rs"])
+            self.assertEqual(siglus["scope"], "applicable")
+            self.assertTrue(siglus["core"]["siglus"] and siglus["core"]["native_public"])
+            self.assertTrue(siglus["android"]["siglus_packaging"])
+            self.assertFalse(siglus["core"]["ethornell"])
+            eth = public_plan(self.rules, event, "main", ["native/cores/ethornell/src/render_plan.rs"])
+            self.assertTrue(eth["core"]["ethornell"] and eth["core"]["native_public"])
+            self.assertFalse(eth["core"]["siglus"])
+            entis = public_plan(self.rules, event, "main", ["apps/entis/godot_port/scripts/csx_host.gd"])
+            self.assertTrue(entis["android"]["urgal"] and entis["android"]["entis"])
+            self.assertTrue(entis["platform"]["windows_entis"])
+        shared = public_plan(self.rules, "pull_request", "main",
+                             ["addons/urgal_core/render/urgal_rd_affine_executor.gd"])
+        self.assertTrue(shared["core"]["siglus"] and shared["core"]["ethornell"])
+        self.assertNotIn("ethornell_preview", shared["android"])
+        preview = copy.deepcopy(self.rules)
+        preview["android"]["ethornell_preview"] = {
+            "pull_request": {"branches": ["main"], "paths": ["engines/ethornell/**"]},
+            "workflow_dispatch": True,
+        }
+        for path in ("native/cores/host/src/vfs.rs",
+                     "addons/urgal_core/render/urgal_rd_affine_executor.gd"):
+            plan = public_plan(preview, "pull_request", "main", [path])
+            self.assertTrue(plan["android"]["ethornell_preview"])
+        self.assertTrue(selects(group_rules(preview, "android")["ethornell_preview"],
+                                "workflow_dispatch", "", [], "ethornell_preview", "ethornell_preview"))
+
+    def test_unified_cli_outputs_validate_exact_top_group_results(self):
+        entry = POLICY.with_name("ci_route.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            event = root / "event.json"
+            event.write_text("{}")
+            output = root / "output"
+            for mode in ("quick-guards", "full-regression"):
+                env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",
+                           GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output),
+                           REGRESSION_MODE=mode)
+                output.unlink(missing_ok=True)
+                subprocess.run(["python3", "-B", str(entry), "all"], env=env,
+                               check=True, capture_output=True)
+                text = output.read_text().removeprefix("scope_json=").strip()
+                plan = json.loads(text)
+                flags = expected_groups(self.rules, plan)
+                exact = {name: "success" if value else "skipped" for name, value in flags.items()}
+                good = dict(env, CI_SCOPE_JSON=text, CI_GROUP_RESULTS_JSON=json.dumps(exact))
+                subprocess.run(["python3", "-B", str(entry), "verify"], env=good,
+                               check=True, capture_output=True)
+                rejected = dict(good, CI_GROUP_RESULTS_JSON=json.dumps({**exact, "runtime": "cancelled"}))
+                self.assertNotEqual(subprocess.run(["python3", "-B", str(entry), "verify"],
+                    env=rejected, capture_output=True).returncode, 0)
+    def test_exact_comparison_includes_more_than_first_300_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "base.md").write_text("base\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            for n in range(350):
+                (root / f"a-{n:03}.md").write_text("doc\n")
+            code = root / "z-code.gd"
+            code.write_text("extends Node\n")
+            git("add", ".")
+            git("commit", "-qm", "wide patch")
+            head = git("rev-parse", "HEAD")
+            original = Path.cwd()
+            try:
+                os.chdir(directory)
+                paths = comparison_paths(base, head, pull_request=True)
+                self.assertIsNotNone(paths)
+                self.assertEqual(len(paths), 351)
+                self.assertIn("z-code.gd", paths)
+                plan = public_plan(self.rules, "pull_request", "main", paths)
+                self.assertEqual(plan["scope"], "full")
+                self.assertIsNone(comparison_paths("f" * 40, head, pull_request=True))
+                with mock.patch("ci_route.git_query", side_effect=[
+                        subprocess.CompletedProcess([], 0, b"", b""),
+                        subprocess.CompletedProcess([], 0, b"", b""),
+                        subprocess.CompletedProcess([], 0, b"1" * 40 + b"\n" + b"2" * 40 + b"\n", b"")]):
+                    self.assertIsNone(comparison_paths(base, head, pull_request=True))
+            finally:
+                os.chdir(original)
+
+    def test_wine_package_dependencies_retain_the_real_platform_lane(self):
+        for path in ("tools/ci_wine32_apt.sh", "tools/ci_signed_apt_cache.py", "tools/test_ci_signed_apt_cache.py"):
+            for event in ("pull_request", "push"):
+                self.assertIn("win32", self.selected("platform", event, paths=[path]))
+                self.assertNotIn("win32", self.selected("platform", event, branch="experiment", paths=[path]))
+        workflow = (POLICY.parents[1] / ".github/workflows/platform-probes.yml").read_text()
+        wine = workflow.split("\n  synthetic:\n", 1)[1].split("\n  copyarea:\n", 1)[0]
+        self.assertIn('run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"', wine)
+        self.assertLess(wine.index("run: bash tools/hosted_synthetic/run.sh"), wine.index("uses: actions/cache/save@"))
+        self.assertIn("if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", wine)
+        self.assertIn("steps.wine_install.outputs.cache_ready == 'true'", wine)
 
     def test_single_and_recursive_wildcards_differ(self):
         self.assertTrue(glob_matches("tools/a.mpg", "tools/*.mpg"))
@@ -333,7 +503,7 @@ class CiRoutes(unittest.TestCase):
         self.assertNotIn("private_release_assets.py native-profile", step)
 
     def test_a_general_doc_does_not_trigger_platform_probes(self):
-        for group in self.rules:
+        for group in ("android", "platform"):
             self.assertEqual(self.selected(group, "pull_request", paths=["docs/GENERAL.md"]), set())
 
     def test_branch_filters_and_original_triggers_survive(self):
@@ -351,7 +521,7 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "pull_request", paths=["docs/android-host.md"]), set())
         self.assertEqual(self.selected("android", "pull_request", paths=["engines/kogado_hy/mobile/hy_perf_probe.gd"]), {"urgal"})
         self.assertEqual(self.selected("android", "pull_request", paths=["tools/android_saf_probe/read_provider.gd"]), {"urgal"})
-        self.assertEqual(self.selected("android", "pull_request", paths=["apps/entis/godot_port/tools/codec/codec.cpp"]), {"bionic"})
+        self.assertEqual(self.selected("android", "pull_request", paths=["apps/entis/godot_port/tools/codec/codec.cpp"]), {"urgal", "entis", "bionic"})
 
 
 class CiBoundaries(unittest.TestCase):

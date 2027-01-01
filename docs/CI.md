@@ -66,12 +66,62 @@ Full local validation still runs all cases with at most two workers;
 `generated-3`) or `direct` reproduces one phase. A clean checkout is required
 for each phase. The shard matrix fails if any selected job fails, cancels or
 does not finish; the original build-and-test check and Runtime CI result
-remain aggregate checks. The final result requires success on PR/push/full
-dispatch and only accepts a skipped build on quick-only dispatch. On a cold
+remain aggregate checks. Both the matrix and the preserved result name use
+the same merge-base scope output: Markdown-only or empty diffs skip the
+heavy build; manual quick selects guards only; full/code or unknown history
+requires every full build shard. Scope outputs must be complete booleans and
+control-plane route policy changes require codec sanitizers too. On a cold
 canonical-main package-cache seed,
 only the direct job may stage the signed public package bytes in a
 same-run artifact; cache publication still waits for successful completion
 of every shard, and future runs requalify each byte with the signed APT plan.
+
+The public `win32` platform lane keeps the same actual Wine32, X11 and Godot
+fixture. Signed Noble metadata has a 90-second bound; package planning,
+network acquisition and local installation have separate phase receipts and
+limits (30, 180 and 180 seconds respectively). The optional package-byte
+cache uses a normalized current SHA256 plan fingerprint, not a cached plan.
+Stale candidates must be requalified before APT installs missing bytes using
+its normal signed repositories. Only a successful canonical-main push may
+save one complete public package set for that plan. No test result is cached.
+A dependency timeout is a red provisioning failure, not a skipped test.
+
+## Public dependency route authority (migration stage)
+
+The existing runtime shell entrypoint delegates to `tools/ci_route.py`;
+Android and Platform retain their named manual selectors. The `all`
+command stages a complete, typed public plan for a future unified caller;
+`verify` checks exact required group outcomes. Existing workflow triggers
+are not removed in this stage. The public core path sets are checked
+against the direct-trigger files until those files become reusable jobs.
+
+| Changed source | Required public consumers in the cumulative plan |
+| --- | --- |
+| Only Markdown or empty exact diff | Scope/admission and final result, no heavy group |
+| Missing/ambiguous history, unclassified source, CI control-plane edits | All public groups (including native codecs and ARM) |
+| Hy player/leaf | Full Runtime initially; applicable Windows/Hy and Android Urgal |
+| Entis source/codec | Full Runtime, applicable Entis Windows and Android exports; codec native/sanitizer/Bionic/LOT when relevant |
+| Siglus native leaf | Full Runtime, Siglus CPU/WGPU, generated native contract, Windows Siglus and Android Siglus package |
+| Ethornell native leaf | Full Runtime, Ethornell embedded/Linux/Windows/ARM and independent GPU; actual preview APK lane where configured |
+| Shared core/render/host/launcher | Every affected engine and package consumer, including shared Ethornell preview dependencies after that lane lands |
+| Unified manual quick/full | Quick guards only / every public group; existing named component manual choices remain available |
+
+These are complete base-to-head dependencies, not the most recent commit.
+Known source still runs the full Runtime inventory initially, including its
+cross-engine tests. Narrower runtime groups require a later audited
+dependency inventory; no prior method is removed. The `native_public`
+group represents only the generated canary and contract, not original
+launch or private resources. All real original/profile/release workflows
+remain separately dispatched under their existing owner/main boundaries.
+The ordinary Android package job keeps its current same-repository PR /
+explicit manual authorization; a reusable call must not turn an external
+fork into a trusted package source. A package consumer selected by the
+public plan but disallowed by that gate is partial, not a passing full
+result. To qualify it, maintainers can review and import the exact
+candidate tree into a normal same-repository integration branch/PR, then
+run the complete selected public acceptance on that branch. Do not grant
+private workflow privileges, use a stale receipt from another run, or
+treat an unauthorized skipped package as success.
 
 For workflow edits run [actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
 over all workflow YAML files. The Python layout checks and route tests are
@@ -334,6 +384,8 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 ## Durable tool admissions
 
+- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory.
+
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
 - `tools/runtime_compare/native/siglus_proc1_source.js`: exact admitted original Siglus scheduler type-1 executable-code source decoder and passive same-owner/thread closed-visit marker, loaded only by the existing owned native adapter; mandatory generated Node controls in `test_siglus_spss_wait.js` cover bounded direct branches, pointer provenance, false type inference and marker refusal. No raw code/content export, action admission, guest calls or stock execution in CI.
@@ -361,7 +413,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/android_saf_probe/test_read_provider.gd`: pure opaque-tree and actual local FileAccess contracts, including sparse 64-bit seek and nonseekable negative; no Android acceptance.
 - `tools/android_saf_probe/test_witness.gd`: ordinary generated native C++ host and Siglus core through physical and delegated readers, wrong fixture marker/digest controls; not Android/stock parity.
 
-- `tools/ci_signed_apt_cache.py`: Runtime Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. One immutable cache key is seeded only by a complete validated canonical main build-and-test job; update the key when measured useful coverage declines. Full workflow status still governs merge.
+- `tools/ci_signed_apt_cache.py`: Runtime and Platform Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. The Runtime immutable key is seeded only by complete validated canonical-main build-and-test; update that key when measured useful coverage declines. Wine32 uses a separate current-plan fingerprint key and publishes only after the real canonical-main fixture passes. Full workflow status still governs merge.
 - `tools/test_ci_signed_apt_cache.py`: generated package-byte and plan admission controls covering same-size corruption, stale/missing data, path/link refusal, invalid or duplicate records and exact copied bytes. No package acquisition, installation or game resources.
 
 - `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.

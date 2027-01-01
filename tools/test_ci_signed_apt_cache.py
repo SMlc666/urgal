@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from ci_signed_apt_cache import parse_plan, transfer
+from ci_signed_apt_cache import parse_plan, plan_fingerprint, transfer
 
 
 def row(name, payload, url="http://archive.ubuntu.com/ubuntu/pool/pkg.deb"):
@@ -80,6 +80,32 @@ class SignedPackageCache(unittest.TestCase):
         self.assertIn(b"package plan qualified: 1 packages", result.stdout)
         self.assertIn(b"input directory absent", result.stdout)
         self.assertIn(b"verified 0/1 packages", result.stdout)
+
+    def test_fingerprint_normalizes_transport_and_order_not_signed_identity(self):
+        reverse = parse_plan(row("b_2_all.deb", self.b, "https://example.invalid/pool/b.deb")
+                             + row("a_1_amd64.deb", self.a, "file:/other/pool/a.deb"))
+        key = plan_fingerprint(self.rows)
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(key, plan_fingerprint(reverse))
+        for changed in (row("a_2_amd64.deb", self.a) + row("b_2_all.deb", self.b),
+                        row("a_1_amd64.deb", self.a + b"!") + row("b_2_all.deb", self.b),
+                        row("a_1_amd64.deb", b"x" + self.a[1:]) + row("b_2_all.deb", self.b)):
+            self.assertNotEqual(key, plan_fingerprint(parse_plan(changed)))
+
+    def test_fingerprint_cli_refuses_unqualified_plan_without_emitting_key(self):
+        script = Path(__file__).with_name("ci_signed_apt_cache.py")
+        plan = self.root / "plan"
+        data = row("a_1_amd64.deb", self.a)
+        plan.write_bytes(data)
+        result = subprocess.run([sys.executable, "-I", str(script), "fingerprint", str(plan)],
+                                capture_output=True, check=False, timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip().decode(), plan_fingerprint(parse_plan(data)))
+        plan.write_bytes(data.replace(b"SHA256:", b"MD5Sum:"))
+        result = subprocess.run([sys.executable, "-I", str(script), "fingerprint", str(plan)],
+                                capture_output=True, check=False, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
 
     def test_exact_bytes_roundtrip(self):
         self.blob(0).write_bytes(self.a)

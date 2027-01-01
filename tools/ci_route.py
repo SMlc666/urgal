@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Select the previous asset-free checks by event/paths without sharing secrets."""
+"""Route the asset-free checks from one exact cumulative Git comparison."""
 from __future__ import annotations
 
 import argparse
+import copy
 import fnmatch
 import json
 import os
@@ -13,15 +14,19 @@ import subprocess
 
 SHA = re.compile(r"[0-9a-f]{40}")
 POLICY = Path(__file__).with_name("ci_route_policy.json")
+RUNTIME_FLAGS = ("run_quick_guards", "run_full_regression", "run_codec_sanitizers")
+CORE_LANES = ("siglus", "ethornell", "native_public")
 
 
 def glob_matches(path: str, pattern: str) -> bool:
     """Subset of Actions path globs used by the current policy: * or **."""
-    result = []
     parts = re.split(r"(\*\*|\*)", pattern)
-    for piece in parts:
-        result.append({"*": "[^/]*", "**": ".*"}.get(piece, re.escape(piece)))
+    result = [{"*": "[^/]*", "**": ".*"}.get(piece, re.escape(piece)) for piece in parts]
     return re.fullmatch("".join(result), path) is not None
+
+
+def matches_any(path: str, patterns: list[str]) -> bool:
+    return any(glob_matches(path, pattern) for pattern in patterns)
 
 
 def selects(rule: dict, name: str, branch: str, paths: list[str] | None,
@@ -37,52 +42,245 @@ def selects(rule: dict, name: str, branch: str, paths: list[str] | None,
         return False
     filters = selector.get("paths")
     # Missing history is not enough information to declare a check unneeded.
-    return paths is None or not filters or any(
-        glob_matches(path, glob) for path in paths for glob in filters
-    )
+    if paths is None:
+        return True
+    non_docs = [path for path in paths if not path.endswith(".md")]
+    return bool(non_docs) and (not filters or any(matches_any(path, filters) for path in non_docs))
+
+
+def group_rules(policy: dict, group: str) -> dict:
+    rules = copy.deepcopy(policy[group])
+    if group == "android":
+        # Preview is a real lane only after its source lands. Do not claim a
+        # job exists on branches without the lane definition.
+        for lane, additions in policy["public"]["optional_android_consumers"].items():
+            if lane in rules:
+                paths = rules[lane]["pull_request"]["paths"]
+                paths.extend(path for path in additions if path not in paths)
+    return rules
+
+
+def git_query(*args: str) -> subprocess.CompletedProcess[bytes] | None:
+    try:
+        return subprocess.run(["git", *args], check=False, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def comparison_paths(left: str, right: str, *, pull_request: bool) -> list[str] | None:
+    """Unique merge-base for PRs, exact old/new tips for pushes; no rename folding."""
+    if any(not isinstance(sha, str) or not SHA.fullmatch(sha) or sha == "0" * 40
+           for sha in (left, right)):
+        return None
+    for sha in (left, right):
+        found = git_query("cat-file", "-e", sha + "^{commit}")
+        if found is None or found.returncode:
+            return None
+    if pull_request:
+        merge = git_query("merge-base", "--all", left, right)
+        if merge is None or merge.returncode:
+            return None
+        bases = merge.stdout.decode("ascii", errors="replace").splitlines()
+        if len(bases) != 1 or not SHA.fullmatch(bases[0]):
+            return None
+        left = bases[0]
+    check = git_query("diff", "--check", left, right, "--")
+    if check is None:
+        return None
+    if check.returncode:
+        raise SystemExit("Git diff --check did not pass:\n" +
+                         os.fsdecode(check.stdout + check.stderr))
+    process = git_query("diff", "--name-only", "--no-renames", "-z", left, right, "--")
+    if process is None or process.returncode:
+        print("Git comparison unavailable; all applicable asset-free checks will run.")
+        return None
+    return [os.fsdecode(item) for item in process.stdout.split(b"\0") if item]
 
 
 def changed_paths(event_name: str, payload: dict) -> tuple[str, list[str] | None]:
-    if event_name == "pull_request":
-        ref = payload["pull_request"]
-        base, head = ref["base"], ref["head"]
-        branch, left, right = base["ref"], base["sha"], head["sha"]
-        sep = "..."
-    elif event_name == "push":
-        branch = payload["ref"].removeprefix("refs/heads/")
-        left, right = payload["before"], payload["after"]
-        sep = ".."
-    else:
+    try:
+        if event_name == "pull_request":
+            ref = payload["pull_request"]
+            base, head = ref["base"], ref["head"]
+            return base["ref"], comparison_paths(base["sha"], head["sha"], pull_request=True)
+        if event_name == "push":
+            branch = payload["ref"].removeprefix("refs/heads/")
+            return branch, comparison_paths(payload["before"], payload["after"], pull_request=False)
+    except (KeyError, TypeError, AttributeError):
+        # Malformed/missing event history cannot authorize a skip.
+        return "main", None
+    if event_name == "workflow_dispatch":
         return "", []
-    if any(not SHA.fullmatch(sha) or sha == "0" * 40 for sha in (left, right)):
-        return branch, None
-    process = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", left + sep + right, "--"],
-        check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-    )
-    if process.returncode != 0:
-        print("Git comparison unavailable; all branch-eligible asset-free checks will run.")
-        return branch, None
-    return branch, [os.fsdecode(item) for item in process.stdout.split(b"\0") if item]
+    raise SystemExit(f"Unsupported CI event {event_name!r}")
+
+
+def runtime_scope(policy: dict, event_name: str, paths: list[str] | None,
+                  manual: str) -> dict[str, bool]:
+    if event_name == "workflow_dispatch":
+        if manual not in ("quick-guards", "full-regression"):
+            raise SystemExit(f"Unsupported workflow_dispatch regression_mode: {manual!r}")
+        full = manual == "full-regression"
+        return dict(zip(RUNTIME_FLAGS, (True, full, full)))
+    if event_name not in ("pull_request", "push"):
+        raise SystemExit(f"Unsupported Runtime CI event {event_name!r}")
+    if paths is None:
+        return dict.fromkeys(RUNTIME_FLAGS, True)
+    non_docs = [path.removeprefix("apps/entis/") for path in paths
+                if not path.endswith(".md")]
+    if not non_docs:
+        return dict.fromkeys(RUNTIME_FLAGS, False)
+    # Preserve the old shell case semantics: * matches across slash here.
+    codec = any(fnmatch.fnmatchcase(path, pattern) for path in non_docs
+                for pattern in policy["public"]["runtime_codec_case_paths"])
+    return dict(zip(RUNTIME_FLAGS, (True, True, codec)))
+
+
+def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
+                manual: str = "full-regression") -> dict:
+    """Proposed caller plan; no protected-original lane is reachable here."""
+    android, platform = (group_rules(policy, group) for group in ("android", "platform"))
+    core = policy["public"]["core_paths"]
+    if set(core) != set(CORE_LANES):
+        raise SystemExit("Public core lane schema is incomplete")
+    runtime = runtime_scope(policy, event, paths, manual)
+    full = paths is None or (event == "workflow_dispatch" and manual == "full-regression")
+    non_docs = [path for path in (paths or []) if not path.endswith(".md")]
+    if event != "workflow_dispatch" and non_docs:
+        controls = policy["public"]["control_plane_paths"]
+        # Until every consumer is explicitly mapped, new/unclassified source
+        # takes the full public set rather than guessing it can be skipped.
+        known = list(policy["public"]["runtime_only_paths"])
+        known += [pattern for patterns in core.values() for pattern in patterns]
+        known += [pattern for group in (android, platform) for rule in group.values()
+                  for event_name in ("pull_request", "push")
+                  for pattern in rule.get(event_name, {}).get("paths", [])]
+        known_engines = ("kogado_hy", "entis_gls", "siglus", "ethornell")
+        def unknown(path: str) -> bool:
+            if path.startswith("engines/") and path.count("/") >= 2:
+                if path.split("/")[1] not in known_engines:
+                    return True
+            return not matches_any(path, known)
+        full = (full or any(matches_any(path, controls) for path in non_docs)
+                or any(unknown(path) for path in non_docs))
+    if full:
+        runtime = dict.fromkeys(RUNTIME_FLAGS, True)
+    # Main pushes use the PR dependency closure as well as any existing
+    # push-specific lane. A direct accepted main edit cannot miss packaging.
+    def picked(rule: dict, lane: str) -> bool:
+        if full:
+            return True
+        if event == "workflow_dispatch" or not non_docs:
+            return False
+        return (selects(rule, event, branch, non_docs, "", lane) or
+                (event == "push" and branch == "main" and
+                 selects(rule, "pull_request", branch, non_docs, "", lane)))
+    return {
+        "version": 1,
+        "scope": ("full" if full else "quick" if event == "workflow_dispatch" else
+                  "applicable" if non_docs else "docs"),
+        "runtime": runtime,
+        "android": {lane: picked(rule, lane) for lane, rule in android.items()},
+        "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
+        "core": {lane: full or (event != "workflow_dispatch" and
+                  any(matches_any(path, patterns) for path in non_docs))
+                 for lane, patterns in core.items()},
+    }
+
+
+def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
+    schemas = {
+        "runtime": set(RUNTIME_FLAGS), "android": set(policy["android"]),
+        "platform": set(policy["platform"]), "core": set(CORE_LANES),
+    }
+    if (not isinstance(plan, dict) or set(plan) != {"version", "scope", *schemas}
+            or plan.get("version") != 1
+            or plan.get("scope") not in ("full", "quick", "applicable", "docs")):
+        raise ValueError("Unknown CI route plan")
+    for group, lanes in schemas.items():
+        flags = plan.get(group)
+        if not isinstance(flags, dict) or set(flags) != lanes or any(type(v) is not bool for v in flags.values()):
+            raise ValueError(f"Incomplete or malformed {group} route flags")
+    if plan["runtime"]["run_full_regression"] and not plan["runtime"]["run_quick_guards"]:
+        raise ValueError("Full runtime must include quick guards")
+    if plan["runtime"]["run_codec_sanitizers"] and not plan["runtime"]["run_full_regression"]:
+        raise ValueError("Codec sanitizers must include full runtime")
+    if plan["scope"] == "full" and not all(v for group in schemas for v in plan[group].values()):
+        raise ValueError("Full CI plan omitted a public lane")
+    if plan["scope"] == "docs" and any(v for group in schemas for v in plan[group].values()):
+        raise ValueError("Documentation scope cannot contain heavy lanes")
+    if plan["scope"] == "applicable" and not plan["runtime"]["run_full_regression"]:
+        raise ValueError("Source-changing scope must include full runtime")
+    if plan["scope"] == "quick" and (
+            plan["runtime"] != dict(zip(RUNTIME_FLAGS, (True, False, False))) or
+            any(v for group in ("android", "platform", "core") for v in plan[group].values())):
+        raise ValueError("Quick scope cannot satisfy a full lane")
+    return {**{group: any(plan[group].values()) for group in ("runtime", "android", "platform")},
+            **plan["core"]}
+
+
+def validate_group_results(policy: dict, plan: dict, results: dict) -> None:
+    expected = expected_groups(policy, plan)
+    if not isinstance(results, dict) or set(results) != set(expected):
+        raise ValueError("CI result omitted a public group")
+    failures = {group: results[group] for group, required in expected.items()
+                if results[group] != ("success" if required else "skipped")}
+    if failures:
+        raise ValueError(f"CI groups did not meet selected scope: {failures}")
+
+
+def write_outputs(outputs: dict[str, bool | str]) -> None:
+    lines = [f"{name}={str(value).lower() if type(value) is bool else value}"
+             for name, value in outputs.items()]
+    print("\n".join(lines))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(*lines, sep="\n", file=output)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("android", "platform"))
+    parser.add_argument("group", choices=("android", "platform", "runtime", "all", "verify"))
     args = parser.parse_args()
-    rules = json.loads(POLICY.read_text(encoding="utf-8"))[args.group]
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    if args.group == "verify":
+        validate_group_results(policy, json.loads(os.environ["CI_SCOPE_JSON"]),
+                               json.loads(os.environ["CI_GROUP_RESULTS_JSON"]))
+        print("All selected public CI groups passed.")
+        return
+    if args.group == "runtime":
+        # Compatibility entrypoint for the existing shell runner and its
+        # exact synthetic Git scope tests. Same comparison/route authority.
+        event = os.environ["EVENT_NAME"]
+        manual = os.environ.get("REGRESSION_MODE") or "full-regression"
+        paths = None
+        if event == "pull_request":
+            paths = comparison_paths(os.environ.get("PR_BASE_SHA", ""), os.environ.get("PR_HEAD_SHA", ""),
+                                     pull_request=True)
+        elif event == "push":
+            paths = comparison_paths(os.environ.get("PUSH_BEFORE_SHA", ""), os.environ.get("PUSH_AFTER_SHA", ""),
+                                     pull_request=False)
+        write_outputs(runtime_scope(policy, event, paths, manual))
+        return
     event_name = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    branch, paths = changed_paths(event_name, payload)
+    if args.group == "all":
+        plan = public_plan(policy, event_name, branch, paths,
+                           os.environ.get("REGRESSION_MODE") or "full-regression")
+        expected_groups(policy, plan)
+        write_outputs({"scope_json": json.dumps(plan, separators=(",", ":"), sort_keys=True)})
+        return
+    rules = group_rules(policy, args.group)
     manual = os.environ.get("CI_LANE", "")
     if event_name == "workflow_dispatch" and (manual not in rules or not rules[manual].get(event_name)):
         raise SystemExit(f"No manual lane named {manual!r} in {args.group}")
-    branch, paths = changed_paths(event_name, payload)
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        for lane, rule in rules.items():
-            picked = selects(rule, event_name, branch, paths, manual, lane)
-            print(f"{lane}={'true' if picked else 'false'}", file=output)
-            if picked:
-                print(f"Selected {args.group}/{lane}")
+    picked = {lane: selects(rule, event_name, branch, paths, manual, lane)
+              for lane, rule in rules.items()}
+    write_outputs(picked)
+    for lane, enabled in picked.items():
+        if enabled:
+            print(f"Selected {args.group}/{lane}")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 """Real generated X11 Start→PC134-only witness, never authored opening coverage."""
 import argparse
 from contextlib import ExitStack
+import io
 import os
 from pathlib import Path
 import re
@@ -27,6 +28,8 @@ from test_opening_pair import PAUSE, REFS, REVEAL, TITLE
 HERE=Path(__file__).resolve().parent
 CASES={"pass":None,"typed_only":"natural_pc134_visual",
        "stale":"natural_pc134_projection","foreign":"natural_pc134_projection"}
+PHASES=("setup","receiver_ready","start_delivery","projection_file","projection_observe","teardown")
+FAILURES=(OSError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError)
 OUTPUT=("GENERATED_PORT_PC134_X11=PASS start_pairs=1 viewport=OBSERVED typed_wait=OBSERVED "
         "refused_controls=3 prelude=MODELED authored=NOT_RUN")
 
@@ -74,7 +77,7 @@ def verdict(case,attempt,window):
          "fixture_pc134_false_credit")
 
 
-def run(godot,xvfb,case):
+def run(godot,xvfb,case,mark):
     need(case in CASES,"fixture_pc134_mode")
     with ExitStack() as stack:
         run_dir=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="urgal-generated-pc134-"))).resolve()
@@ -101,6 +104,7 @@ def run(godot,xvfb,case):
                              stdout=subprocess.PIPE,stdin=subprocess.PIPE,stderr=subprocess.DEVNULL,
                              bufsize=0,env=env,umask=0o077)
         stack.callback(stop,app)
+        mark("receiver_ready")
         ready=cue(app,READY)
         xid=int(ready[3])
         need(ready[1]==nonce.encode() and int(ready[2])==app.pid and 1<xid<=0x1fffffff,
@@ -145,17 +149,42 @@ def run(godot,xvfb,case):
                  "fixture_pc134_prelude")
             inspected.append(path)
 
+        mark("start_delivery")
         with patch.object(start.opening,"capture",modeled_opening),patch.object(start.opening_pair,"inspect",modeled_visual):
             proof=hook.capture_opening(pair,{"SR_OPENING_VIRTUAL_PAIR":"1"})
         need(len(clicked)==len(inspected)==1 and proof.window is clicked[0],"fixture_pc134_prelude")
+        mark("projection_file")
         age_packet(packet,case,check)
+        mark("projection_observe")
         verdict(case,lambda:gate.observe(proof,check),clicked[0]) # All real production Stage2 primitives.
+        mark("teardown")
         check()
         need(os.write(app.stdin.fileno(),b"Q")==1,"fixture_pc134_pipe")
         check_report(cue(app,REPORT),ready.groups(),"pass") # Same PID/XID saw exactly DU in every case.
         need(app.wait(timeout=3)==0 and server_owned(),"fixture_pc134_teardown")
         tail=app.stdout.read(2049)
         need(len(tail)<=2048 and b"FX_PORT_START_" not in tail,"fixture_pc134_cue")
+
+
+def run_case(case,attempt,*,clock=time.monotonic_ns,stream=None):
+    """Report only generated test labels and a bounded elapsed time on failure."""
+    need(case in CASES,"fixture_pc134_mode")
+    began=clock()
+    phase="setup"
+
+    def mark(name):
+        nonlocal phase
+        need(name in PHASES,"fixture_pc134_phase")
+        phase=name
+
+    try:
+        attempt(mark)
+    except FAILURES as exc:
+        elapsed_ms=max(0,min(120_000,(clock()-began)//1_000_000))
+        print(f"GENERATED_PORT_PC134_X11=NOT_RUN reason={failure_reason(exc)} "
+              f"case={case} phase={phase} elapsed_ms={elapsed_ms}",
+              file=sys.stderr if stream is None else stream,flush=True)
+        raise SystemExit(1) from None
 
 
 class Tests(unittest.TestCase):
@@ -172,6 +201,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(failure_reason(ValueError("fixture_pc134_file")), "fixture_pc134_file")
         for value in ("private/example/path", "natural_pc134_projection\nprivate", "fixture_" + "a"*71):
             self.assertEqual(failure_reason(ValueError(value)), "fixture_pc134_setup")
+
+    def test_generated_failure_labels_are_bounded_and_preserve_exit(self):
+        def fail(mark):
+            mark("projection_observe")
+            raise Unobserved("natural_pc134_projection")
+        sink=io.StringIO()
+        with self.assertRaises(SystemExit) as caught:
+            run_case("pass",fail,clock=iter((1_000_000_000,1_023_000_000)).__next__,stream=sink)
+        self.assertEqual(caught.exception.code,1)
+        self.assertEqual(sink.getvalue(),"GENERATED_PORT_PC134_X11=NOT_RUN reason=natural_pc134_projection "
+                         "case=pass phase=projection_observe elapsed_ms=23\n")
+
+    def test_generated_failure_masks_unknown_details_and_phase(self):
+        for failure in (lambda mark: mark("private/path"),
+                        lambda mark: (_ for _ in ()).throw(ValueError("private/path"))):
+            sink=io.StringIO()
+            with self.assertRaises(SystemExit) as caught:
+                run_case("foreign",failure,clock=iter((0,121_000_000_000)).__next__,stream=sink)
+            self.assertEqual(caught.exception.code,1)
+            self.assertIn("case=foreign phase=setup elapsed_ms=120000",sink.getvalue())
+            self.assertNotIn("private/path",sink.getvalue())
+        self.assertIn("reason=fixture_pc134_setup",sink.getvalue())
+
+    def test_expected_refusals_are_not_reported_as_failures(self):
+        sink=io.StringIO()
+        window=object()
+        def attempt(mark):
+            mark("projection_observe")
+            verdict("stale",lambda:(_ for _ in ()).throw(Unobserved("natural_pc134_projection")),window)
+        run_case("stale",attempt,clock=lambda:0,stream=sink)
+        self.assertEqual(sink.getvalue(),"")
 
     def test_result_must_match_expected_fixed_reason_and_exact_scope(self):
         window=object()
@@ -209,13 +269,13 @@ def main():
     godot,xvfb=(p.resolve(strict=True) for p in (args.godot,args.xvfb))
     need(xvfb.name=="Xvfb","fixture_wrong_xvfb")
     for case in CASES:
-        run(godot,xvfb,case)
+        run_case(case,lambda mark:run(godot,xvfb,case,mark))
     print(OUTPUT)
 
 
 if __name__=="__main__":
     try:
         main()
-    except (OSError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError) as exc:
+    except FAILURES as exc:
         print("GENERATED_PORT_PC134_X11=NOT_RUN reason="+failure_reason(exc),file=sys.stderr)
         raise SystemExit(1) from None

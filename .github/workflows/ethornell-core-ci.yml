@@ -71,6 +71,12 @@ on:
 permissions:
   contents: read
 
+# Superseded revisions of one PR no longer need runner time. Push and
+# manual dispatches remain independent, including owner-only profiles.
+concurrency:
+  group: ethornell-core-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
