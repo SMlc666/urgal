@@ -481,6 +481,8 @@
           "tools/ci_route_policy.json",
           "tools/test_ci_route.py",
           "tools/runtime_compare/windows_save_contract.ps1",
+          "tools/ci_windows_siglus_artifact.py",
+          "tools/test_windows_native_phases.py",
           "tools/install_ci_godot_windows.ps1",
           "tools/runtime_compare/run_siglus_inner_direct.py",
           "tools/private_release_assets.py",

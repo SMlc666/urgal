@@ -66,6 +66,7 @@ jobs:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
+          python3 -B -m unittest discover -s tools -p test_windows_native_phases.py
           if [[ -n "$CI_SCOPE_JSON" ]]; then
             python3 -B tools/ci_route.py emit --lane-group platform --admit-caller
           else
@@ -740,12 +741,16 @@ jobs:
         shell: pwsh
         run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke') -CheckSharedSave
 
-  windows-save:
+  windows-save-phases:
     needs: route
     if: ${{ needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true' }}
-    name: Windows Godot 4.7 native contracts (asset-free)
+    name: Windows native contracts (${{ matrix.phase }})
     runs-on: windows-2025
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: ${{ fromJSON(needs.route.outputs.windows_siglus == 'true' && '["saves","clock"]' || '["saves"]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -754,21 +759,184 @@ jobs:
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
       - name: Materialize the reviewed Siglus source only
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+        if: matrix.phase == 'clock'
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
-      - name: Install stable Rust for the separate production DLL
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+      - name: Install stable Rust for the independent clock test
+        if: matrix.phase == 'clock'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Verify independent Windows Rust host boundary
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+        if: matrix.phase == 'clock'
         shell: pwsh
         run: cargo test --locked --manifest-path native/cores/host/Cargo.toml --target-dir (Join-Path $env:RUNNER_TEMP 'urgal-core-host-rust')
-      - name: Verify native replacement and selected normal Siglus launch
+      - name: Verify selected independent generated Windows contract
         env:
-          CHECK_SIGLUS: ${{ needs.route.outputs.windows_siglus }}
+          CONTRACT_PHASE: ${{ matrix.phase }}
         shell: pwsh
-        run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-save-contract') -CheckSiglus:($env:CHECK_SIGLUS -ceq 'true')
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'urgal-save-contract'
+          $mode = @{}
+          switch -CaseSensitive ($env:CONTRACT_PHASE) {
+            'saves' { $prefix = 'WINDOWS_HY_SAVES=PASS LOCKED_DESTINATION=PRESERVED REAL_REPLACEMENT=PASSED ORIGINAL_DATA=NOT_RUN' }
+            'clock' { $mode.CheckSiglusClock = $true; $prefix = 'WINDOWS_SIGLUS_CLOCK=PASS' }
+            default { throw 'Unknown Windows native contract phase' }
+          }
+          ./tools/runtime_compare/windows_save_contract.ps1 -Scratch $scratch @mode | Tee-Object -Variable receipt
+          if (@($receipt | Where-Object { $_.ToString() -ceq $prefix }).Count -ne 1) { throw 'Missing or duplicate Windows native phase receipt' }
+          if (Test-Path -LiteralPath $scratch) { throw 'Windows contract scratch was not removed' }
+
+  windows-siglus-build:
+    needs: route
+    if: needs.route.outputs.windows_siglus == 'true'
+    name: Windows Siglus build (${{ matrix.phase }})
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [fixture, normal, configured]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Materialize the reviewed Siglus source only
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build and seal the selected current-run output
+        env:
+          BUILD_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $phase = $env:BUILD_PHASE
+          if ($phase -cnotin @('fixture', 'normal', 'configured')) { throw 'Unknown Windows Siglus build phase' }
+          $target = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-target-$phase"
+          $stage = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-output-$phase"
+          if ((Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $stage)) { throw 'Expected fresh build and artifact paths' }
+          try {
+            if ($phase -ceq 'fixture') {
+              & cargo build --locked --release --features test-fixtures --bin siglus_fixture_gen --manifest-path native/cores/siglus/Cargo.toml --target-dir $target
+              if ($LASTEXITCODE -ne 0) { throw 'Build separate Windows fixture generator failed' }
+              & (Join-Path $target 'release/siglus_fixture_gen.exe') --engine siglus_explore_silent --out $stage
+              if ($LASTEXITCODE -ne 0) { throw 'Create silent authored rectangle/wait fixture failed' }
+            } else {
+              $flags = @()
+              if ($phase -ceq 'configured') { $flags = @('--features', 'configured-only-resources') }
+              & cargo build --locked --release --no-default-features --lib --manifest-path native/cores/siglus/Cargo.toml --target-dir $target @flags
+              if ($LASTEXITCODE -ne 0) { throw 'Build production Windows Siglus DLL failed' }
+              New-Item -ItemType Directory -Path $stage | Out-Null
+              $dll = Join-Path $stage 'urgal_siglus_core.dll'
+              Copy-Item -LiteralPath (Join-Path $target 'release/urgal_siglus_core.dll') -Destination $dll
+              & py -3.12 -B -c 'import ctypes, sys; assert hasattr(ctypes.CDLL(sys.argv[1]), "urgal_core_get_api")' $dll
+              if ($LASTEXITCODE -ne 0) { throw 'Production Windows Siglus DLL export missing' }
+            }
+            & py -3.12 -B tools/ci_windows_siglus_artifact.py seal $phase $stage
+            if ($LASTEXITCODE -ne 0) { throw 'Could not seal generated Windows Siglus output' }
+          } finally {
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            if (Test-Path -LiteralPath $target) { throw 'Windows Siglus build intermediates not removed' }
+          }
+      - name: Upload exact-run generated fixture or product DLL
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/urgal-win-siglus-output-${{ matrix.phase }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove the local artifact stage
+        if: always()
+        env:
+          BUILD_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_PHASE -cnotin @('fixture', 'normal', 'configured')) { throw 'Unknown Windows Siglus build phase' }
+          $stage = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-output-$env:BUILD_PHASE"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          if (Test-Path -LiteralPath $stage) { throw 'Windows Siglus artifact stage not removed' }
+
+  windows-siglus-gui:
+    needs: [route, windows-siglus-build]
+    if: needs.route.outputs.windows_siglus == 'true'
+    name: Windows Siglus graphical contract (${{ matrix.phase }})
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [normal, configured]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Download exact-run generated fixture
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-fixture
+          path: ${{ runner.temp }}/urgal-win-siglus-input/fixture
+      - name: Download exact-run production variant
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/urgal-win-siglus-input/${{ matrix.phase }}
+      - name: Verify actual graphical startup using hashed same-run inputs
+        env:
+          CONTRACT_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'urgal-save-contract'
+          $inputs = Join-Path $env:RUNNER_TEMP 'urgal-win-siglus-input'
+          $mode = @{}
+          switch -CaseSensitive ($env:CONTRACT_PHASE) {
+            'normal' { $mode.GeneratedSiglusNormal = $true; $prefix = 'WINDOWS_SIGLUS_PRODUCT_PORT=PASS NORMAL=RUNNING FIXTURE_UNCHANGED=PASS ORIGINAL_DATA=NOT_RUN' }
+            'configured' { $mode.GeneratedSiglusConfigured = $true; $prefix = 'WINDOWS_SIGLUS_CONFIGURED_PORT=PASS NORMAL=RUNNING MALFORMED=REFUSED ORIGINAL_DATA=NOT_RUN' }
+            default { throw 'Unknown Windows Siglus graphical phase' }
+          }
+          ./tools/runtime_compare/windows_save_contract.ps1 -Scratch $scratch -GeneratedInputRoot $inputs @mode | Tee-Object -Variable receipt
+          if (@($receipt | Where-Object { $_.ToString() -ceq $prefix }).Count -ne 1) { throw 'Missing or duplicate graphical phase receipt' }
+          if (@($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_BUILD_INTERMEDIATES=REMOVED CORE_EXPORT=VERIFIED' }).Count -ne 1) { throw 'Missing or duplicate graphical cleanup receipt' }
+          if (Test-Path -LiteralPath $scratch) { throw 'Windows contract scratch was not removed' }
+      - name: Remove the verified input stage
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'urgal-win-siglus-input'
+          if (Test-Path -LiteralPath $inputs) { Remove-Item -LiteralPath $inputs -Recurse -Force }
+          if (Test-Path -LiteralPath $inputs) { throw 'Windows Siglus input stage not removed' }
+
+  windows-save:
+    needs: [route, windows-save-phases, windows-siglus-build, windows-siglus-gui]
+    if: ${{ always() && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true') }}
+    name: Windows Godot 4.7 native contracts (asset-free)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected independent Windows phase
+        env:
+          ROUTE_RESULT: ${{ needs.route.result }}
+          PHASE_RESULT: ${{ needs.windows-save-phases.result }}
+          SIGLUS_SELECTED: ${{ needs.route.outputs.windows_siglus }}
+          BUILD_RESULT: ${{ needs.windows-siglus-build.result }}
+          GUI_RESULT: ${{ needs.windows-siglus-gui.result }}
+        run: |
+          set -euo pipefail
+          [[ "$ROUTE_RESULT" == success && "$PHASE_RESULT" == success ]]
+          case "$SIGLUS_SELECTED" in
+            true) [[ "$BUILD_RESULT" == success && "$GUI_RESULT" == success ]] ;;
+            false) [[ "$BUILD_RESULT" == skipped && "$GUI_RESULT" == skipped ]] ;;
+            *) exit 1 ;;
+          esac
 
   reusable-result:
     name: Require selected platform jobs

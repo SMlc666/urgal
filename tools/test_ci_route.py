@@ -668,6 +668,8 @@ class CiRoutes(unittest.TestCase):
                      "native/tests/test_owned_read.cpp",
                      "engines/siglus/siglus_engine.gd", "core/launcher/urgal_launcher.gd",
                      "tools/runtime_compare/test_windows_client_pixels.py",
+                     "tools/ci_windows_siglus_artifact.py",
+                     "tools/test_windows_native_phases.py",
                      "tools/runtime_compare/run_siglus_inner_direct.py",
                      "tools/private_release_assets.py",
                      ".github/workflows/verify-private-asset-release.yml",
