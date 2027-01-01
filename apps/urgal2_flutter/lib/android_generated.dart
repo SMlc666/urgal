@@ -363,32 +363,82 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
     ),
   );
 
-  Widget _controls({required bool compact}) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text(_status, textAlign: TextAlign.center),
-      SizedBox(height: compact ? 4 : 12),
-      if (!compact || _sessionId == null)
-        FilledButton(
-          onPressed:
-              _busy ||
-                  _fatal ||
-                  _paused ||
-                  _sessionId != null ||
-                  _wanted == null ||
-                  _wanted!.width == 0 ||
-                  _wanted!.height == 0
-              ? null
-              : _start,
-          child: const Text('Start generated demo'),
-        ),
-      if (!compact || _sessionId != null)
-        OutlinedButton(
-          onPressed: _busy || _sessionId == null ? null : _close,
-          child: const Text('Close native owner'),
-        ),
-    ],
+  Widget _startButton({required bool compact}) => FilledButton(
+    key: compact ? const ValueKey('generated-native-action') : null,
+    style: compact
+        ? FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(64, 40),
+          )
+        : null,
+    onPressed:
+        _busy ||
+            _fatal ||
+            _paused ||
+            _sessionId != null ||
+            _wanted == null ||
+            _wanted!.width == 0 ||
+            _wanted!.height == 0
+        ? null
+        : _start,
+    child: Text(
+      'Start generated demo',
+      textAlign: TextAlign.center,
+      maxLines: compact ? 2 : null,
+      overflow: compact ? TextOverflow.ellipsis : null,
+    ),
   );
+
+  Widget _closeButton({required bool compact}) => OutlinedButton(
+    key: compact ? const ValueKey('generated-native-action') : null,
+    style: compact
+        ? OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(64, 40),
+          )
+        : null,
+    onPressed: _busy || _sessionId == null ? null : _close,
+    child: Text(
+      'Close native owner',
+      textAlign: TextAlign.center,
+      maxLines: compact ? 2 : null,
+      overflow: compact ? TextOverflow.ellipsis : null,
+    ),
+  );
+
+  Widget _controls({required bool compact}) {
+    if (compact) {
+      // The actual action is never a child of the status scroll view. At
+      // small landscape heights, scrolling long status text must not push
+      // the current Start/Close control off-screen. Preserve normal tap
+      // target sizing and the full text/accessibility label.
+      return Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                child: Text(_status, textAlign: TextAlign.center),
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          if (_sessionId == null)
+            _startButton(compact: true)
+          else
+            _closeButton(compact: true),
+        ],
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(_status, textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        _startButton(compact: false),
+        _closeButton(compact: false),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -409,11 +459,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
                   const SizedBox(width: 8),
                   SizedBox(
                     width: controlsWidth,
-                    child: Center(
-                      child: SingleChildScrollView(
-                        child: _controls(compact: true),
-                      ),
-                    ),
+                    child: _controls(compact: true),
                   ),
                 ],
               );

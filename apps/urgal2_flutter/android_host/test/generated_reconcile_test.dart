@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:urgal2_shell/android_generated.dart';
 
 void main() {
@@ -22,23 +22,45 @@ void main() {
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 180);
+      // Explicitly bind the logical test viewport as well as its real
+      // physical metrics; compare actual render-box geometry, not just DPR.
+      await tester.binding.setSurfaceSize(const Size(320, 180));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(const GeneratedAndroidApp());
       await tester.pumpAndSettle();
-      final box = tester.getSize(
+      final screen = tester.getRect(find.byType(Scaffold));
+      expect(screen.size, const Size(320, 180));
+      expect(
+        tester.view.physicalSize / tester.view.devicePixelRatio,
+        screen.size,
+      );
+      final viewport = tester.getRect(
         find.byKey(const ValueKey('generated-native-viewport')),
       );
-      expect(box.width, greaterThanOrEqualTo(128));
-      expect(box.height, greaterThanOrEqualTo(72));
-      expect(box.width / box.height, closeTo(16 / 9, .01));
+      expect(viewport.width, greaterThanOrEqualTo(128));
+      expect(viewport.height, greaterThanOrEqualTo(72));
+      expect(viewport.width / viewport.height, closeTo(16 / 9, .01));
       expect(find.text('Start generated demo'), findsOneWidget);
       // Compact layout keeps the one currently actionable control visible.
       expect(find.text('Close native owner'), findsNothing);
-      expect(
-        tester.getBottomRight(find.text('Start generated demo')).dy,
-        lessThanOrEqualTo(180),
+      final action = tester.getRect(
+        find.byKey(const ValueKey('generated-native-action')),
       );
+      final label = tester.getRect(find.text('Start generated demo'));
+      void inside(Rect inner, Rect outer) {
+        expect(inner.left, greaterThanOrEqualTo(outer.left));
+        expect(inner.top, greaterThanOrEqualTo(outer.top));
+        expect(inner.right, lessThanOrEqualTo(outer.right));
+        expect(inner.bottom, lessThanOrEqualTo(outer.bottom));
+      }
+
+      inside(viewport, screen);
+      inside(action, screen);
+      inside(label, action);
+      expect(action.overlaps(viewport), false);
+      expect(action.height, greaterThanOrEqualTo(40));
       expect(tester.takeException(), isNull);
     },
   );
