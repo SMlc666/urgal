@@ -29,6 +29,13 @@ case "$profile" in
       python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev)
     readonly work_prefix=urgal-wine32-copyarea
     ;;
+  wine-input)
+    readonly wine_version=9.0~repack-4build3
+    readonly -a packages=("wine=$wine_version" "wine32:i386=$wine_version" "libwine:i386=$wine_version"
+      gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0
+      python3-pil python3-numpy libxtst6)
+    readonly work_prefix=urgal-wine32-input
+    ;;
   runtime-mesa)
     readonly -a packages=(build-essential binutils cmake curl git patch python3 unzip
       xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils)
@@ -50,6 +57,11 @@ case "$profile" in
     ;;
   rgb565)
     readonly metadata_budget=60 plan_budget=20 restore_budget=20 download_seconds=40 install_budget=40 phase_prefix=RGB565_APT
+    ;;
+  wine-input)
+    # Retain the old 70s metadata and aggregate 2x115s download budget;
+    # do not interrupt progressing requests to restart them.
+    readonly metadata_budget=70 plan_budget=30 restore_budget=30 download_seconds=230 install_budget=180 phase_prefix=WINE_INPUT_APT
     ;;
   *)
     readonly metadata_budget=90 plan_budget=30 restore_budget=30 download_seconds=180 install_budget=180 phase_prefix=WINE_APT
@@ -81,29 +93,31 @@ case "${1:-}" in
   plan)
     [[ -n "${GITHUB_OUTPUT:-}" ]]
     test -s /etc/apt/sources.list.d/ubuntu.sources
-    if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then
+    if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then
       bounded architecture 15 dpkg --add-architecture i386
     fi
-    if [[ "$profile" == rgb565 ]]; then
+    if [[ "$profile" == rgb565 || "$profile" == wine-input ]]; then
       # A failed fresh metadata update must never fall through to the plan.
-      # Allow a progressing update to use the existing full 60s budget.
+      # Allow a progressing update to use the profile's existing full budget.
       # Only a real apt acquisition error may start a fresh authenticated
       # update with the remaining time; the outer deadline governs both.
       bounded metadata "$metadata_budget" bash -c '
+        prefix="$1"
+        shift
         if "$@"; then
-          echo "RGB565_APT_METADATA=FIRST_PASS" >&2
+          printf "%s_METADATA=FIRST_PASS\n" "$prefix" >&2
           exit 0
         else
           status=$?
         fi
-        printf "RGB565_APT_METADATA=FIRST_FAIL status=%s\n" "$status" >&2
+        printf "%s_METADATA=FIRST_FAIL status=%s\n" "$prefix" "$status" >&2
         case "$status" in
           100) ;;
           *) exit "$status" ;;
         esac
-        echo "RGB565_APT_METADATA=RETRY_FRESH" >&2
+        printf "%s_METADATA=RETRY_FRESH\n" "$prefix" >&2
         exec "$@"
-      ' rgb565-metadata apt-get "${apt_sources[@]}" \
+      ' signed-metadata "$phase_prefix" apt-get "${apt_sources[@]}" \
         -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 \
         -o APT::Update::Error-Mode=any update -q
     else
@@ -157,10 +171,10 @@ case "${1:-}" in
       install --download-only -y --no-install-recommends "${packages[@]}"
     bounded install "$install_budget" apt-get "${apt_sources[@]}" "${options[@]}" \
       install --no-download -y --no-install-recommends "${packages[@]}"
-    if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then
+    if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then
       test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
     fi
-    if [[ "$profile" == copyarea ]]; then
+    if [[ "$profile" == copyarea || "$profile" == wine-input ]]; then
       for package in wine wine32:i386 libwine:i386; do
         test "$(dpkg-query -W -f='${db:Status-Abbrev}:${Version}' "$package")" = "ii :$wine_version"
       done
@@ -176,5 +190,5 @@ case "${1:-}" in
       fi
     fi
     ;;
-  *) echo 'usage: ci_wine32_apt.sh {plan|install} [synthetic|copyarea|runtime-mesa|rgb565]' >&2; exit 2 ;;
+  *) echo 'usage: ci_wine32_apt.sh {plan|install} [synthetic|copyarea|wine-input|runtime-mesa|rgb565]' >&2; exit 2 ;;
 esac

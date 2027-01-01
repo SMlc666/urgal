@@ -39,11 +39,65 @@ For a Linux software-only OpenGL control, run the GPU command with
 driver. A Linux software Vulkan control can instead select
 `WGPU_BACKEND=vulkan` with a configured Mesa Vulkan ICD.
 
-Still open: real engine adapters, platform window/surface and audio device
+Still open: real engine adapters, full platform window/surface and audio device
 integration on supported targets, VFS/save/patch services, Flutter presentation,
 and handset acceptance. The next engine integration should give the upstream
 renderer its native device/queue/target directly; this fixture adds no common
 render IR or cross-language GPU object boundary.
+
+## Optional P3 desktop window smoke
+
+The default CLI and offscreen pixel/Null audio witnesses still run without
+winit. The optional pinned `desktop-window` feature uses winit 0.30.13
+(raw-window-handle 0.6, X11 on Linux) and wgpu 30.0.1 directly.
+
+```sh
+cargo +1.101.0 build --locked --features desktop-window
+cargo +1.101.0 run --locked --features desktop-window -- window-smoke
+```
+
+This is an actual native desktop window with a generated red/green rectangle;
+Enter toggles the green half through the owner session input edge. Real
+window resize events update the target extent, and zero extent suspends
+draw/clock stepping. Focus loss, reported occlusion and key repeat do not
+manufacture a confirm edge. The swapchain's real format configures the pipeline;
+each frame is acquired, submitted and presented without CPU readback or an
+explicit per-frame GPU wait. A suboptimal/outdated surface is reconfigured
+only after the acquired frame is consumed/dropped; lost surfaces are retired,
+drained and recreated with a new epoch. The final submission is drained on exit.
+The smoke fails on device loss (full device recreation is out of scope),
+acquisition validation errors or if it cannot complete
+120 present calls within the bounded harness (15s scheduling deadline). The
+reported resize, confirm and recovery counts are observed events, not
+assumed coverage; if no physical input was sent, zero is meaningful.
+This is a queue-presentation witness, not a display scanout or frame-time
+measurement. It does not claim Flutter, Android, native suspend/resume,
+Wayland or physical GPU acceptance.
+
+On Linux with an Xvfb server and Mesa software GL, for example:
+
+```sh
+xvfb-run -a env WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 \
+  cargo +1.101.0 run --locked --features desktop-window -- window-smoke
+```
+
+Use the same command with `WGPU_BACKEND=vulkan` and an explicitly selected
+Mesa lavapipe ICD for a second software control. The window operation prints
+the actual backend and device type. A stricter hosted X11 control additionally
+requires two actual distinct window resize events and two Enter press edges.
+It waits for a flushed READY receipt after the first successful present, then
+for receipts from each distinct resize/confirmed edge before sending the next
+action. Window mapping, fixed delays and successful process exit alone do not
+satisfy this contract. With `xdotool`, Xvfb and a configured software driver
+installed, after building:
+
+```sh
+xvfb-run -a bash spikes/window-smoke-x11.sh "$CARGO_TARGET_DIR/debug/urgal-native-runtime" gl
+xvfb-run -a bash spikes/window-smoke-x11.sh "$CARGO_TARGET_DIR/debug/urgal-native-runtime" vulkan
+```
+
+Plain presentation success is not proof those events occurred. Run this
+control on a dedicated display only; never against the user's active window.
 
 ## Mandatory native CI lane
 
@@ -60,9 +114,13 @@ transport frames. These controls do not replace a separate physical-device or
 mobile acceptance run. No game assets, legacy CI changes, or private runner
 inputs are required.
 
-The hosted Linux lane requires both software backends and the explicit Null
-callback. Windows compilation and physical-device/mobile acceptance remain
-separate follow-up gates; the Linux result proves neither.
+The hosted Linux lane requires both offscreen software backends and the
+explicit Null callback, then incrementally builds the optional desktop-window
+feature in the same scratch target and requires both Xvfb window controls
+with observed physical-size/input receipts. The default feature set still
+does not consume winit. Windows compilation, physical-device/mobile and
+display-scanout acceptance remain separate follow-up gates; the Linux
+software window result establishes none of those.
 
 ## P2 prospective clean Siglus embedded host (source-only)
 
@@ -134,6 +192,32 @@ and upstream lockfile. The engine job reuses its own scratch target directory.
 The separate Ethornell gate preserves its isolated lock and runs two official
 upstream generated fixtures plus its downstream real software Vulkan adapter
 fixture. No original-data lane, renderer, workflow trigger, secret or new
-cross-run binary cache is introduced. Neither engine gate has executed in
-hosted CI yet; the upstream Siglus fixture alone cannot establish downstream
-Siglus adapter execution.
+cross-run binary cache is introduced. The #932 hosted gates passed these bounded checks. The upstream Siglus fixture
+alone cannot establish downstream Siglus adapter execution.
+
+### Direct generated downstream test (follow-up to #932)
+
+The selected Siglus gate retains the unchanged official upstream test and
+then executes the actual native2 adapter test with the optional
+`siglus-upstream-fixture` feature. It imports the original public
+`tests/support/scene_fixture.rs` unchanged from the exact Git dependency's
+Cargo checkout using a one-line Rust module path wrapper in runner scratch.
+For local invocation, set `SIGLUS_FIXTURE_MODULE` to that wrapper's
+absolute filename before running:
+
+```sh
+cargo test --locked --features siglus-upstream-fixture --bin urgal-native-runtime \
+  siglus::direct::native2_direct_generated_sessions -- --exact --test-threads=1
+```
+
+The test calls the actual `SiglusSession::open/step/render_pcm/save_before_exit`
+methods, checks the selected Mesa Vulkan software device, seeds and reads
+two separate host-owned output targets on one device/queue, verifies each
+engine actually modifies only its own target, refuses incompatible target
+format before mounting resources or creating saves, and checks direct mouse input,
+owner pause/fractional clock delivery, nonmusical synthetic transport and
+mixer isolation, explicitly separated local save roots and reopening.
+Generated Scene.pck/Gameexe.dat are built in memory solely by upstream's
+public fixture; no real game data/audio or additional renderer.
+The follow-up downstream test still requires hosted execution. It does not
+assert exact game pixels or original parity.

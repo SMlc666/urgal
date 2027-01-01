@@ -21,12 +21,23 @@ NATIVE2_FEATURES = ("siglus_upstream", "ethornell_upstream")
 # must still select the shared upstream gates rather than guessing isolation.
 NATIVE2_SEMANTICS_FILES = frozenset({
     "native/runtime2/hy/calendar.rs",
+    "native/runtime2/hy/text.rs",
+    "native/runtime2/hy/image.rs",
     "native/runtime2/tests/hy_calendar.rs",
     "native/runtime2/entis-adapter/.gitignore",
     "native/runtime2/entis-adapter/Cargo.toml",
     "native/runtime2/entis-adapter/Cargo.lock",
     "native/runtime2/entis-adapter/src/lib.rs",
     "native/runtime2/entis-adapter/src/image.rs",
+    "native/runtime2/entis-adapter/src/container.rs",
+    "native/runtime2/entis-adapter/src/storage.rs",
+    "native/runtime2/entis-adapter/tests/generated_container.rs",
+    "native/runtime2/entis-adapter/tests/generated_storage.rs",
+    "native/runtime2/entis-adapter/tests/container_oracle/generate.py",
+    "native/runtime2/entis-adapter/tests/container_oracle/generate_storage.py",
+    "native/runtime2/entis-adapter/tests/container_oracle/oracle.gd",
+    "native/runtime2/entis-adapter/tests/container_oracle/probe.rs",
+    "native/runtime2/entis-adapter/tests/container_oracle/run.py",
     "native/runtime2/entis-adapter/tests/generated_image.rs",
     "native/runtime2/entis-adapter/tests/oracle/generate.py",
     "native/runtime2/entis-adapter/tests/oracle/oracle.gd",
@@ -212,7 +223,7 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
     # crate has its own manifest and lock. Shared foundation changes run both.
     siglus_specific = {"native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
                        "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
-                       "native/runtime2/src/siglus_time.rs"}
+                       "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs"}
     shared_native = any(path not in siglus_specific for path in siglus_source)
     return {
         "version": 3,
@@ -285,6 +296,14 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         raise ValueError("Runtime-only dispatch cannot satisfy a public lane")
     return {**{group: any(plan[group].values()) for group in ("runtime", "android", "platform")},
             **plan["core"], **{f"native2_{name}": enabled for name, enabled in features.items()}}
+
+
+def admit_runtime_phase(policy: dict, plan: dict, flag: str, selected: str) -> None:
+    """Validate the emitted typed plan before a heavy runtime worker uses tools."""
+    groups = expected_groups(policy, plan)
+    if (flag not in ("run_full_regression", "run_codec_sanitizers") or
+            selected != "true" or not groups["runtime"] or not plan["runtime"][flag]):
+        raise ValueError("Unselected or malformed independent runtime phase")
 
 
 def validate_group_results(policy: dict, plan: dict, results: dict) -> None:
