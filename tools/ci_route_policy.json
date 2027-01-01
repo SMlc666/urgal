@@ -597,6 +597,8 @@
         "tools/checkout_engine_ci_source.sh",
         "tools/ci_signed_apt_cache.py",
         "tools/test_ci_signed_apt_cache.py",
+        "tools/ci_cargo_fresh.py",
+        "tools/test_siglus_gpu_phases.py",
         "tools/asset_free_ci_guard.sh",
         "apps/entis/godot_port/tests/asset_free_checkout_guard.sh",
         "tools/runtime_compare/siglus_publisher_replay.py",

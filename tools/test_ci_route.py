@@ -321,7 +321,10 @@ class CiRoutes(unittest.TestCase):
                 self.assertIn("if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'", workflow)
                 for job in set(selected_jobs(self.rules, plan, group)) - {"route"}:
                     header = workflow.split(f"  {job}:\n",1)[1].split("    runs-on:",1)[0]
-                    self.assertIn("needs: route",header)
+                    if group == "siglus" and job == "siglus-wgpu-godot-diff":
+                        self.assertIn("needs: [route, siglus-wgpu-phase]", header)
+                    else:
+                        self.assertIn("needs: route", header)
                     self.assertIn("github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped'",header)
                     self.assertIn("needs.route.result == 'success' && needs.route.outputs.selected == 'true'",header)
 
@@ -539,6 +542,8 @@ class CiRoutes(unittest.TestCase):
             "urgal.gdextension",
             "native/src/urgal_core_loader.cpp",
             "tools/checkout_engine_ci_source.sh",
+            "tools/ci_cargo_fresh.py",
+            "tools/test_siglus_gpu_phases.py",
         )
         filters = self.rules["public"]["core_paths"]["siglus"]
         self.assertEqual(len(filters), len(set(filters)))
