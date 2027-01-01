@@ -332,6 +332,109 @@ class RGB565Provisioning(RuntimeMesaProfile):
         self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then\n      bounded architecture', helper)
         self.assertIn('if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then\n      test "$(dpkg-query', helper)
 
+    def test_rgb565_metadata_retry_requires_full_authenticated_update(self):
+        helper = Path(__file__).with_name("ci_wine32_apt.sh")
+        base = helper.parent.parent
+        for mode, status, attempts in (
+            ("first", 0, 1), ("error_retry", 0, 2), ("timeout_retry", 0, 2),
+            ("both_fail", 100, 2), ("outer_timeout", 124, 2), ("refused", 7, 1),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                sources = root / "ubuntu.sources"
+                sources.write_text("generated-only")
+                scripts = root / "bin"
+                scripts.mkdir()
+                output = root / "outputs"
+                output.touch()
+                log = root / "commands.jsonl"
+                sudo = scripts / "sudo"
+                sudo.write_text(r"""#!/usr/bin/env bash
+if [[ "$1" == install ]]; then
+    shift
+    args=()
+    while (($#)); do
+        case $1 in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac
+    done
+    exec install "${args[@]}"
+fi
+exec "$@"
+""")
+                apt = scripts / "apt-get"
+                apt.write_text(r"""#!/usr/bin/env python3
+import hashlib, json, os, pathlib, sys, time
+a = sys.argv[1:]
+log = pathlib.Path(os.environ["MOCK_APT_LOG"])
+prior = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+with log.open("a") as f:
+    f.write(json.dumps(a) + "\n")
+mode = os.environ["MOCK_MODE"]
+if "update" in a:
+    first = not any("update" in x for x in prior)
+    if mode in ("timeout_retry", "outer_timeout") and (first or mode == "outer_timeout"):
+        time.sleep(5)
+    if mode == "both_fail" or (mode == "error_retry" and first):
+        sys.exit(100)
+    if mode == "refused":
+        sys.exit(7)
+    # Only a completed fresh update can admit subsequent plan; a partial
+    # or stale index intentionally cannot create this receipt.
+    pathlib.Path(os.environ["MOCK_AUTHENTICATED"]).touch()
+elif "--print-uris" in a:
+    assert pathlib.Path(os.environ["MOCK_AUTHENTICATED"]).exists()
+    payload = b"generated signed package"
+    print(f"'http://archive.example/pkg.deb' pkg_1_amd64.deb {len(payload)} SHA256:{hashlib.sha256(payload).hexdigest()}")
+else:
+    sys.exit(9)
+""")
+                for exe in (sudo, apt):
+                    exe.chmod(0o755)
+                body = helper.read_text()
+                body = body.replace("/var/cache/apt/", str(root) + "/")
+                body = body.replace("/etc/apt/sources.list.d/ubuntu.sources", str(sources))
+                body = body.replace('== 0 ]]', f'== {os.getuid()} ]]')
+                # Accelerate only the real inner/outer GNU timeout boundaries.
+                self.assertIn("metadata_budget=60", body)
+                self.assertIn("--foreground --kill-after=2s 25s", body)
+                body = body.replace("metadata_budget=60", "metadata_budget=1")
+                body = body.replace("--foreground --kill-after=2s 25s", "--foreground --kill-after=0.1s 0.25s")
+                body = body.replace("--kill-after=5s", "--kill-after=0.1s")
+                script = root / "helper.sh"
+                script.write_text(body)
+                env = {**os.environ, "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
+                       "GITHUB_OUTPUT": str(output), "MOCK_MODE": mode,
+                       "MOCK_APT_LOG": str(log), "MOCK_AUTHENTICATED": str(root / "authenticated")}
+                completed = subprocess.run(["bash", str(script), "plan", "rgb565"],
+                                           cwd=base, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(completed.returncode, status, completed.stderr)
+                commands = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(sum("update" in c for c in commands), attempts)
+                for command in commands[:attempts]:
+                    self.assertIn("APT::Update::Error-Mode=any", command)
+                    self.assertIn("Acquire::AllowInsecureRepositories=false", command)
+                    self.assertIn("Acquire::AllowWeakRepositories=false", command)
+                    self.assertIn("APT::Get::AllowUnauthenticated=false", command)
+                    self.assertIn(f"Dir::Etc::sourcelist={sources}", command)
+                    self.assertIn("Dir::Etc::sourceparts=-", command)
+                    self.assertIn("-q", command)
+                    self.assertNotIn("-qq", command)
+                if attempts == 2:
+                    self.assertIn("RGB565_APT_METADATA=FIRST_FAIL", completed.stderr)
+                    self.assertIn("RGB565_APT_METADATA=RETRY_FRESH", completed.stderr)
+                if status == 0:
+                    self.assertEqual(len(commands), attempts + 1)
+                    self.assertIn("--print-uris", commands[-1])
+                    self.assertIn("Acquire::ForceHash=SHA256", commands[-1])
+                    self.assertIn("qualified=true", output.read_text())
+                    if attempts == 1:
+                        self.assertIn("RGB565_APT_METADATA=FIRST_PASS", completed.stderr)
+                else:
+                    self.assertEqual(len(commands), attempts)
+                    self.assertEqual(output.read_text(), "")
+                    self.assertFalse((root / "authenticated").exists())
+                    self.assertFalse(list(root.glob("urgal-rgb565-apt.*")))
+                    self.assertIn("RGB565_APT_PHASE=metadata FAIL", completed.stderr)
+
     def test_rgb565_transport_is_optional_and_fixture_is_required(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/platform-probes.yml").read_text()

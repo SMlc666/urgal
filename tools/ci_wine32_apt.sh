@@ -84,7 +84,31 @@ case "${1:-}" in
     if [[ "$profile" == synthetic || "$profile" == copyarea ]]; then
       bounded architecture 15 dpkg --add-architecture i386
     fi
-    bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
+    if [[ "$profile" == rgb565 ]]; then
+      # A failed fresh metadata update must never fall through to the plan.
+      # Give a transient request one new apt process, within the same outer
+      # 60s budget. The foreground inner timeout shares the outer process
+      # group, so the outer deadline also terminates the attempt.
+      bounded metadata "$metadata_budget" bash -c '
+        if timeout --foreground --kill-after=2s 25s "$@"; then
+          echo "RGB565_APT_METADATA=FIRST_PASS" >&2
+          exit 0
+        else
+          status=$?
+        fi
+        printf "RGB565_APT_METADATA=FIRST_FAIL status=%s\n" "$status" >&2
+        case "$status" in
+          100|124) ;;
+          *) exit "$status" ;;
+        esac
+        echo "RGB565_APT_METADATA=RETRY_FRESH" >&2
+        exec "$@"
+      ' rgb565-metadata apt-get "${apt_sources[@]}" \
+        -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 \
+        -o APT::Update::Error-Mode=any update -q
+    else
+      bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
+    fi
     work="$(sudo mktemp -d -- "/var/cache/apt/${work_prefix}.XXXXXXXX")"
     validate_work "$work"
     trap 'cleanup_work "$work"' EXIT
