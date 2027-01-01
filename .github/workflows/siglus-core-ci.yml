@@ -1,6 +1,12 @@
 name: Siglus Rust Core CI
 
 on:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
   pull_request:
     paths:
       - "native/cores/siglus/**"
@@ -152,11 +158,38 @@ permissions:
 # Superseded revisions of one PR no longer need runner time. Push and
 # manual dispatches remain independent, including owner-only profiles.
 concurrency:
-  group: siglus-core-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: siglus-core-${{ inputs.scope_json != '' && format('caller-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 jobs:
+  route:
+    name: Select reusable siglus lane
+    if: inputs.scope_json != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.select.outputs.siglus }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Admit explicit owner/main full public pilot only
+        id: select
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = SMlc666/urgal
+          test "$GITHUB_REF" = refs/heads/main
+          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
+          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
+          python3 -B tools/ci_route.py emit --lane-group siglus --require-full
+
   siglus-rust-core:
+    needs: route
+    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -350,6 +383,8 @@ jobs:
             -s tools/runtime_compare -p "test_*lockstep*.py" -q
 
   siglus-wgpu-godot-diff:
+    needs: route
+    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1212,3 +1247,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
           key: urgal-siglus-oracle-apt-noble-x64-debs-v1
+
+  reusable-result:
+    name: Require selected siglus jobs
+    if: always() && inputs.scope_json != ''
+    needs: [route, siglus-rust-core, siglus-wgpu-godot-diff]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "siglus-rust-core":"${{ needs.siglus-rust-core.result }}", "siglus-wgpu-godot-diff":"${{ needs.siglus-wgpu-godot-diff.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group siglus --require-full

@@ -1,6 +1,12 @@
 name: Ethornell Rust Core CI
 
 on:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
   pull_request:
     paths:
       - "third_party/ethornell-rs"
@@ -74,8 +80,8 @@ permissions:
 # Superseded revisions of one PR no longer need runner time. Push and
 # manual dispatches remain independent, including owner-only profiles.
 concurrency:
-  group: ethornell-core-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ethornell-core-${{ inputs.scope_json != '' && format('caller-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -83,7 +89,34 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
+  route:
+    name: Select reusable ethornell lane
+    if: inputs.scope_json != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.select.outputs.ethornell }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Admit explicit owner/main full public pilot only
+        id: select
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = SMlc666/urgal
+          test "$GITHUB_REF" = refs/heads/main
+          test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
+          test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
+          python3 -B tools/ci_route.py emit --lane-group ethornell --require-full
+
   embedded-core:
+    needs: route
+    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Embedded host (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # Existing upstream contracts and new real native build are separate
@@ -181,6 +214,8 @@ jobs:
           bash tools/asset_free_ci_guard.sh --after-build
 
   existing-gpu-host:
+    needs: route
+    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Existing embedded GPU host (Linux Vulkan)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -226,6 +261,8 @@ jobs:
       - run: bash tools/asset_free_ci_guard.sh --after-build
 
   android-core:
+    needs: route
+    if: ${{ !cancelled() && ((inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
     name: Embedded core and real linked ARM64 Android library
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -265,3 +302,19 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/ethornell-android-native
         run: bash native/cores/ethornell/build_android.sh
       - run: bash tools/asset_free_ci_guard.sh --after-build
+
+  reusable-result:
+    name: Require selected ethornell jobs
+    if: always() && inputs.scope_json != ''
+    needs: [route, embedded-core, existing-gpu-host, android-core]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "embedded-core":"${{ needs.embedded-core.result }}", "existing-gpu-host":"${{ needs.existing-gpu-host.result }}", "android-core":"${{ needs.android-core.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group ethornell --require-full

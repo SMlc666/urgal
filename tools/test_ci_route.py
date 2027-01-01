@@ -14,7 +14,7 @@ from unittest import mock
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
 from ci_route import (POLICY, comparison_paths, expected_groups, glob_matches,
-                      group_rules, public_plan, selects, validate_group_results)
+                      apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
 class CiRoutes(unittest.TestCase):
@@ -93,12 +93,16 @@ class CiRoutes(unittest.TestCase):
     def test_runtime_final_result_does_not_accept_unexpected_skips(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text(encoding="utf-8")
         block = workflow.split("      - name: Require every selected phase to pass\n", 1)[1]
-        block = block.split("\n  build-and-test-shards:", 1)[0]
+        block = block.split("\n      - uses: actions/checkout@", 1)[0]
         check = textwrap.dedent(block.split("        run: |\n", 1)[1])
         env = dict(os.environ, SCOPE_RESULT="success", RUN_QUICK_GUARDS="false",
                    RUN_FULL_REGRESSION="false", RUN_CODEC_SANITIZERS="false",
                    QUICK_GUARDS_RESULT="skipped", FULL_REGRESSION_RESULT="skipped",
-                   CODEC_SANITIZERS_RESULT="skipped", CODEC_ARM64_RESULT="skipped")
+                   CODEC_SANITIZERS_RESULT="skipped", CODEC_ARM64_RESULT="skipped",
+                   PUBLIC_ROUTING_PILOT="false", PILOT_SCOPE="",
+                   PILOT_ANDROID_RESULT="skipped", PILOT_PLATFORM_RESULT="skipped",
+                   PILOT_SIGLUS_RESULT="skipped", PILOT_ETHORNELL_RESULT="skipped",
+                   PILOT_NATIVE_PUBLIC_RESULT="skipped")
         for label, quick, full, sanitized in (
                 ("docs-only", "false", "false", "false"),
                 ("quick-only", "true", "false", "false"),
@@ -125,6 +129,228 @@ class CiRoutes(unittest.TestCase):
             proc = subprocess.run(["bash", "-c", check],
                 env=dict(env, **bad, BUILD_AND_TEST_RESULT="skipped"), capture_output=True)
             self.assertNotEqual(proc.returncode, 0, bad)
+
+
+    def test_reusable_pilot_strict_groups_and_unchanged_direct_triggers(self):
+        root = POLICY.parents[1]
+        plan = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
+        for group, file in (("android", "urgal-android-apk.yml"), ("platform", "platform-probes.yml"),
+                            ("siglus", "siglus-core-ci.yml"), ("ethornell", "ethornell-core-ci.yml"),
+                            ("native_public", "native-public-contract.yml")):
+            with self.subTest(group=group):
+                jobs = selected_jobs(self.rules, plan, group)
+                self.assertTrue(all(jobs.values()))
+                workflow = (root / ".github/workflows" / file).read_text()
+                self.assertIn("  workflow_call:\n    inputs:\n      scope_json:", workflow)
+                if group != "native_public":
+                    self.assertIn("  pull_request:", workflow)
+                    self.assertIn("  workflow_dispatch:", workflow)
+                else:
+                    self.assertNotIn("  pull_request:", workflow)
+                    self.assertNotIn("  workflow_dispatch:", workflow)
+                if group in ("platform", "siglus", "ethornell"):
+                    self.assertIn("  push:", workflow)
+                summary = workflow.split("  reusable-result:\n", 1)[1]
+                expected_if = "if: always()" if group == "native_public" else "if: always() && inputs.scope_json != ''"
+                self.assertIn(expected_if, summary)
+                self.assertIn("needs: [" + ", ".join(jobs) + "]", summary)
+                self.assertIn(f"verify-jobs --lane-group {group}", summary)
+                actual = dict.fromkeys(jobs, "success")
+                validate_job_results(self.rules, plan, group, actual)
+                for job in jobs:
+                    for bad in ("failure", "cancelled", "skipped", ""):
+                        with self.assertRaises(ValueError):
+                            validate_job_results(self.rules, plan, group, {**actual, job: bad})
+                with self.assertRaises(ValueError):
+                    validate_job_results(self.rules, plan, group, {})
+                docs = public_plan(self.rules, "pull_request", "main", ["docs/CI.md"])
+                direct = selected_jobs(self.rules, docs, group)
+                docs_actual = {job: "success" if enabled else "skipped" for job, enabled in direct.items()}
+                validate_job_results(self.rules, docs, group, docs_actual)
+                for job in set(direct) - {"route"}:
+                    with self.assertRaises(ValueError):
+                        validate_job_results(self.rules, docs, group, {**docs_actual, job: "success"})
+                for mode, env in (("emit", {"CI_SCOPE_JSON": json.dumps(plan)}),
+                                  ("verify-jobs", {"CI_SCOPE_JSON": json.dumps(plan),
+                                                   "CI_JOB_RESULTS_JSON": json.dumps(actual)})):
+                    process = subprocess.run(["python3", "-B", str(POLICY.with_name("ci_route.py")),
+                                              mode, "--lane-group", group, "--require-full"], cwd=root,
+                                             env={**os.environ, **env}, capture_output=True, text=True)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    if mode == "emit" and group == "android":
+                        self.assertIn('apk_matrix=["urgal", "siglus_packaging"]', process.stdout)
+                rejected = subprocess.run(["python3", "-B", str(POLICY.with_name("ci_route.py")),
+                                           "emit", "--lane-group", group, "--require-full"],
+                                          cwd=root, env={**os.environ, "CI_SCOPE_JSON": json.dumps(docs)},
+                                          capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+
+    def test_full_pilot_apk_matrix_keeps_both_and_direct_selection_unchanged(self):
+        for urgal in (False, True):
+            for siglus in (False, True):
+                lanes = {"urgal": urgal, "siglus_packaging": siglus}
+                expected = [name for name, enabled in lanes.items() if enabled]
+                self.assertEqual(apk_modes(lanes, reusable=True), expected)
+                self.assertEqual(apk_modes(lanes, reusable=False), expected[-1:])
+        workflow = (POLICY.parents[1] / ".github/workflows/urgal-android-apk.yml").read_text()
+        self.assertIn("package: ${{ fromJSON(needs.route.outputs.apk_matrix) }}", workflow)
+        self.assertIn("SIGLUS_PACKAGING: ${{ matrix.package == 'siglus_packaging' }}", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("Authorize optional diagnostic build", workflow)
+
+    def test_actual_runtime_pilot_gate_fails_closed(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        self.assertIn("name: Runtime CI result", workflow)
+        self.assertIn("default: false", workflow.split("public_routing_pilot:", 1)[1].split("permissions:", 1)[0])
+        for group, file in (("android", "urgal-android-apk.yml"), ("platform", "platform-probes.yml"),
+                            ("siglus", "siglus-core-ci.yml"), ("ethornell", "ethornell-core-ci.yml"),
+                            ("native_public", "native-public-contract.yml")):
+            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.public_routing_pilot == true", workflow)
+            self.assertIn(f"uses: ./.github/workflows/{file}", workflow)
+            child = (root / ".github/workflows" / file).read_text()
+            for owner_guard in ('test "$GITHUB_EVENT_NAME" = workflow_dispatch',
+                                'test "$GITHUB_REPOSITORY" = SMlc666/urgal',
+                                'test "$GITHUB_REF" = refs/heads/main',
+                                'test "${GITHUB_ACTOR,,}" = "${OWNER,,}"',
+                                'test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"'):
+                self.assertIn(owner_guard, child)
+        block = workflow.split("      - name: Require every selected phase to pass\n", 1)[1]
+        block = block.split("\n      - uses: actions/checkout@", 1)[0]
+        check = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        env = dict(os.environ, SCOPE_RESULT="success", RUN_QUICK_GUARDS="true",
+                   RUN_FULL_REGRESSION="true", RUN_CODEC_SANITIZERS="true",
+                   QUICK_GUARDS_RESULT="success", FULL_REGRESSION_RESULT="success",
+                   CODEC_SANITIZERS_RESULT="success", CODEC_ARM64_RESULT="success",
+                   BUILD_AND_TEST_RESULT="success", PUBLIC_ROUTING_PILOT="true",
+                   PILOT_SCOPE="full", PILOT_ANDROID_RESULT="success", PILOT_PLATFORM_RESULT="success",
+                   PILOT_SIGLUS_RESULT="success", PILOT_ETHORNELL_RESULT="success",
+                   PILOT_NATIVE_PUBLIC_RESULT="success")
+        self.assertEqual(subprocess.run(["bash", "-c", check], env=env, capture_output=True).returncode, 0)
+        for key in ("PILOT_ANDROID_RESULT", "PILOT_PLATFORM_RESULT", "PILOT_SIGLUS_RESULT",
+                    "PILOT_ETHORNELL_RESULT", "PILOT_NATIVE_PUBLIC_RESULT"):
+            for value in ("failure", "cancelled", "skipped", ""):
+                self.assertNotEqual(subprocess.run(["bash", "-c", check], env={**env, key:value},
+                                                  capture_output=True).returncode, 0)
+        for invalid in ({"PILOT_SCOPE": ""}, {"PUBLIC_ROUTING_PILOT": "false"},
+                        {"RUN_CODEC_SANITIZERS": "false", "CODEC_ARM64_RESULT": "skipped",
+                         "CODEC_SANITIZERS_RESULT": "skipped"}):
+            self.assertNotEqual(subprocess.run(["bash", "-c", check], env={**env, **invalid},
+                                              capture_output=True).returncode, 0)
+
+
+    def test_actual_pilot_dispatch_scope_only_owner_main_full(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        block = workflow.split("      - name: Select quick guards and full regression\n", 1)[1]
+        block = block.split("\n  pilot-android:", 1)[0]
+        check = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            event = Path(temp) / "event.json"
+            event.write_text("{}")
+            output = Path(temp) / "output"
+            env = dict(os.environ, EVENT_NAME="workflow_dispatch", REGRESSION_MODE="full-regression",
+                       PUBLIC_ROUTING_PILOT="true", OWNER="SMlc666", GITHUB_REPOSITORY="SMlc666/urgal",
+                       GITHUB_REF="refs/heads/main", GITHUB_ACTOR="SMlc666", GITHUB_TRIGGERING_ACTOR="SMlc666",
+                       GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(event),
+                       GITHUB_OUTPUT=str(output))
+            cases = (({}, True, True),
+                     ({"REGRESSION_MODE": "quick-guards"}, False, False),
+                     ({"GITHUB_REPOSITORY": "external/urgal"}, False, False),
+                     ({"GITHUB_REF": "refs/heads/another"}, False, False),
+                     ({"GITHUB_ACTOR": "other"}, False, False),
+                     ({"GITHUB_TRIGGERING_ACTOR": "other"}, False, False),
+                     ({"GITHUB_EVENT_NAME": "pull_request"}, False, False),
+                     ({"PUBLIC_ROUTING_PILOT": "false", "REGRESSION_MODE": "quick-guards"}, True, False))
+            for changes, passed, plan in cases:
+                output.write_text("")
+                proc = subprocess.run(["bash", "-c", check], cwd=root / "apps/entis",
+                                      env={**env, **changes}, capture_output=True, text=True)
+                self.assertEqual(proc.returncode == 0, passed, (changes, proc.stderr))
+                data = output.read_text()
+                self.assertEqual("scope_json=" in data, plan)
+                if plan:
+                    parsed = json.loads(data.partition("scope_json=")[2])
+                    self.assertEqual(parsed["scope"], "full")
+                    self.assertTrue(all(expected_groups(self.rules, parsed).values()))
+
+
+    def test_native_public_generated_steps_match_protected_pr_until_migration(self):
+        root = POLICY.parents[1] / ".github/workflows"
+        protected = (root / "native-runtime-profile.yml").read_text()
+        public = (root / "native-public-contract.yml").read_text()
+        self.assertNotIn("  workflow_call:", protected)
+        for forbidden in ("secrets.", "secrets:", "hy_cache_relay:", "entis_cache_seed:",
+                          "read_sealed_hy_logs:", "capture:", "PRIVATE_ASSETS"):
+            self.assertNotIn(forbidden, public)
+        self.assertIn("permissions:\n  contents: read", public)
+        self.assertNotIn("workflow_dispatch:", public)
+        old_seed = protected.split("  cache_canary_seed:\n",1)[1].split("  contract:\n",1)[0]
+        new_seed = public.split("  cache_canary_seed:\n",1)[1].split("  contract:\n",1)[0]
+        self.assertEqual(old_seed.split("    runs-on:",1)[1], new_seed.split("    runs-on:",1)[1])
+        old_contract = protected.split("  contract:\n",1)[1].split("  hy_cache_relay:\n",1)[0]
+        new_contract = public.split("  contract:\n",1)[1].split("  reusable-result:\n",1)[0].rstrip()+"\n"
+        old_steps = old_contract.split("    runs-on:",1)[1]
+        self.assertEqual(old_steps.count("        if: github.event_name == 'pull_request'\n"), 4)
+        self.assertEqual(old_steps.replace("        if: github.event_name == 'pull_request'\n", ""),
+                         new_contract.split("    runs-on:",1)[1])
+        self.assertIn("if: needs.route.outputs.selected == 'true' && needs.cache_canary_seed.result == 'success'", public)
+
+    def test_core_reusable_call_gates_full_and_preserves_independent_direct_jobs(self):
+        root = POLICY.parents[1]
+        plan = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
+        for group, file in (("siglus","siglus-core-ci.yml"), ("ethornell","ethornell-core-ci.yml"),
+                            ("native_public","native-public-contract.yml")):
+            workflow = (root / ".github/workflows" / file).read_text()
+            block = workflow.split("      - name: Admit explicit owner/main full public pilot only\n",1)[1]
+            script = textwrap.dedent(re.split(r"\n  [a-z][a-z_-]*:\n", block.split("        run: |\n",1)[1], maxsplit=1)[0])
+            env = dict(os.environ, CI_SCOPE_JSON=json.dumps(plan), OWNER="SMlc666",
+                       GITHUB_REPOSITORY="SMlc666/urgal", GITHUB_REF="refs/heads/main",
+                       GITHUB_ACTOR="SMlc666", GITHUB_TRIGGERING_ACTOR="SMlc666",
+                       GITHUB_EVENT_NAME="workflow_dispatch")
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "outputs"
+                env["GITHUB_OUTPUT"] = str(output)
+                cases = (({}, True), ({"GITHUB_ACTOR":"other"},False),
+                         ({"GITHUB_TRIGGERING_ACTOR":"other"},False),
+                         ({"GITHUB_REPOSITORY":"fork/urgal"},False),
+                         ({"GITHUB_REF":"refs/heads/other"},False),
+                         ({"GITHUB_EVENT_NAME":"pull_request"},False),
+                         ({"CI_SCOPE_JSON":"{}"},False),
+                         ({"CI_SCOPE_JSON":json.dumps(public_plan(self.rules,"push","main",[]))},False))
+                for changes, expected in cases:
+                    output.write_text("")
+                    proc = subprocess.run(["bash","-c",script], cwd=root, env={**env, **changes},
+                                          capture_output=True, text=True)
+                    self.assertEqual(proc.returncode == 0, expected, (group, changes, proc.stderr))
+                    self.assertEqual(f"{group}=true" in output.read_text(), expected)
+            if group != "native_public":
+                self.assertIn("if: inputs.scope_json != ''", workflow)
+                for job in set(selected_jobs(self.rules, plan, group)) - {"route"}:
+                    header = workflow.split(f"  {job}:\n",1)[1].split("    runs-on:",1)[0]
+                    self.assertIn("needs: route",header)
+                    self.assertIn("inputs.scope_json == '' && needs.route.result == 'skipped'",header)
+                    self.assertIn("needs.route.result == 'success' && needs.route.outputs.selected == 'true'",header)
+
+    def test_actual_top_pilot_typed_result_covers_every_public_group(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        block = workflow.split("      - name: Verify the complete typed public pilot result\n",1)[1]
+        self.assertIn("if: inputs.public_routing_pilot == true", block)
+        receiver = block.split("CI_GROUP_RESULTS_JSON: '",1)[1].split("'\n",1)[0]
+        expected = expected_groups(self.rules, public_plan(self.rules,"workflow_dispatch","",[],"full-regression"))
+        results = json.loads(re.sub(r"\$\{\{[^}]+\}\}", "success", receiver))
+        self.assertEqual(set(results), set(expected))
+        self.assertIn('"runtime":"${{ steps.runtime_outcome.outcome }}"', receiver)
+        for group in set(expected)-{"runtime"}:
+            self.assertIn(f'"{group}":"${{{{ needs.pilot-{group.replace("_","-")}.result }}}}"', receiver)
+        plan=public_plan(self.rules,"workflow_dispatch","",[],"full-regression")
+        command=["python3","-B","tools/ci_route.py","verify"]
+        env=dict(os.environ, CI_SCOPE_JSON=json.dumps(plan))
+        for change in ({}, *({group:status} for group in expected for status in ("failure","cancelled","skipped",""))):
+            run=subprocess.run(command,cwd=root,env={**env,"CI_GROUP_RESULTS_JSON":json.dumps({**results,**change})},
+                               capture_output=True)
+            self.assertEqual(run.returncode == 0, not change, change)
 
     def test_unified_scope_docs_unknown_control_manual_and_results(self):
         cases = [
@@ -533,6 +759,13 @@ class CiBoundaries(unittest.TestCase):
             for name in CORE | APPROVED_ORIGINAL:
                 (directory / name).write_text("permissions:\n  contents: read\n")
             assert workflow_errors(root) == ([], 0)
+            pilot = directory / "asset-free-runtime.yml"
+            pilot.write_text("permissions:\n  contents: read\njobs:\n  android:\n    uses: ./.github/workflows/urgal-android-apk.yml\n")
+            self.assertEqual(workflow_errors(root), ([], 0))
+            pilot.write_text(pilot.read_text() + "    secrets: inherit\n")
+            self.assertTrue(any("secret referenced" in error for error in workflow_errors(root)[0]))
+            pilot.write_text("permissions:\n  contents: read\njobs:\n  original:\n    uses: ./.github/workflows/native-runtime-profile.yml\n")
+            self.assertTrue(any("unpinned" in error for error in workflow_errors(root)[0]))
             p = directory / "asset-free-runtime.yml"
             p.write_text("permissions:\n  contents: read\n  actions: write\n"
                          "jobs:\n  app:\n    steps:\n      - uses: actions/checkout@v4\n")

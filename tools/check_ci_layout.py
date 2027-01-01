@@ -8,11 +8,21 @@ import subprocess
 import sys
 
 
-CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "ethornell-core-ci.yml", "urgal-android-apk.yml"}
+CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "ethornell-core-ci.yml", "urgal-android-apk.yml", "native-public-contract.yml"}
 APPROVED_ORIGINAL = {
     "manual-opening-draft.yml", "native-runtime-profile.yml",
     "seed-opening-original-cache.yml", "windows-original-opening.yml",
     "verify-private-asset-release.yml",
+}
+# Only the reviewed same-repository, same-revision calls are allowed.
+LOCAL_CALLS = {
+    "asset-free-runtime.yml": {
+        "./.github/workflows/urgal-android-apk.yml",
+        "./.github/workflows/platform-probes.yml",
+        "./.github/workflows/siglus-core-ci.yml",
+        "./.github/workflows/ethornell-core-ci.yml",
+        "./.github/workflows/native-public-contract.yml",
+    },
 }
 BUDGETS = {
     # Allow the reviewed host lifecycle and explicit no-authored-form guards,
@@ -48,11 +58,13 @@ def workflow_errors(root: Path) -> tuple[list[str], int]:
         if re.search(r"^\s*pull_request_target\s*:", source, re.MULTILINE):
             errors.append(f"{name}: pull_request_target is not used for runtime jobs")
         for ref in ACTION.findall(source):
+            if ref in LOCAL_CALLS.get(name, set()):
+                continue
             if not FULL_PIN.fullmatch(ref):
                 errors.append(f"{name}: unpinned external action {ref}")
             else:
                 pins += 1
-        if name in CORE and re.search(r"\bsecrets\.", source):
+        if name in CORE and (re.search(r"\bsecrets\.", source) or re.search(r"^\s*secrets\s*:", source, re.MULTILINE)):
             errors.append(f"{name}: original-resource secret referenced in a core CI workflow")
     return errors, pins
 
