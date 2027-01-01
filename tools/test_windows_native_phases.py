@@ -53,6 +53,60 @@ class WindowsNativePhases(unittest.TestCase):
             self.assertIn("if (Test-Path -LiteralPath $scratch)", job)
             self.assertIn("Tee-Object -Variable receipt", job)
 
+    def test_render_endpoint_duplicate_is_bounded_nonaccepting_settle_state(self):
+        script = (ROOT / "tools/runtime_compare/windows_render/run.ps1").read_text()
+        endpoint = (ROOT / "tools/runtime_compare/windows_render/verify_default_render.cs").read_text()
+        states = re.search(r"\$settlingStates = @\(([^\n]+)\)", script)
+        self.assertIsNotNone(states)
+        settling = set(re.findall(r"'([^']+)'", states.group(1)))
+        self.assertEqual(settling, {"cable_inactive", "no_render_endpoints", "no_cable_match",
+                                    "unexpected_vendor_endpoint_pair"})
+        accepted = re.search(r"\$selection -notin @\(([^\n]+)\)", script)
+        self.assertIsNotNone(accepted)
+        success = set(re.findall(r"'([^']+)'", accepted.group(1)))
+        self.assertEqual(success, {"selected", "already_default"})
+        self.assertTrue(settling.isdisjoint(success))
+        self.assertIn("foreach ($phase in @('initial', 'services_refreshed'))", script)
+        self.assertIn("foreach ($n in 1..24)", script)
+        self.assertIn("Start-Sleep -Milliseconds 500", script)
+        self.assertIn("if ($selection -notin $settlingStates) { break }", script)
+        self.assertIn("if ($phase -ne 'initial' -or $selection -notin $settlingStates) { break }", script)
+        refresh = script.index("Restart-Service -Name AudioEndpointBuilder")
+        for guard in ("$devices.Count -ne 1", "$problem.Data -ne 0",
+                      "@($ids.Data) -contains 'VBAudioVACWDM'"):
+            self.assertLess(script.index(guard), refresh)
+        self.assertEqual(script.count("Restart-Service -Name AudioEndpointBuilder"), 1)
+        self.assertIn('WINDOWS_RENDER_OBSERVATION=$selection phase=$phase sample=$n $counts', script)
+        self.assertIn("$observation -cne $previous", script)
+        self.assertLess(endpoint.index("if (adapterMatched != 2 || multichannel != 1 || standard != 1)"),
+                        endpoint.index("var select = Bind<Select>"))
+        self.assertIn("if (only == null)", endpoint)
+        self.assertIn("if (only != null) return \"cable_ambiguous\"", endpoint)
+        self.assertIn("BothDefaultRolesAreCable()", script)
+        self.assertIn("first_checked_failure=all_probed_gates_passed", script)
+        # Generated admission sequences under the extracted state policy:
+        # duplicates never select, even after the permitted refresh; actual
+        # Windows API behavior itself is not simulated or claimed here.
+        def model(initial, refreshed, clean_pnp):
+            samples, refreshes = 0, 0
+            for phase, observations in enumerate((initial, refreshed)):
+                for state in observations[:24]:
+                    samples += 1
+                    if state not in settling:
+                        return state in success, samples, refreshes
+                if phase == 0 and clean_pnp:
+                    refreshes += 1
+                else:
+                    return False, samples, refreshes
+            return False, samples, refreshes
+        dup = "unexpected_vendor_endpoint_pair"
+        self.assertEqual(model([dup, "selected"], [], False), (True, 2, 0))
+        self.assertEqual(model([dup]*24, [dup, "already_default"], True), (True, 26, 1))
+        self.assertEqual(model([dup]*24, [dup]*24, True), (False, 48, 1))
+        self.assertEqual(model([dup]*24, ["selected"], False), (False, 24, 0))
+        self.assertEqual(model([dup, "cable_ambiguous"], ["selected"], True), (False, 2, 0))
+        self.assertEqual(model(["selector_unavailable"], ["selected"], True), (False, 1, 0))
+
     def test_exact_run_transfer_keeps_product_and_fixture_variants_separate(self):
         producers = section("windows-siglus-build", "windows-siglus-gui")
         gui = section("windows-siglus-gui", "windows-save")

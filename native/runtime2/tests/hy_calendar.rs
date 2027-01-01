@@ -17,20 +17,20 @@ fn subminute_signed_rollover_and_cap_match_generated_source() {
     c.add_script_time(-1);
     assert_eq!(c.snapshot(), (date(12, 31, 23, 59), 59999, None));
 
-    let cap = Some(date(1, 1, 0, 0));
-    let mut c = Calendar::new(date(12, 31, 23, 59), 59999, cap).unwrap();
+    let cap = date(1, 1, 0, 0);
+    let mut c = Calendar::new(date(12, 31, 23, 59), 59999, Some(cap)).unwrap();
     c.add_script_time(120001);
-    assert_eq!(c.snapshot(), (cap.unwrap(), 0, cap));
+    assert_eq!(c.snapshot(), (cap, 0, Some(cap)));
     c.add_script_time(59);
-    assert_eq!(c.snapshot(), (cap.unwrap(), 59, cap));
+    assert_eq!(c.snapshot(), (cap, 59, Some(cap)));
     c.add_minutes(1);
-    assert_eq!(c.snapshot(), (cap.unwrap(), 0, cap));
+    assert_eq!(c.snapshot(), (cap, 0, Some(cap)));
     c.set_time(17, 45);
-    assert_eq!(c.snapshot(), (date(1, 1, 17, 45), 0, cap));
+    assert_eq!(c.snapshot(), (date(1, 1, 17, 45), 0, Some(cap)));
     c.set_time(90, 30); // HHMM 9030
-    assert_eq!(c.snapshot(), (date(1, 1, 17, 30), 0, cap));
+    assert_eq!(c.snapshot(), (date(1, 1, 17, 30), 0, Some(cap)));
     c.set_time(12, 61);
-    assert_eq!(c.snapshot(), (date(1, 1, 12, 30), 0, cap));
+    assert_eq!(c.snapshot(), (date(1, 1, 12, 30), 0, Some(cap)));
 }
 
 #[test]
@@ -41,15 +41,15 @@ fn authored_year_limit_and_signed_endpoint_controls() {
     c.add_minutes(-527_040_000_000_001);
     assert_eq!(c.snapshot().0, date(11, 1, 23, 59));
 
-    let cap = Some(date(11, 2, 12, 0));
-    let mut c = Calendar::new(date(11, 1, 0, 0), 0, cap).unwrap();
+    let cap = date(11, 2, 12, 0);
+    let mut c = Calendar::new(date(11, 1, 0, 0), 0, Some(cap)).unwrap();
     c.add_script_time(-1);
-    assert_eq!(c.snapshot(), (cap.unwrap(), 0, cap));
+    assert_eq!(c.snapshot(), (cap, 0, Some(cap)));
 
-    let cap = Some(date(10, 31, 23, 59));
-    let mut c = Calendar::new(cap.unwrap(), 0, cap).unwrap();
+    let cap = date(10, 31, 23, 59);
+    let mut c = Calendar::new(cap, 0, Some(cap)).unwrap();
     c.add_script_time(60001);
-    assert_eq!(c.snapshot(), (date(11, 1, 0, 0), 1, cap));
+    assert_eq!(c.snapshot(), (date(11, 1, 0, 0), 1, Some(cap)));
 
     let mut c = Calendar::new(date(2, 28, 0, 0), 1234, None).unwrap();
     c.add_days(1);
@@ -73,13 +73,13 @@ fn authored_year_limit_and_signed_endpoint_controls() {
 
 #[test]
 fn relative_and_authored_limits_remain_distinct() {
-    let cap = Some(date(11, 2, 12, 0));
+    let cap = date(11, 2, 12, 0);
     let start = date(11, 1, 0, 0);
-    let mut relative = Calendar::new(start, 59, cap).unwrap();
+    let mut relative = Calendar::new(start, 59, Some(cap)).unwrap();
     relative.add_minutes(527040 + 5); // final folded minute is allowed
-    assert_eq!(relative.snapshot(), (date(11, 1, 0, 5), 59, cap));
+    assert_eq!(relative.snapshot(), (date(11, 1, 0, 5), 59, Some(cap)));
     relative.add_days(90); // explicit relative day clamps final date
-    assert_eq!(relative.snapshot(), (cap.unwrap(), 0, cap));
+    assert_eq!(relative.snapshot(), (cap, 0, Some(cap)));
     relative.set_time(17, 45); // valid absolute components can exceed cap
     let before = relative.snapshot();
     relative.add_script_time(-60_000);
@@ -87,9 +87,9 @@ fn relative_and_authored_limits_remain_distinct() {
     relative.add_days(-1);
     assert_eq!(relative.snapshot(), before); // all relative changes refused
 
-    let mut authored = Calendar::new(date(11, 2, 11, 59), 59, cap).unwrap();
+    let mut authored = Calendar::new(date(11, 2, 11, 59), 59, Some(cap)).unwrap();
     authored.add_script_time(120000);
-    assert_eq!(authored.snapshot(), (cap.unwrap(), 0, cap));
+    assert_eq!(authored.snapshot(), (cap, 0, Some(cap)));
 }
 
 #[test]
