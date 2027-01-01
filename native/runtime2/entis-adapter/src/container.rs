@@ -154,9 +154,17 @@ pub struct ProgramAdmission<'a> {
     pub storage: Storage,
 }
 
-pub fn admit_program(source: &[u8]) -> Result<ProgramAdmission<'_>, ProgramError> {
+/// Code plus parsed descriptors, before any value construction or execution.
+pub(crate) fn admit_descriptors(
+    source: &[u8],
+) -> Result<(CodeAdmission<'_>, StorageDescriptors), ProgramError> {
     let mut descriptors = StorageDescriptors::default();
     let code = admit(source, Some(&mut descriptors))?;
+    Ok((code, descriptors))
+}
+
+pub fn admit_program(source: &[u8]) -> Result<ProgramAdmission<'_>, ProgramError> {
+    let (code, descriptors) = admit_descriptors(source)?;
     let storage = descriptors
         .initialize(code.functions())
         .map_err(ProgramError::StorageInitialization)?;

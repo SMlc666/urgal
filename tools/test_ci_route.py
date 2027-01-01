@@ -657,7 +657,7 @@ class CiRoutes(unittest.TestCase):
                 "descriptor_errors_and_physical_section_precedence",
                 "unresolved_placeholders_tail_and_bounded_depth"):
             self.assertIn(receipt, lane)
-        self.assertIn("34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"', lane)
         for receipt in ("sr01_vm_relative_call_preserves_stack_and_live_return_register",
@@ -684,6 +684,20 @@ class CiRoutes(unittest.TestCase):
                         "sr01_slot_banks_underflow_full_read_and_external_bank_refusal",
                         "sr01_system_flags_explicit_shared_profile_boolean_dirty_semantics",
                         "sr01_system_flags_underflow_full_read_invalid_wide_index_and_dirty_latch",
+                        "sr01_string_variables_canonical_interpolation_and_dynamic_named_call",
+                        "sr01_string_interpolation_nonrecursive_wide_index_and_display_template",
+                        "sr01_string_unicode_scalar_expansion_limit_and_original_template_fallback",
+                        "sr01_cross_image_calls_restore_exact_image_and_nested_same_image_frame",
+                        "sr01_cross_image_admission_failure_and_reset_do_not_install_wrong_image",
+                        "sr01_cross_image_capacity_preflight_never_calls_resolver",
+                        "sr01_cross_image_text_exact_digest_and_generation_restore",
+                        "sr01_choice_authored_operands_mask_navigation_and_one_shot_receipt",
+                        "sr01_choice_underflow_full_stack_and_reset_epoch_remain_distinct",
+                        "sr01_hosted_timer_requires_negative_unlock_and_separate_resume_delivery",
+                        "sr01_timer_analysis_signed_charge_underflow_and_reset_generation",
+                        "sr01_text_visibility_novel_motion_uses_nonzero_delivery_not_batch_ticks",
+                        "sr01_text_mode_confirm_override_and_separate_release_delivery",
+                        "sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates",
                         "scalar_store_mutates_named_references_without_reindexing",
                          "scalar_store_coercion_error_order_and_dictionary_capacity",
                         "script_call_frames_and_reference_ownership",
@@ -699,18 +713,34 @@ class CiRoutes(unittest.TestCase):
                         "compound_structural_equality_is_type_strict_and_owner_aware",
                         "compound_text_formatting_escapes_order_and_bounds",
                         "script_exception_unwinds_frame_stack_and_lexical_ownership",
-                        "script_exception_ordinary_errors_and_scope_limits"):
+                        "script_exception_ordinary_errors_and_scope_limits",
+                        "pure_object_fields_placeholder_order_and_reference_identity",
+                        "pure_object_named_and_indexed_capacities_and_constructor_boundaries",
+                        "pure_member_dispatch_current_owner_and_inheritance",
+                        "pure_member_null_errors_get_type_and_checked_declaration_cap",
+                        "pure_constructor_shared_state_and_isolated_continuation",
+                        "pure_constructor_failures_and_nested_budget",
+                        "runtime_storage_constructors_preserve_order_and_live_initial_aliases",
+                        "runtime_storage_failure_keeps_prior_effects_and_stops_entry",
+                        "pure_startup_prologues_and_named_entry_replacement",
+                        "pure_startup_first_prologue_failure_and_sync_budget"):
             self.assertIn(receipt, lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"', lane)
-        self.assertIn("21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertIn("fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok", lane)
         self.assertIn("external_owner_uses_the_shared_session_and_target_gate ... ok", lane)
         self.assertIn('cargo +1.101.0 test --locked --doc | tee "$RUNNER_TEMP/native2-foundation-doc-tests.txt"', lane)
         self.assertIn(r"src/session\.rs - session::Session", lane)
         self.assertIn(r"src/target_gate\.rs - target_gate::TargetGate", lane)
         self.assertIn("2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
-        self.assertNotIn("tests/container_oracle/run.py", lane)
+        self.assertIn("Restore pinned Godot 4.7 archive for test-only Entis oracle", lane)
+        self.assertIn("godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c", lane)
+        self.assertIn("run: bash apps/entis/godot_port/tools/install_ci_godot.sh", lane)
+        self.assertIn('GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --runtime-storage | tee', lane)
+        self.assertIn('GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --startup | tee', lane)
+        self.assertIn("ENTIS_CSX_RUNTIME_STORAGE_DIFFERENTIAL=PASS cases=92 accepted=81 rejected=11", lane)
+        self.assertIn("ENTIS_CSX_STARTUP_DIFFERENTIAL=PASS cases=15 receipts=178", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
 

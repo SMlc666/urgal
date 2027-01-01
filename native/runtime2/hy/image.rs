@@ -1,8 +1,11 @@
 //! SR01 script image validation and raw instruction admission.
-//! Keeps source bytes for later CP932 decoding and exact image digest ownership.
+//! Keeps source bytes for exact image digest ownership and decoded tables for lookup.
 #![forbid(unsafe_code)]
 
 use super::text::AuthoredTextTable;
+
+#[path = "strings.rs"]
+pub(super) mod strings;
 
 const HEADER_BYTES: usize = 52;
 const FUNCTION_HEADER_BYTES: usize = 12;
@@ -26,6 +29,8 @@ pub struct ScriptImage<'a> {
     code: &'a [u8],
     functions: Vec<Function<'a>>,
     raw_strings: Vec<&'a [u8]>,
+    decoded_strings: Vec<String>,
+    decoded_names: Vec<String>,
     authored_text: AuthoredTextTable,
 }
 
@@ -126,6 +131,12 @@ impl<'a> ScriptImage<'a> {
         // Existing validated-table accounting uses these exact CP932 bytes,
         // independent of the decoded or translated display string.
         let authored_text = AuthoredTextTable::from_raw(&raw_strings[1..]);
+        // Decode once only after entire image admission, like the predecessor.
+        let decoded_strings = raw_strings.iter().map(|raw| strings::decode(raw)).collect();
+        let decoded_names = functions
+            .iter()
+            .map(|f| strings::decode(f.raw_name))
+            .collect();
         Some(Self {
             bytes: data,
             id: le_u32(data, 8)?,
@@ -133,6 +144,8 @@ impl<'a> ScriptImage<'a> {
             code: &data[code_off..code_end],
             functions,
             raw_strings,
+            decoded_strings,
+            decoded_names,
             authored_text,
         })
     }
@@ -161,11 +174,21 @@ impl<'a> ScriptImage<'a> {
     }
 
     /// Raw signed index admission is distinct from the 16-bit read ledger.
-    /// The caller decodes CP932 and interpolates/patches display text.
+    /// The VM decodes/interpolates authored strings; the display host may patch templates.
     pub fn raw_string(&self, operand: i64) -> Option<&'a [u8]> {
         self.raw_strings
             .get(usize::try_from(operand).ok()?)
             .copied()
+    }
+
+    pub fn decoded_string(&self, operand: i64) -> Option<&str> {
+        self.decoded_strings
+            .get(usize::try_from(operand).ok()?)
+            .map(String::as_str)
+    }
+
+    pub fn decoded_function_name(&self, index: usize) -> Option<&str> {
+        self.decoded_names.get(index).map(String::as_str)
     }
 
     pub fn text_table(&self) -> &AuthoredTextTable {

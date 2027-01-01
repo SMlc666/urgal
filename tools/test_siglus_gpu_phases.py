@@ -234,17 +234,74 @@ class SiglusGpuPhases(unittest.TestCase):
             path.write_text(valid)
             self.assertEqual(run(verify, **env).returncode, 0)
 
-    def test_no_new_dependency_cache_keys_or_cached_acceptance(self):
+    def test_no_new_cargo_cache_keys_or_cached_acceptance(self):
         shared = "shared-key: siglus-real-targets-v1-${{ steps.siglus_source.outputs.revision }}-siglus-wgpu-godot-diff"
         self.assertEqual(WORKFLOW.count(shared), 1)
         self.assertIn("save-if: ${{ matrix.phase == 'media'", WORKFLOW)
         self.assertEqual(WORKFLOW.count("cache-workspace-crates: 'false'"), 2)
-        self.assertIn("matrix.phase == 'renderer'", step("Stage signed public APT package seed for all-phase success"))
+        self.assertIn("matrix.phase == 'media'", step("Stage signed public APT package seed for all-phase success"))
         aggregate = WORKFLOW.split("  siglus-wgpu-godot-diff:\n", 1)[1]
         self.assertLess(aggregate.index("Verify all three GPU phases completed"),
                         aggregate.index("Save verified public package bytes after all Siglus oracle checks"))
         self.assertIn("steps.apt_seed.outcome == 'success'",
                       step("Save verified public package bytes after all Siglus oracle checks"))
+
+
+    def test_signed_plan_first_cache_and_only_canonical_complete_media_seed(self):
+        plan = step("Prepare current signed Ubuntu Noble Siglus Oracle dependency plan")
+        restore = step("Restore opaque signed-package cache candidates")
+        install = step("Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs")
+        stage = step("Stage signed public APT package seed for all-phase success")
+        publish = step("Save verified public package bytes after all Siglus oracle checks")
+        self.assertIn("plan siglus-oracle", plan)
+        self.assertIn("install siglus-oracle", install)
+        self.assertLess(WORKFLOW.index("Prepare current signed Ubuntu Noble Siglus Oracle dependency plan"),
+                        WORKFLOW.index("Restore opaque signed-package cache candidates"))
+        self.assertLess(WORKFLOW.index("Restore opaque signed-package cache candidates"),
+                        WORKFLOW.index("Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs"))
+        self.assertIn("steps.apt_plan.outputs.qualified == 'true'", restore)
+        self.assertIn("urgal-siglus-oracle-apt-noble-x64-debs-v2-${{ steps.apt_plan.outputs.fingerprint }}", restore)
+        self.assertIn("restore-keys: |\n            urgal-siglus-oracle-apt-noble-x64-debs-v2-\n            urgal-siglus-oracle-apt-noble-x64-debs-v1", restore)
+        self.assertIn("WINE_APT_WORK: ${{ steps.apt_plan.outputs.work }}", install)
+        self.assertIn("WINE_APT_QUALIFIED: ${{ steps.apt_plan.outputs.qualified }}", install)
+        self.assertIn("WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-seed-v2", install)
+        for block in (install, stage, publish):
+            self.assertIn("github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'", block)
+        self.assertIn("matrix.phase == 'media'", install)
+        self.assertIn("matrix.phase == 'media'", stage)
+        self.assertIn("steps.apt_provision.outputs.cache_ready == 'true'", stage)
+        self.assertIn("steps.apt_fingerprint.outputs.fingerprint != ''", publish)
+        self.assertIn("steps.apt_seed.outcome == 'success'", publish)
+        self.assertIn("urgal-siglus-oracle-apt-noble-x64-debs-v2-${{ steps.apt_fingerprint.outputs.fingerprint }}", publish)
+        self.assertLess(WORKFLOW.index("Verify all three GPU phases completed"),
+                        WORKFLOW.index("Admit complete canonical media package seed fingerprint"))
+
+    def test_media_seed_fingerprint_receipt_is_optional_bounded_and_exact(self):
+        code = script("Admit complete canonical media package seed fingerprint")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "siglus-gpu-phase-download/siglus-gpu-phase-123-media/apt-fingerprint"
+            path.parent.mkdir(parents=True)
+            output = root / "outputs"
+            for raw, expected in ((None, ""), ("a" * 64 + "\n", "fingerprint=" + "a" * 64 + "\n"),
+                                  ("A" * 64 + "\n", ""), ("a" * 64, ""), ("a" * 64 + "\nx", ""),
+                                  ("a" * 62 + " /\n", "")):
+                output.write_text("")
+                if raw is not None:
+                    path.write_text(raw)
+                else:
+                    path.unlink(missing_ok=True)
+                result = run(code, RUNNER_TEMP=directory, GITHUB_RUN_ID="123", GITHUB_OUTPUT=str(output))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), expected)
+            path.unlink()
+            target = root / "other"
+            target.write_text("a" * 64 + "\n")
+            path.symlink_to(target)
+            output.write_text("")
+            self.assertEqual(run(code, RUNNER_TEMP=directory, GITHUB_RUN_ID="123",
+                                 GITHUB_OUTPUT=str(output)).returncode, 0)
+            self.assertEqual(output.read_text(), "")
 
 
 if __name__ == "__main__":

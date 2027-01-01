@@ -147,7 +147,7 @@ fn receipt(value: &Value) -> String {
             "[\"array\",[{}]]",
             v.iter().map(receipt).collect::<Vec<_>>().join(",")
         ),
-        Value::RuntimeArray(_) | Value::RuntimeHash(_) => panic!("live compound in admission-only receipt"),
+        Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_) => panic!("live compound in admission-only receipt"),
         Value::Null => "[\"null\"]".into(),
         Value::Hash(v) | Value::Group(v) => format!("[\"dict\",{}]", ordered_fields(v)),
         Value::Object(v) => format!("[\"object\",{:?},{}]", v.class, ordered_fields(&v.fields)),
@@ -212,6 +212,16 @@ fn vm_error(error: pure_vm::Error) -> String {
         E::ThrowForm {name,argc} => format!("不支持的 CSX throw 形式: {name} ({argc})"),
         E::ThrowCorruptStack => "CSX throw 损坏了调用方求值栈。".into(),
         E::UnhandledException {code,message} => format!("未捕获的 CSX 异常 {code}: {message}"),
+        E::ConstructorFailure{class,cause,possible_effects}=>format!("创建 {class} 失败：{}{}", vm_error(*cause),if possible_effects {"（构造函数可能已产生副作用）"} else {""}),
+        E::SyncDepthLimit => "同步调用嵌套深度超过上限 (32)。".into(),
+        E::SyncTimeout{budget,ip}=>format!("同步调用超过步数上限 ({budget}，含嵌套调用) @ 0x{ip:X}"),
+        E::SyncBudget=>"同步调用预算无效（允许 1..10000000 步）。".into(),
+        E::SyncArguments=>"同步调用参数超过上限 (4096)。".into(),
+        E::EntryArguments=>"脚本入口实参数超过上限 (4096)。".into(),
+        E::FunctionMissing(name)=>format!("函数不存在: {name}"),
+        E::ObjectFieldLimit => "对象成员数量超过上限 (65536)。".into(),
+        E::MemberReceiverMissing(name)=>format!("Member call 缺少 receiver 参数: {name}"),
+        E::MemberMissing{class,name}=>format!("脚本类 {class} 缺少方法 {name}"),
         E::LocalLimit => "函数局部变量数量超过上限 (65536)。".into(),
         E::LocalFrameMissing => "无法读取栈变量，栈帧为空。".into(),
         E::LocalIndex(i) => format!("局部变量索引超出范围：{i}"),
@@ -246,11 +256,12 @@ fn same_owner(a:&Value,b:&Value)->bool{
     match(a,b){
         (Value::RuntimeArray(a),Value::RuntimeArray(b))=>a.same_owner(b),
         (Value::RuntimeHash(a),Value::RuntimeHash(b))=>a.same_owner(b),
+        (Value::RuntimeObject(a),Value::RuntimeObject(b))=>a.same_owner(b),
         _=>false
     }
 }
 fn exec_value(value:&Value, arrays:&mut Vec<Value>)->String {
-    if matches!(value,Value::RuntimeArray(_)|Value::RuntimeHash(_)){
+    if matches!(value,Value::RuntimeArray(_)|Value::RuntimeHash(_)|Value::RuntimeObject(_)){
         let id=if let Some(i)=arrays.iter().position(|a|same_owner(a,value)){i+1}else{arrays.push(value.clone());arrays.len()};
         match value {
             Value::RuntimeArray(array)=>{
@@ -261,6 +272,11 @@ fn exec_value(value:&Value, arrays:&mut Vec<Value>)->String {
                 let values=hash.snapshot().iter().map(|(k,v)|format!("[{},{}]",key_receipt(k),exec_value(v,arrays))).collect::<Vec<_>>().join(",");
                 format!("[\"hash_live\",{id},[{values}]]")
             }
+            Value::RuntimeObject(object)=>{
+                let (names,fields)=object.snapshot();
+                let values=fields.iter().map(|e|format!("[{:?},{}]",e.name,exec_value(&e.value,arrays))).collect::<Vec<_>>().join(",");
+                format!("[\"object_live\",{id},{:?},{names:?},[{values}]]",object.class())
+            }
             _=>unreachable!()
         }
     } else {receipt(value)}
@@ -268,18 +284,84 @@ fn exec_value(value:&Value, arrays:&mut Vec<Value>)->String {
 fn exec_names(fields:&storage::Fields,arrays:&mut Vec<Value>)->String {
     format!("[{}]",fields.entries().iter().map(|e|format!("[{:?},{}]",e.name,exec_value(&e.value,arrays))).collect::<Vec<_>>().join(","))
 }
+fn runtime_slots(slots:&[Named<Value>], arrays:&mut Vec<Value>)->String {
+    format!("[{}]",slots.iter().map(|e|format!("[{:?},{}]",e.name,exec_value(&e.value,arrays))).collect::<Vec<_>>().join(","))
+}
+fn runtime_storage(i:usize,bytes:&[u8]) {
+    use pure_vm::{PureVm,PureLoad,Lane,Error};
+    use storage::InitScope;
+    let (vm,ok,error)=match PureVm::load_pure(bytes).unwrap(){
+        PureLoad::Ready(vm)=>(vm,true,String::new()),
+        PureLoad::Failed{vm,error}=>{
+            let prefix=match error.scope {
+                InitScope::Global(n)=>format!("全局变量 {n}"),
+                InitScope::Data(n)=>format!("数据变量 {n}"),
+                InitScope::Group{name,tag}=>format!("数据组 {name}.{tag}"),
+            };
+            let Error::ConstructorFailure{cause,possible_effects,..}=error.cause else {panic!("unqualified runtime storage: {:?}",error.cause)};
+            (vm,false,format!("{prefix} 对象创建失败：{}{}",vm_error(*cause),if possible_effects {"（构造函数可能已产生副作用）"} else {""}))
+        }
+    };
+    let mut arrays=Vec::new();
+    println!("RUNTIME_STORAGECASE\t{i}\t[{ok},{error:?},{},{},{},{},{},{}]",vm.ip(),vm.executed(),runtime_slots(vm.slots(Lane::Global),&mut arrays),runtime_slots(vm.slots(Lane::Data),&mut arrays),exec_names(vm.names(Lane::Global),&mut arrays),exec_names(vm.names(Lane::Data),&mut arrays));
+}
 fn item_receipt(vm: &pure_vm::PureVm, item:&pure_vm::Item, arrays:&mut Vec<Value>) -> String {
     use pure_vm::{Item,Lane};
     match item {
         Item::Value(v)=>exec_value(v,arrays),
         Item::Ref{lane,name}=>format!("[\"ref\",\"{}\",{name:?},{}]",match lane{Lane::Global=>"global",Lane::Data=>"data"},exec_value(&vm.resolve(item).unwrap(),arrays)),
         Item::LocalRef(r)=>format!("[\"localref\",{},{:?},{}]",r.id(),r.name(),exec_value(&vm.resolve(item).unwrap(),arrays)),
+        Item::NullRef(key)=>format!("[\"nullref\",{},{}]",key_receipt(key),receipt(&Value::Null)),
+        Item::ObjectRef{owner,key}=>format!("[\"objectref\",{},{},{}]",exec_value(&Value::RuntimeObject(owner.clone()),arrays),key_receipt(key),exec_value(&vm.resolve(item).unwrap(),arrays)),
         Item::HashRef{owner,key}=>format!("[\"hashref\",{},{},{}]",exec_value(&Value::RuntimeHash(owner.clone()),arrays),key_receipt(key),exec_value(&vm.resolve(item).unwrap(),arrays)),
         Item::ArrayRef{owner,index}=>format!("[\"arrayref\",{},{index},{}]",exec_value(&Value::RuntimeArray(owner.clone()),arrays),exec_value(&vm.resolve(item).unwrap(),arrays)),
     }
 }
 fn items(vm:&pure_vm::PureVm, items:&[pure_vm::Item],arrays:&mut Vec<Value>)->String {
     items.iter().map(|v|item_receipt(vm,v,arrays)).collect::<Vec<_>>().join(",")
+}
+fn startup_state(vm:&pure_vm::PureVm,arrays:&mut Vec<Value>)->String {
+    use pure_vm::Lane;
+    let frames=vm.frames().iter().map(|frame|{
+        let locals=frame.locals().iter().map(|(n,v)|format!("[{n:?},{}]",item_receipt(vm,v,arrays))).collect::<Vec<_>>().join(",");
+        format!("[{},{:?},{},{:?},[{locals}]]",frame.id,frame.name,frame.return_ip,frame.local_order)
+    }).collect::<Vec<_>>().join(",");
+    let stack=items(vm,vm.stack(),arrays);
+    let pending=items(vm,vm.pending_args(),arrays);
+    let returned=vm.returned().filter(|v|!matches!(v,Value::Null)).map(|v|exec_value(v,arrays)).unwrap_or("null".into());
+    format!("[{},{},[{stack}],{returned},{:?},[{frames}],[{pending}],{},{},{}]",vm.ip(),vm.executed(),vm.completed_entry_name(),vm.pending_return_ip(),exec_names(vm.names(Lane::Global),arrays),exec_names(vm.names(Lane::Data),arrays))
+}
+fn startup_steps(vm:&mut pure_vm::PureVm,receipts:&mut Vec<String>,arrays:&mut Vec<Value>,limit:usize){
+    use pure_vm::Step;
+    for _ in 0..limit {
+        if vm.returned().is_some(){break;}
+        let (status,error)=match vm.step(){Ok(Step::Running)=>("running",String::new()),Ok(Step::Halted)=>("halted",String::new()),Err(e)=>("error",vm_error(e))};
+        receipts.push(format!("[\"step\",{status:?},{error:?},{}]",startup_state(vm,arrays)));
+        if status=="error"{break;}
+    }
+}
+fn startup_entry(vm:&mut pure_vm::PureVm,receipts:&mut Vec<String>,arrays:&mut Vec<Value>,label:&str,name:&str,args:Vec<Value>)->bool{
+    let (ok,error)=match vm.start_entry(name,args){Ok(())=>(true,String::new()),Err(e)=>(false,vm_error(e))};
+    receipts.push(format!("[{label:?},{ok},{error:?},{}]",startup_state(vm,arrays)));ok
+}
+fn startup_case(i:usize,bytes:&[u8]){
+    use pure_vm::{PureVm,PureLoad};
+    let PureLoad::Ready(mut vm)=PureVm::load_pure(bytes).unwrap() else{panic!("expected pure startup load")};
+    let mut arrays=Vec::new();let mut receipts=vec![format!("[\"load\",{}]",startup_state(&vm,&mut arrays))];
+    let (ok,executed,error)=match vm.execute_prologues(){Ok(n)=>(true,n,String::new()),Err(e)=>(false,e.executed,format!("初始化 prologue 失败 @ 0x{:X}: {}",e.address,vm_error(e.failure.cause)))};
+    receipts.push(format!("[\"pro\",{ok},{executed},{error:?},{}]",startup_state(&vm,&mut arrays)));
+    if ok&&startup_entry(&mut vm,&mut receipts,&mut arrays,"main","MAIN",vec![Value::Integer(4)]){
+        startup_steps(&mut vm,&mut receipts,&mut arrays,2);
+        startup_entry(&mut vm,&mut receipts,&mut arrays,"missing","Missing",vec![]);
+        let (ok,value,steps,effects,error,ip)=match vm.call_function_sync("Warm",vec![Value::Integer(3)],6){Ok(r)=>(true,exec_value(&r.result,&mut arrays),r.steps,r.possible_effects,String::new(),-1),Err(e)=>(false,"null".into(),e.steps,e.possible_effects,vm_error(e.cause),e.ip.unwrap_or(-1))};
+        receipts.push(format!("[\"sync\",{ok},{value},{steps},{effects},{error:?},{ip},{}]",startup_state(&vm,&mut arrays)));
+        startup_steps(&mut vm,&mut receipts,&mut arrays,8);
+        if startup_entry(&mut vm,&mut receipts,&mut arrays,"restart","MAIN",vec![Value::Integer(4)]) {
+            startup_steps(&mut vm,&mut receipts,&mut arrays,1);
+            if startup_entry(&mut vm,&mut receipts,&mut arrays,"replay","Replay",vec![Value::Integer(9)]) {startup_steps(&mut vm,&mut receipts,&mut arrays,8);}
+        }
+    }
+    println!("STARTUPCASE\t{i}\t[{}]",receipts.join(","));
 }
 fn execution_case(i: usize, bytes: &[u8]) {
     use pure_vm::{Lane, PureVm, Step};
@@ -297,7 +379,8 @@ fn execution_case(i: usize, bytes: &[u8]) {
             let locals = frame.locals().iter().map(|(n,v)| format!("[{n:?},{}]",item_receipt(&vm,v,&mut arrays))).collect::<Vec<_>>().join(",");
             let handlers=frame.exception_handlers.iter().map(|h|format!("[{},{},{},{}]",h.target,h.depth,h.locals,h.stack)).collect::<Vec<_>>().join(",");
             let pending=frame.pending_catch.as_ref().map(|p|format!("[{},{}]",p.code,receipt(&Value::String(p.message.clone())))).unwrap_or("null".into());
-            format!("[{},{:?},{},{:?},{:?},[{locals}],{:?},{},[{handlers}],{pending}]",frame.id,frame.name,frame.return_ip,frame.local_order,frame.block_locals,frame.last_new_var_name,frame.last_new_stack_size)
+            let this_state=frame.this_obj.as_ref().map(|o|exec_value(&Value::RuntimeObject(o.clone()),&mut arrays)).unwrap_or("null".into());
+            format!("[{},{:?},{},{:?},{:?},[{locals}],{:?},{},[{handlers}],{pending},{this_state}]",frame.id,frame.name,frame.return_ip,frame.local_order,frame.block_locals,frame.last_new_var_name,frame.last_new_stack_size)
         }).collect::<Vec<_>>().join(",");
         let stack = items(&vm,vm.stack(),&mut arrays);
         let pending = items(&vm,vm.pending_args(),&mut arrays);
@@ -314,12 +397,16 @@ fn execution_case(i: usize, bytes: &[u8]) {
 fn main() {
     let storage_mode = std::env::args().any(|arg| arg == "--storage");
     let execution_mode = std::env::args().any(|arg| arg == "--execution");
+    let runtime_storage_mode = std::env::args().any(|arg| arg == "--runtime-storage");
+    let startup_mode = std::env::args().any(|arg| arg == "--startup");
     for (i, line) in io::stdin().lock().lines().enumerate() {
         let hex = line.unwrap();
         let bytes = (0..hex.len())
             .step_by(2)
             .map(|p| u8::from_str_radix(&hex[p..p + 2], 16).unwrap())
             .collect::<Vec<_>>();
+        if startup_mode {startup_case(i,&bytes);continue;}
+        if runtime_storage_mode { runtime_storage(i,&bytes); continue; }
         if execution_mode {
             execution_case(i, &bytes);
             continue;

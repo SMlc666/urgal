@@ -378,5 +378,178 @@ body=enter("F",(4,"child"))+i(8)+s("from child")+throw(9,1)+ret
 cases.append(fnprog(main,("F",body)))
 # Caught message reference uses actual scalar resolution.
 add(enter("Top")+new("n",6)+s("from local")+st(255)+try_scope(ref(1,0)+throw(9,1),catch_form+ref(1,2)+ret))
+# Constructor-free pure CsxInstance object ownership and field semantics.
+from generate_storage import obj
+def load_obj(class_):return b"\x02\0\0"+name(class_)
+def new_obj(n,class_,mode=1):return bytes([0,mode,0])+name(class_)+name(n)
+for class_,field in [("Point","x"),("Size","w"),("Rect","left"),("Time","nYear"),("SpriteParam","nFlags"),("Custom","missing")]:
+    gg=vars(b"global",pairs([("object",obj(class_))]))
+    for owner in [load_obj(class_),ref(3,0)]:
+        add(owner+ret,gg)
+        for key in [0,1,-1,65536,field,"missing"]:
+            add(owner+key_element(key)+ret,gg)
+            add(owner+key_load(key)+indirect+ret,gg)
+        for key in [0,3,-1,65536,field,"missing"]:
+            add(owner+key_element(key)+i(7)+st(255)+ret,gg)
+    add(enter("Top")+new_obj("o",class_)+ref(1,0)+ret)
+    add(new_obj("discard",class_,0)+ret)
+# Mode0 pure scalar declarations are no-ops.
+for ty in [1,2,3,4,5,6]:
+    add(bytes([0,0,ty])+name("discard")+ret)
+# Placeholder names exist without dictionary entries. Named insertion of
+# an absent placeholder appends a duplicate ordered name by source rules.
+gg=vars(b"global",pairs([("object",obj("Custom"))]))
+add(ref(3,0)+element(3)+i(7)+st(255)+b"\x01"+ref(3,0)+key_element("__f_1")+i(9)+st(255)+b"\x01"+ref(3,0)+element(4)+ret,gg)
+# Reference to old field retains owner when variable is replaced.
+add(ref(3,0)+key_element("x")+ref(3,0)+load_obj("Custom")+st(255)+b"\x01"+i(9)+st(255)+ret,gg)
+# Pure object ref formal resolves RefCounted to its object owner, so
+# changing formal binding does not replace the caller's variable.
+for ty in [1,4]:
+    cases.append(fnprog(ref(3,0)+call("F",1)+b"\x01"+ref(3,0)+ret,
+        ("F",enter("F",(ty,"arg"))+ref(1,0)+load_obj("Point")+st(255)+ret),storages=(gg,)))
+    cases.append(fnprog(ref(3,0)+call("F",1)+b"\x01"+ref(3,0)+key_element("a")+ret,
+        ("F",enter("F",(ty,"arg"))+ref(1,0)+key_element("a")+i(7)+st(255)+ret),storages=(gg,)))
+cases.append(fnprog(ref(3,0)+key_element("a")+call("F",1)+b"\x01"+ref(3,0)+key_element("a")+ret,
+    ("F",enter("F",(1,"arg"))+ref(1,0)+i(9)+st(255)+ret),storages=(gg,)))
+# Exact constructor spelling only: lower-case lookalike is not invoked.
+cases.append(fnprog(load_obj("Custom")+ret,("custom::custom",enter("unused")+i(99)+ret)))
+# Mixed collection/object nesting and identity comparison.
+go=vars(b"global",pairs([("nested",array(obj("Point"),obj("Point")))]))
+add(ref(3,0)+element(0)+key_element("x")+i(7)+st(255)+ret,go)
+add(load_obj("SpriteParam")+key_element("ptDstPos")+element(0)+i(8)+st(255)+ret)
+for op in [0,1,255]:
+    add(ref(3,0)+ref(3,0)+bytes([14,op])+ret,gg)
+    add(load_obj("Point")+load_obj("Point")+bytes([14,op])+ret)
+    add(ref(3,0)+empty_array+bytes([14,op])+ret,gg)
+add(load_obj("Point")+b"\x0d\x03"+ret)
+add(load_obj("Point")+b"\x0d\x02"+ret)
+add(load_obj("Point")+b"\x07\x01"+dw(7)+i(9)+ret)
+# Ordinary pure script member/current-this dispatch and source owner frames.
+this_value=b"\x02\x02\x01"
+def member_new(n,ty=4):return bytes([0,2,ty])+name(n)
+def this_enter(n,*args):return enter(n,(0,"this"),*args)
+# Explicit member mode2 binds source RefCounted owner, field load/store,
+# member declaration and direct this return.
+gm=vars(b"global",pairs([("object",obj("Custom"))]))
+for receiver in [load_obj("Custom"),ref(3,0)]:
+    for key in [ref(2,0),named(2,"x")]:
+        cases.append(fnprog(receiver+call("Set",1,2)+ret,
+            ("Custom::Set",this_enter("Set")+member_new("x")+key+i(7)+st(255)+ret),storages=(gm,)))
+    cases.append(fnprog(receiver+call("Self",1,2)+ret,
+        ("Custom::Self",this_enter("Self")+this_value+ret),storages=(gm,)))
+    cases.append(fnprog(receiver+call("Rebind",1,2)+ret,
+        ("Custom::Rebind",this_enter("Rebind")+ref(1,0)+load_obj("Point")+st(255)+b"\x01"+this_value+ret),storages=(gm,)))
+for query in ["M","m","aBc"]:
+    cases.append(fnprog(load_obj("Custom")+call(query,1,2)+ret,
+        ("Custom::M",this_enter("M")+i(1)+ret),("Custom::M",this_enter("M")+i(2)+ret),
+        ("Custom::m",this_enter("m")+i(3)+ret),("Custom::ABC",this_enter("ABC")+i(4)+ret)))
+# Implicit mode5 matches exact full class name only; otherwise global.
+for query in ["Inner","inner"]:
+    cases.append(fnprog(load_obj("Custom")+call("Outer",1,2)+ret,
+        ("Custom::Outer",this_enter("Outer")+call(query,0,5)+ret),
+        ("Custom::Inner",this_enter("Inner")+i(7)+ret),
+        ("inner",enter("inner")+i(9)+ret)))
+# Plain nested function inherits current this even with no frame-local owner.
+cases.append(fnprog(load_obj("Custom")+call("Outer",1,2)+ret,
+    ("Custom::Outer",this_enter("Outer")+member_new("n")+named(2,"n")+i(8)+st(255)+b"\x01"+call("Helper",0,3)+ret),
+    ("Helper",enter("Helper")+named(2,"n")+ret)))
+# Named global entry can explicitly supply pure owner or null.
+for actual in [load_obj("Custom"),null]:
+    cases.append(fnprog(actual+call("F",1,3)+ret,("F",this_enter("F")+this_value+ret)))
+# GetType preroutes pure value types without script callback/host behavior.
+for receiver in [null,i(7),r(1.5),s("x"),empty_array,empty_hash,load_obj("Point"),ref(3,0)]:
+    add(receiver+call("GetType",1,2)+ret,gm)
+cases.append(fnprog(load_obj("Custom")+call("GetType",1,2)+ret,
+    ("Custom::GetType",this_enter("GetType")+i(999)+ret)))
+# Ordinary missing receiver/method and null current-this reference paths.
+add(call("Missing",0,2)+ret)
+add(load_obj("Custom")+call("Missing",1,2)+ret)
+add(this_value+ret)
+for key in [ref(2,0),named(2,"x")]:
+    add(key+ret)
+    add(key+i(7)+st(255)+ret)
+add(member_new("discard")+ret)
+add(member_new("discard",3)+this_value+ret)
+# Actual authored pure constructors execute a synchronous continuation, but
+# their return is discarded; outer stack/frame/pending continuation survive.
+ctor=this_enter("Ctor")+member_new("x")+named(2,"x")+i(7)+st(255)+b"\x01"+i(99)+ret
+for main in [load_obj("Custom")+ret,enter("Top")+new_obj("o","Custom")+ref(1,0)+ret,new_obj("discard","Custom",0)+ret,i(42)+load_obj("Custom")+key_element("x")+bytes([12,0])+ret]:
+    cases.append(fnprog(main,("Custom::Custom",ctor)))
+# Last exact duplicate wins and builtin classes skip authored constructor.
+cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",this_enter("A")+ret),("Custom::Custom",ctor)))
+cases.append(fnprog(load_obj("Point")+ret,("Point::Point",ctor)))
+# Nested constructor state reaches shared dictionaries, not caller frame;
+# subsequent ordinary call must get its source-visible frame identity.
+inner=this_enter("Inner")+named(3,"g")+i(5)+st(255)+ret
+outer=this_enter("Outer")+load_obj("Inner")+b"\x01"+named(4,"d")+i(6)+st(255)+ret
+cases.append(fnprog(enter("Top")+i(42)+load_obj("Custom")+b"\x01"+call("F",0)+ret,
+    ("Custom::Custom",outer),("Inner::Inner",inner),("F",enter("F")+named(3,"g")+named(4,"d")+bytes([12,0])+ret)))
+# Failure preserves effects and discards temporary continuation, including
+# nested failure with no successful outer instruction before child success.
+for body in [bytes([12,0]),this_enter("Ctor")+named(3,"g")+i(7)+st(255)+b"\x01"+bytes([12,0]),load_obj("Inner")+ret]:
+    cases.append(fnprog(i(42)+load_obj("Custom")+ret,("Custom::Custom",body),("Inner::Inner",this_enter("Inner")+bytes([12,0]))))
+cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",load_obj("Custom")+ret)))
+# Root and nested loops spend the same synchronous shared budget. These
+# complete as ordinary outer-step errors, not a bounded differential loop.
+ctor_loop=bytes([6])+struct.pack("<i",-5)
+cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",ctor_loop)))
+cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",this_enter("Outer")+load_obj("Inner")+ret),("Inner::Inner",ctor_loop)))
 Path("execution.tsv").write_text("".join(b.hex()+"\n" for b in cases))
 print("execution",len(cases))
+
+# Separate actual load differential; unlike old immutable admission, this
+# executes authored constructors while committing storage in source order.
+from generate_storage import cases as base_storage_cases,group
+storage_cases=list(base_storage_cases[:67])
+ctor=this_enter("Ctor")+member_new("x")+named(2,"x")+ref(3,0)+st(255)+b"\x01"+named(3,"future")+i(99)+st(255)+b"\x01"+named(3,"saved")+this_value+st(255)+ret
+for val in [obj("Custom"),array(obj("Custom"),obj("Custom")),array(array(obj("Custom"))),obj("Point")]:
+    for lane in [b"global",b"data",b"group"]:
+        g=vars(b"global",pairs([("previous",integer(7))]+([("object",val)] if lane==b"global" else [])+[("future",integer(11))]))
+        d=vars(b"data",pairs([("object",single(val))] if lane==b"data" else [("group",group(pairs([("a",val),("b",integer(8)),("a",val)]))) ] if lane==b"group" else []))
+        storage_cases.append(fnprog(ret,("Custom::Custom",ctor),("Point::Point",ctor),storages=(d,g)))
+# Exact duplicate slots and name-map effects preserve independent original
+# values; only already appended ordinal slots resolve during construction.
+g=vars(b"global",pairs([("previous",integer(7)),("object",obj("Custom")),("previous",integer(11)),("object",obj("Custom"))]))
+storage_cases.append(fnprog(ret,("Custom::Custom",ctor),storages=(g,)))
+ctor_data=this_enter("Ctor")+member_new("x")+named(2,"x")+ref(4,0)+st(255)+ret
+d=vars(b"data",pairs([("previous",single(integer(4))),("object",single(obj("Custom")))]))
+storage_cases.append(fnprog(ret,("Custom::Custom",ctor_data),storages=(d,)))
+# Prior writes survive a failed constructor; unfinished array/group/slot
+# is never inserted, and subsequent authored descriptors never execute.
+failed=this_enter("Fail")+named(3,"effect")+i(88)+st(255)+b"\x01"+bytes([12,0])
+for val in [obj("Fail"),array(obj("Custom"),obj("Fail")),array(array(obj("Fail")))]:
+    for lane in [b"global",b"data",b"group"]:
+        g=vars(b"global",pairs([("previous",integer(7))]+([("object",val),("later",integer(11))] if lane==b"global" else [])))
+        d=vars(b"data",pairs([("prior",single(integer(4)))]+([("object",single(val)),("later",single(integer(11)))] if lane==b"data" else [("group",group(pairs([("a",obj("Custom")),("b",val)]))), ("later",single(integer(11)))] if lane==b"group" else [])))
+        storage_cases.append(fnprog(ret,("Custom::Custom",ctor),("Fail::Fail",failed),storages=(d,g)))
+for lane in [3,4]:
+    g=vars(b"global",pairs([("previous",integer(7)),("object",obj("Fail")),("later",integer(11))])) if lane==3 else vars(b"global",pairs([("previous",integer(7))]))
+    d=vars(b"data",pairs([("previous",single(integer(7))),("object",single(obj("Fail"))),("later",single(integer(11)))])) if lane==4 else vars(b"data",[])
+    storage_cases.append(fnprog(ret,("Fail::Fail",this_enter("Fail")+ref(lane,1)+ret),storages=(g,d)))
+Path("runtime_storage.tsv").write_text("".join(b.hex()+"\n" for b in storage_cases))
+print("runtime_storage",len(storage_cases))
+
+# Actual load→ordered prologues→named entry→synchronous interleave→replacement.
+def startprog(pros,funcs,storages=()):
+    image=b"";pr=[]; entries=[]
+    for body in pros:pr.append(len(image));image+=body
+    for n,body in funcs:entries.append((len(image),name(n)));image+=body
+    return file(sec(b"image",image)+sec(b"function",table(pr,[0xffffffff],entries))+b"".join(storages))
+pro_a=named(3,"g")+i(7)+st(255)+ret
+pro_b=named(3,"g")+named(3,"g")+i(2)+bytes([12,0])+st(255)+ret
+pro_fail=named(3,"bad")+i(8)+st(255)+b"\x01"+bytes([12,0])
+main_body=enter("MainFrame",(4,"n"))+ref(1,0)+named(3,"g")+bytes([12,0])+ret
+warm_body=enter("WarmFrame",(4,"n"))+named(3,"g")+ref(1,0)+st(255)+ret
+replay_body=enter("ReplayFrame",(4,"n"))+ref(1,0)+ret
+warm_ctor=enter("WarmFrame")+load_obj("Custom")+ret
+custom_ctor=this_enter("Ctor")+named(3,"nested")+i(9)+st(255)+b"\x01"+ret
+ordinary=[("main",main_body),("Warm",warm_body),("Replay",replay_body)]
+startup_cases=[]
+for pros in [[],[pro_a],[pro_a,pro_b],[pro_a,pro_b,pro_b],[pro_fail],[pro_a,pro_fail,pro_b],[ctor_loop]]:
+    startup_cases.append(startprog(pros,ordinary))
+for funcs in [ordinary[:1]+ordinary[2:],ordinary[:1]+[("Warm",ctor_loop)]+ordinary[2:],ordinary[:1]+[("Warm",warm_ctor),("Custom::Custom",custom_ctor)]+ordinary[2:],ordinary[1:],ordinary+[("MAIN",enter("ExactMain",(4,"n"))+ref(1,0)+ret)],ordinary+[("main",enter("LastMain",(4,"n"))+ref(1,0)+ret)],ordinary[:2]]:
+    startup_cases.append(startprog([pro_a],funcs))
+# Constructor-created live storage retained through prologues and main.
+startup_cases.append(startprog([pro_a],ordinary+[("Custom::Custom",custom_ctor)],(vars(b"global",pairs([("obj",obj("Custom"))])),)))
+Path("startup.tsv").write_text("".join(b.hex()+"\n" for b in startup_cases))
+print("startup",len(startup_cases))

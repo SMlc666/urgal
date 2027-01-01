@@ -296,93 +296,34 @@ jobs:
 
       - name: Verify signed package cache byte admission
         run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
+      - name: Prepare current signed Ubuntu Noble Siglus Oracle dependency plan
+        id: apt_plan
+        run: bash tools/ci_wine32_apt.sh plan siglus-oracle
       - name: Restore opaque signed-package cache candidates
         id: apt_cache
+        if: steps.apt_plan.outputs.qualified == 'true'
         continue-on-error: true # Only cache transport is optional.
         timeout-minutes: 3
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
+          # Preserve the v1 path's cache version so legacy bytes are a fallback,
+          # never a substitute for today's authenticated SHA256 plan.
           path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
-          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v2-${{ steps.apt_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-siglus-oracle-apt-noble-x64-debs-v2-
+            urgal-siglus-oracle-apt-noble-x64-debs-v1
       - name: Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs
         id: apt_provision
         env:
-          APT_CACHE_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
-          SEED_APT_CACHE: ${{ matrix.phase == 'renderer' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
-        run: |
-          set -euo pipefail
-          # Download the existing oracle dependencies only from signed Ubuntu archives.
-          # Do not query preinstalled vendor feeds for this job.
-          test -s /etc/apt/sources.list.d/ubuntu.sources
-          apt_sources=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
-            -o Dir::Etc::sourceparts=-
-            -o Acquire::AllowInsecureRepositories=false
-            -o Acquire::AllowWeakRepositories=false
-            -o APT::Get::AllowUnauthenticated=false
-            -o Acquire::Languages=none
-            -o Acquire::Retries=2
-            -o Acquire::http::Timeout=45
-            -o Acquire::https::Timeout=45
-          )
-          packages=(build-essential cmake pkg-config libasound2-dev
-                    xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0
-                    libxkbcommon-x11-0 libxkbcommon0
-                    libvulkan1 mesa-vulkan-drivers vulkan-tools
-                    libegl1 libgles2 libgl1-mesa-dri libglx-mesa0
-                    unzip curl fonts-dejavu-core ffmpeg)
-          echo "Refreshing signed Ubuntu package indexes."
-          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
-          echo "Installing signed Ubuntu oracle packages."
-          # The data cache is not package metadata or an installed toolchain.
-          # Derive SHA256 expectations from today's authenticated resolver in an
-          # empty, root-owned archive. A missing or unsupported plan must not
-          # authorize any cached byte.
-          qualified_cache=false
-          if provision="$(sudo mktemp -d -- /var/cache/apt/urgal-siglus-oracle.XXXXXXXX)"; then
-            trap 'sudo rm -rf -- "$provision"' EXIT
-            archives="$provision/archives"
-            plan="$provision/plan"
-            if sudo chmod 0755 "$provision" \
-                && sudo install -d -m 0755 "$archives" \
-                && sudo install -d -o _apt -g root -m 0700 "$archives/partial" \
-                && sudo env LC_ALL=C apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
-                  -o Acquire::ForceHash=SHA256 --print-uris install -y --no-install-recommends "${packages[@]}" \
-                  | sudo tee "$plan" >/dev/null \
-                && sudo /usr/bin/python3 -I tools/ci_signed_apt_cache.py restore \
-                  "$plan" "$archives" "$APT_CACHE_DIR"; then
-              qualified_cache=true
-            fi
-          fi
-          if [[ "$qualified_cache" == true ]]; then
-            # Normal signed APT downloads every miss and installs the complete
-            # unchanged dependency list. No explicit .deb install or offline
-            # bypass, even on a complete cache hit.
-            sudo apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
-              -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends "${packages[@]}"
-            if [[ "$SEED_APT_CACHE" == true ]]; then
-              seed_cache() {
-                local discarded
-                discarded="$(mktemp -d -- "$RUNNER_TEMP/urgal-siglus-oracle-apt-old.XXXXXXXX")" || return 1
-                if [[ -e "$APT_CACHE_DIR" || -L "$APT_CACHE_DIR" ]]; then
-                  mv -T -- "$APT_CACHE_DIR" "$discarded/restored" || return 1
-                fi
-                mkdir -- "$APT_CACHE_DIR" || return 1
-                /usr/bin/python3 -I tools/ci_signed_apt_cache.py export \
-                  "$plan" "$archives" "$APT_CACHE_DIR"
-              }
-              if seed_cache; then
-                printf 'cache_ready=true\n' >> "$GITHUB_OUTPUT"
-              else
-                echo "Signed packages installed, but complete cache seed unavailable."
-              fi
-            fi
-          else
-            echo "No qualified SHA256 package plan; using ordinary signed Ubuntu provisioning."
-            sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${packages[@]}"
-          fi
+          WINE_APT_WORK: ${{ steps.apt_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.apt_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-seed-v2
+          WINE_APT_SEED: ${{ matrix.phase == 'media' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_plan.outputs.qualified == 'true' && steps.apt_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install siglus-oracle
 
       - name: Restore pinned Godot 4.7 archive cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -1157,28 +1098,33 @@ jobs:
       - name: Record successful exact-source GPU phase
         env:
           SIGLUS_GPU_PHASE: ${{ matrix.phase }}
+          APT_SEED_FINGERPRINT: ${{ matrix.phase == 'media' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_provision.outputs.cache_ready == 'true' && steps.apt_plan.outputs.fingerprint || '' }}
         run: |
           set -euo pipefail
           receipt="$RUNNER_TEMP/siglus-gpu-phase-complete"
           mkdir -- "$receipt"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$SIGLUS_GPU_PHASE" > "$receipt/pass"
+          # Optional media seed receipt, never used as GPU test evidence.
+          if [[ "$APT_SEED_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+            printf '%s\n' "$APT_SEED_FINGERPRINT" > "$receipt/apt-fingerprint" || true
+          fi
       - name: Preserve required GPU phase receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: siglus-gpu-phase-${{ github.run_id }}-${{ matrix.phase }}
-          path: ${{ runner.temp }}/siglus-gpu-phase-complete/pass
+          path: ${{ runner.temp }}/siglus-gpu-phase-complete/
           if-no-files-found: error
           overwrite: true
           retention-days: 3
 
       - name: Stage signed public APT package seed for all-phase success
-        if: success() && matrix.phase == 'renderer' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        if: success() && matrix.phase == 'media' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_plan.outputs.qualified == 'true' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
         continue-on-error: true # Cache transport is not acceptance evidence.
         timeout-minutes: 3
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: siglus-oracle-apt-seed-${{ github.run_id }}
-          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-seed-v2
           if-no-files-found: error
           overwrite: true
           retention-days: 3
@@ -1221,18 +1167,28 @@ jobs:
       - name: Report publisher benchmark scope
         run: |
           echo 'SIGLUS_PUBLISHER_REPLAY=NOT_RUN (optional local renderer-only replay; see docs/SIGLUS_INTEGRATION_REVIEW.md)'
-      - name: Check signed-package cache only after all GPU phases pass
+      - name: Admit complete canonical media package seed fingerprint
         if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: apt_fingerprint
+        run: |
+          set -euo pipefail
+          path="$RUNNER_TEMP/siglus-gpu-phase-download/siglus-gpu-phase-$GITHUB_RUN_ID-media/apt-fingerprint"
+          if [[ -f "$path" && ! -L "$path" && "$(wc -c < "$path")" == 65 ]] \
+              && IFS= read -r fingerprint < "$path" && [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]; then
+            printf 'fingerprint=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check signed-package cache only after all GPU phases pass
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_fingerprint.outputs.fingerprint != ''
         id: apt_seed_check
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
-          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v2-${{ steps.apt_fingerprint.outputs.fingerprint }}
           lookup-only: true
       - name: Restore same-run signed public package seed
-        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_seed_check.outputs.cache-hit != 'true'
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_fingerprint.outputs.fingerprint != '' && steps.apt_seed_check.outputs.cache-hit != 'true'
         id: apt_seed
         continue-on-error: true
         timeout-minutes: 3
@@ -1241,13 +1197,13 @@ jobs:
           name: siglus-oracle-apt-seed-${{ github.run_id }}
           path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
       - name: Save verified public package bytes after all Siglus oracle checks
-        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_seed.outcome == 'success'
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_fingerprint.outputs.fingerprint != '' && steps.apt_seed.outcome == 'success'
         continue-on-error: true # Never changes the actual test result.
         timeout-minutes: 3
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
-          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v2-${{ steps.apt_fingerprint.outputs.fingerprint }}
 
   reusable-result:
     name: Require selected siglus jobs

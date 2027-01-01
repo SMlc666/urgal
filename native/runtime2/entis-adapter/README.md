@@ -23,6 +23,8 @@ Run the normal native tests without downloading any crates:
 ```sh
 cd native/runtime2/entis-adapter
 cargo +1.101.0 test --locked --offline --all-targets
+python3 -B tests/container_oracle/run.py --runtime-storage
+python3 -B tests/container_oracle/run.py --startup
 cargo +1.101.0 fmt --all -- --check
 ```
 
@@ -78,6 +80,8 @@ dependencies to a temporary project; no game files or save data.
 
 ```sh
 cargo +1.101.0 test --locked --offline --all-targets
+python3 -B tests/container_oracle/run.py --runtime-storage
+python3 -B tests/container_oracle/run.py --startup
 python3 -B tests/container_oracle/run.py
 ```
 
@@ -112,6 +116,8 @@ expose a partially accepted executable state.
 
 ```sh
 cargo +1.101.0 test --locked --offline --all-targets
+python3 -B tests/container_oracle/run.py --runtime-storage
+python3 -B tests/container_oracle/run.py --startup
 python3 -B tests/container_oracle/run.py --storage
 ```
 
@@ -130,8 +136,8 @@ admitted immutable ProgramAdmission: free; scalar immediate load; global/data
 references by validated index or exact name; scalar store; jump/cjump; named
 script calls, scalar local declarations, local reference reads/writes,
 frame/block enter/leave and return; local script exception continuation;
-initialized/immediate/local arrays and
-hashes with typed element reference access;
+initialized/immediate/local arrays, hashes and constructor-free objects
+with typed element reference access;
 operate, unary and compare. Each step updates actual IP, stack, instruction
 count and return state; it is not an image inspector. It preserves the
 legacy duplicate-name reference behavior, missing-name null, signed immediate
@@ -161,7 +167,7 @@ to the left value's type regardless of selector. Global and data names each
 use their own mutable ordered dictionary; retained name references observe
 writes, duplicates resolve to the same name, and new names are not new
 descriptor indices. A full dictionary still permits existing-name updates
-but refuses new names after consuming the RHS. Non-array/hash compound target values and host-mediated mutations remain outside this slice.
+but refuses new names after consuming the RHS. Other unqualified compound target values and host-mediated mutations remain outside this slice.
 
 Script-call mode 3/5 dispatch uses the admitted function table, exact spelling
 before qualified ASCII case-fold fallback (last exact duplicate and last colliding name win, respectively).
@@ -175,7 +181,8 @@ not restoring earlier duplicates). Function return resolves the top item,
 pops the frame, restores the saved IP and pushes only a non-void result; kind1
 preserves the pre-existing eval stack. Source depth/locals/block limits and
 ordinary missing-frame/index/call-arity errors are enforced. Host-free cases
-with absent function, unsupported member call, this-bearing frame,
+with absent function, unsupported host/member call, unqualified raw/scalar
+this-bearing frame,
 unsupported object/host defaults or non-ASCII uncertain case fallback stop explicitly.
 
 Scalar local declarations (new mode1, reference/integer/real/string defaults)
@@ -262,34 +269,111 @@ errors, preserving preceding side effects rather than a fake host exception.
 Throw message conversion uses the qualified source text domain (null is
 <null>, zero args is empty); real formatting remains unqualified.
 
-Object/member compound declarations, other new modes, noninteger array keys,
-noninteger/nonstring hash keys, cyclic graphs, host classes, constructors
-and unqualified deep/real compound formatting remain outside this slice. Unsupported cases
-stop the qualified machine explicitly. No prologue or function is implicitly
-executed. Source ordinary stack errors retain consumed operands/IP/count as
+Pure script object instances materialize the existing source-qualified
+constructor-free descriptor defaults and preserve live owner identity.
+Immediate/local object creation uses the same Point, Size, Rect, Time,
+SpriteParam and custom no-constructor definitions; host classes stop explicitly.
+Authored runtime constructors execute as described below. New mode0 pure
+creation/discard executes construction effects and discards the value.
+Typed direct/indirect fields use the real indexed name order and field
+dictionary: missing or negative/out-of-range reads give null, indexed
+writes permit 0..65535 and grow ordered placeholder names without inserting
+missing dictionary fields. Later named insertion of such a placeholder
+appends a duplicate ordered name as in the source. Named instance references
+ignore the set_field capacity refusal (expression result retained, dictionary
+unchanged), unlike indexed writes. Object aliases survive variable replacement
+and mixed array/hash/object nesting; a source reference formal to an object
+resolves its RefCounted owner, so formal rebinding does not replace the caller's
+variable. Source object equality is owner identity, truthiness true, integer
+conversion default0. Object-specific float/Vector2D arithmetic and dynamic
+object textual identity remain unqualified.
+
+Pure script member dispatch uses explicit mode2 receiver resolution and
+class::method lookup with the existing exact/qualified ASCII fallback.
+The pending raw argument list preserves original argument references but
+prepends the resolved pure receiver owner. Current-this mode5 checks an
+exact class method only, then ordinary global fallback, matching the
+source distinction. Frame this owner is independent of local this rebinding
+and inherited by nested frames without an explicit owner. Member load mode2
+returns that owner or null, or creates a typed field reference. No-owner
+field references read null and refuse store after RHS consumption. New mode2
+pure field declarations use source checked set_field capacity (unlike the
+ordinary named reference store), no-owner pure declaration is a no-op.
+GetType mode2 resolves qualified null/scalar/array/hash/object type names
+without host dispatch. Ordinary missing receiver/method errors consume
+source arguments. Raw-reference/scalar this-bearing frames and host-special
+member paths (hitret, GetCursorPos/GetRectangle) remain explicit refusals.
+
+Runtime authored pure constructors use exact class::class lookup (builtin
+class defaults take precedence), last exact duplicate address, and a separate
+synchronous continuation with the created owner as the single pending argument.
+The caller stack, frames, IP, pending return/arguments and return value are restored;
+object/global/data writes and cumulative executed instruction count survive.
+Constructor return is discarded. Nested scopes share the source 1,000,000-step
+budget and 32-scope cap; ordinary failures retain side effects and wrap the
+source error with the observed possible-effects flag. Unqualified host/opcode
+behavior stops the machine explicitly, rather than fabricating a source failure.
+The separate `admit_program` immutable descriptor lane still refuses authored
+constructors: it does not execute code. `PureVm::load_pure` is the fresh runtime
+initialization lane. It validates code and all descriptors first, then constructs
+each global, each data value, and ordered group fields using the same pure
+constructor machinery. Only committed original slots are indexed during a
+constructor; named writes can create a future key before its authored slot is
+inserted, and those later insertions replace the name without changing the
+original ordered slot values. Compound slots and name maps share the live owner;
+arrays preserve nested lexical order and unfinished arrays/groups are never
+committed. On ordinary constructor failure prior effects and prior slots remain
+visible in the typed failed-load receipt, with the exact global/data/group scope
+and constructor error. The failed machine cannot run an entry. Host/unqualified
+construction is explicit unsupported, never represented as a source ordinary
+error. Ready load does not execute prologues or any ordinary main instruction.
+A caller can explicitly step the existing pure entry at image offset zero.
+The pure source startup lane also exposes `execute_prologues`, `start_entry`
+and `call_function_sync`. Prologues run in authored address order, restoring
+the caller continuation between entries, and stop at the first error with the
+prior completion count. Named entry replacement uses exact/folded ASCII lookup,
+retains initialized storage and cumulative count, discards previous stack/frames/
+pending arguments/return and clears the completed-entry name. A top-level
+ordinary return records the actual authored frame name, not the lookup alias.
+Synchronous named calls reuse the same scope mechanism as constructors, including
+source argument/budget limits and the minimum ancestor deadline, preserve live
+caller stack/frames and return typed result/step/effect/IP evidence. No source
+host suspensions, resource handles, callbacks, host teardown, UI interactions
+or commercial game startup parity are claimed. These APIs execute only the
+qualified host-independent VM domain. Raw epilogue addresses remain inactive.
+
+Other member/host methods, noninteger array keys, noninteger/nonstring
+hash/object keys, cyclic graphs, host classes and
+unqualified deep/real compound formatting remain outside this slice. Unsupported cases
+stop the qualified machine explicitly. No prologue or nonconstructor function is
+implicitly executed. Source ordinary stack errors retain consumed operands/IP/count as
 observed; no claim is made for resuming unsupported domains.
 
 ```sh
 cargo +1.101.0 test --locked --offline --all-targets
+python3 -B tests/container_oracle/run.py --runtime-storage
+python3 -B tests/container_oracle/run.py --startup
 python3 -B tests/container_oracle/run.py --execution
 ```
 
-Twenty-one native execution integration groups cover arithmetic, unary/compare, branch
+Twenty-five native execution integration groups cover arithmetic, unary/compare, branch
 paths, storage refs, scalar store/update/coercion, frame/argument/reference
 ownership, local declaration-latch behavior, direct/byref/dropped-frame writes,
 live array/hash aliases, nested ownership/typed keys/index growth/capacity
 and cycle refusals, shallow array-add overflow, numeric/boolean/branch semantics,
 structural equality, bounded exact compound text formatting, script
-exception ownership/unwind/ordinary error and scope limits,
+exception ownership/unwind/ordinary error and scope limits, pure object
+identity/field placeholders and named/indexed capacity distinctions, member
+owner inheritance/dispatch/ordinary error and checked field limits,
 explicit refusals and source error/stack/dictionary/block limits. The
 existing temporary tracked-source-only oracle directly invokes unchanged
 legacy `CsxVM.step` and compares each typed stack item/read reference, IP,
 instruction count, status, error, return, both ordered name dictionaries,
 frame IDs/ordered local indices/maps/block depths/declaration latches,
-exception handler ownership and pending catch, pending
-arguments and return IP plus recursive array/hash-owner identities and typed snapshots
-from 5,381 generated full CSX programs (22,127 actual step receipts). Local
-Godot 4.8/Rust 1.101.0 proof: 5,319 halted, sixty-one source errors, one
+exception handler ownership/pending catch/current-this owner, pending
+arguments and return IP plus recursive array/hash/object-owner identities and typed snapshots
+from 5,683 generated full CSX programs (23,353 actual step receipts). Local
+Godot 4.8/Rust 1.101.0 proof: 5,593 halted, eighty-nine source errors, one
 deliberately bounded loop, all exact.
 The corpus excludes unqualified host/compound/platform coercion domains.
 No game resources, legacy runtime glue or original parity claim.

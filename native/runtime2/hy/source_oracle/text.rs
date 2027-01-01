@@ -16,7 +16,7 @@ use vm::{Stop, Vm};
 
 struct Host(BTreeSet<ReadKey>);
 impl TextHost for Host {
-    fn resolve_display(&self, _: usize, raw: &[u8]) -> String {
+    fn resolve_display(&self, _: &ScriptImage<'_>, _: usize, raw: &[u8]) -> String {
         String::from_utf8(raw.to_vec()).unwrap()
     }
     fn has_read(&self, key: &ReadKey) -> bool {
@@ -46,6 +46,7 @@ fn receipt(vm: &Vm<'_>, host: &Host, id: usize, label: &str, keys: &[ReadKey; 2]
         Some(TextBarrier::Panel(_)) => "panel",
         Some(TextBarrier::Reveal(_)) => "reveal",
         Some(TextBarrier::Click { .. }) => "click",
+        Some(TextBarrier::Presentation { .. }) => panic!("unexpected presentation opcode"),
         None => "ready",
     };
     let message = text
