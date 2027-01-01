@@ -3,6 +3,7 @@ package org.urgal.player.preview.native2
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -12,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** One generated native renderer session. Main owns Flutter surfaces/channel;
- * one dedicated owner thread owns all JNI calls except the bounded invalidate.
+ * one dedicated owner thread owns all JNI calls except scalar invalidation.
  * No pixel copies, Flutter ticks, native pointer or per-frame Dart messages. */
 class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     companion object {
@@ -101,7 +102,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             a.control = null
             a.close?.error("cancelled", "Engine detached")
             a.close = null
-            requestClose(a)
+            requestClose(a, "detach")
             try { a.producer?.setCallback(null) }
             catch (_: RuntimeException) { poison(a, "surface_callback", "Producer callback removal failed") }
         }
@@ -252,7 +253,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         cancelVisualControl(a, "surface_lost", "Surface invalidated")
                         // This synchronous native barrier prevents new admission
                         // before Flutter can destroy its Java Surface.
-                        retire(a)
+                        retire(a, "cleanup")
                     }
                 })
                 configureProducer(a)
@@ -341,8 +342,37 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         if (a.control?.action != Action.PAUSE) { a.control?.reply?.error(code, message); a.control = null }
     }
 
-    private fun retire(a: Active) {
-        if (!live(a) || a.phase == Phase.START_NATIVE || a.phase == Phase.CLOSING || a.phase == Phase.RETIRING) return
+    private fun invalidate(a: Active, epoch: Long, source: String, phase: Phase): Boolean {
+        val platform = source == "cleanup" || source == "detach"
+        val start = SystemClock.elapsedRealtime()
+        val status = nativeStatus { a.bridge.nativeInvalidate(a.id, epoch, platform) }
+        if (status == OK) return true
+        val elapsed = SystemClock.elapsedRealtime() - start
+        val base = when (status) {
+            in -109..-100 -> 100
+            in -209..-200 -> 200
+            else -> 0
+        }
+        val reason = when (base) {
+            100 -> "deadline"
+            200 -> "poisoned_guard"
+            else -> "admission"
+        }
+        val gpuPhase = if (base == 0) 0 else -status - base
+        val diagnostic = "native_invalidate session=${a.id} epoch=$epoch source=$source phase=$phase status=$status reason=$reason gpu_phase=$gpuPhase elapsed_ms=$elapsed"
+        poison(a, "native_invalidate", "Native invalidate status $status", diagnostic)
+        return false
+    }
+
+    private fun retire(a: Active, source: String = "app") {
+        if (!live(a) || a.phase == Phase.START_NATIVE || a.phase == Phase.CLOSING) return
+        if (a.phase == Phase.RETIRING) {
+            // A real platform cleanup can overtake an app retirement before
+            // the owner has exited its operation. Upgrade the same watermark
+            // to the synchronous barrier without duplicating the receipt.
+            if (source == "cleanup" || source == "detach") invalidate(a, a.epoch, source, a.phase)
+            return
+        }
         a.retryScheduled = false
         if (!a.epochActive) {
             a.phase = Phase.WAITING
@@ -350,12 +380,11 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             return
         }
         val epoch = a.epoch
+        val priorPhase = a.phase
         a.epochActive = false
         a.phase = Phase.RETIRING
         arm(a)
-        val status = nativeStatus { a.bridge.nativeInvalidate(a.id, epoch) }
-        if (status != OK) poison(a, "native_invalidate", "Native invalidate status $status")
-        else Log.i(TAG, "INVALIDATED session=${a.id} epoch=$epoch")
+        if (invalidate(a, epoch, source, priorPhase)) Log.i(TAG, "INVALIDATED session=${a.id} epoch=$epoch")
         // NativeInvalidate is only admission. Even a timeout must attempt
         // owner cleanup; only RETIRE==0 permits replacement or owner close.
         postOwner(a, { a.bridge.nativeRetire(a.id, epoch) }) { retired ->
@@ -379,14 +408,14 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun requestClose(a: Active) {
+    private fun requestClose(a: Active, source: String = "app") {
         if (!live(a)) return
         a.closing = true
         a.start.error("cancelled", "Session closing")
         a.control?.reply?.error("cancelled", "Session closing"); a.control = null
         arm(a)
-        if (a.phase == Phase.START_NATIVE || a.phase == Phase.RETIRING || a.phase == Phase.CLOSING) return
-        retire(a)
+        if (a.phase == Phase.START_NATIVE || a.phase == Phase.CLOSING) return
+        retire(a, source)
     }
 
     private fun closeNative(a: Active) {
@@ -407,11 +436,11 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun poison(a: Active, code: String, message: String) {
+    private fun poison(a: Active, code: String, message: String, diagnostic: String = code) {
         a.poisoned = true; a.closing = true; processPoisoned.set(true)
         a.start.error(code, message); a.control?.reply?.error(code, message); a.control = null
         a.close?.error(code, message); a.close = null
-        Log.e(TAG, code)
+        Log.e(TAG, diagnostic)
     }
     private fun fail(a: Active, code: String, message: String) {
         if (!live(a)) return

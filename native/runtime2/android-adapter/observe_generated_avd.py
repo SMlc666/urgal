@@ -249,6 +249,23 @@ def failure_receipts(events):
     return "\n".join(f"{e.kind} session={e.session} fields={e.fields}" for e in events[-40:])
 
 
+def failure_receipts_from_raw(text, pid):
+    # Failure-only: keep the last valid generated lifecycle events even when
+    # strict parse_log rejects an error. Never print arbitrary logcat.
+    events = []
+    diagnostic = re.compile(r"native_invalidate session=[0-9]+ epoch=[0-9]+ source=(?:app|cleanup|detach) phase=[A-Z_]+ status=-?[0-9]+ reason=(?:deadline|poisoned_guard|admission) gpu_phase=[0-9]+ elapsed_ms=[0-9]+$")
+    for line in text.splitlines():
+        match = LOG.fullmatch(line)
+        if not match or int(match.group(2)) != pid:
+            continue
+        level, _, payload = match.groups()
+        if level == "I" and any(pattern.fullmatch(payload) for pattern in PATTERNS.values()):
+            events.append(payload)
+        elif level == "E" and diagnostic.fullmatch(payload):
+            events.append(payload)
+    return "\n".join(events[-40:])
+
+
 def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_extent, landscape, right, path, timeout=45):
     """Follow real native events and actual screencaps until a live target matches.
 
@@ -368,7 +385,8 @@ def run(args):
         # Bounded generated-only receipts on failure, even if the exact
         # successor matcher/trace rejected before its timeout.
         try:
-            print("generated failure receipts:\n" + failure_receipts(actual_events(adb, pid)), flush=True)
+            raw = adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG)
+            print("generated failure receipts:\n" + failure_receipts_from_raw(raw, pid), flush=True)
         except (RuntimeError, subprocess.SubprocessError):
             pass
         raise

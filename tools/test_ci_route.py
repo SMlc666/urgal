@@ -999,6 +999,27 @@ class CiRoutes(unittest.TestCase):
         actual = (shell / "ci_linux.sh").read_text()
         for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb"):
             self.assertIn(marker, install)
+        self.assertIn('/tools/ci_wine_input.sources"', install)
+        self.assertIn('Dir::Etc::sourcelist="$source_list"', install)
+        self.assertIn('Dir::Etc::sourceparts=-', install)
+        self.assertIn('Acquire::AllowInsecureRepositories=false', install)
+        self.assertIn('Acquire::AllowWeakRepositories=false', install)
+        self.assertNotIn('/etc/apt/sources.list.d/ubuntu.sources', install)
+        self.assertIn('180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update', install)
+        self.assertIn('240s apt-get "${apt_options[@]}" install --no-install-recommends -y', install)
+        packages = install.split('install --no-install-recommends -y', 1)[1].replace(chr(92), '').split()
+        self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
+                                   'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '
+                                   'xvfb xauth xdotool x11-apps x11-utils openbox').split())
+        sources = (root / 'tools/ci_wine_input.sources').read_text()
+        stanzas = [dict(line.split(': ', 1) for line in section.splitlines()
+                        if line and not line.startswith('#')) for section in sources.strip().split('\n\n')]
+        for stanza in stanzas:
+            self.assertEqual(stanza['Signed-By'], '/usr/share/keyrings/ubuntu-archive-keyring.gpg')
+            self.assertEqual(stanza['Components'], 'main restricted universe multiverse')
+        self.assertEqual([(x['URIs'], x['Suites']) for x in stanzas], [
+            ('http://archive.ubuntu.com/ubuntu/', 'noble noble-updates noble-backports'),
+            ('http://security.ubuntu.com/ubuntu/', 'noble-security')])
         for marker in ("git -C", "pubspec.lock", "--enforce-lockfile", "flutter analyze --no-pub",
                        "flutter test --no-pub", "flutter build linux --release --no-pub",
                        "--locked --release --features desktop-window"):

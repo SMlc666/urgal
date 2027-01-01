@@ -65,8 +65,9 @@ impl Lifetime {
         }
         if self.quarantined { QUARANTINED } else { OK }
     }
-    /// Publish retirement before waiting for the separate GPU-operation guard.
-    pub(crate) fn invalidate(&mut self, id: u64, epoch: u64) -> i32 {
+    /// Publish retirement immediately. A true platform cleanup may upgrade the
+    /// exact latest app retirement to a synchronous operation barrier.
+    pub(crate) fn invalidate(&mut self, id: u64, epoch: u64, platform: bool) -> i32 {
         if !self.owns(id) {
             return STALE;
         }
@@ -74,7 +75,11 @@ impl Lifetime {
             return INVALID;
         }
         if epoch <= self.watermark {
-            return STALE;
+            return if platform && epoch == self.watermark {
+                OK
+            } else {
+                STALE
+            };
         }
         self.watermark = epoch;
         OK
@@ -100,15 +105,22 @@ impl Lifetime {
 
 /// Short admission barrier, not a GPU wait. A held or poisoned operation
 /// guard must never be mistaken for a cleanup acknowledgment.
-pub(crate) fn await_operation_barrier(lock: &Mutex<()>, timeout: Duration) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BarrierResult {
+    Clear,
+    Deadline,
+    Poisoned,
+}
+
+pub(crate) fn await_operation_barrier(lock: &Mutex<()>, timeout: Duration) -> BarrierResult {
     let start = Instant::now();
     loop {
         match lock.try_lock() {
-            Ok(_guard) => return true,
-            Err(TryLockError::Poisoned(_)) => return false,
+            Ok(_guard) => return BarrierResult::Clear,
+            Err(TryLockError::Poisoned(_)) => return BarrierResult::Poisoned,
             Err(TryLockError::WouldBlock) => {
                 if start.elapsed() >= timeout {
-                    return false;
+                    return BarrierResult::Deadline;
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -123,22 +135,22 @@ mod tests {
     fn stale_session_and_epoch_never_reopen_retired_admission() {
         let mut life = Lifetime::new();
         assert_eq!(life.start(4), OK);
-        assert_eq!(life.invalidate(4, 9), OK);
+        assert_eq!(life.invalidate(4, 9, false), OK);
         assert!(life.may_retire(4, 9));
         assert_eq!(life.draw_status(4, 9), STALE);
-        assert_eq!(life.invalidate(4, 7), STALE);
+        assert_eq!(life.invalidate(4, 7, false), STALE);
         assert_eq!(life.draw_status(4, 10), OK);
         assert_eq!(life.finish(4), OK);
         assert_eq!(life.start(4), OWNER);
         assert_eq!(life.start(5), OK);
-        assert_eq!(life.invalidate(4, 100), STALE);
+        assert_eq!(life.invalidate(4, 100, false), STALE);
         assert_eq!(life.draw_status(5, 1), OK);
     }
     #[test]
     fn quarantine_blocks_draw_and_future_sessions_but_permits_verified_teardown() {
         let mut life = Lifetime::new();
         assert_eq!(life.start(1), OK);
-        assert_eq!(life.invalidate(1, 2), OK);
+        assert_eq!(life.invalidate(1, 2, false), OK);
         life.quarantine(1);
         assert_eq!(life.draw_status(1, 3), QUARANTINED);
         assert!(life.may_retire(1, 2));
@@ -149,14 +161,48 @@ mod tests {
     fn operation_barrier_refuses_held_and_poisoned_guards() {
         let guard = Mutex::new(());
         let held = guard.lock().unwrap();
-        assert!(!await_operation_barrier(&guard, Duration::ZERO));
+        assert_eq!(
+            await_operation_barrier(&guard, Duration::ZERO),
+            BarrierResult::Deadline
+        );
         drop(held);
-        assert!(await_operation_barrier(&guard, Duration::ZERO));
+        assert_eq!(
+            await_operation_barrier(&guard, Duration::ZERO),
+            BarrierResult::Clear
+        );
         let _ = std::panic::catch_unwind(|| {
             let _held = guard.lock().unwrap();
             panic!("generated unavailable guard");
         });
-        assert!(!await_operation_barrier(&guard, Duration::ZERO));
+        assert_eq!(
+            await_operation_barrier(&guard, Duration::ZERO),
+            BarrierResult::Poisoned
+        );
+    }
+    #[test]
+    fn app_retirement_publishes_while_owner_busy_and_platform_can_upgrade_exact_epoch() {
+        let mut life = Lifetime::new();
+        let operation = Mutex::new(());
+        let held = operation.lock().unwrap();
+        assert_eq!(life.start(1), OK);
+        assert_eq!(life.invalidate(1, 2, false), OK); // no wait for held operation
+        assert_eq!(life.draw_status(1, 2), STALE);
+        assert!(life.may_retire(1, 2));
+        assert_eq!(life.invalidate(1, 2, false), STALE);
+        assert_eq!(life.invalidate(1, 2, true), OK); // caller must now await real barrier
+        assert_eq!(
+            await_operation_barrier(&operation, Duration::ZERO),
+            BarrierResult::Deadline
+        );
+        drop(held);
+        assert_eq!(
+            await_operation_barrier(&operation, Duration::ZERO),
+            BarrierResult::Clear
+        );
+        assert_eq!(life.invalidate(1, 3, false), OK);
+        assert_eq!(life.invalidate(1, 2, true), STALE);
+        assert_eq!(life.invalidate(9, 3, true), STALE);
+        assert_eq!(life.draw_status(1, 3), STALE);
     }
     #[test]
     fn extent_admission_is_bounded_before_any_native_acquisition() {

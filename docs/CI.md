@@ -442,7 +442,7 @@ The existing direct Siglus workflow can explicitly enable `fingerprint_diagnosti
 - `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
 
 - `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. The Wine-input profile uses the direct canonical Ubuntu archive and security repositories in `tools/ci_wine_input.sources` throughout metadata, plan, download and installation, with all four Noble suites/components and the archive keyring explicit. This removes the mirror-list indirection from the path that stalled, without changing the signed metadata requirement or deadline; whether it prevents a future stall is a hosted measurement, not a proven root cause. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main.
-- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration used exclusively by the Wine-input provisioning profile for authenticated metadata, exact dependency planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory.
+- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration shared by the Wine-input provisioning profile and generated Flutter Linux gate for authenticated metadata, planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
@@ -720,6 +720,12 @@ Existing runtime-only manual and Markdown scopes remain unchanged.
 
 The independent worker first admits its exact selected route and asset-free
 checkout, then installs pinned Rust and signed official Ubuntu dependencies.
+The GTK/X11 lane uses the same explicit canonical Ubuntu Noble archive and
+security configuration as Wine-input, avoiding the runner mirror-list path
+where metadata succeeded at 62.1 kB/s but a 101 MB package transfer exceeded
+the original install deadline. The four suites, archive keyring, dependency
+list, 180-second metadata and 240-second install limits are unchanged. This
+transport change is not proof of future hosted speed.
 The tracked Flutter package lock is mandatory, and the official SDK archive
 SHA-256, framework commit and Dart version are verified before the actual
 locked analyzer, tests and Linux release bundle build. The strict live Xvfb

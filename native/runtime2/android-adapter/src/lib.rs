@@ -14,7 +14,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -85,9 +85,22 @@ struct Owner {
 }
 
 static LIFE: Mutex<Lifetime> = Mutex::new(Lifetime::new());
-// Main retire publishes its scalar watermark first, then observes this guard.
-// No actual configure/acquire/submit/present occurs without this guard.
+// Ordinary app retirement publishes only the scalar watermark and lets the
+// worker drain before any producer mutation. True Flutter platform cleanup
+// additionally observes this guard before Flutter destroys its reader.
 static GPU_OPERATION: Mutex<()> = Mutex::new(());
+static GPU_PHASE: AtomicU8 = AtomicU8::new(0);
+struct OperationPhase;
+impl OperationPhase {
+    fn set(phase: u8) {
+        GPU_PHASE.store(phase, Ordering::Release);
+    }
+}
+impl Drop for OperationPhase {
+    fn drop(&mut self) {
+        Self::set(0);
+    }
+}
 thread_local! { static OWNER_SLOT: RefCell<Option<Owner>> = const { RefCell::new(None) }; }
 const INVALIDATE_TIMEOUT: Duration = Duration::from_millis(40);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -162,6 +175,7 @@ impl Owner {
         }
         // SAFETY: LiveSurface owns window until its Surface is dropped, field
         // order is explicit, and the target never crosses the owner thread.
+        OperationPhase::set(2); // native surface creation
         let surface = unsafe {
             self.instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -172,6 +186,7 @@ impl Owner {
         let config = surface
             .get_default_config(&self.adapter, extent.width, extent.height)
             .context("Vulkan adapter incompatible with Android surface")?;
+        OperationPhase::set(3); // renderer setup
         let renderer = FixtureRenderer::new(&self.device, config.format);
         // A cleanup can publish while creating the surface. Recheck before
         // configure; any abandoned surface drops before its owned window.
@@ -179,6 +194,7 @@ impl Owner {
         if admission != OK {
             return Ok(admission);
         }
+        OperationPhase::set(4);
         surface.configure(&self.device, &config);
         let target = LiveSurface {
             epoch,
@@ -235,6 +251,7 @@ impl Owner {
         let result = self
             .gate
             .draw(epoch, extent, |target| -> Result<i32> {
+                OperationPhase::set(5);
                 let frame = match target.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame) => frame,
                     wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -254,6 +271,7 @@ impl Owner {
                 {
                     return Ok(REPLACE);
                 }
+                OperationPhase::set(6);
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 target
@@ -263,6 +281,7 @@ impl Owner {
                 if admission != OK {
                     return Ok(admission);
                 }
+                OperationPhase::set(7);
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 // If cleanup arrived after submit, do not present; retire drains
                 // the tracked actual submission before releasing the target.
@@ -270,11 +289,13 @@ impl Owner {
                 if admission != OK {
                     return Ok(admission);
                 }
+                OperationPhase::set(8);
                 self.queue.present(frame);
                 Ok(OK)
             })
             .context("active target rejected draw")??;
         if result == OK {
+            OperationPhase::set(9);
             self.session.confirm(false);
             self.session.confirm(confirm);
             let step = self
@@ -438,6 +459,8 @@ pub unsafe extern "system" fn Java_org_urgal_player_preview_native2_NativeGenera
             if admission != OK {
                 return Ok(admission);
             }
+            let _phase = OperationPhase;
+            OperationPhase::set(1); // NDK acquisition
             // SAFETY: live JNI arguments remain valid for this call only.
             let Some(window) = (unsafe { WindowRef::acquire(env, surface) }) else {
                 return Ok(RETRY);
@@ -453,26 +476,35 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
     _this: *mut c_void,
     id: i64,
     epoch: i64,
+    platform: u8,
 ) -> i32 {
     boundary(id, |id| {
-        if epoch <= 0 {
+        if epoch <= 0 || platform > 1 {
             return INVALID;
         }
-        let admission = LIFE
-            .lock()
-            .map_or(QUARANTINED, |mut life| life.invalidate(id, epoch as u64));
+        let admission = LIFE.lock().map_or(QUARANTINED, |mut life| {
+            life.invalidate(id, epoch as u64, platform != 0)
+        });
         if admission != OK {
             return admission;
         }
-        // Main thread never accesses the TLS owner or waits for GPU drain.
-        // A successful short barrier means any in-progress operation has
-        // left the guard and no later one can admit this retired epoch.
-        if await_operation_barrier(&GPU_OPERATION, INVALIDATE_TIMEOUT) {
-            OK
-        } else {
-            quarantine(id);
-            QUARANTINED
+        if platform == 0 {
+            // Ordinary app changes never release or configure the producer
+            // until worker retirement. No UI-thread wait for the GPU.
+            return OK;
         }
+        // True platform cleanup may invalidate the reader after returning.
+        // An exact duplicate app watermark can be upgraded to this barrier.
+        // Encode finite phase and reason, without exposing arbitrary logs.
+        let reason = await_operation_barrier(&GPU_OPERATION, INVALIDATE_TIMEOUT);
+        let base = match reason {
+            BarrierResult::Clear => return OK,
+            BarrierResult::Deadline => -100,
+            BarrierResult::Poisoned => -200,
+        };
+        let phase = i32::from(GPU_PHASE.load(Ordering::Acquire));
+        quarantine(id);
+        base - phase
     })
 }
 

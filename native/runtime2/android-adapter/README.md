@@ -19,7 +19,7 @@ Kotlin package `org.urgal.player.preview.native2`, class
 external fun nativeStart(session: Long): Int
 external fun nativeDraw(surface: Surface, session: Long, epoch: Long,
                         width: Int, height: Int, confirm: Boolean): Int
-external fun nativeInvalidate(session: Long, epoch: Long): Int
+external fun nativeInvalidate(session: Long, epoch: Long, platform: Boolean): Int
 external fun nativeRetire(session: Long, epoch: Long): Int
 external fun nativeClose(session: Long): Int
 ```
@@ -35,15 +35,16 @@ shared fixture pipeline. Android backend admission is Vulkan only.
 
 | Code | Meaning |
 |---|---|
-| 0 | Start initialized Vulkan; Draw actually called queue.present and committed the pending edge; Invalidate established the short admission barrier (not drain); Retire drained/dropped; Close disposed the owner after cleanup |
+| 0 | Start initialized Vulkan; Draw actually called queue.present and committed the pending edge; Invalidate published retirement (and observed the short barrier if platform=true; not drain); Retire drained/dropped; Close disposed the owner after cleanup |
 | 1 | Stale/retired generation or nonmatching session, no new completion acknowledgment |
 | 2 | Retry after transient unavailability; no consumed input |
 | 3 | Replace the target with a fresh epoch, retiring the old one first; no consumed input |
 | -1 | Invalid parameters |
 | -2 | GPU/owner operation failed |
-| -3 | Quarantined or invalidation timeout/poison, no cleanup acknowledgment |
+| -3 | Quarantined, no cleanup acknowledgment |
 | -4 | Incorrect owner thread or active-session conflict |
 | -5 | Panic contained at the JNI boundary; sticky quarantine |
+| -100..-109 / -200..-209 | True platform barrier deadline / poisoned guard, phase encoded in the final digit; sticky quarantine |
 
 Process-wide session IDs are positive and strictly increasing, even after a
 failed start. The host supplies positive monotonically increasing target
@@ -58,11 +59,16 @@ per-frame Dart contract or auto-click is implemented. Ordinary initial GPU
 failure clears Start reservation; the host allocates its SurfaceProducer
 only after successful Start.
 
-Invalidate publishes the retired-through watermark **before** a bounded
-40 ms operation barrier. Duplicate/stale invalidation returns 1 immediately
-and must not quarantine a newer draw. Successful invalidation only establishes
-that no operations for that retired epoch can subsequently enter the actual
-configure/acquire/submit/present guard; it does not establish GPU completion.
+Invalidate publishes the retired-through watermark immediately. Ordinary
+app-driven retirement does not wait on the UI thread: the old producer
+remains unchanged until the worker has drained and released its target.
+Actual platform cleanup/detach also observes the bounded 40 ms operation
+barrier, because Flutter can close its reader after the callback returns.
+A platform cleanup can upgrade an already-published exact app epoch to that
+barrier; other duplicate/stale invalidation returns 1, without reopening or
+quarantining a newer draw. Invalidation rejects later admission for the
+retired epoch, and the platform barrier additionally verifies no guarded
+operation remains in flight. Neither establishes GPU completion.
 The worker separately calls Retire. It stops the session, takes the live
 target away from the gate, waits for the most recent actual device submission
 (up to 10 s, sole submission owner), drops the surface **before** its acquired

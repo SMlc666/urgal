@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from PIL import Image
 from check_generated_apk import check_elf
-from observe_generated_avd import (Event, parse_log, texture_box, validate_trace, verify_avd_name,
+from observe_generated_avd import (Event, parse_log, failure_receipts_from_raw, texture_box, validate_trace, verify_avd_name,
                                    latest_live_present, matching_successor)
 
 
@@ -32,6 +32,31 @@ def trace():
 
 
 class GeneratedControls(unittest.TestCase):
+    def test_paired_native_invalidate_abi_and_platform_upgrade_source(self):
+        root = Path(__file__).resolve().parents[3]
+        host = root / "apps/urgal2_flutter/android_host/app/src/main/kotlin/org/urgal/player/preview/native2"
+        bridge = (host / "NativeGeneratedBridge.kt").read_text()
+        plugin = (host / "GeneratedNativePlugin.kt").read_text()
+        native = (Path(__file__).parent / "src/lib.rs").read_text()
+        self.assertIn("nativeInvalidate(session: Long, epoch: Long, platform: Boolean): Int", bridge)
+        self.assertIn("nativeInvalidate(a.id, epoch, platform)", plugin)
+        self.assertIn('retire(a, "cleanup")', plugin)
+        self.assertIn('requestClose(a, "detach")', plugin)
+        self.assertIn('if (source == "cleanup" || source == "detach") invalidate(a, a.epoch, source, a.phase)', plugin)
+        self.assertIn("epoch: i64,\n    platform: u8,", native)
+        self.assertIn("if platform == 0 {", native)
+
+    def test_retirement_failure_diagnostics_preserve_strict_failure(self):
+        log = "I/UrgalGenerated( 123): PRESENTED session=1 epoch=2 confirm=0 width=320 height=180\n"
+        diagnostic = "native_invalidate session=1 epoch=2 source=cleanup phase=RETIRING status=-105 reason=deadline gpu_phase=5 elapsed_ms=40"
+        log += "E/UrgalGenerated( 123): " + diagnostic + "\n"
+        log += "E/UrgalGenerated( 123): arbitrary not a recognized generated receipt\n"
+        with self.assertRaisesRegex(RuntimeError, "native host failure"):
+            parse_log(log, 123)
+        self.assertEqual(failure_receipts_from_raw(log, 123).splitlines(), [
+            "PRESENTED session=1 epoch=2 confirm=0 width=320 height=180", diagnostic])
+        self.assertEqual(failure_receipts_from_raw(log, 999), "")
+
     def test_pinned_flutter_gradle_template_and_explicit_refusals(self):
         # Exercise the precise build script implementation, not a duplicate
         # validator. Constants match Flutter framework fd84ba6d templates.
