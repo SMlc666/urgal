@@ -891,3 +891,578 @@ fn sr01_image_accepts_nonoverlapping_reversed_tables_and_exact_count_limits() {
     large.push(0);
     assert!(ScriptImage::parse(&large).is_none());
 }
+
+#[path = "../hy/vm.rs"]
+mod vm;
+
+use vm::{RelativeFrame, Stop, Vm};
+
+fn emit_op(body: &mut Vec<u8>, op: u16) {
+    body.extend_from_slice(&op.to_le_bytes());
+}
+
+fn emit_imm(body: &mut Vec<u8>, op: u16, imm: i32) {
+    emit_op(body, op);
+    body.extend_from_slice(&imm.to_le_bytes());
+}
+
+#[test]
+fn sr01_vm_relative_call_preserves_stack_and_live_return_register() {
+    let mut main = Vec::new();
+    for op in [2, 8, 0x0a, 9, 0x0b, 0x29, 0x2a] {
+        emit_op(&mut main, op);
+    }
+    for operand in [i32::MIN, 2, 3] {
+        emit_imm(&mut main, 1, operand);
+    }
+    for op in [0x0b, 9, 0x0a, 8, 2, 0x2a, 0x2b] {
+        emit_op(&mut main, op);
+    }
+    let call = main.len();
+    emit_imm(&mut main, 6, 0);
+    emit_op(&mut main, 0x2b);
+    emit_op(&mut main, 0x0f);
+    let mut callee = Vec::new();
+    emit_imm(&mut callee, 1, 42);
+    emit_op(&mut callee, 0x2a);
+    emit_imm(&mut callee, 1, -7);
+    emit_op(&mut callee, 0x0e);
+    let entry = 17; // first record's 12-byte header + "main\0"
+    let callee_entry = entry + main.len() + 12 + 4;
+    let call_pc = entry + call;
+    put_u32(&mut main, call + 2, (callee_entry - call_pc) as u32);
+    let raw = script_image(
+        &[
+            function(b"main\0", &main, &[]),
+            function(b"sub\0", &callee, &[]),
+        ],
+        &[],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.image().image_bytes(), &raw);
+    assert_eq!(vm.run_steps(17), 17);
+    let before = vm.snapshot();
+    assert_eq!(before.pc, call_pc as i64);
+    assert_eq!(before.stack, &[2, 3, i64::from(i32::MIN), 3]);
+    assert_eq!(before.ret_reg, 3);
+    assert!(before.frames.is_empty());
+
+    assert!(vm.step());
+    let during = vm.snapshot();
+    assert_eq!(during.pc, callee_entry as i64);
+    assert_eq!(
+        during.frames,
+        &[RelativeFrame {
+            words: [1000, 0xf51a3421u32 as i32, (call_pc + 6) as i32, 0, 4, 3]
+        }]
+    );
+    assert_eq!(during.stack, &[2, 3, i64::from(i32::MIN), 3]);
+
+    assert_eq!(vm.run_steps(4), 4);
+    let returned = vm.snapshot();
+    assert_eq!(returned.pc, (call_pc + 6) as i64);
+    assert!(returned.frames.is_empty());
+    assert_eq!(returned.ret_reg, 42); // relative RET does not restore saved register
+    assert_eq!(returned.stack, &[2, 3, i64::from(i32::MIN), 3, -7]);
+    assert_eq!(vm.run_steps(10), 2);
+    let halted = vm.snapshot();
+    assert_eq!(halted.stop, Some(Stop::Halt));
+    assert_eq!(halted.pc, (entry + main.len()) as i64);
+    assert_eq!(halted.stack, &[2, 3, i64::from(i32::MIN), 3, -7, 42]);
+    assert_eq!(halted.executed, 24);
+
+    vm.reset(1);
+    assert_eq!(vm.snapshot().pc, callee_entry as i64);
+    assert!(vm.snapshot().frames.is_empty());
+    assert!(vm.snapshot().stack.is_empty());
+    assert_eq!(vm.snapshot().ret_reg, 0);
+    assert_eq!(vm.snapshot().executed, 0);
+    assert_eq!(vm.run_steps(10), 4); // terminal RET with no frame counts as executed
+    assert_eq!(vm.snapshot().stop, Some(Stop::Return));
+    assert_eq!(vm.snapshot().pc, (callee_entry + callee.len()) as i64);
+    vm.reset(-1);
+    assert!(!vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::InvalidPc));
+    assert_eq!(vm.snapshot().pc, 0);
+    assert_eq!(vm.snapshot().executed, 0);
+}
+
+#[test]
+fn sr01_vm_branch_targets_are_signed_opcode_relative_and_condition_pop_is_exact() {
+    // Actual opcode-relative byte offsets, not immediate-end offsets.
+    for (op, cond, taken) in [
+        (3, None, true),
+        (3, Some(-1), true), // JMP must preserve an existing operand
+        (4, None, true),     // missing operand pops zero
+        (5, None, false),
+        (4, Some(-1), false),
+        (4, Some(0), true),
+        (5, Some(-1), true),
+        (5, Some(0), false),
+    ] {
+        let mut body = Vec::new();
+        if let Some(value) = cond {
+            emit_imm(&mut body, 1, value);
+        }
+        let branch = body.len();
+        emit_imm(&mut body, op, 8);
+        emit_op(&mut body, 0x0f);
+        emit_op(&mut body, 0x00);
+        emit_op(&mut body, 0x0f);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        if cond.is_some() {
+            assert!(vm.step());
+        }
+        assert!(vm.step());
+        assert_eq!(
+            vm.snapshot().pc,
+            (12 + branch + if taken { 8 } else { 6 }) as i64
+        );
+        if op == 3
+            && let Some(value) = cond
+        {
+            assert_eq!(vm.snapshot().stack, &[i64::from(value)]);
+        } else {
+            assert!(vm.snapshot().stack.is_empty());
+        }
+        assert_eq!(vm.run_steps(10), if taken { 2 } else { 1 });
+        assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    }
+
+    // Untaken invalid target is not checked. Taken invalid branch consumes
+    // the condition, increments attempted count, and faults at its own PC.
+    for op in [4, 5] {
+        for cond in [0, -1] {
+            let mut body = Vec::new();
+            emit_imm(&mut body, 1, cond);
+            emit_imm(&mut body, op, i32::MIN);
+            emit_op(&mut body, 0x0f);
+            let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+            let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+            assert!(vm.step());
+            let taken = (cond == 0) == (op == 4);
+            assert_eq!(vm.step(), !taken);
+            assert!(vm.snapshot().stack.is_empty());
+            assert_eq!(vm.snapshot().executed, 2);
+            if taken {
+                assert_eq!(vm.snapshot().pc, 18);
+                assert_eq!(vm.snapshot().stop, Some(Stop::InvalidJumpTarget));
+            } else {
+                assert_eq!(vm.snapshot().pc, 24);
+                assert_eq!(vm.snapshot().stop, None);
+                assert!(vm.step());
+                assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+            }
+        }
+    }
+
+    // Negative relative delta and deliberately unaligned byte PC are both
+    // admitted by the source's body range rule.
+    let mut body = Vec::new();
+    emit_op(&mut body, 0);
+    emit_imm(&mut body, 3, -2);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(4), 4);
+    assert_eq!(vm.snapshot().pc, 12);
+    assert_eq!(vm.snapshot().stop, None);
+    let mut body = Vec::new();
+    emit_imm(&mut body, 3, 7);
+    body.extend_from_slice(&[0xaa, 0x0f, 0]);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 19);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+}
+
+#[test]
+fn sr01_vm_bounds_and_fault_order_match_generated_recursive_fixture() {
+    // Existing test_hy_generic_architecture.gd recursive CALL_REL fixture.
+    let raw = script_image(
+        &[function(b"main\0", &[6, 0, 0, 0, 0, 0, 0x0f, 0], &[])],
+        &[],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(100), 64);
+    assert_eq!(vm.snapshot().frames.len(), 64);
+    assert_eq!(vm.snapshot().executed, 64);
+    assert_eq!(vm.snapshot().pc, 17);
+    assert_eq!(vm.snapshot().stop, Some(Stop::CallStackLimit));
+    assert!(!vm.step());
+
+    for (body, stop, executed, pc) in [
+        (vec![1, 0], Stop::TruncatedImmediate, 0, 12),
+        (vec![0, 0], Stop::InvalidPc, 1, 14),
+        (
+            vec![6, 0, 0xff, 0xff, 0xff, 0x7f],
+            Stop::InvalidCallTarget,
+            1,
+            12,
+        ),
+        (
+            vec![3, 0, 0xff, 0xff, 0xff, 0x7f],
+            Stop::InvalidJumpTarget,
+            1,
+            12,
+        ),
+    ] {
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        vm.run_steps(10);
+        assert_eq!(vm.snapshot().stop, Some(stop));
+        assert_eq!(vm.snapshot().executed, executed);
+        assert_eq!(vm.snapshot().pc, pc);
+        assert!(vm.snapshot().frames.is_empty());
+        assert!(vm.snapshot().stack.is_empty());
+    }
+}
+
+#[test]
+fn sr01_vm_growth_limits_and_unsupported_ops_are_explicit() {
+    for op in [1, 8, 0x0a, 0x2b] {
+        let mut body = Vec::new();
+        for i in 0..256 {
+            emit_imm(&mut body, 1, i);
+        }
+        let full_pc = 12 + body.len();
+        if op == 1 {
+            emit_imm(&mut body, op, 999);
+        } else {
+            emit_op(&mut body, op);
+        }
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(300), 256);
+        assert_eq!(vm.snapshot().stop, Some(Stop::OperandStackLimit));
+        assert_eq!(vm.snapshot().pc, full_pc as i64);
+        assert_eq!(vm.snapshot().executed, 256);
+        assert_eq!(vm.snapshot().stack, &(0..256i64).collect::<Vec<_>>());
+    }
+    // Relative calls allow exactly STACK_LIMIT, then fail at the frame cap.
+    let mut body = Vec::new();
+    for i in 0..256 {
+        emit_imm(&mut body, 1, i);
+    }
+    let full_pc = 12 + body.len();
+    emit_imm(&mut body, 6, 0);
+    let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert_eq!(vm.run_steps(400), 320);
+    assert_eq!(vm.snapshot().stop, Some(Stop::CallStackLimit));
+    assert_eq!(vm.snapshot().pc, full_pc as i64);
+    assert_eq!(vm.snapshot().frames.len(), 64);
+    assert!(
+        vm.snapshot()
+            .frames
+            .iter()
+            .all(|frame| frame.words[4] == 256)
+    );
+
+    // Named calls, absent arithmetic selectors, TEXT, and unknown values are outside this
+    // pure family. Refusal is explicit, not a fake executed instruction.
+    for op in [7, 0x11, 0x12, 0x40, 0x00ff] {
+        let mut body = Vec::new();
+        emit_imm(&mut body, 1, 5);
+        emit_op(&mut body, op);
+        emit_op(&mut body, 0x0f);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(10), 1);
+        assert_eq!(vm.snapshot().stop, Some(Stop::UnsupportedOpcode(op)));
+        assert_eq!(vm.snapshot().stack, &[5]);
+        assert_eq!(vm.snapshot().pc, 18);
+        assert_eq!(vm.snapshot().executed, 1);
+    }
+}
+
+#[test]
+fn sr01_vm_generated_stack_vectors_match_independent_materialized_oracle() {
+    let mut random = 0x13579bdfu32;
+    let variants = [0u16, 1, 2, 8, 9, 0x0a, 0x0b, 0x29, 0x2a, 0x2b];
+    // This materialized oracle computes the original source's effect on the
+    // operand vector from the authored operation list, never from Vm::step,
+    // ScriptImage::instruction or Vm's stack implementation.
+    for _ in 0..32 {
+        let mut body = Vec::new();
+        let mut expected = Vec::new();
+        let mut reg = 0i64;
+        let mut states = Vec::new();
+        for _ in 0..100 {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            let op = variants[(random >> 16) as usize % variants.len()];
+            let operand = random as i32;
+            if op == 1 {
+                emit_imm(&mut body, op, operand);
+            } else {
+                emit_op(&mut body, op);
+            }
+            let n = expected.len();
+            match op {
+                0 => (),
+                1 => expected.push(i64::from(operand)),
+                2 => expected.truncate(n.saturating_sub(1)),
+                8 if n >= 1 => expected.extend_from_within(n - 1..n),
+                9 if n >= 2 => {
+                    let before = expected[n - 2..n].to_vec();
+                    expected[n - 2..n].copy_from_slice(&[before[1], before[0]]);
+                }
+                0x0a if n >= 2 => expected.extend_from_within(n - 2..n - 1),
+                0x0b if n >= 3 => {
+                    let before = expected[n - 3..n].to_vec();
+                    expected[n - 3..n].copy_from_slice(&[before[1], before[0], before[2]]);
+                }
+                0x29 if n == 0 => expected.push(0),
+                0x2a => {
+                    reg = expected.last().copied().unwrap_or(0);
+                    expected.truncate(n.saturating_sub(1));
+                }
+                0x2b => expected.push(reg),
+                _ => (),
+            }
+            states.push((expected.clone(), reg, (12 + body.len()) as i64));
+        }
+        emit_op(&mut body, 0x0f);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        for (i, (stack, reg, pc)) in states.iter().enumerate() {
+            assert!(vm.step());
+            let actual = vm.snapshot();
+            assert_eq!(actual.stack, stack);
+            assert_eq!(actual.ret_reg, *reg);
+            assert_eq!(actual.pc, *pc);
+            assert_eq!(actual.executed, i as u64 + 1);
+            assert!(actual.frames.is_empty());
+            assert_eq!(actual.stop, None);
+        }
+        assert!(vm.step());
+        assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+        assert_eq!(vm.snapshot().executed, 101);
+        assert!(!vm.step());
+    }
+}
+
+#[test]
+fn sr01_vm_nested_relative_return_is_lifo_and_does_not_prevalidate_saved_pc() {
+    let mut main = Vec::new();
+    emit_imm(&mut main, 6, 20); // first entry 12 -> B entry32
+    emit_op(&mut main, 0x0f);
+    let mut b = Vec::new();
+    emit_imm(&mut b, 6, 20); // B entry32 -> C entry52
+    emit_op(&mut b, 0x0e);
+    let mut raw = script_image(
+        &[
+            function(b"", &main, &[]),
+            function(b"", &b, &[]),
+            function(b"", &[0x0e, 0], &[]),
+        ],
+        &[],
+        &[],
+        &[],
+    );
+    put_u32(&mut raw, 8, u32::MAX); // packed frame keeps signed 32-bit bits
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 32);
+    assert_eq!(vm.snapshot().frames[0].words[0], -1);
+    assert_eq!(vm.snapshot().frames[0].words[2], 18);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 52);
+    assert_eq!(vm.snapshot().frames[1].words[2], 38);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 38);
+    assert_eq!(vm.snapshot().frames.len(), 1);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 18);
+    assert!(vm.snapshot().frames.is_empty());
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+
+    let mut last = Vec::new();
+    // CALL at end of first body: saved return points at the next header,
+    // which is not executable. Only the next step faults at that PC.
+    emit_imm(&mut last, 6, 18);
+    let raw = script_image(
+        &[function(b"", &last, &[]), function(b"", &[0x0e, 0], &[])],
+        &[],
+        &[],
+        &[],
+    );
+    let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 30);
+    assert!(vm.step());
+    assert_eq!(vm.snapshot().pc, 18);
+    assert!(vm.snapshot().frames.is_empty());
+    assert!(!vm.step());
+    assert_eq!(vm.snapshot().stop, Some(Stop::InvalidPc));
+    assert_eq!(vm.snapshot().executed, 2);
+}
+
+#[test]
+fn sr01_vm_arithmetic_matches_signed_source_vectors() {
+    // Independent materialized widened oracle: signed mathematical results
+    // reduced to the source's signed64 operand array; division truncates
+    // toward zero and zero divisor returns zero. No implementation helpers.
+    fn result(op: u16, a: i64, b: i64) -> i64 {
+        let x = i128::from(a);
+        let y = i128::from(b);
+        let wide = match op {
+            0x13 => x * y,
+            0x14 => {
+                if y == 0 {
+                    0
+                } else {
+                    x / y
+                }
+            }
+            0x15 => {
+                if y == 0 {
+                    0
+                } else {
+                    x % y
+                }
+            }
+            0x16 => x + y,
+            0x17 => x - y,
+            0x18 => i128::from(x < y),
+            0x19 => i128::from(x <= y),
+            0x1a => i128::from(x > y),
+            0x1b => i128::from(x >= y),
+            0x1c => i128::from(x == y),
+            0x1d => i128::from(x != y),
+            0x1e => i128::from(x != 0 && y != 0),
+            0x1f => i128::from(x != 0 || y != 0),
+            _ => unreachable!(),
+        };
+        wide as i64
+    }
+    // Build arbitrary 64-bit values from valid signed32 PUSH operands only.
+    // Each intermediate high word shift is a legal multiply, never injected state.
+    fn push64(body: &mut Vec<u8>, n: i64) {
+        emit_imm(body, 1, (n >> 32) as i32);
+        for _ in 0..2 {
+            emit_imm(body, 1, 65536);
+            emit_op(body, 0x13);
+        }
+        emit_imm(body, 1, ((n >> 16) & 65535) as i32);
+        emit_imm(body, 1, 65536);
+        emit_op(body, 0x13);
+        emit_imm(body, 1, (n & 65535) as i32);
+        emit_op(body, 0x16);
+        emit_op(body, 0x16);
+    }
+    let mut values = vec![
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        i64::MIN,
+        i64::MAX,
+        i32::MIN as i64,
+        i32::MAX as i64,
+        1i64 << 32,
+        -(1i64 << 32),
+    ];
+    let mut random = 0x5851_f42d_4c95_7f2du64;
+    for _ in 0..12 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+        values.push(random as i64);
+    }
+    for op in 0x13..=0x1f {
+        for &a in &values {
+            for &b in &values {
+                let mut body = Vec::new();
+                emit_imm(&mut body, 1, 987); // unrelated prefix must survive
+                push64(&mut body, a);
+                push64(&mut body, b);
+                let op_pc = 12 + body.len();
+                emit_op(&mut body, op);
+                emit_op(&mut body, 0x2a);
+                emit_op(&mut body, 0x2b);
+                emit_op(&mut body, 0x0f);
+                let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+                let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+                assert_eq!(vm.run_steps(23), 23);
+                assert_eq!(vm.snapshot().pc, op_pc as i64);
+                assert_eq!(vm.snapshot().stack, &[987, a, b]);
+                assert!(vm.step());
+                let expected = result(op, a, b);
+                assert_eq!(
+                    vm.snapshot().stack,
+                    &[987, expected],
+                    "op={op:#x} a={a} b={b}"
+                );
+                assert_eq!(vm.snapshot().executed, 24);
+                assert_eq!(vm.snapshot().pc, (op_pc + 2) as i64);
+                assert_eq!(vm.run_steps(4), 3);
+                assert_eq!(vm.snapshot().ret_reg, expected);
+                assert_eq!(vm.snapshot().stack, &[987, expected]);
+                assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+            }
+        }
+    }
+    // Unconsumed operand underflow is source zero, not a stack fault.
+    for op in 0x13..=0x1f {
+        for b in [None, Some(-7), Some(0), Some(7)] {
+            let mut body = Vec::new();
+            if let Some(v) = b {
+                emit_imm(&mut body, 1, v);
+            }
+            emit_op(&mut body, op);
+            emit_op(&mut body, 0x0f);
+            let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+            let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+            assert_eq!(vm.run_steps(4), 2 + usize::from(b.is_some()));
+            assert_eq!(vm.snapshot().stack, &[result(op, 0, b.unwrap_or(0).into())]);
+        }
+    }
+    for value in [None, Some(0), Some(-4), Some(4)] {
+        let mut body = Vec::new();
+        if let Some(v) = value {
+            emit_imm(&mut body, 1, v);
+        }
+        emit_op(&mut body, 0x10);
+        emit_op(&mut body, 0x0f);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(4), 2 + usize::from(value.is_some()));
+        assert_eq!(vm.snapshot().stack, &[i64::from(value.unwrap_or(0) == 0)]);
+    }
+}
+
+#[test]
+fn sr01_vm_arithmetic_consumes_before_pushing_at_full_stack() {
+    for op in [
+        0x10, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    ] {
+        let mut body = Vec::new();
+        for i in 0..256 {
+            emit_imm(&mut body, 1, i);
+        }
+        let pc = 12 + body.len();
+        emit_op(&mut body, op);
+        emit_op(&mut body, 0x0f);
+        let raw = script_image(&[function(b"", &body, &[])], &[], &[], &[]);
+        let mut vm = Vm::new(ScriptImage::parse(&raw).unwrap());
+        assert_eq!(vm.run_steps(256), 256);
+        assert_eq!(vm.snapshot().pc, pc as i64);
+        assert!(vm.step());
+        assert_eq!(vm.snapshot().executed, 257);
+        assert_eq!(vm.snapshot().pc, pc as i64 + 2);
+        assert_eq!(
+            vm.snapshot().stack.len(),
+            if op == 0x10 { 256 } else { 255 }
+        );
+        assert_eq!(&vm.snapshot().stack[..254], &(0..254).collect::<Vec<i64>>());
+        assert!(vm.step());
+        assert_eq!(vm.snapshot().stop, Some(Stop::Halt));
+    }
+}

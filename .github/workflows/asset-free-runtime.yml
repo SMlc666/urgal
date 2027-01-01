@@ -169,7 +169,7 @@ jobs:
           cargo +1.101.0 clippy --locked --all-targets -- -D warnings
           cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"
           # Hy is a normal root Cargo integration test. Require its actual
-          # fifteen named test passes from this same all-targets invocation.
+          # twenty-three named test passes from this same all-targets invocation.
           for test in subminute_signed_rollover_and_cap_match_generated_source \
             authored_year_limit_and_signed_endpoint_controls relative_and_authored_limits_remain_distinct \
             signed_native_millisecond_wrap_and_invalid_state_admission raw_cp932_units_match_independent_materialized_oracle \
@@ -179,10 +179,16 @@ jobs:
             sr01_image_admits_exact_generated_halt_and_reserved_string sr01_image_text_table_feeds_authored_novel_commit \
             sr01_function_body_admission_respects_padding_and_signed_immediates \
             sr01_image_rejects_malformed_size_count_overlap_and_records_transactionally \
-            sr01_image_accepts_nonoverlapping_reversed_tables_and_exact_count_limits; do
+            sr01_image_accepts_nonoverlapping_reversed_tables_and_exact_count_limits \
+            sr01_vm_relative_call_preserves_stack_and_live_return_register sr01_vm_branch_targets_are_signed_opcode_relative_and_condition_pop_is_exact \
+            sr01_vm_bounds_and_fault_order_match_generated_recursive_fixture sr01_vm_growth_limits_and_unsupported_ops_are_explicit \
+            sr01_vm_generated_stack_vectors_match_independent_materialized_oracle sr01_vm_nested_relative_return_is_lifo_and_does_not_prevalidate_saved_pc \
+            sr01_vm_arithmetic_matches_signed_source_vectors sr01_vm_arithmetic_consumes_before_pushing_at_full_stack; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
           done
-          grep -E '^test result: ok\. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -E '^test result: ok\. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test player_protocol::tests::positive_canonical_ids_and_matching_close_or_eof ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test player_protocol::tests::malformed_overlap_partial_and_long_input_are_refused ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           cargo +1.101.0 build --locked
       - name: Require the independent locked Entis CSX semantics suite
         run: |
@@ -209,6 +215,14 @@ jobs:
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"
           done
           grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-storage-tests.txt"
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          for test in executes_all_scalar_arithmetic_selectors_and_types executes_scalar_unary_compare_and_source_defaults \
+            branches_preserve_source_taken_condition_and_stack_behavior admitted_storage_refs_conststr_and_missing_names \
+            source_error_order_and_explicit_unsupported_stop \
+            scalar_store_mutates_named_references_without_reindexing scalar_store_coercion_error_order_and_dictionary_capacity; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          done
+          grep -E '^test result: ok\. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
       - name: Require actual Vulkan and surfaceless GL software GPU witnesses
         run: |
           set -euo pipefail
@@ -255,6 +269,24 @@ jobs:
             timeout --kill-after=5s 45s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
             bash spikes/window-smoke-x11.sh "$bin" gl | tee "$RUNNER_TEMP/native2-window-gl.txt"
           grep -E '^window PASS backend=Gl type=Cpu adapter=.*llvmpipe.* presents=120 resizes=([2-9]|[1-9][0-9]+) confirm_edges=2 recoveries=[0-9]+$' "$RUNNER_TEMP/native2-window-gl.txt"
+      - name: Require actual generated player process lifecycle on both X11 backends
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-player-xdg.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 120s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/window-player-x11.py "$bin" vulkan | tee "$RUNNER_TEMP/native2-player-vulkan.txt"
+          grep -Fx 'native2 player PASS backend=vulkan close=1 eof=1 refused=2' "$RUNNER_TEMP/native2-player-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 120s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-player-gl.txt"
+          grep -Fx 'native2 player PASS backend=gl close=1 eof=1 refused=2' "$RUNNER_TEMP/native2-player-gl.txt"
 
   public-native2-siglus-upstream:
     name: Native2 clean upstream Siglus (embedded)

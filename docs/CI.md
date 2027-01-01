@@ -690,3 +690,18 @@ The independent Quick job still runs every check, and the existing strict
 final result requires its actual success and every selected heavy result.
 No test is removed; this trades a small duplicated local guard cost for less
 runner-queue dependency. It does not guarantee a particular wall time.
+
+### Native execution and generated-player lifecycle (next increment)
+
+The existing native2 foundation admits twenty-three Hy integration tests and
+four independently locked offline Entis suites (6 image, 5 container,
+5 storage, 7 execution), with exact named receipts. The exact isolated
+source allowlist expands only for these reviewed VM paths. Shared player
+control and presentation paths continue to require both upstream groups.
+The generated desktop player protocol has two mandatory root unit tests;
+the same signed X11 Vulkan/GL foundation separately exercises real native
+player processes: exact first present READY, matching CLOSE and clean exit,
+EOF close and clean exit, wrong-ID and malformed CLOSE with nonzero exit.
+No extra protocol lines are accepted. Existing strict desktop smoke and
+offscreen GPU/Null checks remain separate, unchanged witnesses. This is
+generated-only lifecycle and VM semantics, not original-game acceptance.

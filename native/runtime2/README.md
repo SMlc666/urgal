@@ -99,6 +99,30 @@ xvfb-run -a bash spikes/window-smoke-x11.sh "$CARGO_TARGET_DIR/debug/urgal-nativ
 Plain presentation success is not proof those events occurred. Run this
 control on a dedicated display only; never against the user's active window.
 
+## Generated desktop player process
+
+`cargo +1.101.0 run --locked --features desktop-window -- window-player --session-id 1 --generated`
+opens the same native owner, wgpu surface and generated rectangle (not a game).
+It keeps presenting until the native close button, an exact stdin line
+`URGAL/1 CLOSE 1` followed by LF, or empty EOF. An identifier is a positive
+canonical decimal u64. The process accepts one terminal control request and
+does not offer a second session or arbitrary commands. Wrong IDs, malformed,
+overlong or partial lines fail closed; input bytes are never echoed.
+
+Player stdout contains only bounded protocol receipts:
+`URGAL/1 READY 1` after the first actual queue present, and
+`URGAL/1 CLOSED 1` only after retiring the surface, draining the final
+submission and dropping the owner/window. An early close may produce CLOSED
+without READY; it is not evidence of a completed launch. A valid-ID failure
+may emit `URGAL/1 ERROR 1 PLAYER_FAILED`, then exits nonzero; diagnostics are
+on stderr. The startup scheduling deadline is still 15 seconds and the
+explicit GPU drain wait is bounded at 10 seconds. Native driver calls are
+not hard real-time; an external launcher must retain its process timeout.
+
+No per-frame control transport, CPU readback, Dart renderer, Flutter
+toolchain, mobile window or game assets are involved. The existing
+`window-smoke` exact 120-present fixture and its receipts are unchanged.
+
 ## Mandatory native CI lane
 
 The unified Runtime CI has an independent mandatory native2 job, without a new

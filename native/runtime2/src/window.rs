@@ -1,4 +1,4 @@
-//! Bounded native desktop presentation smoke; no Flutter, CPU readback or game assets.
+//! Shared native desktop presentation owner; generated smoke and player only.
 use std::{
     fmt,
     io::{self, Write},
@@ -6,6 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -21,6 +22,7 @@ use winit::{
 
 use crate::{
     gpu::fixture_pipeline,
+    player_protocol::{self, Control},
     session::Session,
     target_gate::{Extent, TargetGate},
 };
@@ -29,6 +31,18 @@ const FRAME_LIMIT: u32 = 120;
 const PERIOD: Duration = Duration::from_millis(16);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Smoke,
+    Player(u64),
+}
+
+fn admit_stop(mode: Mode, control: Control) -> Result<()> {
+    match mode {
+        Mode::Player(id) if player_protocol::accepts_close(id, control) => Ok(()),
+        _ => bail!("invalid player control request"),
+    }
+}
 
 /// The bounded smoke driver synchronizes with actual observed receipts.
 fn receipt(args: fmt::Arguments<'_>) -> Result<()> {
@@ -50,6 +64,7 @@ fn drawable(size: Extent) -> bool {
 }
 
 struct Presentation {
+    mode: Mode,
     window: Arc<Window>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -78,11 +93,14 @@ struct Presentation {
 }
 
 impl Presentation {
-    fn create(event_loop: &ActiveEventLoop) -> Result<Self> {
+    fn create(event_loop: &ActiveEventLoop, mode: Mode) -> Result<Self> {
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
-                    .with_title("Urgal native window smoke")
+                    .with_title(match mode {
+                        Mode::Smoke => "Urgal native window smoke",
+                        Mode::Player(_) => "Urgal native generated player",
+                    })
                     .with_inner_size(PhysicalSize::new(320, 200)),
             )?,
         );
@@ -120,6 +138,7 @@ impl Presentation {
         let origin = Instant::now();
         let focused = window.has_focus();
         let mut this = Self {
+            mode,
             window,
             instance,
             adapter,
@@ -195,7 +214,10 @@ impl Presentation {
         if observed != self.observed_size {
             // Count distinct actual Resized events, not recovery-time queries.
             self.observed_size = observed;
-            self.resizes += 1;
+            self.resizes = self
+                .resizes
+                .checked_add(1)
+                .context("resize count overflow")?;
             self.pending_resize_receipt = Some((self.resizes, observed));
         }
         Ok(())
@@ -209,7 +231,10 @@ impl Presentation {
             // suspended; synthetic/repeated presses are ignored on resume.
             self.session.confirm(false);
         }
-        receipt(format_args!("window FOCUS focused={focused}"))
+        if self.mode == Mode::Smoke {
+            receipt(format_args!("window FOCUS focused={focused}"))?;
+        }
+        Ok(())
     }
 
     fn keyboard(&mut self, event: winit::event::KeyEvent, synthetic: bool) {
@@ -263,7 +288,10 @@ impl Presentation {
                     .is_some_and(|step| step.confirm_pressed);
                 if confirmed {
                     self.draw_right = !self.draw_right;
-                    self.confirms += 1;
+                    self.confirms = self
+                        .confirms
+                        .checked_add(1)
+                        .context("confirm count overflow")?;
                 }
                 let view = frame.texture.create_view(&Default::default());
                 let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -297,25 +325,33 @@ impl Presentation {
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 self.window.pre_present_notify();
                 self.queue.present(frame);
-                self.presents += 1;
+                self.presents = self
+                    .presents
+                    .checked_add(1)
+                    .context("present count overflow")?;
                 // A mapped window is not initialized. Only emit READY and
                 // input/resize receipts after a real successful queue present.
                 if self.presents == 1 {
-                    receipt(format_args!(
-                        "window READY present=1 focused={}",
-                        self.focused
-                    ))?;
+                    match self.mode {
+                        Mode::Smoke => receipt(format_args!(
+                            "window READY present=1 focused={}",
+                            self.focused
+                        ))?,
+                        Mode::Player(id) => receipt(format_args!("URGAL/1 READY {id}"))?,
+                    }
                 }
                 if let Some((count, size)) = self.pending_resize_receipt
                     && size == self.size
                 {
-                    receipt(format_args!(
-                        "window RESIZE count={count} width={} height={} present={}",
-                        size.width, size.height, self.presents
-                    ))?;
+                    if self.mode == Mode::Smoke {
+                        receipt(format_args!(
+                            "window RESIZE count={count} width={} height={} present={}",
+                            size.width, size.height, self.presents
+                        ))?;
+                    }
                     self.pending_resize_receipt = None;
                 }
-                if confirmed {
+                if confirmed && self.mode == Mode::Smoke {
                     receipt(format_args!(
                         "window CONFIRM edge={} present={}",
                         self.confirms, self.presents
@@ -326,7 +362,10 @@ impl Presentation {
             .context("active surface rejected draw")??;
         match status {
             FrameStatus::Presented { reconfigure: true } | FrameStatus::Reconfigure => {
-                self.recoveries += 1;
+                self.recoveries = self
+                    .recoveries
+                    .checked_add(1)
+                    .context("recovery count overflow")?;
                 // Configure only after the acquired texture has been consumed
                 // or dropped, using the latest native window extent.
                 let current = self.window.inner_size();
@@ -384,7 +423,10 @@ impl Presentation {
             .attach(epoch, self.size, surface)
             .map_err(|_| anyhow::anyhow!("replacement surface attach rejected"))?;
         self.epoch = epoch;
-        self.recoveries += 1;
+        self.recoveries = self
+            .recoveries
+            .checked_add(1)
+            .context("recovery count overflow")?;
         self.configure()
     }
 
@@ -408,6 +450,7 @@ enum FrameStatus {
 }
 
 struct App {
+    mode: Mode,
     presentation: Option<Presentation>,
     started: Instant,
     next_frame: Instant,
@@ -429,10 +472,10 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Control> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.presentation.is_none() && self.result.is_none() {
-            match Presentation::create(event_loop) {
+            match Presentation::create(event_loop, self.mode) {
                 Ok(presentation) => self.presentation = Some(presentation),
                 Err(error) => self.finish(event_loop, Err(error)),
             }
@@ -445,6 +488,12 @@ impl ApplicationHandler for App {
         self.finish(event_loop, Err(anyhow::anyhow!("desktop smoke suspended")));
     }
 
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, control: Control) {
+        if self.result.is_none() {
+            self.finish(event_loop, admit_stop(self.mode, control));
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(presentation) = self.presentation.as_mut() else {
             return;
@@ -454,10 +503,16 @@ impl ApplicationHandler for App {
         }
         let result = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                self.finish(
-                    event_loop,
-                    Err(anyhow::anyhow!("window closed before frame limit")),
-                );
+                let reason = if matches!(event, WindowEvent::CloseRequested)
+                    && matches!(self.mode, Mode::Player(_))
+                {
+                    Ok(())
+                } else if self.mode == Mode::Smoke {
+                    Err(anyhow::anyhow!("window closed before frame limit"))
+                } else {
+                    Err(anyhow::anyhow!("window closed before clean stop"))
+                };
+                self.finish(event_loop, reason);
                 return;
             }
             WindowEvent::Resized(size) => presentation.observe_resize(size),
@@ -482,7 +537,7 @@ impl ApplicationHandler for App {
         };
         if let Err(error) = result {
             self.finish(event_loop, Err(error));
-        } else if presentation.presents == FRAME_LIMIT {
+        } else if self.mode == Mode::Smoke && presentation.presents == FRAME_LIMIT {
             self.finish(event_loop, Ok(()));
         }
     }
@@ -491,9 +546,15 @@ impl ApplicationHandler for App {
         if self.result.is_some() {
             return;
         }
-        let deadline = self.started + TIMEOUT;
+        let deadline = if self.mode == Mode::Smoke
+            || self.presentation.as_ref().is_none_or(|p| p.presents == 0)
+        {
+            Some(self.started + TIMEOUT)
+        } else {
+            None
+        };
         let now = Instant::now();
-        if now >= deadline {
+        if deadline.is_some_and(|deadline| now >= deadline) {
             self.finish(
                 event_loop,
                 Err(anyhow::anyhow!("window presentation timed out")),
@@ -508,17 +569,33 @@ impl ApplicationHandler for App {
                 presentation.window.request_redraw();
                 self.next_frame = now + PERIOD;
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame.min(deadline)));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                deadline.map_or(self.next_frame, |deadline| self.next_frame.min(deadline)),
+            ));
             return;
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
-pub(crate) fn smoke() -> Result<()> {
-    let event_loop = EventLoop::new()?;
+fn run(mode: Mode) -> Result<Option<Presentation>> {
+    let event_loop = EventLoop::<Control>::with_user_event().build()?;
+    if matches!(mode, Mode::Player(_)) {
+        let proxy = event_loop.create_proxy();
+        // One terminal message only. On a native window close this blocked
+        // reader is intentionally detached; process exit ends it, so input
+        // cannot delay GPU/window cleanup or produce late owner callbacks.
+        drop(
+            thread::Builder::new()
+                .name("generated-player-control".into())
+                .spawn(move || {
+                    let _ = proxy.send_event(player_protocol::read_control(io::stdin().lock()));
+                })?,
+        );
+    }
     let started = Instant::now();
     let mut app = App {
+        mode,
         presentation: None,
         started,
         next_frame: started,
@@ -533,7 +610,11 @@ pub(crate) fn smoke() -> Result<()> {
     }
     run?;
     app.result.context("event loop exited without a result")??;
-    let p = app.presentation.context("window never initialized")?;
+    Ok(app.presentation)
+}
+
+pub(crate) fn smoke() -> Result<()> {
+    let p = run(Mode::Smoke)?.context("window never initialized")?;
     let info = p.adapter.get_info();
     ensure!(p.presents == FRAME_LIMIT, "incomplete presentation witness");
     println!(
@@ -541,4 +622,22 @@ pub(crate) fn smoke() -> Result<()> {
         info.backend, info.device_type, info.name, p.presents, p.resizes, p.confirms, p.recoveries
     );
     Ok(())
+}
+
+pub(crate) fn player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    // The owner has retired its surface and drained the final submission.
+    // Drop window, device and remaining owner state before acknowledging close.
+    match run(Mode::Player(id)) {
+        Ok(owner) => {
+            drop(owner);
+            receipt(format_args!("URGAL/1 CLOSED {id}"))
+        }
+        Err(error) => {
+            // All diagnostics from the actual operation go to stderr via
+            // main's Result. The protocol contains only a finite error code.
+            let _ = receipt(format_args!("URGAL/1 ERROR {id} PLAYER_FAILED"));
+            Err(error)
+        }
+    }
 }
