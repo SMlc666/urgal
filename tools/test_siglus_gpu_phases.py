@@ -51,8 +51,8 @@ class SiglusGpuPhases(unittest.TestCase):
         self.assertIn("phase: [renderer, media, frontier]", WORKFLOW)
         self.assertIn("fail-fast: false", WORKFLOW)
         self.assertIn("  siglus-wgpu-godot-diff:\n    name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff\n"
-                      "    needs: [route, siglus-wgpu-phase]", WORKFLOW)
-        self.assertEqual(WORKFLOW.count("needs.route.outputs.selected == 'true'"), 3)
+                      "    needs: siglus-wgpu-phase", WORKFLOW)
+        self.assertNotIn("needs.route", WORKFLOW)
         actual = {"renderer": [], "media": [], "frontier": []}
         for name, (phase, marker) in TEST_STEPS.items():
             block = step(name)
