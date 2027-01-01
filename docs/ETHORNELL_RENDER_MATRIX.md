@@ -353,7 +353,8 @@ profile 11 failing states/142 bytes to zero, two sentinel fill raster source
 receipts retained (actual main RD ordinary gate required). The capture
 source1 old-red case and all 13 new explicit port captures are exact.
 Independent expected frame hashes are locked before Godot comparison.
-Masked BackF's specialized primary and its secondary profile are separate.
+Masked BackF's specialized primary is separate. Its actual secondary
+profile is subsequently qualified below without changing this primary.
 
 ### Held exact unmasked BackF sentinel and on-demand RGB capture
 
@@ -431,6 +432,38 @@ signed channel deltas and clipped second draw; existing shared actual
 Vulkan Stage2/Stage3 and normal eight-phase native GPU gates are required
 before hardware acceptance. GLSL SPIR-V compile passed; this is not
 stock game verification or proof of other mask, filter or ARGB target paths.
+
+### Held current masked BackF exact secondary routing
+
+Current 1.656.2 Draw calls secondary raw80/p0 through the same clipped
+40B0F0 wrapper at 42287A (unmasked 422903), before specialized 4186E0.
+The wrapper passes native option1; complete-row raw80 worker partitions
+were previously proven pixel-identical to option0. The native masked
+primary instead uses its own source-format guard, destination-anchored
+format3 descriptor and Q7/Q8/Q12 coefficient table. A mismatched format2
+primary remains a true no-op after the secondary or mandatory sentinel
+fill. Current ARGB2 secondary now carries the existing exact saturated
+raw-profile, not the older Q7 table. Same-key or mixed-format binding does
+not alter source order. No new shader, prebaked source image or CPU
+ordinary frame is introduced.
+
+Independent bounded current original 4186E0 calculations cover 1,680
+full generated source/destination/mask descriptors including 585 empty
+intersections, random nonuniform masks, both source formats, all four
+coefficient branches and p/control endpoints; normalized RGB agrees
+exactly. Actual versioned ordinary Graph90:43/38 authored 12 phases
+(25 VM steps) retain separate format3 + coefficient textures, both
+secondary formats and mixed source alpha, same-image alias, positive
+and negative clipping, both solid sentinels, no-base, mismatch and
+empty bounds. Fresh Godot strict plan compilation and actual local
+Vulkan compute on the production dispatch constants match all 12 complete
+800×600 independent original-derived normalized RGBA frames, 16 compute
+dispatches, old seven failing frames with 75 divergent bytes now zero.
+Solid raster payloads are independently validated; hosted actual main-RD
+resident lifecycle remains required. Actual Graph91 captures use the same
+qualified typed secondary and specialized primary; stale mask generation
+refuses both roles before output. Not raw unused-fourth-byte parity, not
+private ARGB targets, not stock handset acceptance.
 
 ### Held exact BackN and direct Window own-buffer display
 

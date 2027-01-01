@@ -380,7 +380,21 @@ constexpr std::array<BackgroundPhase,13> CURRENT_DIRECT_PAIR_PHASES{{
     {13,13,128,2,2,0,1,1,0},
     {13,0x7001,27,2,0},{13,0x7000,27,2,0,-1,1},{13,-1,0,2,0,1,-1}
 }};
-void current_back_pair_fixture(const fs::path& root){
+constexpr std::array<BackgroundPhase,12> CURRENT_MASKED_PAIR_PHASES{{
+    {11,12,128,1,2,1,0,0,1,16,0,86,0,0},
+    {11,13,128,1,2,-1,-1,1,0,16,9,86,0,0},
+    {11,0x7001,128,1,0,0,0,0,0,16,9,86,1,0},
+    {11,0x7000,27,1,0,-2,0,0,0,16,2,193,1,1},
+    {13,12,128,2,2,0,0,0,0,16,15,144,0,0},
+    {13,0x7001,0,2,0,0,0,0,0,16,0,255,0,0},
+    {11,12,255,1,2,0,0,0,0,16,0,0,0,0},
+    {11,11,128,1,1,1,0,0,1,16,15,255,1,1},
+    {11,-1,27,1,0,0,0,0,0,16,7,22,0,0},
+    {11,13,128,1,2,-5,0,1,0,16,9,128,1,0},
+    {13,13,128,2,2,0,1,1,0,16,15,200,1,1},
+    {11,12,0,1,2,0,0,0,0,16,2,255,0,0}
+}};
+void current_back_pair_fixture(const fs::path& root,bool masked=false){
     Bytes bp;
     const auto push=[&](int32_t value){
         if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
@@ -401,7 +415,15 @@ void current_back_pair_fixture(const fs::path& root){
         call(0x90,0x13,{15,static_cast<int32_t>(second)});call(0x90,0x18,{13,i%5,i/5,15,128,0});
     }
     call(0x90,0x4c,{1,1});
-    for(size_t i=0;i<CURRENT_DIRECT_PAIR_PHASES.size();++i){
+    if(masked){
+        call(0x90,0x11,{16,4,2,3});
+        for(const auto& p:CURRENT_MASKED_PAIR_PHASES){
+            call(0x90,0x13,{p.mask,p.mask_byte});
+            call(0x90,0x43,{p.px,p.py,p.primary,p.sx,p.sy,p.secondary,p.mask,p.mask_parameter,p.parameter});
+            call(0x90,0x38,{0,0x40000000,p.control,p.control_mode});
+            call(0x80,0x5f);call(0x80,0x5f);
+        }
+    }else for(size_t i=0;i<CURRENT_DIRECT_PAIR_PHASES.size();++i){
         const auto& p=CURRENT_DIRECT_PAIR_PHASES.at(i);
         if(i<6)call(0x90,0x41,{p.primary,p.secondary,p.parameter});
         else call(0x90,0x43,{p.px,p.py,p.primary,p.sx,p.sy,p.secondary,-1,0,p.parameter});
@@ -2772,6 +2794,9 @@ int main(int argc, char** argv) {
             mode=="--backf-fixture"?BackgroundFixture::BackF:mode=="--backf-sentinel-fixture"?BackgroundFixture::BackFSentinel:BackgroundFixture::BackFMasked);
         return 0;
     }
+    if(argc==3&&std::string_view(argv[1])=="--current-back-masked-pair-fixture"){
+        const fs::path root(argv[2]);assert(fs::create_directory(root));current_back_pair_fixture(root,true);return 0;
+    }
     if(argc==3&&std::string_view(argv[1])=="--current-back-pair-fixture"){
         const fs::path root(argv[2]);assert(fs::create_directory(root));current_back_pair_fixture(root);return 0;
     }
@@ -3653,6 +3678,50 @@ int main(int argc, char** argv) {
             }
             assert(phase==CURRENT_DIRECT_PAIR_PHASES.size());
             std::puts("ETHORNELL_NATIVE_CURRENT_DIRECT_BACK_PAIR=PASS 13_ACTUAL_PHASES CURRENT_VERSIONED_ROLES_MIXED_ALPHA_ALIAS_SENTINEL_CLIP");
+        }
+        {
+            const auto game=root/"current-masked-back-pairs";current_back_pair_fixture(game,true);
+            Session strict(api,game,root/"current-masked-back-pairs-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+            size_t phase=0;
+            for(int tick=1;tick<=25;++tick){
+                const auto step=strict.step(16000);strict.pcm(1000);
+                assert(step.frame_index==static_cast<uint64_t>(tick)&&!(step.flags&URGAL_STEP_FLAG_FRAME_DIRTY));
+                assert(bool(step.flags&URGAL_STEP_FLAG_IR_DIRTY)==(tick<25&&tick%2==1));
+                assert(bool(step.flags&URGAL_STEP_FLAG_QUIT_REQUESTED)==(tick==25));
+                if(!(step.flags&URGAL_STEP_FLAG_IR_DIRTY))continue;
+                const auto& p=CURRENT_MASKED_PAIR_PHASES.at(phase++);
+                const bool solid=p.secondary==0x7000||p.secondary==0x7001;
+                const bool visible=p.primary_format==1&&p.px>-4&&p.px<5&&p.py>-2&&p.py<3;
+                UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
+                const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                assert(json.find(R"("logical_width":800)")!=std::string_view::npos&&json.find(R"("logical_height":600)")!=std::string_view::npos);
+                const auto occurrences=[&](std::string_view n){size_t count=0,pos=0;while((pos=json.find(n,pos))!=std::string_view::npos){++count;pos+=n.size();}return count;};
+                assert(occurrences(R"("blend":"legacy_rgbx_masked")")==static_cast<size_t>(visible));
+                assert(occurrences(R"("blend":"legacy_rgbx_copy_interpolation")")==static_cast<size_t>(p.secondary_format!=0));
+                assert(occurrences(R"("blend":"replace")")==static_cast<size_t>(solid));
+                assert(occurrences("bgi_16562_argb_to_rgbx")==static_cast<size_t>(p.secondary_format==2));
+                if(p.secondary_format){
+                    const auto copy=json.find(R"("blend":"legacy_rgbx_copy_interpolation")");
+                    assert(!visible||copy<json.find(R"("blend":"legacy_rgbx_masked")"));
+                    const auto end=json.find('}',copy);assert(end!=std::string_view::npos);
+                    const auto source=json.substr(copy,end-copy+1);
+                    assert(source.find(R"("native_blend":128)")!=std::string_view::npos&&source.find(R"("native_bitmap_parameter":0)")!=std::string_view::npos);
+                    assert(source.find("\"native_bitmap_format\":"+std::to_string(p.secondary_format)+",")!=std::string_view::npos);
+                }
+                // Actual retained native format3 mask is a separate texture,
+                // not a mixed image and not the raw ARGB second source.
+                const UrgalTextureViewV1 *mask=nullptr,*table=nullptr;
+                for(uint32_t i=0;i<view.texture_count;++i){
+                    const auto& tx=view.textures[i];if(tx.width==4&&tx.height==2)mask=&tx;
+                    else if(tx.width==256&&tx.height==1)table=&tx;
+                    else assert((tx.width==5&&tx.height==3)||(tx.width==1&&tx.height==1));
+                }
+                assert(bool(mask)==visible&&bool(table)==visible);
+                if(visible){assert(mask->byte_len==32&&table->byte_len==1024);for(size_t i=0;i<32;i+=4){assert(mask->pixels[i]==p.mask_byte&&mask->pixels[i+3]==255);}}
+                api.release_render_ir(strict.host.core_instance,&view);
+            }
+            assert(phase==CURRENT_MASKED_PAIR_PHASES.size());
+            std::puts("ETHORNELL_NATIVE_CURRENT_MASKED_BACK_PAIR=PASS 12_ACTUAL_PHASES EXACT_RAW_SECONDARY_SPECIALIZED_PRIMARY_MISMATCH_CLIP_ALIAS");
         }
         for(const auto fixture:{BackgroundFixture::BackB,BackgroundFixture::BackF,BackgroundFixture::BackFSentinel}) {
             const bool backf=fixture!=BackgroundFixture::BackB;

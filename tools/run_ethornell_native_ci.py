@@ -272,6 +272,26 @@ def write_current_back_pair_reference(directory: Path)->None:
     write_exact_sparse_rgbx_reference(directory,"ethornell.native-current-back-pair-oracle.v1",phases,(0,0,0,255),{21:(255,255,255,255)})
 
 
+def write_current_back_masked_pair_reference(directory: Path)->None:
+    # Original 40B0F0 clipped raw80 secondary followed by 4186E0
+    # specialized native mask, including true format2 mismatch/no-op.
+    phases=[
+        (1, 'AAAAAHhxQQEAAABhNjACAAAAj2dQAwAAAD8DGiADAACxWmUhAwAAfCtDIgMAAMdQdCMDAAA/Axo=', '227c3bff8928d1b04f433b143fe2d726594094532c85a392d204ab96804385d1'),
+        (3, 'AgAAALhNMgMAAABUKh4hAwAAuwpPIgMAAL0MUCMDAAC8C09CBgAANqegQwYAABRWVA==', 'b72bcb6781516c9172e3439995c342bce2b4cb2a7cedd077375ce414c247be67'),
+        (5, 'AAAAAN6GqAEAAADehqgCAAAA3oaoAwAAAN6GqCADAADehqghAwAA3oaoIgMAAN6GqCMDAADehqg=', 'e68409000f02b1b69a0d11a8933f1f2f8496d5ca1b8d193360b2d8e4b9616457'),
+        (7, 'AgAAABQBCAMAAAAUAQgiAwAAFAEIIwMAABQBCA==', 'c7de2c3aaf5f547a8f7d49ca63dad35c0b4f0a7e4a6143c04f323bd980282e51'),
+        (9, 'AAAAAAHIAwEAAAAIXgYCAAAAI7oZIAMAAFalOiEDAAAyTSEiAwAAeJdQQAYAAKuCcUEGAABcPD1CBgAAzXSH', '1773067ac4f3853b0953e7e237731eff5aa4b6f8ed0cba88b10b3db4e815c861'),
+        (11, '', 'd883267b40e389a772f00ef4c50d49471138afed85da8f101de16ad6cf5a9d9f'),
+        (13, 'AAAAAAHIAwEAAAAIXgYCAAAAI7oZIAMAAFalOiEDAAAyTSEiAwAAeJdQQAYAAKuCcUEGAABcPD1CBgAAzXSH', '1773067ac4f3853b0953e7e237731eff5aa4b6f8ed0cba88b10b3db4e815c861'),
+        (15, 'AAAAAL4LUAEAAAC+C1ACAAAAvgtQAwAAAL4LUAQAAAC+C1AgAwAAvgtQIQMAAL4LUCIDAAC+C1AjAwAAvgtQJAMAAL4LUA==', '5c0a93deede0dd27e04bf56a7202878be3f85b24e9ca71bfc82d210152fabb45'),
+        (17, '', 'a7aff0f8e3f44663c369e1e75a981b90b66949586d71035771921871d67e334e'),
+        (19, 'AgAAALhNMgMAAABUKh4iAwAAd3ppIwMAADRAOUIGAAA2p6BDBgAAFFZU', '6371867e24b12c3ba76d9b667a9bf1b375b1efd9a055c28aa4b5f08f8635f4de'),
+        (21, 'AgAAALhNMgMAAABUKh4iAwAAd3ppIwMAADRAOUIGAAA2p6BDBgAAFFZU', '6371867e24b12c3ba76d9b667a9bf1b375b1efd9a055c28aa4b5f08f8635f4de'),
+        (23, 'AAAAAL4LUAEAAAC+C1ACAAAAvgtQAwAAAL4LUCADAAC+C1AhAwAAvgtQIgMAAL4LUCMDAAC+C1BABgAAq4JxQQYAAFw8PUIGAADNdIc=', 'e512317cbc2973e323156894c8248d4617e3a3ab7ba5ce1aff40b28a5f6d485d'),
+    ]
+    write_exact_sparse_rgbx_reference(directory,"ethornell.native-current-back-masked-pair-oracle.v1",phases,(0,0,0,255),{5:(255,255,255,255),11:(255,255,255,255)})
+
+
 def write_mode6_projected_reference(directory: Path,kind:str,phases:list)->None:
     write_exact_sparse_rgbx_reference(directory,"ethornell.native-mode6-"+kind+"-oracle.v1",phases,(100,80,60,255))
 
@@ -1700,6 +1720,8 @@ def main() -> None:
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
     current_back_pair_game=scratch/"current-back-pair-game"
     run([proof,"--current-back-pair-fixture",current_back_pair_game],env=env,timeout=60)
+    current_back_masked_pair_game=scratch/"current-back-masked-pair-game"
+    run([proof,"--current-back-masked-pair-fixture",current_back_masked_pair_game],env=env,timeout=60)
     mode2_game = scratch / "mode2-nearest-game"
     run([proof,"--mode2-nearest-fixture",mode2_game],env=env,timeout=60)
     mode5_game = scratch / "mode5-raw-game"
@@ -2519,6 +2541,16 @@ def main() -> None:
         if ("ETHORNELL_CURRENT_BACK_PAIR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=27 DIRTY_FRAMES=13 EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_VERSIONED_MIXED_ROLE_ALIAS_SENTINEL_CLIP" not in current_back_pair_gpu
                 or "SCRIPT ERROR" in current_back_pair_gpu or "ObjectDB instance" in current_back_pair_gpu):
             raise RuntimeError("Actual ordinary current BackB/BackF native role matrix failed")
+        current_back_masked_pair_reference=scratch/"current-back-masked-pair-reference"
+        write_current_back_masked_pair_reference(current_back_masked_pair_reference)
+        current_back_masked_pair_gpu=run(["xvfb-run","-a","-s","-screen 0 1280x720x24 +extension GLX +render -noreset",
+            godot,"--rendering-method","mobile","--rendering-driver","vulkan","--audio-driver","Dummy","--path",ROOT,
+            "--script","res://tests/ethornell/timed_native_transition.gd","--",current_back_masked_pair_game,scratch/"current-back-masked-pair-save",
+            launcher_core.parent,"current-back-masked-pair-vulkan",current_back_masked_pair_reference],env=env,capture=True,timeout=120)
+        print(current_back_masked_pair_gpu,end="")
+        if ("ETHORNELL_CURRENT_BACK_MASKED_PAIR_NORMAL=PASS BACKEND=VULKAN VM_STEPS=25 DIRTY_FRAMES=12 EXACT_RGBA CPU_SUBMISSIONS=0 EXACT_RAW_SECONDARY_SPECIALIZED_PRIMARY_MISMATCH_CLIP_ALIAS" not in current_back_masked_pair_gpu
+                or "SCRIPT ERROR" in current_back_masked_pair_gpu or "ObjectDB instance" in current_back_masked_pair_gpu):
+            raise RuntimeError("Actual ordinary current masked BackF native role matrix failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
 
 
