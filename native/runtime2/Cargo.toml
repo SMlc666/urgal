@@ -1,0 +1,16 @@
+[package]
+name = "urgal-native-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+anyhow = "1"
+miniaudio = { package = "om-fork-miniaudio", version = "=0.12.2" }
+pollster = "0.4"
+rtrb = "0.3"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }

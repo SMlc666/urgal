@@ -15,7 +15,7 @@ import subprocess
 SHA = re.compile(r"[0-9a-f]{40}")
 POLICY = Path(__file__).with_name("ci_route_policy.json")
 RUNTIME_FLAGS = ("run_quick_guards", "run_full_regression", "run_codec_sanitizers")
-CORE_LANES = ("siglus", "ethornell", "native_public")
+CORE_LANES = ("siglus", "ethornell", "native_public", "native2")
 
 
 def glob_matches(path: str, pattern: str) -> bool:
@@ -143,7 +143,13 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
     core = policy["public"]["core_paths"]
     if set(core) != set(CORE_LANES):
         raise SystemExit("Public core lane schema is incomplete")
-    runtime = runtime_scope(policy, event, paths, manual)
+    # runtime2 is an independent Cargo workspace, not consumed by the
+    # legacy host. Remove only its exact path from legacy dependency routing.
+    # A mixed cumulative diff retains every legacy selection it had before.
+    native2_paths = core["native2"]
+    legacy_paths = (None if paths is None else
+                    [path for path in paths if not matches_any(path, native2_paths)])
+    runtime = runtime_scope(policy, event, legacy_paths, manual)
     runtime_only = event == "workflow_dispatch" and runtime_only_dispatch
     full = paths is None or (event == "workflow_dispatch" and manual == "full-regression"
                              and not runtime_only)
@@ -165,6 +171,8 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
             return not matches_any(path, known)
         full = (full or any(matches_any(path, controls) for path in non_docs)
                 or any(unknown(path) for path in non_docs))
+    legacy_non_docs = [path for path in (legacy_paths or []) if not path.endswith(".md")]
+    native2_only = event != "workflow_dispatch" and bool(non_docs) and not legacy_non_docs and not full
     if full:
         runtime = dict.fromkeys(RUNTIME_FLAGS, True)
     # Main pushes use the PR dependency closure as well as any existing
@@ -172,20 +180,22 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
     def picked(rule: dict, lane: str) -> bool:
         if full:
             return True
-        if event == "workflow_dispatch" or not non_docs:
+        if event == "workflow_dispatch" or not legacy_non_docs:
             return False
-        return (selects(rule, event, branch, non_docs, "", lane) or
+        return (selects(rule, event, branch, legacy_non_docs, "", lane) or
                 (event == "push" and branch == "main" and
-                 selects(rule, "pull_request", branch, non_docs, "", lane)))
+                 selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
     return {
-        "version": 1,
+        "version": 2,
         "scope": ("full" if full else "runtime-full" if runtime_only and manual == "full-regression"
-                  else "quick" if event == "workflow_dispatch" else "applicable" if non_docs else "docs"),
+                  else "quick" if event == "workflow_dispatch" else "native2-only" if native2_only
+                  else "applicable" if non_docs else "docs"),
         "runtime": runtime,
         "android": {lane: picked(rule, lane) for lane, rule in android.items()},
         "platform": {lane: picked(rule, lane) for lane, rule in platform.items()},
         "core": {lane: full or (event != "workflow_dispatch" and
-                  any(matches_any(path, patterns) for path in non_docs))
+                  (bool(non_docs) if lane == "native2" else
+                   any(matches_any(path, patterns) for path in legacy_non_docs)))
                  for lane, patterns in core.items()},
     }
 
@@ -196,8 +206,8 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         "platform": set(policy["platform"]), "core": set(CORE_LANES),
     }
     if (not isinstance(plan, dict) or set(plan) != {"version", "scope", *schemas}
-            or plan.get("version") != 1
-            or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "docs")):
+            or plan.get("version") != 2
+            or plan.get("scope") not in ("full", "quick", "runtime-full", "applicable", "native2-only", "docs")):
         raise ValueError("Unknown CI route plan")
     for group, lanes in schemas.items():
         flags = plan.get(group)
@@ -211,8 +221,14 @@ def expected_groups(policy: dict, plan: dict) -> dict[str, bool]:
         raise ValueError("Full CI plan omitted a public lane")
     if plan["scope"] == "docs" and any(v for group in schemas for v in plan[group].values()):
         raise ValueError("Documentation scope cannot contain heavy lanes")
-    if plan["scope"] == "applicable" and not plan["runtime"]["run_full_regression"]:
-        raise ValueError("Source-changing scope must include full runtime")
+    if plan["scope"] == "applicable" and (not plan["runtime"]["run_full_regression"] or
+                                          not plan["core"]["native2"]):
+        raise ValueError("Source-changing scope must include full runtime and native2")
+    if plan["scope"] == "native2-only" and (
+            not plan["core"]["native2"] or
+            any(v for group in ("runtime", "android", "platform") for v in plan[group].values()) or
+            any(v for lane, v in plan["core"].items() if lane != "native2")):
+        raise ValueError("Independent native2 scope cannot omit native2 or include legacy lanes")
     if plan["scope"] == "quick" and (
             plan["runtime"] != dict(zip(RUNTIME_FLAGS, (True, False, False))) or
             any(v for group in ("android", "platform", "core") for v in plan[group].values())):

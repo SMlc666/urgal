@@ -448,6 +448,67 @@ class CiRoutes(unittest.TestCase):
         with self.assertRaises(ValueError):
             expected_groups(self.rules, plan)
 
+    def test_independent_native2_route_is_strict_without_legacy_coverage_loss(self):
+        native = "native/runtime2/src/gpu.rs"
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event):
+                plan = public_plan(self.rules, event, "main",
+                                   [native, "native/runtime2/Cargo.lock", "docs/CI.md"])
+                self.assertEqual(plan["scope"], "native2-only")
+                groups = expected_groups(self.rules, plan)
+                self.assertEqual({name for name, enabled in groups.items() if enabled}, {"native2"})
+                actual = {name: "success" if enabled else "skipped" for name, enabled in groups.items()}
+                validate_group_results(self.rules, plan, actual)
+                for status in ("failure", "skipped", "cancelled", ""):
+                    with self.assertRaises(ValueError):
+                        validate_group_results(self.rules, plan, {**actual, "native2": status})
+                with self.assertRaises(ValueError):
+                    validate_group_results(self.rules, plan,
+                                           {k:v for k,v in actual.items() if k != "native2"})
+                malformed = copy.deepcopy(plan)
+                malformed["core"]["native2"] = False
+                with self.assertRaises(ValueError):
+                    expected_groups(self.rules, malformed)
+                malformed = copy.deepcopy(plan)
+                malformed["core"]["siglus"] = True
+                with self.assertRaises(ValueError):
+                    expected_groups(self.rules, malformed)
+                for legacy in ("native/cores/siglus/src/lib.rs",
+                               "native/cores/ethornell/src/render_plan.rs",
+                               "addons/urgal_core/render/urgal_rd_affine_executor.gd",
+                               "apps/entis/godot_port/scripts/csx_host.gd"):
+                    prior = public_plan(self.rules, event, "main", [legacy])
+                    mixed = public_plan(self.rules, event, "main", [legacy, native])
+                    self.assertEqual(mixed, prior)
+                    self.assertTrue(mixed["core"]["native2"])
+                for control in ("tools/ci_route.py", ".github/workflows/asset-free-runtime.yml",
+                                "new_unknown.data"):
+                    full = public_plan(self.rules, event, "main", [native, control])
+                    self.assertEqual(full["scope"], "full")
+                    self.assertTrue(all(expected_groups(self.rules, full).values()))
+        docs = public_plan(self.rules, "pull_request", "main", ["native/runtime2/README.md"])
+        self.assertFalse(any(expected_groups(self.rules, docs).values()))
+        manual = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression",
+                             runtime_only_dispatch=True)
+        self.assertFalse(expected_groups(self.rules, manual)["native2"])
+
+    def test_native2_job_requires_real_locked_backend_witnesses(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  quick-guards:\n", 1)[0]
+        self.assertIn("needs.scope.outputs.run_native2_group == 'true'", lane)
+        self.assertNotIn("continue-on-error", lane)
+        self.assertIn('CARGO_TARGET_DIR=%s/native2-target', lane)
+        self.assertIn("bash tools/asset_free_ci_guard.sh", lane)
+        self.assertIn("toolchain: 1.101.0", lane)
+        for command in ("fmt --all -- --check", "clippy --locked --all-targets -- -D warnings",
+                        "test --locked --all-targets", "build --locked"):
+            self.assertIn("cargo +1.101.0 " + command, lane)
+        for backend in ("Vulkan", "Gl"):
+            self.assertIn(f"gpu PASS backend={backend} type=Cpu adapter=.*llvmpipe.* frames=3 pixels_checked=384", lane)
+        self.assertIn("audio PASS backend=Null rate=48000 frames=1024", lane)
+        self.assertIn("APT::Update::Error-Mode=any", lane)
+        self.assertIn("public-native-public, public-native2]", workflow)
+
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
         for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],
                             "ethornell": ["native/cores/ethornell/**", "third_party/ethornell-rs"],

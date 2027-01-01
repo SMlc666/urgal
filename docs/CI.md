@@ -625,3 +625,20 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/ci_windows_siglus_artifact.py`: Seal or verify the fixed generated Windows Siglus fixture or production DLL at the same-run public CI boundary. Binds checkout, upstream pin, run, attempt, variant and exact bytes without admitting other files.
 - `tools/test_windows_native_phases.py`: Platform Probes controls for exact route phase selection, required aggregate result, independent generated contract receipts, production/fixture feature separation and preserved preparation cleanup.
 - `tools/test_ci_route.py`: Runtime CI tests route and admission policy.
+
+
+## Native runtime2 foundation
+
+The existing Runtime CI caller owns the mandatory native2 result alongside the
+six legacy groups. The independent `native/runtime2/` source-only workspace
+uses Rust 1.101.0, locked fmt/Clippy/tests/build, real lavapipe and llvmpipe
+three-frame pixel witnesses, and explicit miniaudio Null callback transport.
+The target directory and witness receipts stay in runner scratch. A missing
+backend or incorrect receipt is a failed job, not an optional skip. This does
+not prove a physical GPU, speaker output, or platform/device compatibility.
+
+An exact cumulative diff limited to this standalone workspace can select
+native2 only; legacy dependencies are unaffected. Mixed changes retain their
+existing legacy routes and require native2. Unknown/control changes select the
+entire public set, while Markdown-only and manual runtime-only scopes remain
+unchanged. Windows compilation and handset acceptance are follow-up gates.
