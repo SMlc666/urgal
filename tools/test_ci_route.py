@@ -149,10 +149,10 @@ class CiRoutes(unittest.TestCase):
                 self.assertNotRegex(workflow, r"(?m)^  (pull_request|push):")
                 summary = workflow.split("  reusable-result:\n", 1)[1]
                 expected_if = "if: always()" if group == "native_public" else "if: always() && inputs.scope_json != ''"
-                if group == "siglus":
+                if group in ("siglus", "platform"):
                     expected_if = "if: always() && (inputs.scope_json != '' || github.event_name != 'workflow_dispatch')"
                 self.assertIn(expected_if, summary)
-                self.assertIn("needs: [" + ", ".join(jobs) + "]", summary)
+                self.assertIn("needs: [" + ", ".join("route-tests" if group == "platform" and job == "route" else job for job in jobs) + "]", summary)
                 self.assertIn(f"verify-jobs --lane-group {group}", summary)
                 actual = dict.fromkeys(jobs, "success")
                 validate_job_results(self.rules, plan, group, actual)
@@ -326,6 +326,69 @@ class CiRoutes(unittest.TestCase):
                     self.assertIn("needs: route", header)
                     self.assertIn("github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped'",header)
                     self.assertIn("needs.route.result == 'success' && needs.route.outputs.selected == 'true'",header)
+
+    def test_platform_route_checks_do_not_gate_automatic_worker_allocation(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/platform-probes.yml").read_text()
+        route = workflow.split("\n  route:\n", 1)[1].split("\n  hy-native:\n", 1)[0]
+        self.assertIn("if: inputs.scope_json == '' && github.event_name == 'workflow_dispatch'", route)
+        self.assertIn("steps: &platform_route_steps", route)
+        self.assertIn("steps: *platform_route_steps", route)
+        self.assertIn("test_windows_native_phases.py", route)
+        self.assertIn("test_private_release_assets.py", route)
+        workers = dict(zip(
+            ("hy-native", "virtual-mixer", "synthetic-glx", "synthetic", "copyarea",
+             "synthetic-input", "rgb565-source", "synthetic-pointer", "diagnostic",
+             "canary", "endpoint", "codec", "windows-save-phases", "windows-siglus-build", "windows-siglus-gui"),
+            ("hypack", "audio", "glx", "win32", "copyarea", "wine_input", "rgb565",
+             "xrecord", "directsound", "windows_desktop", "windows_render", "windows_entis",
+             "windows_save", "windows_siglus", "windows_siglus")))
+        for job, lane in workers.items():
+            body = re.split(r"\n  [a-z][\w-]*:\n", workflow.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+            self.assertNotIn("needs: route-tests", body)
+            self.assertIn(f"fromJSON(inputs.scope_json).platform.{lane} == true", body)
+            self.assertIn("needs.route.result == 'success'", body)
+            self.assertIn("id: admit", body)
+            checkout = body.index("uses: actions/checkout@")
+            admission = body.index("- name: Admit exact selected automatic Platform lane")
+            self.assertLess(checkout, admission)
+            self.assertEqual(body[checkout:admission].count("- name:"), 0)
+            self.assertIn("--admit-caller --require-any-lane", body)
+            if job == "windows-siglus-gui":
+                self.assertIn("needs.windows-siglus-build.result == 'success'", body)
+            if job == "canary":
+                for line in body.splitlines():
+                    if "if:" in line and "!cancelled()" in line and line.startswith("        "):
+                        self.assertIn("steps.admit.outcome == 'success'", line)
+        summary = workflow.split("\n  reusable-result:\n", 1)[1]
+        self.assertIn('"route":"${{ needs.route-tests.result }}"', summary)
+        self.assertIn("verify-jobs --lane-group platform --admit-caller", summary)
+        partial = public_plan(self.rules, "pull_request", "main", ["tools/hosted_synthetic/x11_rgb565_source.c"])
+        full = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
+        self.assertTrue(partial["platform"]["rgb565"])
+        self.assertFalse(partial["platform"]["windows_siglus"])
+        base = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/12/merge",
+                    GITHUB_REPOSITORY="SMlc666/urgal", GITHUB_REPOSITORY_OWNER="SMlc666",
+                    GITHUB_ACTOR="contributor", GITHUB_TRIGGERING_ACTOR="contributor",
+                    CI_SCOPE_JSON=json.dumps(partial))
+        cases = (
+            ("rgb565", {}, True), ("windows_siglus", {}, False), ("unknown", {}, False),
+            ("rgb565,unknown", {}, False), ("rgb565,rgb565", {}, False),
+            ("rgb565", {"GITHUB_REPOSITORY": "fork/urgal"}, False),
+            ("rgb565", {"GITHUB_REF": "refs/heads/branch"}, False),
+            ("rgb565", {"CI_SCOPE_JSON": ""}, False),
+            ("rgb565", {"CI_SCOPE_JSON": json.dumps({**partial, "platform": {**partial["platform"], "rgb565":"true"}})}, False),
+            ("rgb565", {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}, True),
+            ("windows_save,windows_siglus", {"GITHUB_EVENT_NAME": "workflow_dispatch",
+             "GITHUB_REF":"refs/heads/main", "GITHUB_ACTOR":"SMlc666", "GITHUB_TRIGGERING_ACTOR":"SMlc666",
+             "CI_SCOPE_JSON": json.dumps(full)}, True),
+        )
+        for lane, changes, expected in cases:
+            with self.subTest(lane=lane, changes=changes):
+                proc = subprocess.run(["python3","-B",str(POLICY.with_name("ci_route.py")), "emit",
+                    "--lane-group", "platform", "--admit-caller", "--require-any-lane", lane],
+                    cwd=root, env={**base, **changes}, capture_output=True, text=True)
+                self.assertEqual(proc.returncode == 0, expected, proc.stderr)
 
     def test_siglus_workers_admit_before_build_without_artificial_route_success(self):
         root = POLICY.parents[1]
