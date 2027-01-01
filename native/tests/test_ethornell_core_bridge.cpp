@@ -372,7 +372,8 @@ void background_fixture(const fs::path& root,BackgroundFixture fixture=Backgroun
 
 // Actual native BackN literal raw128/p0 across RGBX and ARGB, a known
 // non-copy format, stale source generation, inactivity and draw disable.
-void backn_fixture(const fs::path& root) {
+void write_bgi_version_resource(const fs::path& root,uint16_t build,uint16_t compatibility);
+void backn_fixture(const fs::path& root,bool current=false) {
     Bytes bp;
     const auto push=[&](int32_t value){
         if(value>=-128&&value<=127)bp.insert(bp.end(),{0,static_cast<uint8_t>(value)});
@@ -384,9 +385,19 @@ void backn_fixture(const fs::path& root) {
         bp.insert(bp.end(),{group,op});
     };
     const auto wait=[&](){call(0x80,0x5f);call(0x80,0x5f);};
+    if(current)call(0x80,0x60,{2,0,0});
     call(0x90,0x11,{10,800,600,1});call(0x90,0x13,{10,0x0000c800});
     call(0x90,0x11,{11,800,600,1});call(0x90,0x13,{11,0x00c80000});
-    call(0x90,0x11,{12,800,600,2});call(0x90,0x13,{12,static_cast<int32_t>(0x800000c8u)});
+    call(0x90,0x11,{12,current?5:800,current?3:600,2});call(0x90,0x13,{12,static_cast<int32_t>(0x800000c8u)});
+    if(current){
+        call(0x90,0x11,{14,1,1,2});
+        constexpr std::array<uint32_t,5> alphas{254,127,255,1,0};
+        for(int i=0;i<15;++i){
+            const uint32_t rgb=(uint32_t(17*i+1)<<16)|(uint32_t(200-7*i)<<8)|uint32_t(3+11*i);
+            call(0x90,0x13,{14,static_cast<int32_t>((alphas.at(static_cast<size_t>(i%5))<<24)|rgb)});
+            call(0x90,0x18,{12,i%5,i/5,14,128,0});
+        }
+    }
     call(0x90,0x11,{13,3,2,3});call(0x90,0x13,{13,86});
     call(0x90,0x50);call(0x90,0x56,{0,0,10,128,0,10});call(0x90,0x54,{std::numeric_limits<int32_t>::min(),1});
     call(0x90,0x09,{100});
@@ -394,12 +405,12 @@ void backn_fixture(const fs::path& root) {
     call(0x90,0x38,{0,1,4,0});call(0x90,0x38,{0,2,256,0});wait(); // actual Draw ignores stored 4/p256
     call(0x90,0x40,{12});wait();
     call(0x90,0x40,{13});wait(); // source format3 raw128 is a native no-op
-    call(0x90,0x40,{12});call(0x90,0x11,{12,800,600,2});call(0x90,0x13,{12,0x40c80000});wait(); // stale generation
+    call(0x90,0x40,{12});call(0x90,0x11,{12,current?5:800,current?3:600,2});call(0x90,0x13,{12,current?static_cast<int32_t>(0xfec80000u):0x40c80000});wait(); // stale generation
     call(0x90,0x40,{12});wait();
     call(0x90,0x4c,{1,0});wait(); // inactive native subclass clears black
     call(0x90,0x4c,{0,1});wait(); // draw-disabled does not clear lower sprite
     call(0x90,0x40,{11});call(0x90,0x4c,{1,1});wait();
-    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);
+    bp.push_back(0x17);write_bp_archive(root,bp,nullptr);if(current)write_bgi_version_resource(root,2,72);
 }
 
 struct WindowPhase {int32_t raw,p,global,x,y;bool enabled;bool opaque;int32_t mask=0,multiplier=256;};
@@ -2724,8 +2735,8 @@ int main(int argc, char** argv) {
             mode=="--backf-fixture"?BackgroundFixture::BackF:mode=="--backf-sentinel-fixture"?BackgroundFixture::BackFSentinel:BackgroundFixture::BackFMasked);
         return 0;
     }
-    if (argc==3&&std::string_view(argv[1])=="--backn-fixture") {
-        const fs::path root(argv[2]);assert(fs::create_directory(root));backn_fixture(root);return 0;
+    if (argc==3&&(std::string_view(argv[1])=="--backn-fixture"||std::string_view(argv[1])=="--backn-current-fixture")) {
+        const fs::path root(argv[2]);assert(fs::create_directory(root));backn_fixture(root,std::string_view(argv[1])=="--backn-current-fixture");return 0;
     }
     if (argc==3&&(std::string_view(argv[1])=="--window-selector-fixture"||std::string_view(argv[1])=="--window-current-selector-fixture")){
         const fs::path root(argv[2]);assert(fs::create_directory(root));window_selector_fixture(root,std::string_view(argv[1])=="--window-current-selector-fixture");return 0;
@@ -3712,9 +3723,10 @@ int main(int argc, char** argv) {
             assert(phase_index==BACKF_MASKED_PHASES.size());
             std::puts("ETHORNELL_NATIVE_BACKF_MASKED=PASS REAL_VM_EIGHT_PHASES RAW_FORMAT3 Q7_Q8_Q12 TABLE_EXACT NATIVE_NOOP");
         }
-        {
-            const auto game=root/"backn-literal";backn_fixture(game);
-            Session strict(api,game,root/"backn-literal-save",URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
+        for(bool current:{false,true}){
+            const auto tag=current?"backn-current-literal":"backn-literal";
+            const auto game=root/tag;backn_fixture(game,current);
+            Session strict(api,game,root/(std::string(tag)+"-save"),URGAL_RENDER_MODE_RENDER_IR);assert(strict.create()==0);
             size_t phases=0;
             constexpr std::array<int,8> dirty_ticks{1,2,4,6,8,10,12,14};
             for(int tick=1;tick<=16;++tick){
@@ -3727,20 +3739,30 @@ int main(int argc, char** argv) {
                 const auto i=phases++;
                 UrgalRenderIrViewV1 view{};view.struct_size=sizeof(view);assert(api.acquire_render_ir(strict.host.core_instance,&view)==0);
                 const std::string_view json(reinterpret_cast<const char*>(view.command_bytes),view.command_byte_len);
+                if(current)assert(json.find(R"("logical_width":800)")!=std::string_view::npos&&json.find(R"("logical_height":600)")!=std::string_view::npos);
                 const bool copy_argb=i==1||i==4,fill=i==3||i==5,copy_rgbx=i==0||i==7;
+                assert((json.find("bgi_16562_argb_to_rgbx")!=std::string_view::npos)==(current&&copy_argb));
                 size_t copies=0,copy_pos=0;while((copy_pos=json.find("legacy_rgbx_copy_interpolation",copy_pos))!=std::string_view::npos){++copies;++copy_pos;}
                 if(copies!=static_cast<size_t>(1+copy_argb))std::fprintf(stderr,"BackN phase=%zu exact-copy count=%zu expected=%d\n",i+1,copies,1+copy_argb);
                 assert(copies==static_cast<size_t>(1+copy_argb));
                 size_t draws=0,pos=0;while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos){++draws;++pos;}
                 assert(draws==static_cast<size_t>(copy_argb||fill||copy_rgbx?2:1));
-                bool black=false;for(uint32_t n=0;n<view.texture_count;++n){const auto& texture=view.textures[n];
+                bool black=false,small=false;for(uint32_t n=0;n<view.texture_count;++n){const auto& texture=view.textures[n];
+                    if(current&&texture.width==5&&texture.height==3){
+                        constexpr std::array<uint8_t,5> alphas{254,127,255,1,0};
+                        for(int j=0;j<15;++j){
+                            if(i==1){assert(texture.pixels[j*4]==17*j+1&&texture.pixels[j*4+1]==200-7*j&&texture.pixels[j*4+2]==3+11*j&&texture.pixels[j*4+3]==alphas.at(static_cast<size_t>(j%5)));}
+                            else{assert(texture.pixels[j*4]==200&&texture.pixels[j*4+1]==0&&texture.pixels[j*4+2]==0&&texture.pixels[j*4+3]==254);}
+                        }
+                        small=true;
+                    }
                     if(texture.width==1&&texture.height==1){assert(texture.byte_len==4&&texture.pixels[0]==0&&texture.pixels[1]==0&&texture.pixels[2]==0&&texture.pixels[3]==255);black=true;}
                 }
-                assert(black==fill);
+                assert(black==fill&&small==(copy_argb&&current));
                 api.release_render_ir(strict.host.core_instance,&view);
             }
             assert(phases==8);
-            std::puts("ETHORNELL_NATIVE_BACKN=PASS REAL_VM_EIGHT_PHASES LITERAL_COPY STALE_INACTIVE_BLACK RGBX_FAST ARGB_Q7 NOOP_DRAW_DISABLED");
+            std::puts(current?"ETHORNELL_NATIVE_BACKN_CURRENT=PASS REAL_VM_EIGHT_PHASES CURRENT_RAW80 MIXED_ALPHA SMALL_EXTENT STALE_INACTIVE_BLACK":"ETHORNELL_NATIVE_BACKN=PASS REAL_VM_EIGHT_PHASES LITERAL_COPY STALE_INACTIVE_BLACK RGBX_FAST ARGB_Q7 NOOP_DRAW_DISABLED");
         }
         for(bool current:{false,true}){
             const auto tag=current?"window-current-selectors":"window-selectors";

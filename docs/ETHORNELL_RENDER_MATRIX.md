@@ -420,6 +420,23 @@ stale-replaced generation, rebind, inactive clear, draw-disabled and
 reactivation. Actual C++ and owning GDExt plan checks are green; the
 ordinary full resident 800×600 pixels are a required hosted gate.
 
+The current BGI1.656.2 BackN version-qualified source2 route also uses the
+same saturated global raw80/p0 native profile, not the older portable Q7
+copy table. 423CE0 checks handle/generation and passes option1; the exact
+row-partition callback preserves descriptor width/pitch and raw selector.
+Only the current active, genuine selected format2 bitmap is qualified.
+Source1 still uses the already exact opaque copy, known format3 no-op and
+stale/inactive one-pixel black fill remain unchanged. A separately authored
+current 800×600 fixture retains a small 5×3 odd-width mixed-alpha source,
+mutates/replaces its selected generation and tests independent rebind; the
+correct profile copies alpha254/255 RGB at full intensity even in mixed
+pairs. Actual eight ordinary phase packets and two changed full physical
+frames match independent native raw80 and unchanged lower-priority green
+source. Six adjacent raster/clear/no-op phases retain their exact existing
+source/owner semantics; actual ordinary main-RD regression remains required.
+Three port Graph91 RGBX captures verify same current source, stale clear and
+new generation; unused RGBX fourth byte and private target not inferred.
+
 The direct root CDspObjWindow::Draw (0x42FF80) own-buffer branch uses the
 actual retained format2 bitmap and native router source2→RGBX, quantized
 p_eff = 256 - (((256-global)*(256-own)) >> 8). The native drawable

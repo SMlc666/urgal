@@ -312,14 +312,25 @@ static func _backf_masked_expected(tick: int) -> PackedByteArray:
 	return image.get_data()
 
 
-static func _backn_expected(phase: int) -> PackedByteArray:
+static func _backn_expected(phase: int,current: bool=false) -> PackedByteArray:
 	# Literal raw128 copies RGBX, premultiplies ARGB by Q7, and does
 	# not blend with the preceding green sprite. Stale/inactive clear
 	# it, whereas format3 and draw-disabled correctly leave it visible.
 	var colors := [Color8(200,0,0),Color8(0,0,100),Color8(0,200,0),Color8(0,0,0),
 		Color8(50,0,0),Color8(0,0,0),Color8(0,200,0),Color8(200,0,0)]
 	var image:=Image.create(SIZE.x,SIZE.y,false,Image.FORMAT_RGBA8)
-	image.fill(colors[phase])
+	if current and phase in [1,4]:
+		# Original current raw80 uses the saturated global Q7 LUT; the
+		# selected 5x3 bitmap only covers its own extent, not the green
+		# neighboring lower-priority plane. Stale/rebind is tested separately.
+		image.fill(Color8(0,200,0))
+		var alpha:Array[int]=[254,127,255,1,0]
+		for i in 15:
+			var source:=Vector3i(17*i+1,200-7*i,3+11*i) if phase==1 else Vector3i(200,0,0)
+			var a:int=alpha[i%5] if phase==1 else 254
+			var weight:int=128 if a>=254 else a>>1
+			image.set_pixel(i%5,floori(float(i)/5),Color8((source.x*weight)>>7,(source.y*weight)>>7,(source.z*weight)>>7))
+	else:image.fill(colors[phase])
 	return image.get_data()
 
 
@@ -679,12 +690,12 @@ static func _bitmap_background_expected(tick:int,family:int)->PackedByteArray:
 func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,background: String="",reference_dir: String="") -> bool:
 	engine.framebuffer.canvas_submitted.connect(_submitted)
 	var background_mode:=not background.is_empty()
-	var dirty_ticks := [1,2,4,6,8,10,12,14] if background=="backn" else ([1,3,5,7,9,11,13,15] if background_mode else [1,2,3,4,5,6,7,9,10,11,12,13,15])
+	var dirty_ticks := [1,2,4,6,8,10,12,14] if background in ["backn","backn-current"] else ([1,3,5,7,9,11,13,15] if background_mode else [1,2,3,4,5,6,7,9,10,11,12,13,15])
 	var background_dispatches: Array[int]=[]
-	background_dispatches.assign([1,2,1,1,2,1,1,1] if background=="backn" else ([2,2,1,1,1,0,2,1] if background=="backf-masked" else (
+	background_dispatches.assign([1,2,1,1,2,1,1,1] if background in ["backn","backn-current"] else ([2,2,1,1,1,0,2,1] if background=="backf-masked" else (
 		[1,0,0,1,1,1,1,1] if background=="backf-sentinel" else (
 		[2,2,2,2,1,1,2,2] if background=="backf" else [2,2,1,1,0,1,1,2]))))
-	var last_tick := 17 if background_mode and background!="backn" else 16
+	var last_tick := 17 if background_mode and background not in ["backn","backn-current"] else 16
 	if background=="sprite-mask":
 		dirty_ticks=[1,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42]
 		background_dispatches.resize(22)
@@ -910,7 +921,7 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 			return _fail(tick,"RGBX hardware frame absent or CPU fallback")
 		var stats: Dictionary=engine.get_runtime_status().resident_submission_stats
 		var dispatches := background_dispatches[reference_phase_ticks.find(tick) if native_reference else dirty_ticks.find(tick)] if background_mode else (3 if (tick>=3 and tick<=7) or (tick>=9 and tick<=13) else (2 if tick==2 else 0))
-		var expected_lists:=2 if ((background=="backn" and dirty_ticks.find(tick) in [0,3,5,7]) or
+		var expected_lists:=2 if ((background in ["backn","backn-current"] and dirty_ticks.find(tick) in [0,3,5,7]) or
 			(background=="backd" and dirty_ticks.find(tick)!=6)) else 1
 		if background=="backs":
 			expected_lists=1 if dirty_ticks.find(tick)==9 else 2
@@ -965,6 +976,7 @@ func _exercise_rgbx(launcher: UrgalLauncher,engine: UrgalEthornellEngine,backgro
 				"sprite-vector":expected=_sprite_vector_expected(phase)
 				"sprite-mask":expected=_sprite_mask_expected(phase)
 				"backn":expected=_backn_expected(phase)
+				"backn-current":expected=_backn_expected(phase,true)
 				"backf-masked":expected=_backf_masked_expected(tick)
 				"backf-sentinel":expected=_backf_sentinel_expected(tick)
 				"backf":expected=_backf_expected(tick)
@@ -1019,12 +1031,13 @@ func _exercise_prefix_effect(launcher:UrgalLauncher,engine:UrgalEthornellEngine,
 
 func _run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","window-current-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan","bitmap-work-vulkan","bitmap-priority-0-vulkan","bitmap-priority-1-vulkan","bitmap-priority-2-vulkan","bitmap-priority-3-vulkan","bitmap-stateless-0-vulkan","bitmap-stateless-1-vulkan","bitmap-stateless-2-vulkan","bitmap-stateless-3-vulkan","bitmap-retained-vulkan","bitmap-background-0-vulkan","bitmap-background-1-vulkan","bitmap-background-2-vulkan","bitmap-background-3-vulkan","bitmap-background-4-vulkan","bitmap-background-5-vulkan","bitmap-background-6-vulkan","bitmap-background-7-vulkan","bitmap-background-8-vulkan","bitmap-background-9-vulkan","bitmap-background-10-vulkan","bitmap-background-11-vulkan","bitmap-background-12-vulkan"]:
-		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|window-vulkan|window-current-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|mode5-argb-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|rain-owned-vulkan|particle-current-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan|backml-argb-vulkan|backml-version-vulkan|mode6-native-vulkan|mode6-deform-vulkan|mode6-dual-vulkan|mode6-dual-mip-vulkan|mode6-filter-vulkan|mode6-argb-dual-vulkan|mode6-argb-dual-mip-vulkan|fixed16-filter-vulkan|fixed16-argb-filter-vulkan|plain-argb-filter-vulkan|mode1-argb-cache-vulkan|mode1-filter-vulkan|mode5-identity-vulkan|mode5-fractional-identity-vulkan|mode5-dual-filter-vulkan|mode6-dual-filter-vulkan|mode6-dual-mip-filter-vulkan|plain-current-selectors-vulkan|transformed-current-selectors-vulkan|mode6-current-selectors-vulkan|sprite-mask-current-filter-vulkan|sprite-vector-current-vulkan [independent reference directory]")
+	if args.size()<4 or args.size()>5 or args[3] not in ["cpu","vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","backn-current-vulkan","window-vulkan","window-current-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan","bitmap-work-vulkan","bitmap-priority-0-vulkan","bitmap-priority-1-vulkan","bitmap-priority-2-vulkan","bitmap-priority-3-vulkan","bitmap-stateless-0-vulkan","bitmap-stateless-1-vulkan","bitmap-stateless-2-vulkan","bitmap-stateless-3-vulkan","bitmap-retained-vulkan","bitmap-background-0-vulkan","bitmap-background-1-vulkan","bitmap-background-2-vulkan","bitmap-background-3-vulkan","bitmap-background-4-vulkan","bitmap-background-5-vulkan","bitmap-background-6-vulkan","bitmap-background-7-vulkan","bitmap-background-8-vulkan","bitmap-background-9-vulkan","bitmap-background-10-vulkan","bitmap-background-11-vulkan","bitmap-background-12-vulkan"]:
+		printerr("usage: -- <generated BGI root> <fresh save root> <core search directory> cpu|vulkan|rgbx-vulkan|backb-vulkan|backf-vulkan|backf-sentinel-vulkan|backf-masked-vulkan|backn-vulkan|backn-current-vulkan|window-vulkan|window-current-vulkan|mode2-nearest-vulkan|mode5-raw-vulkan|mode5-mip-vulkan|mode5-deform-vulkan|mode5-dual-vulkan|mode5-argb-dual-vulkan|sprite-mask-vulkan|sprite-vector-vulkan|sprite-mode1-vulkan|rain-owned-vulkan|particle-current-vulkan|backrpl-vulkan|backd-vulkan|backgrd-vulkan|backmsc-vulkan|backdst-vulkan|backaffine-vulkan|backs-vulkan|backml-vulkan|backml-argb-vulkan|backml-version-vulkan|mode6-native-vulkan|mode6-deform-vulkan|mode6-dual-vulkan|mode6-dual-mip-vulkan|mode6-filter-vulkan|mode6-argb-dual-vulkan|mode6-argb-dual-mip-vulkan|fixed16-filter-vulkan|fixed16-argb-filter-vulkan|plain-argb-filter-vulkan|mode1-argb-cache-vulkan|mode1-filter-vulkan|mode5-identity-vulkan|mode5-fractional-identity-vulkan|mode5-dual-filter-vulkan|mode6-dual-filter-vulkan|mode6-dual-mip-filter-vulkan|plain-current-selectors-vulkan|transformed-current-selectors-vulkan|mode6-current-selectors-vulkan|sprite-mask-current-filter-vulkan|sprite-vector-current-vulkan [independent reference directory]")
 		quit(2)
 		return
 	create_timer(230.0 if args[3] in ["window-vulkan","window-current-vulkan"] else 100.0).timeout.connect(_deadline)
 	var background: String="backn" if args[3]=="backn-vulkan" else ("backf-masked" if args[3]=="backf-masked-vulkan" else ("backf-sentinel" if args[3]=="backf-sentinel-vulkan" else ("backb" if args[3]=="backb-vulkan" else ("backf" if args[3]=="backf-vulkan" else ""))))
+	if args[3]=="backn-current-vulkan": background="backn-current"
 	if args[3]=="window-vulkan": background="window"
 	if args[3]=="window-current-vulkan": background="window-current"
 	if args[3]=="mode2-nearest-vulkan": background="mode2-nearest"
@@ -1073,7 +1086,7 @@ func _run() -> void:
 	if args[3]=="plain-argb-filter-vulkan": background="plain-argb-filter"
 	if args[3]=="backml-version-vulkan": background="backml-version"
 	var rgbx:=args[3]=="rgbx-vulkan" or not background.is_empty()
-	var hardware:=args[3] in ["vulkan","bitmap-priority-0-vulkan","bitmap-priority-1-vulkan","bitmap-priority-2-vulkan","bitmap-priority-3-vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","window-vulkan","window-current-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan","bitmap-work-vulkan","bitmap-stateless-0-vulkan","bitmap-stateless-1-vulkan","bitmap-stateless-2-vulkan","bitmap-stateless-3-vulkan","bitmap-retained-vulkan","bitmap-background-0-vulkan","bitmap-background-1-vulkan","bitmap-background-2-vulkan","bitmap-background-3-vulkan","bitmap-background-4-vulkan","bitmap-background-5-vulkan","bitmap-background-6-vulkan","bitmap-background-7-vulkan","bitmap-background-8-vulkan","bitmap-background-9-vulkan","bitmap-background-10-vulkan","bitmap-background-11-vulkan","bitmap-background-12-vulkan"]
+	var hardware:=args[3] in ["vulkan","bitmap-priority-0-vulkan","bitmap-priority-1-vulkan","bitmap-priority-2-vulkan","bitmap-priority-3-vulkan","rgbx-vulkan","backb-vulkan","backf-vulkan","backf-sentinel-vulkan","backf-masked-vulkan","backn-vulkan","backn-current-vulkan","window-vulkan","window-current-vulkan","mode2-nearest-vulkan","mode5-raw-vulkan","mode5-mip-vulkan","mode5-deform-vulkan","mode5-dual-vulkan","mode5-argb-dual-vulkan","sprite-mask-vulkan","sprite-vector-vulkan","sprite-mode1-vulkan","rain-owned-vulkan","particle-current-vulkan","backrpl-vulkan","backd-vulkan","backgrd-vulkan","backmsc-vulkan","backdst-vulkan","backaffine-vulkan","backs-vulkan","backml-vulkan","backml-argb-vulkan","backml-version-vulkan","mode6-native-vulkan","mode6-deform-vulkan","mode6-dual-vulkan","mode6-dual-mip-vulkan","mode6-filter-vulkan","mode6-argb-dual-vulkan","mode6-argb-dual-mip-vulkan","fixed16-filter-vulkan","fixed16-argb-filter-vulkan","plain-argb-filter-vulkan","mode1-argb-cache-vulkan","mode1-filter-vulkan","mode5-identity-vulkan","mode5-fractional-identity-vulkan","mode5-dual-filter-vulkan","mode6-dual-filter-vulkan","mode6-dual-mip-filter-vulkan","plain-current-selectors-vulkan","transformed-current-selectors-vulkan","mode6-current-selectors-vulkan","sprite-mask-current-filter-vulkan","sprite-vector-current-vulkan","prefix-effect-vulkan","bitmap-work-vulkan","bitmap-stateless-0-vulkan","bitmap-stateless-1-vulkan","bitmap-stateless-2-vulkan","bitmap-stateless-3-vulkan","bitmap-retained-vulkan","bitmap-background-0-vulkan","bitmap-background-1-vulkan","bitmap-background-2-vulkan","bitmap-background-3-vulkan","bitmap-background-4-vulkan","bitmap-background-5-vulkan","bitmap-background-6-vulkan","bitmap-background-7-vulkan","bitmap-background-8-vulkan","bitmap-background-9-vulkan","bitmap-background-10-vulkan","bitmap-background-11-vulkan","bitmap-background-12-vulkan"]
 	if hardware and (DisplayServer.get_name()=="headless" or RenderingServer.get_rendering_device()==null):
 		printerr("[FAIL] Actual Vulkan display device is unavailable")
 		quit(2)
@@ -1215,6 +1228,8 @@ func _run() -> void:
 		print("ETHORNELL_WINDOW_CURRENT_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 CURRENT_RAW_MIXED_ALPHA_GLOBAL_MASK_MULTIPLIER")
 	elif background=="window":
 		print("ETHORNELL_WINDOW_NORMAL=PASS BACKEND=VULKAN VM_STEPS=170 DIRTY_FRAMES=85 EXACT_RGBA CPU_SUBMISSIONS=0 OWN_FORMAT2_GLOBAL_MASK_MULTIPLIER")
+	elif background=="backn-current":
+		print("ETHORNELL_BACKN_CURRENT_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 CURRENT_RAW80_SMALL_EXTENT_STALE_BLACK")
 	elif background=="backn":
 		print("ETHORNELL_BACKN_NORMAL=PASS BACKEND=VULKAN VM_STEPS=16 DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 LITERAL_COPY_STALE_BLACK")
 	elif background=="backf-masked":

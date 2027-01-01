@@ -1671,7 +1671,7 @@ def main() -> None:
     run([proof, "--timed-fixture", portable_timed, "128"], env=env, timeout=60)
     rgbx_game = scratch / "rgbx-game"
     run([proof, "--blend-selector-fixture", rgbx_game], env=env, timeout=60)
-    background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel", "backf-masked", "backn")}
+    background_games = {family: scratch / (family + "-game") for family in ("backb", "backf", "backf-sentinel", "backf-masked", "backn", "backn-current")}
     for family, background_game in background_games.items():
         run([proof, "--" + family + "-fixture", background_game], env=env, timeout=60)
     mode2_game = scratch / "mode2-nearest-game"
@@ -2479,8 +2479,8 @@ def main() -> None:
                                   background_game,scratch/(family+"-gpu-save"),launcher_core.parent,family+"-vulkan"],
                                  env=env,capture=True,timeout=120)
             print(background_gpu,end="")
-            expected = (f"ETHORNELL_{family.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={16 if family == 'backn' else 17} DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 "
-                        + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL","backf-masked":"Q7_Q8_Q12_NATIVE_NOOP","backn":"LITERAL_COPY_STALE_BLACK"}[family])
+            expected = (f"ETHORNELL_{family.replace('-', '_').upper()}_NORMAL=PASS BACKEND=VULKAN VM_STEPS={16 if family in ('backn','backn-current') else 17} DIRTY_FRAMES=8 EXACT_RGBA CPU_SUBMISSIONS=0 "
+                        + {"backb":"MIXED_FORMAT_ORDER","backf":"UNMASKED_RAW1_CLIPPED","backf-sentinel":"CONDITIONAL_1PX_FILL","backf-masked":"Q7_Q8_Q12_NATIVE_NOOP","backn":"LITERAL_COPY_STALE_BLACK","backn-current":"CURRENT_RAW80_SMALL_EXTENT_STALE_BLACK"}[family])
             if expected not in background_gpu or "SCRIPT ERROR" in background_gpu or "ObjectDB instance" in background_gpu:
                 raise RuntimeError(f"Actual ordinary {family} native hardware fixture failed")
     print("ETHORNELL_NATIVE_CI=PASS ORIGINAL_GAME=NOT_RUN CPU_AUTHORED=PASS INPUT=PASS PCM=PASS SAVE=PASS PATCH_PROJECTION=PASS")
