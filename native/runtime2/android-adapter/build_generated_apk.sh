@@ -38,15 +38,28 @@ for file in MainActivity GeneratedNativePlugin NativeGeneratedBridge; do
     "$stage/android/app/src/main/kotlin/org/urgal/player/preview/native2/"
 done
 # Flutter's official pinned scaffold supplies the wrapper/JDK/AGP integration.
-# Pin the actual 9.3.1 distribution SHA from gradle.org/release-checksums/.
+# Exact framework fd84ba6d gradle_utils.dart and create.dart select AGP 9.3.1,
+# Kotlin 2.4.20 and Gradle 9.5.0. Pin the official Gradle distribution SHA.
 python3 -B - "$stage/android/gradle/wrapper/gradle-wrapper.properties" "$stage/android/settings.gradle.kts" <<'PY_GRADLE'
 from pathlib import Path
 import re,sys
 props=Path(sys.argv[1]); settings=Path(sys.argv[2]).read_text()
-assert re.search(r'id\("com.android.application"\)\s+version\s+"9\.1\.1"',settings), "unexpected Android Gradle Plugin"
-text=props.read_text(); url=re.search(r'^distributionUrl=https\\://services\.gradle\.org/distributions/gradle-9\.3\.1-(bin|all)\.zip$',text,re.M)
+# Reject missing, modified, or duplicate generated plugin declarations.
+for plugin, version, suffix in (
+    ("dev.flutter.flutter-plugin-loader", "1.0.0", ""),
+    ("com.android.application", "9.3.1", " apply false"),
+    ("org.jetbrains.kotlin.android", "2.4.20", " apply false"),
+):
+    lines=re.findall(r'^[ \t]*id\("'+re.escape(plugin)+r'"\).*$',settings,re.M)
+    assert len(lines)==1 and re.fullmatch(
+        r'[ \t]*id\("'+re.escape(plugin)+r'"\) version "'+re.escape(version)+r'"'+suffix+r'[ \t]*',lines[0]
+    ), "unexpected pinned Flutter plugin: "+plugin
+text=props.read_text()
+urls=re.findall(r'^distributionUrl=.*$',text,re.M)
+assert len(urls)==1, "unexpected distributionUrl count"
+url=re.fullmatch(r'distributionUrl=https\\://services\.gradle\.org/distributions/gradle-9\.5\.0-(bin|all)\.zip',urls[0])
 assert url, "unexpected Gradle distribution in pinned Flutter scaffold"
-hashes={"bin":"b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06","all":"17f277867f6914d61b1aa02efab1ba7bb439ad652ca485cd8ca6842fccec6e43"}
+hashes={"bin":"553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746","all":"a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439"}
 expected=hashes[url.group(1)]
 existing=re.findall(r"^distributionSha256Sum=(.*)$",text,re.M)
 assert not existing or existing==[expected], "unexpected Gradle distribution checksum"

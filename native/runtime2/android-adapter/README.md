@@ -120,9 +120,10 @@ image revisions are reported; the image is API36 Google APIs x86_64.
 ./start_generated_avd.sh "$apk" "$RUNNER_TEMP/urgal-native2-avd"
 ```
 
-Gradle 9.3.1 distribution hashes come from
+Gradle 9.5.0 distribution hashes come from
 https://gradle.org/release-checksums/; the stage uses the pinned Flutter
-scaffold with AGP 9.1.1, explicit SDK/NDK, and retained JNI binary bytes.
+scaffold with AGP 9.3.1 and Kotlin 2.4.20 as selected by the exact Flutter
+framework fd84ba6d, JDK 17, explicit SDK/NDK, and retained JNI binary bytes.
 The two target builds require the exact JNI symbols, public system library
 dependencies, and 16 KiB PT_LOAD segments. APK inspection checks signatures,
 zip alignment, package, prohibited storage/media capabilities, two Flutter

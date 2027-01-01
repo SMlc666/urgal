@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Generated host-only controls; never claims an APK/device run."""
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from PIL import Image
 from check_generated_apk import check_elf
 from observe_generated_avd import Event, parse_log, texture_box, validate_trace, verify_avd_name
@@ -27,6 +31,49 @@ def trace():
 
 
 class GeneratedControls(unittest.TestCase):
+    def test_pinned_flutter_gradle_template_and_explicit_refusals(self):
+        # Exercise the precise build script implementation, not a duplicate
+        # validator. Constants match Flutter framework fd84ba6d templates.
+        script = Path(__file__).with_name("build_generated_apk.sh").read_text()
+        validator = script.split("<<'PY_GRADLE'\n", 1)[1].split("\nPY_GRADLE\n", 1)[0]
+        settings = (
+            'plugins {\n'
+            '    id("dev.flutter.flutter-plugin-loader") version "1.0.0"\n'
+            '    id("com.android.application") version "9.3.1" apply false\n'
+            '    id("org.jetbrains.kotlin.android") version "2.4.20" apply false\n'
+            '}\n'
+        )
+        wrapper = r'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip' + "\n"
+        checksum = "a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439"
+        with tempfile.TemporaryDirectory() as tmp:
+            props, plugin = Path(tmp) / "gradle-wrapper.properties", Path(tmp) / "settings.gradle.kts"
+
+            def run(config, distribution, succeeds):
+                props.write_text(distribution)
+                plugin.write_text(config)
+                result = subprocess.run([sys.executable, "-B", "-c", validator, str(props), str(plugin)],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                return props.read_text()
+
+            expected = wrapper + "distributionSha256Sum=" + checksum + "\n"
+            self.assertEqual(run(settings, wrapper, True), expected)
+            self.assertEqual(run(settings, expected, True), expected)
+            for changed in (
+                settings.replace("9.3.1", "9.1.1"),
+                settings.replace("2.4.20", "2.4.19"),
+                settings.replace('    id("com.android.application")', '    //id("com.android.application")'),
+                settings + 'id("com.android.application") version "9.3.1" apply false\n',
+            ):
+                self.assertEqual(run(changed, wrapper, False), wrapper)
+            for changed in (
+                wrapper.replace("9.5.0", "9.3.1"),
+                wrapper + wrapper,
+                wrapper + "distributionSha256Sum=" + "0"*64 + "\n",
+                expected + "distributionSha256Sum=" + checksum + "\n",
+            ):
+                self.assertEqual(run(settings, changed, False), changed)
+
     def test_exact_avd_name_refuses_other_guest_or_bad_receipt(self):
         verify_avd_name("urgal2-generated-ABC123\r\nOK\r\n", "urgal2-generated-ABC123")
         for wrong in ("different\nOK\n", "urgal2-generated-ABC123\nKO\n", "urgal2-generated-ABC123\nOK\nextra\n"):
