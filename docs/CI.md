@@ -655,3 +655,18 @@ select both. Every selected job must pass its exact pinned-source fixture
 receipts. A known legacy-only source edit need not compile either engine.
 Neither an upstream fixture nor software graphics proves full game or
 physical-device acceptance. P1's original foundation gate remains unchanged.
+
+
+### Native2 independent Hy and Entis semantics (P4)
+
+The same required native2 foundation job runs the Hy root integration tests
+and the separate Entis zero-dependency crate's locked offline generated
+image suite, with exact fresh named test receipts. The optional old-parser
+source differential remains test-only and is not a runtime Godot dependency.
+Exact reviewed isolated Hy/Entis files select the foundation-only
+`native2-semantics-only` route. Mixed legacy changes preserve all legacy
+routes; mixed shared native2 or other engine changes keep their P2 gates.
+Unrecognized files still take the conservative shared/full route. No
+upstream engine group can be skipped on a full or shared change merely
+because the cumulative diff also includes a P4 file. These are
+source-fidelity slices, not gameplay/VM/platform acceptance.

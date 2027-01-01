@@ -13,7 +13,7 @@ from unittest import mock
 
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
-from ci_route import (POLICY, comparison_paths, expected_groups, glob_matches,
+from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, comparison_paths, expected_groups, glob_matches,
                       admit_caller, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
@@ -573,6 +573,76 @@ class CiRoutes(unittest.TestCase):
             admit_caller(plan, env)
             with self.assertRaises(ValueError):
                 admit_caller(plan, {**env, "GITHUB_REPOSITORY":"unknown/fork"})
+
+    def test_native2_p4_exact_isolated_routes_preserve_strict_combined_coverage(self):
+        root = POLICY.parents[1]
+        reviewed = set(NATIVE2_SEMANTICS_FILES)
+        self.assertEqual(reviewed, {
+            str(path.relative_to(root)) for prefix in ("native/runtime2/hy", "native/runtime2/entis-adapter")
+            for path in (root / prefix).rglob("*")
+            if path.is_file() and not path.name.endswith(".md") and "target" not in path.parts
+        } | {"native/runtime2/tests/hy_calendar.rs"})
+        engines = {"native2_siglus_upstream", "native2_ethornell_upstream"}
+        unknown = ("native/runtime2/hy/future.rs",
+                   "native/runtime2/entis-adapter/src/future.rs",
+                   "native/runtime2/tests/unknown.rs",
+                   "native/runtime2/src/session.rs")
+        for event, ref in (("pull_request", "refs/pull/123/merge"), ("push", "refs/heads/main")):
+            for path in sorted(reviewed):
+                with self.subTest(event=event, path=path):
+                    plan = public_plan(self.rules, event, "main", [path, "docs/CI.md"])
+                    self.assertEqual(plan["scope"], "native2-semantics-only")
+                    flags = expected_groups(self.rules, plan)
+                    self.assertEqual({g for g, enabled in flags.items() if enabled}, {"native2"})
+                    exact = {g: "success" if enabled else "skipped" for g, enabled in flags.items()}
+                    validate_group_results(self.rules, plan, exact)
+                    admit_caller(plan, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+                                       "GITHUB_REPOSITORY": "SMlc666/urgal"})
+                    for group in engines | {"native2"}:
+                        for bad in ("failure", "cancelled", "", "success" if group in engines else "skipped"):
+                            with self.assertRaises(ValueError):
+                                validate_group_results(self.rules, plan, {**exact, group: bad})
+                        with self.assertRaises(ValueError):
+                            validate_group_results(self.rules, plan, {k: v for k, v in exact.items() if k != group})
+                    for legacy in ("native/cores/siglus/src/lib.rs", "apps/entis/godot_port/scripts/csx_host.gd"):
+                        self.assertEqual(public_plan(self.rules, event, "main", [path, legacy]),
+                                         public_plan(self.rules, event, "main", [legacy]))
+            for path in unknown:
+                plan = public_plan(self.rules, event, "main", [path, *reviewed])
+                self.assertEqual(plan["scope"], "native2-only")
+                self.assertTrue(all(expected_groups(self.rules, plan)[g] for g in engines | {"native2"}))
+            for control in ("tools/ci_route.py", ".github/workflows/asset-free-runtime.yml", "new_unknown.data"):
+                full = public_plan(self.rules, event, "main", [control, *reviewed])
+                self.assertEqual(full["scope"], "full")
+                self.assertTrue(all(expected_groups(self.rules, full).values()))
+            for path, expected in (
+                    ("native/runtime2/src/siglus.rs", { "native2", "native2_siglus_upstream" }),
+                    ("native/runtime2/ethornell-adapter/src/lib.rs", { "native2", "native2_ethornell_upstream" })):
+                plan = public_plan(self.rules, event, "main", [path, *reviewed])
+                self.assertEqual({g for g, enabled in expected_groups(self.rules, plan).items() if enabled}, expected)
+            semantics = public_plan(self.rules, event, "main", list(reviewed))
+            for feature in semantics["native2_features"]:
+                malformed = copy.deepcopy(semantics)
+                malformed["native2_features"][feature] = True
+                with self.assertRaises(ValueError):
+                    expected_groups(self.rules, malformed)
+            for group, lane in (("core", "native2"), ("core", "siglus"), ("runtime", "run_quick_guards")):
+                malformed = copy.deepcopy(semantics)
+                malformed[group][lane] = not malformed[group][lane]
+                with self.assertRaises(ValueError):
+                    expected_groups(self.rules, malformed)
+
+    def test_native2_p4_foundation_requires_exact_same_run_test_receipts(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
+        self.assertIn('cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"', lane)
+        self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"', lane)
+        self.assertIn("cargo +1.101.0 fmt --manifest-path entis-adapter/Cargo.toml --all -- --check", lane)
+        self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_image | tee", lane)
+        self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-tests.txt"', lane)
+        self.assertIn("6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertNotIn("tests/oracle/run.py", lane)
+        self.assertNotIn("continue-on-error", lane)
 
     def test_native2_engine_jobs_preserve_exact_witness_commands(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
