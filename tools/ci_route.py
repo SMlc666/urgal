@@ -276,8 +276,11 @@ def selected_jobs(policy: dict, plan: dict, group: str) -> dict[str, bool]:
         covered.add("private_bundle")
     if covered != set(lanes):
         raise ValueError(f"Reusable {group} lane schema differs from its actual jobs")
-    return {"route": True, **{job: any(lanes[lane] for lane in members)
-                              for job, members in jobs.items()}}
+    # Siglus validates the exact caller plan inside each worker and again at
+    # its strict result. It has no standalone route job or synthetic result.
+    expected = {} if group == "siglus" else {"route": True}
+    expected.update({job: any(lanes[lane] for lane in members) for job, members in jobs.items()})
+    return expected
 
 
 def validate_job_results(policy: dict, plan: dict, group: str, results: dict) -> None:

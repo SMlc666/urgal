@@ -19,26 +19,8 @@ concurrency:
   cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 jobs:
-  route:
-    name: Select reusable siglus lane
-    if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      selected: ${{ steps.select.outputs.siglus }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Admit selected asset-free caller
-        id: select
-        env:
-          CI_SCOPE_JSON: ${{ inputs.scope_json }}
-        run: python3 -B tools/ci_route.py emit --lane-group siglus --admit-caller
-
   siglus-rust-core:
-    needs: route
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -67,6 +49,12 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+
+      - name: Admit selected asset-free caller
+        if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group siglus --admit-caller
 
       - name: Materialize and verify the pinned upstream source only
         id: siglus_source
@@ -232,8 +220,7 @@ jobs:
             -s tools/runtime_compare -p "test_*lockstep*.py" -q
 
   siglus-wgpu-phase:
-    needs: route
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    if: ${{ !cancelled() }}
     name: Siglus GPU acceptance (${{ matrix.phase }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -267,6 +254,12 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+
+      - name: Admit selected asset-free caller
+        if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group siglus --admit-caller
 
       - name: Materialize and verify the pinned upstream source only
         id: siglus_source
@@ -1187,8 +1180,8 @@ jobs:
 
   siglus-wgpu-godot-diff:
     name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
-    needs: [route, siglus-wgpu-phase]
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped') || (needs.route.result == 'success' && needs.route.outputs.selected == 'true')) }}
+    needs: siglus-wgpu-phase
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -1252,8 +1245,8 @@ jobs:
 
   reusable-result:
     name: Require selected siglus jobs
-    if: always() && inputs.scope_json != ''
-    needs: [route, siglus-rust-core, siglus-wgpu-godot-diff]
+    if: always() && (inputs.scope_json != '' || github.event_name != 'workflow_dispatch')
+    needs: [siglus-rust-core, siglus-wgpu-godot-diff]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1263,5 +1256,5 @@ jobs:
       - name: Verify exact selected job outcomes
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "siglus-rust-core":"${{ needs.siglus-rust-core.result }}", "siglus-wgpu-godot-diff":"${{ needs.siglus-wgpu-godot-diff.result }}"}'
+          CI_JOB_RESULTS_JSON: '{"siglus-rust-core":"${{ needs.siglus-rust-core.result }}", "siglus-wgpu-godot-diff":"${{ needs.siglus-wgpu-godot-diff.result }}"}'
         run: python3 -B tools/ci_route.py verify-jobs --lane-group siglus --admit-caller

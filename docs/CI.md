@@ -107,9 +107,14 @@ interval may be the only one that contains its changed lane. Main pushes
 apply the same PR dependency closure plus any main-only paths. Test only
 what the route selects, but do not count results from another run as
 acceptance. Call groups in parallel after the one scope checkout. Child
-route checkouts do not fetch history again. The single history job has a
-ten-minute limit to allow for GitHub checkout retries; manual scope selection
-needs only a shallow checkout.
+route checkouts do not fetch history again. Siglus has no separate route
+runner: each worker revalidates the exact parent plan and caller immediately
+after checkout, and the group still requires the independent Rust core and
+three same-run GPU phase receipts. The final verifier revalidates the plan
+and the actual job outcomes. This removes one scheduling hop, not a test;
+whole-run latency still depends on runner availability. The single history
+job has a ten-minute limit to allow for GitHub checkout retries; manual scope
+selection needs only a shallow checkout.
 
 Dispatch Runtime CI with `public_routing_pilot: false` (default) to retain
 the quick or full **Runtime-only** options. For every asset-free group, the

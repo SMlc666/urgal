@@ -149,6 +149,8 @@ class CiRoutes(unittest.TestCase):
                 self.assertNotRegex(workflow, r"(?m)^  (pull_request|push):")
                 summary = workflow.split("  reusable-result:\n", 1)[1]
                 expected_if = "if: always()" if group == "native_public" else "if: always() && inputs.scope_json != ''"
+                if group == "siglus":
+                    expected_if = "if: always() && (inputs.scope_json != '' || github.event_name != 'workflow_dispatch')"
                 self.assertIn(expected_if, summary)
                 self.assertIn("needs: [" + ", ".join(jobs) + "]", summary)
                 self.assertIn(f"verify-jobs --lane-group {group}", summary)
@@ -317,16 +319,79 @@ class CiRoutes(unittest.TestCase):
                                           capture_output=True, text=True)
                     self.assertEqual(proc.returncode == 0, expected, (group, changes, proc.stderr))
                     self.assertEqual(f"{group}=true" in output.read_text(), expected)
-            if group != "native_public":
+            if group == "ethornell":
                 self.assertIn("if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'", workflow)
                 for job in set(selected_jobs(self.rules, plan, group)) - {"route"}:
                     header = workflow.split(f"  {job}:\n",1)[1].split("    runs-on:",1)[0]
-                    if group == "siglus" and job == "siglus-wgpu-godot-diff":
-                        self.assertIn("needs: [route, siglus-wgpu-phase]", header)
-                    else:
-                        self.assertIn("needs: route", header)
+                    self.assertIn("needs: route", header)
                     self.assertIn("github.event_name == 'workflow_dispatch' && inputs.scope_json == '' && needs.route.result == 'skipped'",header)
                     self.assertIn("needs.route.result == 'success' && needs.route.outputs.selected == 'true'",header)
+
+    def test_siglus_workers_admit_before_build_without_artificial_route_success(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/siglus-core-ci.yml").read_text()
+        self.assertNotIn("\n  route:\n", workflow)
+        self.assertNotIn("needs.route", workflow)
+        self.assertEqual(workflow.count("emit --lane-group siglus --admit-caller"), 2)
+        phase_ids = ("siglus-rust-core", "siglus-wgpu-phase")
+        adm = "      - name: Admit selected asset-free caller\n"
+        commands = []
+        for job in phase_ids:
+            body = re.split(r"\n  [a-z][\w-]*:\n", workflow.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+            self.assertIn("if: ${{ !cancelled() }}", body)
+            self.assertLess(body.index("- name: Checkout repository"), body.index(adm))
+            self.assertLess(body.index(adm), body.index("- name: Materialize and verify"))
+            block = body.split(adm, 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'", block)
+            self.assertIn("CI_SCOPE_JSON: ${{ inputs.scope_json }}", block)
+            commands.append(block.split("        run: ", 1)[1].splitlines()[0])
+        summary = workflow.split("\n  reusable-result:\n", 1)[1]
+        self.assertIn("if: always() && (inputs.scope_json != '' || github.event_name != 'workflow_dispatch')", summary)
+        self.assertIn("needs: [siglus-rust-core, siglus-wgpu-godot-diff]", summary)
+        self.assertNotIn('"route"', summary)
+        final = summary.split("        run: ", 1)[1].splitlines()[0]
+        full = public_plan(self.rules, "workflow_dispatch", "", [], "full-regression")
+        partial = public_plan(self.rules, "pull_request", "main", ["third_party/siglus_rs"])
+        unselected = public_plan(self.rules, "pull_request", "main", ["docs/CI.md"])
+        malformed = {**partial, "core": {**partial["core"], "siglus": "true"}}
+        unknown = {**partial, "core": {**partial["core"], "unrecognized": True}}
+        jobs = {"siglus-rust-core": "success", "siglus-wgpu-godot-diff": "success"}
+        base = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/12/merge",
+                    GITHUB_REPOSITORY="SMlc666/urgal", GITHUB_REPOSITORY_OWNER="SMlc666",
+                    GITHUB_ACTOR="contributor", GITHUB_TRIGGERING_ACTOR="contributor",
+                    CI_SCOPE_JSON=json.dumps(partial), CI_JOB_RESULTS_JSON=json.dumps(jobs))
+        cases = (
+            ({}, True),
+            ({"GITHUB_REPOSITORY": "fork/urgal"}, False),
+            ({"GITHUB_REF": "refs/heads/fork-work"}, False),
+            ({"GITHUB_EVENT_NAME": "pull_request_target"}, False),
+            ({"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}, True),
+            ({"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/other"}, False),
+            ({"CI_SCOPE_JSON": ""}, False),
+            ({"CI_SCOPE_JSON": json.dumps(unselected)}, False),
+            ({"CI_SCOPE_JSON": json.dumps(malformed)}, False),
+            ({"CI_SCOPE_JSON": json.dumps(unknown)}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+              "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+              "CI_SCOPE_JSON": json.dumps(full)}, True),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+              "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "other",
+              "CI_SCOPE_JSON": json.dumps(full)}, False),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            base["GITHUB_OUTPUT"] = str(Path(temp) / "output")
+            for cmd in [*commands, final]:
+                for delta, allowed in cases:
+                    proc = subprocess.run(["bash", "-c", cmd], cwd=root, env={**base, **delta},
+                                          capture_output=True, text=True)
+                    self.assertEqual(proc.returncode == 0, allowed, (delta, proc.stderr))
+            invalid_jobs = [{}, {**jobs, "route": "success"}, *(
+                {**jobs, job: bad} for job in jobs for bad in ("failure", "cancelled", "skipped", "")
+            )]
+            for target in invalid_jobs:
+                proc = subprocess.run(["bash", "-c", final], cwd=root, capture_output=True,
+                                      env={**base, "CI_JOB_RESULTS_JSON": json.dumps(target)})
+                self.assertNotEqual(proc.returncode, 0, target)
 
     def test_actual_top_typed_result_covers_every_public_group(self):
         root = POLICY.parents[1]
