@@ -336,8 +336,9 @@ class RGB565Provisioning(RuntimeMesaProfile):
         helper = Path(__file__).with_name("ci_wine32_apt.sh")
         base = helper.parent.parent
         for mode, status, attempts in (
-            ("first", 0, 1), ("error_retry", 0, 2), ("timeout_retry", 0, 2),
-            ("both_fail", 100, 2), ("outer_timeout", 124, 2), ("refused", 7, 1),
+            ("first", 0, 1), ("progress_first", 0, 1), ("error_retry", 0, 2),
+            ("both_fail", 100, 2), ("first_outer_timeout", 124, 1),
+            ("retry_outer_timeout", 124, 2), ("refused", 7, 1), ("refused_timeout", 124, 1),
         ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -371,12 +372,18 @@ with log.open("a") as f:
 mode = os.environ["MOCK_MODE"]
 if "update" in a:
     first = not any("update" in x for x in prior)
-    if mode in ("timeout_retry", "outer_timeout") and (first or mode == "outer_timeout"):
+    if mode == "progress_first":
+        # Longer than the old scaled 0.25s inner cutoff but still within the
+        # existing outer deadline. Progress must not force a second update.
+        time.sleep(0.5)
+    if mode == "first_outer_timeout" or (mode == "retry_outer_timeout" and not first):
         time.sleep(5)
-    if mode == "both_fail" or (mode == "error_retry" and first):
+    if mode == "both_fail" or (mode in ("error_retry", "retry_outer_timeout") and first):
         sys.exit(100)
     if mode == "refused":
         sys.exit(7)
+    if mode == "refused_timeout":
+        sys.exit(124)
     # Only a completed fresh update can admit subsequent plan; a partial
     # or stale index intentionally cannot create this receipt.
     pathlib.Path(os.environ["MOCK_AUTHENTICATED"]).touch()
@@ -393,11 +400,10 @@ else:
                 body = body.replace("/var/cache/apt/", str(root) + "/")
                 body = body.replace("/etc/apt/sources.list.d/ubuntu.sources", str(sources))
                 body = body.replace('== 0 ]]', f'== {os.getuid()} ]]')
-                # Accelerate only the real inner/outer GNU timeout boundaries.
+                # Accelerate only the real outer GNU timeout boundary.
                 self.assertIn("metadata_budget=60", body)
-                self.assertIn("--foreground --kill-after=2s 25s", body)
+                self.assertNotIn("--foreground --kill-after=2s 25s", body)
                 body = body.replace("metadata_budget=60", "metadata_budget=1")
-                body = body.replace("--foreground --kill-after=2s 25s", "--foreground --kill-after=0.1s 0.25s")
                 body = body.replace("--kill-after=5s", "--kill-after=0.1s")
                 script = root / "helper.sh"
                 script.write_text(body)
