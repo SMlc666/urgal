@@ -14,8 +14,23 @@ readonly -a apt_sources=(
   -o Acquire::http::Timeout=20
   -o Acquire::https::Timeout=20
 )
-readonly -a packages=(wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils
-  xdotool libx11-dev libgl1-mesa-dri libglx-mesa0)
+[[ $# -ge 1 && $# -le 2 ]]
+profile="${2:-synthetic}"
+case "$profile" in
+  synthetic)
+    readonly -a packages=(wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils
+      xdotool libx11-dev libgl1-mesa-dri libglx-mesa0)
+    readonly work_prefix=urgal-wine32
+    ;;
+  copyarea)
+    readonly wine_version=9.0~repack-4build3
+    readonly -a packages=("wine=$wine_version" "wine32:i386=$wine_version" "libwine:i386=$wine_version"
+      gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0
+      python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev)
+    readonly work_prefix=urgal-wine32-copyarea
+    ;;
+  *) echo 'Invalid Wine APT package profile.' >&2; exit 2 ;;
+esac
 readonly helper=tools/ci_signed_apt_cache.py
 
 bounded() {
@@ -32,7 +47,7 @@ bounded() {
 }
 
 validate_work() {
-  [[ "$1" =~ ^/var/cache/apt/urgal-wine32\.[A-Za-z0-9]{8}$ && -d "$1" && ! -L "$1" && "$(stat -c %u -- "$1")" == 0 ]]
+  [[ "$1" =~ ^/var/cache/apt/${work_prefix}\.[A-Za-z0-9]{8}$ && -d "$1" && ! -L "$1" && "$(stat -c %u -- "$1")" == 0 ]]
 }
 
 cleanup_work() {
@@ -41,11 +56,11 @@ cleanup_work() {
 
 case "${1:-}" in
   plan)
-    [[ $# == 1 && -n "${GITHUB_OUTPUT:-}" ]]
+    [[ -n "${GITHUB_OUTPUT:-}" ]]
     test -s /etc/apt/sources.list.d/ubuntu.sources
     bounded architecture 15 dpkg --add-architecture i386
     bounded metadata 90 apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
-    work="$(sudo mktemp -d -- /var/cache/apt/urgal-wine32.XXXXXXXX)"
+    work="$(sudo mktemp -d -- "/var/cache/apt/${work_prefix}.XXXXXXXX")"
     validate_work "$work"
     trap 'cleanup_work "$work"' EXIT
     sudo chmod 0755 "$work"
@@ -70,7 +85,7 @@ case "${1:-}" in
     trap - EXIT # The next step owns this public temporary directory.
     ;;
   install)
-    [[ $# == 1 && -n "${GITHUB_OUTPUT:-}" ]]
+    [[ -n "${GITHUB_OUTPUT:-}" ]]
     work="${WINE_APT_WORK:?missing Wine APT work directory}"
     validate_work "$work"
     trap 'cleanup_work "$work"' EXIT
@@ -94,6 +109,11 @@ case "${1:-}" in
     bounded install 180 apt-get "${apt_sources[@]}" "${options[@]}" \
       install --no-download -y --no-install-recommends "${packages[@]}"
     test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+    if [[ "$profile" == copyarea ]]; then
+      for package in wine wine32:i386 libwine:i386; do
+        test "$(dpkg-query -W -f='${db:Status-Abbrev}:${Version}' "$package")" = "ii :$wine_version"
+      done
+    fi
     if [[ "$WINE_APT_QUALIFIED" == true && "${WINE_APT_SEED:-false}" == true ]]; then
       # Separate output directory, never write back to an untrusted restore.
       seed="${WINE_APT_SEED_DIR:?}"
@@ -105,5 +125,5 @@ case "${1:-}" in
       fi
     fi
     ;;
-  *) echo 'usage: ci_wine32_apt.sh {plan|install}' >&2; exit 2 ;;
+  *) echo 'usage: ci_wine32_apt.sh {plan|install} [synthetic|copyarea]' >&2; exit 2 ;;
 esac
