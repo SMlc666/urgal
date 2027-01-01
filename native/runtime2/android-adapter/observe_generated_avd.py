@@ -61,17 +61,18 @@ def parse_log(text, pid):
     return events
 
 
-def validate_trace(events, count):
+def trace_state(events):
     active = None
     last = 0
     current = None
     sessions = []
-    for event in events:
+    for index, event in enumerate(events):
         if active is None:
             require(event.kind == "PRESENTED" and event.session > last, "session did not begin with a new actual frame")
             active = event.session
             last = active
-            current = {"presented": set(), "invalid": set(), "retired": set(), "ready": 0, "confirm": 0, "frames": 0}
+            current = {"presented": set(), "invalid": set(), "retired": set(), "extents": {}, "latest": None,
+                       "ready": 0, "confirm": 0, "frames": 0}
         require(event.session == active, "overlapping/stale session event")
         if event.kind == "CLOSED":
             require(event.fields == (1,) and current["ready"] == 1 and current["confirm"] == 1 and current["frames"] >= 4,
@@ -88,8 +89,12 @@ def validate_trace(events, count):
             require(epoch not in current["invalid"] and epoch not in current["retired"], "presented retired epoch")
             # A newly accepted target is monotonic and old targets are retired.
             if epoch not in current["presented"]:
-                require(not current["presented"] or epoch > max(current["presented"]), "target epoch regressed")
-                require(current["presented"] <= current["retired"], "new target overlaps old live epoch")
+                prior = current["presented"] | current["invalid"] | current["retired"]
+                require(not prior or epoch > max(prior), "target epoch regressed")
+                require((current["presented"] | current["invalid"]) <= current["retired"], "new target overlaps old live epoch")
+            require(current["extents"].get(epoch, (width, height)) == (width, height), "extent changed within same epoch")
+            current["extents"][epoch] = (width, height)
+            current["latest"] = (index + 1, event)
             current["presented"].add(epoch)
             current["frames"] += 1
             current["confirm"] += confirm
@@ -98,12 +103,57 @@ def validate_trace(events, count):
             current["ready"] += 1
         elif event.kind == "INVALIDATED":
             require(epoch not in current["invalid"], "duplicate invalidation receipt")
+            if epoch not in current["presented"]:
+                prior = current["presented"] | current["invalid"] | current["retired"]
+                require(not prior or epoch > max(prior), "unpresented target epoch regressed")
+                require((current["presented"] | current["invalid"]) <= current["retired"], "unpresented target overlaps old live epoch")
             current["invalid"].add(epoch)
         elif event.kind == "RETIRED":
             require(epoch in current["invalid"] and epoch not in current["retired"], "retire without fresh invalidation")
             current["retired"].add(epoch)
+    return active, current, sessions
+
+
+def validate_trace(events, count):
+    active, _, sessions = trace_state(events)
     require(active is None and len(sessions) == count, "incomplete lifecycle trace")
     return len(events)
+
+
+MIN_TEXTURE_EXTENT = (128, 72)
+
+
+def latest_live_present(events, session, after_epoch, previous_extent=None):
+    """Return only the newest live same-session actual target, not an old receipt."""
+    active, current, _ = trace_state(events)
+    if active != session:
+        return None
+    require(current["ready"] == 1 and current["confirm"] == 1, "missing/duplicate initial ready/input receipt")
+    if current["latest"] is None:
+        return None
+    cursor, event = current["latest"]
+    if event.epoch <= after_epoch or event.epoch in current["invalid"] or event.epoch in current["retired"]:
+        return None
+    extent = event.fields[2:]
+    if event.fields[1] != 0 or extent == previous_extent or any(v < low for v, low in zip(extent, MIN_TEXTURE_EXTENT)):
+        return None
+    return cursor, event
+
+
+def matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right):
+    """Color match must be bracketed by the same live native epoch and extent."""
+    first = latest_live_present(before, session, after_epoch, previous_extent)
+    last = latest_live_present(after, session, after_epoch, previous_extent)
+    if first is None or last is None:
+        return None
+    _, a = first
+    _, b = last
+    if a.epoch != b.epoch or a.fields[2:] != b.fields[2:] or image.width == image.height:
+        return None
+    if (image.width > image.height) != landscape:
+        return None
+    box = texture_box(image, right, b.fields[2:])
+    return (*last, box) if box else None
 
 
 def count_on(mask, box=None):
@@ -123,7 +173,7 @@ def texture_box(image, right, extent):
     x0, y0, x1, y1 = box
     width, height = x1 - x0, y1 - y0
     expected_w, expected_h = extent
-    if width < 128 or height < 72 or abs(width - expected_w) > max(4, expected_w * .03) or abs(height - expected_h) > max(4, expected_h * .03):
+    if width < MIN_TEXTURE_EXTENT[0] or height < MIN_TEXTURE_EXTENT[1] or abs(width - expected_w) > max(4, expected_w * .03) or abs(height - expected_h) > max(4, expected_h * .03):
         return None
     mid = x0 + width // 2
     left, right_box = (x0, y0, mid, y1), (mid, y0, x1, y1)
@@ -189,15 +239,75 @@ class Adb:
         raise RuntimeError(f"generated texture not observed: right={right} extent={extent}")
 
 
+def actual_events(adb, pid):
+    raw = adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG)
+    return parse_log(raw, pid)
+
+
+def failure_receipts(events):
+    # Only parsed, bounded generated lifecycle receipts. No arbitrary logcat.
+    return "\n".join(f"{e.kind} session={e.session} fields={e.fields}" for e in events[-40:])
+
+
+def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_extent, landscape, right, path, timeout=45):
+    """Follow real native events and actual screencaps until a live target matches.
+
+    Rotation can retire several transient layouts. Never freeze on the first
+    changed extent, nor accept pixels from an invalidated/superseded epoch.
+    """
+    end = time.monotonic() + timeout
+    latest = []
+    while time.monotonic() < end:
+        before = actual_events(adb, pid)
+        require(len(before) >= cursor, "native receipt log regressed")
+        latest = before
+        candidate = latest_live_present(before, session, after_epoch, previous_extent)
+        if candidate is not None and candidate[0] > cursor:
+            raw = adb.run("exec-out", "screencap", "-p", timeout=10)
+            image = Image.open(BytesIO(raw))
+            after = actual_events(adb, pid)
+            require(len(after) >= len(before) and after[:len(before)] == before, "native receipt log changed during screenshot")
+            latest = after
+            found = matching_successor(before, after, image, session, after_epoch, previous_extent, landscape, right)
+            if found:
+                index, event, box = found
+                path.write_bytes(raw)
+                return index, event, box
+        time.sleep(.2)
+    print(f"generated successor failure: session={session} after_epoch={after_epoch} previous_extent={previous_extent} landscape={landscape} right={right}\n{failure_receipts(latest)}", flush=True)
+    raise RuntimeError("no matching actual live successor texture after lifecycle change")
+
+
 def wait_event(adb, pid, start, predicate, timeout=45):
     end = time.monotonic() + timeout
+    events = []
     while time.monotonic() < end:
-        events = parse_log(adb.text("logcat", "-d", "--pid", pid, "-v", "brief", "-s", TAG), pid)
+        events = actual_events(adb, pid)
         for i, event in enumerate(events[start:], start):
             if predicate(event):
                 return i + 1, event
         time.sleep(.2)
+    print(f"generated event timeout: cursor={start}\n{failure_receipts(events)}", flush=True)
     raise RuntimeError("actual native event not observed")
+
+
+def wait_home_retired(adb, pid, cursor, session, after_epoch, timeout=45):
+    """The confirmed visible epoch and any intermediate target must be retired
+    after the actual HOME action, before the test relaunches the Activity."""
+    end = time.monotonic() + timeout
+    latest = []
+    while time.monotonic() < end:
+        latest = actual_events(adb, pid)
+        require(len(latest) >= cursor, "native receipt log regressed")
+        active, state, _ = trace_state(latest)
+        require(active == session, "session closed or changed on HOME")
+        if (after_epoch in state["retired"] and
+                (state["presented"] | state["invalid"]) <= state["retired"] and
+                any(e.kind == "RETIRED" and e.session == session and e.epoch >= after_epoch for e in latest[cursor:])):
+            return len(latest), max(state["retired"])
+        time.sleep(.2)
+    print(f"generated HOME retirement failure: session={session} after_epoch={after_epoch}\n{failure_receipts(latest)}", flush=True)
+    raise RuntimeError("actual HOME retirement not observed")
 
 
 def run(args):
@@ -227,22 +337,25 @@ def run(args):
             box = adb.pixels(False, extent, args.output / f"cycle-{cycle:02d}-left.png")
             adb.tap((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session == session and e.epoch == epoch and e.fields[1] == 1)
-            adb.pixels(True, extent, args.output / f"cycle-{cycle:02d}-right.png")
+            right_path = args.output / f"cycle-{cycle:02d}-right.png"
+            adb.pixels(True, extent, right_path)
+            with Image.open(right_path) as initial:
+                require(initial.width != initial.height, "rotation requires non-square actual display")
+                initial_landscape = initial.width > initial.height
             rotation ^= 1
             adb.run("shell", "settings", "put", "system", "user_rotation", rotation)
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "INVALIDATED" and e.session == session and e.epoch == epoch)
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "RETIRED" and e.session == session and e.epoch == epoch)
-            cursor, rotated = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session == session and e.epoch > epoch and e.fields[1] == 0 and e.fields[2:] != extent)
+            cursor, rotated, _ = wait_pixels_successor(adb, pid, cursor, session, epoch, extent,
+                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-rotated.png")
             epoch, extent = rotated.epoch, rotated.fields[2:]
-            adb.pixels(True, extent, args.output / f"cycle-{cycle:02d}-rotated.png")
             adb.run("shell", "input", "keyevent", "KEYCODE_HOME")
-            cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "INVALIDATED" and e.session == session and e.epoch == epoch)
-            cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "RETIRED" and e.session == session and e.epoch == epoch)
+            cursor, epoch = wait_home_retired(adb, pid, cursor, session, epoch)
             adb.run("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
             require(adb.text("shell", "pidof", PACKAGE).strip() == str(pid), "process restarted instead of surviving lifecycle")
-            cursor, resumed = wait_event(adb, pid, cursor, lambda e: e.kind == "PRESENTED" and e.session == session and e.epoch > epoch and e.fields[1] == 0)
+            cursor, resumed, _ = wait_pixels_successor(adb, pid, cursor, session, epoch, None,
+                                                       not initial_landscape, True, args.output / f"cycle-{cycle:02d}-resumed.png")
             epoch, extent = resumed.epoch, resumed.fields[2:]
-            adb.pixels(True, extent, args.output / f"cycle-{cycle:02d}-resumed.png")
             adb.label("Close native owner")
             cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "CLOSED" and e.session == session and e.fields == (1,))
             old_session = session
@@ -251,6 +364,14 @@ def run(args):
         (args.output / "generated-native-receipts.txt").write_text(raw_log)
         count = validate_trace(parse_log(raw_log, pid), args.cycles)
         print(f"ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
+    except Exception:
+        # Bounded generated-only receipts on failure, even if the exact
+        # successor matcher/trace rejected before its timeout.
+        try:
+            print("generated failure receipts:\n" + failure_receipts(actual_events(adb, pid)), flush=True)
+        except (RuntimeError, subprocess.SubprocessError):
+            pass
+        raise
     finally:
         for name, value in (("user_rotation", old_rotation), ("accelerometer_rotation", old_auto)):
             if value == "null":

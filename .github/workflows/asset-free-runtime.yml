@@ -641,10 +641,12 @@ jobs:
           mapfile -t apks < <(sed -n 's/^ANDROID_GENERATED_APK_PATH=//p' "$work/build.txt")
           [[ ${#apks[@]} == 1 && "${apks[0]}" == "$work/out/"*'/build/app/outputs/flutter-apk/app-release.apk' ]]
           grep -E '^ANDROID_GENERATED_APK=PASS abis=2 sha256=[0-9a-f]{64}$' "$work/build.txt"
+          mapfile -t apk_hashes < <(sed -nE 's/^ANDROID_GENERATED_APK=PASS abis=2 sha256=([0-9a-f]{64})$/\1/p' "$work/build.txt")
+          [[ ${#apk_hashes[@]} == 1 ]]
           for abi in arm64-v8a x86_64; do
             grep -E "^ANDROID_ADAPTER_BUILD=PASS abi=$abi api=24 ndk=28\.2\.13676358 sha256=[0-9a-f]{64}$" "$work/build.txt"
           done
-          printf 'NATIVE2_ANDROID_APK=%s\n' "${apks[0]}" >> "$GITHUB_ENV"
+          printf 'NATIVE2_ANDROID_APK=%s\nNATIVE2_ANDROID_APK_SHA256=%s\n' "${apks[0]}" "${apk_hashes[0]}" >> "$GITHUB_ENV"
       - name: Require actual dedicated API36 Vulkan software AVD lifecycle
         timeout-minutes: 25
         run: |
@@ -652,6 +654,31 @@ jobs:
           test -s "$NATIVE2_ANDROID_APK"
           bash native/runtime2/android-adapter/start_generated_avd.sh "$NATIVE2_ANDROID_APK" "$RUNNER_TEMP/native2-android-avd"
           grep -E '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+      - name: Stage the same verified generated Android APK for download
+        if: success()
+        id: android_artifact
+        run: |
+          set -euo pipefail
+          test -f "$NATIVE2_ANDROID_APK" && test ! -L "$NATIVE2_ANDROID_APK"
+          [[ "$NATIVE2_ANDROID_APK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$NATIVE2_ANDROID_APK_SHA256" "$NATIVE2_ANDROID_APK" | sha256sum -c --strict
+          directory="$(mktemp -d -- "$RUNNER_TEMP/native2-android-artifact.XXXXXXXX")"
+          install -m 0644 -- "$NATIVE2_ANDROID_APK" "$directory/Urgal-Native2-Generated-Preview.apk"
+          printf '%s  Urgal-Native2-Generated-Preview.apk\n' "$NATIVE2_ANDROID_APK_SHA256" > "$directory/SHA256SUMS"
+          (cd "$directory" && sha256sum -c --strict SHA256SUMS)
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+      - name: Upload only the verified generated Android preview APK
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 3
+        with:
+          name: Urgal-Native2-generated-Android-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.android_artifact.outputs.directory }}/Urgal-Native2-Generated-Preview.apk
+            ${{ steps.android_artifact.outputs.directory }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   quick-guards:
     name: Quick safety guards

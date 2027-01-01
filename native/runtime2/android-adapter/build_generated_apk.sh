@@ -93,7 +93,7 @@ done
   flutter pub get --enforce-lockfile
   flutter analyze --no-pub
   flutter test --no-pub --reporter expanded --timeout 30s | tee "$stage/flutter-android-tests.txt"
-  grep -E '^[0-9]+:[0-9]+ \+2: All tests passed!$' "$stage/flutter-android-tests.txt"
+  grep -E '^[0-9]+:[0-9]+ \+4: All tests passed!$' "$stage/flutter-android-tests.txt"
   flutter build apk --release --target-platform android-arm64,android-x64 --target lib/android_generated.dart --no-pub
 )
 apk="$stage/build/app/outputs/flutter-apk/app-release.apk"

@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from PIL import Image
 from check_generated_apk import check_elf
-from observe_generated_avd import Event, parse_log, texture_box, validate_trace, verify_avd_name
+from observe_generated_avd import (Event, parse_log, texture_box, validate_trace, verify_avd_name,
+                                   latest_live_present, matching_successor)
 
 
 def elf(machine=183, align=16384, kind=3, ph_kind=1):
@@ -99,6 +100,38 @@ class GeneratedControls(unittest.TestCase):
         for candidate in [trace()[:5]+[Event('PRESENTED',1,(1,0,320,180))]+trace()[5:], trace()[:3]+[Event('PRESENTED',1,(2,0,480,270))]+trace()[3:], trace()[:-2]+trace()[-1:], trace()[:-1]+[Event('CLOSED',1,(0,))]]:
             with self.assertRaises(RuntimeError):
                 validate_trace(candidate,1)
+
+    def test_rotation_follows_latest_eligible_epoch_not_first_changed_size(self):
+        prefix = trace()[:5]
+        tiny = Event("PRESENTED", 1, (2, 0, 42, 24))
+        first = prefix + [tiny]
+        self.assertIsNone(latest_live_present(first, 1, 1, (320, 180)))
+        retired = first + [Event("INVALIDATED", 1, (2,)), Event("RETIRED", 1, (2,))]
+        self.assertIsNone(latest_live_present(retired, 1, 1, (320, 180)))
+        valid = Event("PRESENTED", 1, (3, 0, 480, 270))
+        newer = retired + [valid]
+        self.assertEqual(latest_live_present(newer, 1, 1, (320, 180)), (len(newer), valid))
+        with self.assertRaisesRegex(RuntimeError, "overlaps"):
+            latest_live_present(first + [valid], 1, 1, (320, 180))
+        closed = newer + [Event("INVALIDATED", 1, (3,)), Event("RETIRED", 1, (3,)), Event("CLOSED", 1, (1,))]
+        self.assertEqual(validate_trace(closed, 1), len(closed))
+
+    def test_rotation_screenshot_requires_same_live_epoch_extent_orientation_and_colors(self):
+        first = trace()[:5]
+        live = first + [Event("PRESENTED", 1, (2, 0, 480, 270))]
+        img = Image.new("RGB", (700, 400), "#e5e5e5")
+        img.paste("#ff0000", (30, 50, 270, 320))
+        img.paste("#00ff00", (270, 50, 510, 320))
+        self.assertEqual(matching_successor(live, live, img, 1, 1, (320, 180), True, True),
+                         (len(live), live[-1], (30, 50, 510, 320)))
+        # Screenshot is from the actual old epoch: a newer matching-size
+        # target cannot adopt it even if the visible pixel colors are right.
+        invalid = live + [Event("INVALIDATED", 1, (2,))]
+        self.assertIsNone(matching_successor(live, invalid, img, 1, 1, (320, 180), True, True))
+        newer = invalid + [Event("RETIRED", 1, (2,)), Event("PRESENTED", 1, (3, 0, 480, 270))]
+        self.assertIsNone(matching_successor(live, newer, img, 1, 1, (320, 180), True, True))
+        self.assertIsNone(matching_successor(live, live, img, 1, 1, (320, 180), False, True))
+        self.assertIsNone(matching_successor(live, live, img, 1, 1, (320, 180), True, False))
 
     def test_observed_color_halves_independent_of_log(self):
         img=Image.new('RGB',(500,400),'#e5e5e5')

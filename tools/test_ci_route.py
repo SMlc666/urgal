@@ -931,6 +931,52 @@ class CiRoutes(unittest.TestCase):
         self.assertIn('verify_avd_name', (source / "observe_generated_avd.py").read_text())
         self.assertIn('timeout 20m', (source / "start_generated_avd.sh").read_text())
 
+    def test_native2_android_artifact_requires_same_hash_and_only_two_files_after_avd(self):
+        from hashlib import sha256
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2-android:\n", 1)[1].split("  quick-guards:\n", 1)[0]
+        stage = lane.split("      - name: Stage the same verified generated Android APK for download\n", 1)[1].split("      - name: Upload only the verified generated Android preview APK\n", 1)[0]
+        upload = lane.split("      - name: Upload only the verified generated Android preview APK\n", 1)[1]
+        self.assertLess(lane.index("ANDROID_AVD_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
+        self.assertIn("if: success()", stage)
+        self.assertIn("if: success()", upload)
+        self.assertIn("NATIVE2_ANDROID_APK_SHA256=%s", lane)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", upload)
+        self.assertIn("name: Urgal-Native2-generated-Android-${{ github.run_id }}-${{ github.run_attempt }}", upload)
+        paths = upload.split("          path: |\n", 1)[1].split("          if-no-files-found:", 1)[0].splitlines()
+        self.assertEqual([line.strip() for line in paths],
+                         ["${{ steps.android_artifact.outputs.directory }}/Urgal-Native2-Generated-Preview.apk",
+                          "${{ steps.android_artifact.outputs.directory }}/SHA256SUMS"])
+        # Generated transport bytes only: this is not an APK or AVD witness.
+        code = textwrap.dedent(stage.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            candidate = directory / "input.bin"
+            payload = b"generated exact transport control"
+            candidate.write_bytes(payload)
+            digest = sha256(payload).hexdigest()
+            output = directory / "outputs"
+            def stage_bytes(path, expected):
+                output.write_text("")
+                return subprocess.run(["bash", "-c", code], cwd=root,
+                  env=dict(os.environ, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output),
+                           NATIVE2_ANDROID_APK=str(path), NATIVE2_ANDROID_APK_SHA256=expected),
+                  capture_output=True, check=False, text=True)
+            result = stage_bytes(candidate, digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged = Path(output.read_text().strip().split("=", 1)[1])
+            self.assertEqual({p.name for p in staged.iterdir()}, {"Urgal-Native2-Generated-Preview.apk", "SHA256SUMS"})
+            self.assertEqual((staged / "Urgal-Native2-Generated-Preview.apk").read_bytes(), payload)
+            self.assertEqual((staged / "SHA256SUMS").read_text(), f"{digest}  Urgal-Native2-Generated-Preview.apk\n")
+            link = directory / "link.bin"
+            link.symlink_to(candidate)
+            for path, expected in ((candidate, "0" * 64), (candidate, "bad"), (link, digest),
+                                   (directory / "missing", digest)):
+                self.assertNotEqual(stage_bytes(path, expected).returncode, 0)
+                self.assertEqual(output.read_text(), "")
+
     def test_native2_flutter_gate_keeps_actual_locked_bundle_and_live_receipts(self):
         root = POLICY.parents[1]
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()

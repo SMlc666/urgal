@@ -134,7 +134,16 @@ production release. The dedicated AVD launcher uses SwiftShader and Vulkan,
 not a physical GPU.
 For each of twenty bounded cycles, it requires actual native presentation and
 independent screenshot color regions before and after a real tap, after
-rotation, after Home/relaunch, and clean owner closure. Native receipts are
+rotation, after Home/relaunch, and clean owner closure. Compact landscape
+uses separate viewport/control columns and suspends physical extents below
+128×72 rather than allocating a tiny transitional native target. Rotation
+must flip the actual screenshot orientation and admit a newer changed extent;
+the right-color screenshot is bracketed by the same newest live native
+session/epoch/extent. Transient successors are still checked for complete
+invalidation/retirement; no earlier or retired target can supply acceptance.
+The existing pixel geometry/95% color thresholds and 20 cycles are unchanged.
+Four hosted Flutter controls include the physical extent and compact layout
+regression. Native receipts are
 checked for generation ordering, overlap, stale presents and matched
 retirements. It refuses physical devices. Software emulator success is not
 handset acceptance, commercial-game compatibility, or a performance claim.

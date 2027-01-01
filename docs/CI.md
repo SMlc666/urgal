@@ -751,7 +751,12 @@ inside the inspected generated APK; signatures, 16 KiB segments, zip alignment
 and restricted generated package identity are checked. Dedicated uniquely
 named API36 x86_64 SwiftShader/Vulkan KVM AVD, not a physical device, exercises
 20 actual UI tap, rotate, Home/relaunch and close cycles with generated color
-screenshots and native epoch/retire receipts. No real game content, production
-signer, publishing, credentials or legacy storage privileges are involved.
+screenshots and native epoch/retire receipts. After all twenty actual Vulkan
+cycles pass, the exact previously inspected APK is rehashed against its
+build receipt and uploaded as a short-lived CI artifact with only the
+generated preview APK and SHA256SUMS. Its generated preview/debug signer may
+differ between runners; it is not a production release or handset claim.
+No real game content, production signer, signing keys, logs, credentials or
+legacy storage privileges are published.
 The source-only host controls are not substitutes for actual Android build and
 lifecycle success.
