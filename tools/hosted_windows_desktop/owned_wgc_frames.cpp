@@ -88,14 +88,52 @@ static_assert(read_control(100, 101) == Probe::read_clock_clearance);
 static_assert(read_control(100, 40'100) == Probe::read_clock_clearance);
 static_assert(read_control(100, 102, Probe::owner) == Probe::owner);
 
-std::int64_t qpc100ns() noexcept
+#ifdef URGAL_WGC_GENERATED
+// Generated-fixture diagnostics only. Never retain absolute clock values in logs.
+struct ClockObservation {
+    std::int64_t ticks{}, frequency{}, units{};
+};
+
+constexpr std::int64_t bounded_delta(std::int64_t left, std::int64_t right) noexcept
+{
+    constexpr std::int64_t cap = 10'000'000;
+    if (left <= 0 || right <= 0) return 0; // Separate validity flag in the receipt.
+    const auto delta = left - right;
+    return delta > cap ? cap + 1 : delta < -cap ? -cap - 1 : delta;
+}
+static_assert(bounded_delta(100, 102) == -2 && bounded_delta(102, 100) == 2);
+static_assert(bounded_delta(20'000'000, 1) == 10'000'001);
+static_assert(bounded_delta(1, 20'000'000) == -10'000'001);
+static_assert(bounded_delta(0, 10) == 0);
+
+constexpr bool ordered(ClockObservation left, ClockObservation right) noexcept
+{
+    return left.units > 0 && right.units > 0 && left.frequency == right.frequency &&
+        left.ticks <= right.ticks;
+}
+static_assert(ordered({10, 10, 1}, {11, 10, 2}));
+static_assert(!ordered({11, 10, 2}, {10, 10, 1}));
+static_assert(!ordered({10, 10, 1}, {11, 11, 2}));
+#endif
+
+std::int64_t qpc100ns(
+#ifdef URGAL_WGC_GENERATED
+    ClockObservation* observed = nullptr
+#endif
+) noexcept
 {
     LARGE_INTEGER now{}, hz{};
     constexpr std::int64_t scale = 10'000'000, limit = (std::numeric_limits<std::int64_t>::max)() / scale;
     if (!QueryPerformanceCounter(&now) || !QueryPerformanceFrequency(&hz) ||
         now.QuadPart <= 0 || hz.QuadPart <= 0 || hz.QuadPart > limit || now.QuadPart / hz.QuadPart >= limit)
         return 0;
+#ifdef URGAL_WGC_GENERATED
+    const auto converted = (now.QuadPart / hz.QuadPart) * scale + (now.QuadPart % hz.QuadPart) * scale / hz.QuadPart;
+    if (observed) *observed = {now.QuadPart, hz.QuadPart, converted};
+    return converted;
+#else
     return (now.QuadPart / hz.QuadPart) * scale + (now.QuadPart % hz.QuadPart) * scale / hz.QuadPart;
+#endif
 }
 
 struct Launch {
@@ -281,28 +319,38 @@ struct Session {
 
     Probe next(std::int64_t lower, Sample& sample
 #ifdef URGAL_WGC_GENERATED
-        , int ordinal
+        , int ordinal, ClockObservation& previous_read
 #endif
     )
     {
         const auto before = current();
         if (before != Probe::sample) return before;
         try {
+#ifdef URGAL_WGC_GENERATED
+            ClockObservation entry{}, returned{};
+            qpc100ns(&entry);
+#endif
             auto frame = pool.TryGetNextFrame();
             if (!frame) return Probe::no_pair;
+#ifdef URGAL_WGC_GENERATED
+            qpc100ns(&returned);
+#endif
             const auto source = frame.SystemRelativeTime().count();
             if (!same_size(frame.ContentSize()) || !frame.Surface()) return Probe::frame;
             if (!clears(source, lower)) return Probe::source_clock;
 #ifdef URGAL_WGC_GENERATED
-            // Capture only the already-used first comparison. Do not re-read
-            // the clock, wait a future frame into validity or expose identities.
-            std::int64_t first_read{};
+            // Read at the existing qualifying point. The separate generated
+            // entry/return snapshots do not participate in acceptance.
+            ClockObservation first{}, last{};
             const auto capture_read = [&] {
-                const auto measured = qpc100ns();
-                if (!first_read) first_read = measured;
+                ClockObservation observed{};
+                const auto measured = qpc100ns(&observed);
+                if (!first.units) first = observed;
+                last = observed;
                 return measured;
             };
             const auto read = qualify_read(source, capture_read, [&] { return current(); }, [] { Sleep(0); });
+            const auto first_read = first.units;
             if (read == Probe::read_clock_future) {
                 const auto delta = source - first_read; // Both positive; first_read < source.
                 if (delta <= 40'000) {
@@ -312,6 +360,32 @@ struct Session {
                     std::fprintf(stderr, "WGC_GENERATED_READ_CLOCK_FUTURE frame=%d ahead_100ns=over_40000\n",
                         ordinal);
                 }
+                // Relative 100ns offsets saturate at +/-10,000,001 (beyond 1s).
+                // This distinguishes local raw-QPC reversal/rate change from a
+                // monotonic local clock observing an unexpectedly future WGC source.
+                // It cannot independently identify the internal compositor clock.
+                const unsigned valid = (previous_read.units > 0 ? 1u : 0u) |
+                    (entry.units > 0 ? 2u : 0u) | (returned.units > 0 ? 4u : 0u) |
+                    (first.units > 0 ? 8u : 0u);
+                std::fprintf(stderr,
+                    "WGC_GENERATED_CLOCK_ORDER frame=%d valid=%u frequency_hz=%lld "
+                    "prev_entry_order=%d entry_return_order=%d return_read_order=%d "
+                    "prev_entry_same_hz=%d entry_return_same_hz=%d return_read_same_hz=%d "
+                    "source_minus_previous_source=%lld source_minus_previous_read=%lld "
+                    "source_minus_entry=%lld source_minus_return=%lld source_minus_read=%lld "
+                    "read_minus_previous_read=%lld return_minus_entry=%lld read_minus_return=%lld\n",
+                    ordinal, valid, static_cast<long long>(first.frequency),
+                    int(ordered(previous_read, entry)), int(ordered(entry, returned)),
+                    int(ordered(returned, first)), int(previous_read.frequency == entry.frequency),
+                    int(entry.frequency == returned.frequency), int(returned.frequency == first.frequency),
+                    static_cast<long long>(bounded_delta(source, lower)),
+                    static_cast<long long>(bounded_delta(source, previous_read.units)),
+                    static_cast<long long>(bounded_delta(source, entry.units)),
+                    static_cast<long long>(bounded_delta(source, returned.units)),
+                    static_cast<long long>(bounded_delta(source, first.units)),
+                    static_cast<long long>(bounded_delta(first.units, previous_read.units)),
+                    static_cast<long long>(bounded_delta(returned.units, entry.units)),
+                    static_cast<long long>(bounded_delta(first.units, returned.units)));
             }
 #else
             const auto read = qualify_read(source, qpc100ns, [&] { return current(); }, [] { Sleep(0); });
@@ -320,6 +394,9 @@ struct Session {
             const auto after = current();
             if (after != Probe::sample) return after;
             sample = {std::move(frame), source};
+#ifdef URGAL_WGC_GENERATED
+            previous_read = last; // Only after all unchanged acceptance checks.
+#endif
             return Probe::sample;
         } catch (...) { return Probe::frame; }
     }
@@ -338,7 +415,12 @@ extern "C" __declspec(dllexport) int __cdecl UrgalWgcTitleFrames(const Launch* l
 {
     try {
         if (!launch) return int(Probe::owner);
+#ifdef URGAL_WGC_GENERATED
+        ClockObservation previous_read{};
+        auto prior = qpc100ns(&previous_read);
+#else
         auto prior = qpc100ns();
+#endif
         if (!prior) return int(Probe::read_clock);
         const auto started = GetTickCount64();
         Session session(*launch);
@@ -349,7 +431,7 @@ extern "C" __declspec(dllexport) int __cdecl UrgalWgcTitleFrames(const Launch* l
             Sample frame;
             const auto status = session.next(prior, frame
 #ifdef URGAL_WGC_GENERATED
-                , count + 1
+                , count + 1, previous_read
 #endif
             );
             if (status == Probe::no_pair) { Sleep(8); continue; }
