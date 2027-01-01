@@ -3747,18 +3747,18 @@ int main(int argc, char** argv) {
                 assert(copies==static_cast<size_t>(1+copy_argb));
                 size_t draws=0,pos=0;while((pos=json.find(R"("native_blend":)",pos))!=std::string_view::npos){++draws;++pos;}
                 assert(draws==static_cast<size_t>(copy_argb||fill||copy_rgbx?2:1));
-                bool black=false,small=false;for(uint32_t n=0;n<view.texture_count;++n){const auto& texture=view.textures[n];
+                bool black=false,found_small_source=false;for(uint32_t n=0;n<view.texture_count;++n){const auto& texture=view.textures[n];
                     if(current&&texture.width==5&&texture.height==3){
                         constexpr std::array<uint8_t,5> alphas{254,127,255,1,0};
                         for(int j=0;j<15;++j){
                             if(i==1){assert(texture.pixels[j*4]==17*j+1&&texture.pixels[j*4+1]==200-7*j&&texture.pixels[j*4+2]==3+11*j&&texture.pixels[j*4+3]==alphas.at(static_cast<size_t>(j%5)));}
                             else{assert(texture.pixels[j*4]==200&&texture.pixels[j*4+1]==0&&texture.pixels[j*4+2]==0&&texture.pixels[j*4+3]==254);}
                         }
-                        small=true;
+                        found_small_source=true;
                     }
                     if(texture.width==1&&texture.height==1){assert(texture.byte_len==4&&texture.pixels[0]==0&&texture.pixels[1]==0&&texture.pixels[2]==0&&texture.pixels[3]==255);black=true;}
                 }
-                assert(black==fill&&small==(copy_argb&&current));
+                assert(black==fill&&found_small_source==(copy_argb&&current));
                 api.release_render_ir(strict.host.core_instance,&view);
             }
             assert(phases==8);
