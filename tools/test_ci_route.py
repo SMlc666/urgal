@@ -529,15 +529,22 @@ class CiRoutes(unittest.TestCase):
         self.assertNotIn("ethornell-adapter/ci_gate.py", lane)
 
     def test_native2_engine_routes_require_independent_parallel_results(self):
-        siglus_files = ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
-                        "native/runtime2/src/main.rs", "native/runtime2/src/siglus.rs",
-                        "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs")
+        siglus_files = ("native/runtime2/src/siglus.rs",
+                        "native/runtime2/src/siglus_time.rs", "native/runtime2/src/siglus_direct.rs",
+                        "native/runtime2/src/siglus_generated.rs", "native/runtime2/src/siglus_window.rs")
         eth_files = ("native/runtime2/ethornell-adapter/Cargo.toml",
                      "native/runtime2/ethornell-adapter/Cargo.lock",
                      "native/runtime2/ethornell-adapter/src/lib.rs",
                      "native/runtime2/ethornell-adapter/tests/upstream_embedded.rs",
-                     "native/runtime2/ethornell-adapter/ci_gate.py")
-        shared_files = ("native/runtime2/src/gpu.rs", "native/runtime2/src/audio.rs",
+                     "native/runtime2/ethornell-adapter/ci_gate.py",
+                     "native/runtime2/ethornell-adapter/src/generated_player.rs",
+                     "native/runtime2/ethornell-adapter/tests/interactive_player.rs",
+                     "native/runtime2/src/ethornell_window.rs",
+                     "native/runtime2/src/ethornell_player.rs",
+                     "native/runtime2/spikes/ethornell-window-player-x11.py")
+        shared_files = ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
+                        "native/runtime2/src/main.rs", "native/runtime2/spikes/siglus-window-player-x11.py",
+                        "native/runtime2/src/gpu.rs", "native/runtime2/src/audio.rs",
                         "native/runtime2/src/session.rs", "native/runtime2/new_unknown.rs")
         eng = ("native2_siglus_upstream", "native2_ethornell_upstream")
         for event in ("pull_request", "push"):
@@ -549,7 +556,13 @@ class CiRoutes(unittest.TestCase):
                         plan = public_plan(self.rules, event, "main", [path, *extra])
                         flags = expected_groups(self.rules, plan)
                         self.assertEqual(tuple(flags[g] for g in eng), expected)
-                        self.assertTrue(flags["native2"])
+                        self.assertTrue(flags["native2"] and flags["native2_flutter"])
+                        if path in siglus_files + eth_files or path == "native/runtime2/spikes/siglus-window-player-x11.py":
+                            self.assertEqual(flags["native2_android"], path in (
+                                "native/runtime2/ethornell-adapter/Cargo.toml",
+                                "native/runtime2/ethornell-adapter/src/lib.rs",
+                                "native/runtime2/ethornell-adapter/src/generated_player.rs",
+                                "native/runtime2/src/ethornell_player.rs"))
                         self.assertEqual(plan["scope"], "applicable" if extra else "native2-only")
                         actual = {g: "success" if v else "skipped" for g,v in flags.items()}
                         validate_group_results(self.rules, plan, actual)
@@ -616,8 +629,8 @@ class CiRoutes(unittest.TestCase):
                 self.assertEqual(full["scope"], "full")
                 self.assertTrue(all(expected_groups(self.rules, full).values()))
             for path, expected in (
-                    ("native/runtime2/src/siglus.rs", { "native2", "native2_siglus_upstream" }),
-                    ("native/runtime2/ethornell-adapter/src/lib.rs", { "native2", "native2_ethornell_upstream" })):
+                    ("native/runtime2/src/siglus.rs", { "native2", "native2_siglus_upstream", "native2_flutter" }),
+                    ("native/runtime2/ethornell-adapter/src/lib.rs", { "native2", "native2_ethornell_upstream", "native2_flutter", "native2_android" })):
                 plan = public_plan(self.rules, event, "main", [path, *reviewed])
                 self.assertEqual({g for g, enabled in expected_groups(self.rules, plan).items() if enabled}, expected)
             semantics = public_plan(self.rules, event, "main", list(reviewed))
@@ -838,10 +851,43 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("test siglus::direct::native2_direct_generated_sessions ... ok", sig)
         self.assertIn("Siglus native2 generated downstream direct host test passed.", sig)
         self.assertIn("1 passed; 0 failed; 0 ignored; 0 measured;", sig)
+        for marker in (
+            "9868ea9edd73240aea8e4e5d6aa15ab58a524c146aab5e7d854bf46db23230d5",
+            "features=desktop-window,siglus-upstream-fixture",
+            "siglus::generated::tests::generated_save_roots_are_distinct_while_live",
+            "siglus::window::tests::generated_engine_target_blit_and_input_offscreen",
+            "siglus::window::tests::generated_pointer_uses_the_same_stretched_target_geometry",
+            "native2 direct Siglus player PASS backend=vulkan target_pixels=57600 presented_window=1 input=2 saved=1 closed=1",
+        ):
+            self.assertIn(marker, sig)
         self.assertIn('[[ "$RUN_ETHORNELL_UPSTREAM" == true ]]', eth)
         self.assertIn("fonts-noto-cjk fontconfig", eth)
         self.assertIn("python3 -B ethornell-adapter/ci_gate.py", eth)
         self.assertIn("ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1", eth)
+        for marker in (
+            "ETHORNELL_INTERACTIVE_GENERATED_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1",
+            "features=desktop-window,ethornell-upstream",
+            "ethornell_window::tests::generated_ethornell_owner_stages_real_input_and_renders_directly",
+            "native2 direct Ethornell player PASS backend=vulkan presented_window=1 input_to_store=1 closed=1",
+        ):
+            self.assertIn(marker, eth)
+        for lane, engine in ((sig, "siglus"), (eth, "ethornell")):
+            self.assertIn("clippy --locked --all-targets", lane)
+            self.assertIn('URGAL2_GENERATED_XVFB=1 EGL_PLATFORM=x11', lane)
+            self.assertIn("timeout --kill-after=5s 90s xvfb-run -a", lane)
+            self.assertIn(f"python3 -B spikes/{engine}-window-player-x11.py", lane)
+            self.assertIn("xvfb xauth xdotool x11-apps", lane)
+        eth_gate = (POLICY.parents[1] / "native/runtime2/ethornell-adapter/ci_gate.py").read_text()
+        self.assertIn('["--features", "generated-player", "--test", "interactive_player"]', eth_gate)
+        self.assertIn("generated_interactive_enter_controls_real_storage_and_close", eth_gate)
+        self.assertIn("no actual generated interactive GPU/store/close witness", eth_gate)
+        self.assertIn("generated_authored_visual_changes_only_after_ordinary_enter", eth_gate)
+        self.assertIn("ETHORNELL_AUTHORED_COLOR_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1", eth_gate)
+        self.assertIn("ETHORNELL_AUTHORED_DEADLINE_PASS backend=Vulkan retained_pixels=76800 due_pixels=76800", eth_gate)
+        self.assertIn("direct_ethornell::tests::generated_store_waits_for_authored_transition_and_real_owner_deadline", eth)
+        self.assertIn("2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", eth)
+        self.assertIn("direct_ethornell::tests::actual_encoded_upstream_frame_abandonment_is_not_retryable", eth)
+        self.assertIn("native2-ethornell-android-owner.txt", eth)
         self.assertIn("public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream, public-native2-flutter, public-native2-android]", workflow)
 
     def test_native2_flutter_exact_isolation_and_strict_parallel_result(self):
@@ -856,7 +902,14 @@ class CiRoutes(unittest.TestCase):
                 plan = public_plan(self.rules, event, "main", [path])
                 self.assertEqual(plan["scope"], "native2-only")
                 flags = expected_groups(self.rules, plan)
-                self.assertEqual({g for g, v in flags.items() if v}, {"native2", "native2_flutter"} | ({"native2_android"} if path in NATIVE2_SHARED_SHELL_FILES else set()))
+                expected = {"native2", "native2_flutter"}
+                if path in NATIVE2_SHARED_SHELL_FILES:
+                    expected.add("native2_android")
+                if path == "apps/urgal2_flutter/live_shell_x11.py":
+                    # Both independent engine window drivers import the same
+                    # actual X11/color/owner helper, not just the shell test.
+                    expected.update(("native2_siglus_upstream", "native2_ethornell_upstream"))
+                self.assertEqual({g for g, v in flags.items() if v}, expected)
                 actual = {g: "success" if v else "skipped" for g, v in flags.items()}
                 validate_group_results(self.rules, plan, actual)
                 for state in ("failure", "cancelled", "skipped", ""):
@@ -867,10 +920,11 @@ class CiRoutes(unittest.TestCase):
             for path in ("native/runtime2/Cargo.toml", "native/runtime2/Cargo.lock",
                          "native/runtime2/src/main.rs", "native/runtime2/src/gpu.rs",
                          "native/runtime2/src/session.rs", "native/runtime2/src/window.rs",
-                         "native/runtime2/src/player_protocol.rs", "native/runtime2/new_unknown.rs"):
+                         "native/runtime2/src/player_protocol.rs", "native/runtime2/new_unknown.rs",
+                         "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/src/siglus_direct.rs",
+                         "native/runtime2/src/siglus_window.rs", "native/runtime2/src/ethornell_window.rs"):
                 self.assertTrue(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_flutter"])
             for path in ("native/runtime2/hy/calendar.rs", "native/runtime2/entis-adapter/src/storage.rs",
-                         "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/src/siglus_direct.rs",
                          "native/cores/siglus/src/lib.rs"):
                 self.assertFalse(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_flutter"])
             for path in ("apps/urgal2_flutter/new_unknown.dart", "tools/ci_route.py", ".github/workflows/asset-free-runtime.yml", "unknown.file"):
@@ -884,6 +938,13 @@ class CiRoutes(unittest.TestCase):
             self.assertEqual({k:v for k,v in mixed.items() if k != "native2_features"},
                              {k:v for k,v in prior.items() if k != "native2_features"})
             self.assertTrue(expected_groups(self.rules, mixed)["native2_flutter"])
+            helper = public_plan(self.rules, event, "main", ["apps/urgal2_flutter/live_shell_x11.py"])
+            self.assertEqual({g for g, v in expected_groups(self.rules, helper).items() if v},
+                             {"native2", "native2_flutter", "native2_siglus_upstream", "native2_ethornell_upstream"})
+            exact = {g: "success" if v else "skipped" for g, v in expected_groups(self.rules, helper).items()}
+            for engine in ("native2_siglus_upstream", "native2_ethornell_upstream"):
+                with self.assertRaises(ValueError):
+                    validate_group_results(self.rules, helper, {**exact, engine: "skipped"})
         for mode in ("quick-guards", "full-regression"):
             manual = public_plan(self.rules, "workflow_dispatch", "", [], mode, runtime_only_dispatch=True)
             self.assertFalse(expected_groups(self.rules, manual)["native2_flutter"])
@@ -911,7 +972,10 @@ class CiRoutes(unittest.TestCase):
                 plan = public_plan(self.rules, event, "main", [path])
                 self.assertEqual(plan["scope"], "native2-only")
                 flags = expected_groups(self.rules, plan)
-                self.assertEqual({g for g,v in flags.items() if v}, {"native2", "native2_android"})
+                expected = {"native2", "native2_android"}
+                if path == "native/runtime2/android-adapter/src/direct_ethornell.rs":
+                    expected.add("native2_ethornell_upstream")
+                self.assertEqual({g for g,v in flags.items() if v}, expected)
                 admit_caller(plan, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": "SMlc666/urgal"})
                 exact = {g: "success" if v else "skipped" for g,v in flags.items()}
                 validate_group_results(self.rules, plan, exact)
@@ -923,12 +987,15 @@ class CiRoutes(unittest.TestCase):
                 legacy = "native/cores/siglus/src/lib.rs"
                 prior = public_plan(self.rules, event, "main", [legacy])
                 mixed = public_plan(self.rules, event, "main", [legacy, path])
-                self.assertEqual({g:v for g,v in expected_groups(self.rules, mixed).items() if g != "native2_android"},
-                                 {g:v for g,v in expected_groups(self.rules, prior).items() if g != "native2_android"})
-            for path in ("apps/urgal2_flutter/pubspec.lock", "native/runtime2/src/lib.rs", "native/runtime2/src/session.rs", "native/runtime2/src/fixture_renderer.rs", "native/runtime2/Cargo.lock", "native/runtime2/android-adapter/unknown.rs"):
+                extra_groups = {"native2_android"} | ({"native2_ethornell_upstream"} if path == "native/runtime2/android-adapter/src/direct_ethornell.rs" else set())
+                self.assertEqual({g:v for g,v in expected_groups(self.rules, mixed).items() if g not in extra_groups},
+                                 {g:v for g,v in expected_groups(self.rules, prior).items() if g not in extra_groups})
+            for path in ("apps/urgal2_flutter/pubspec.lock", "native/runtime2/src/lib.rs", "native/runtime2/src/session.rs", "native/runtime2/src/fixture_renderer.rs", "native/runtime2/Cargo.lock", "native/runtime2/android-adapter/unknown.rs", "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/ethornell-adapter/src/generated_player.rs", "native/runtime2/src/ethornell_player.rs", "native/runtime2/ethornell-adapter/Cargo.toml"):
                 self.assertTrue(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_android"])
-            for path in ("apps/urgal2_flutter/lib/main.dart", "native/runtime2/hy/calendar.rs", "native/runtime2/entis-adapter/src/storage.rs", "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/src/siglus_direct.rs", "native/cores/siglus/src/lib.rs"):
+            for path in ("apps/urgal2_flutter/lib/main.dart", "native/runtime2/hy/calendar.rs", "native/runtime2/entis-adapter/src/storage.rs", "native/runtime2/ethornell-adapter/tests/interactive_player.rs", "native/runtime2/ethornell-adapter/Cargo.lock", "native/runtime2/src/ethornell_window.rs", "native/runtime2/src/siglus_direct.rs", "native/cores/siglus/src/lib.rs"):
                 self.assertFalse(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_android"])
+            self.assertEqual({g for g,v in expected_groups(self.rules, public_plan(self.rules, event, "main", ["native/runtime2/tests/android_direct_ethornell.rs"])).items() if v},
+                             {"native2", "native2_ethornell_upstream", "native2_android"})
             for path in ("apps/urgal2_flutter/android_host/unknown.kt", "tools/ci_route.py"):
                 self.assertTrue(all(expected_groups(self.rules, public_plan(self.rules, event, "main", [path])).values()))
         for mode in ("quick-guards", "full-regression"):
@@ -960,6 +1027,10 @@ class CiRoutes(unittest.TestCase):
         self.assertIn('emu avd name', (source / "start_generated_avd.sh").read_text())
         self.assertIn('verify_avd_name', (source / "observe_generated_avd.py").read_text())
         self.assertIn('timeout 20m', (source / "start_generated_avd.sh").read_text())
+        self.assertIn("ANDROID_GENERATED_APK_JNI=PASS profile=ethornell-generated abis=2 symbols=6", lane)
+        self.assertIn("ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2", lane)
+        self.assertIn('--engine ethornell --cycles 2', (source / "start_generated_avd.sh").read_text())
+        self.assertIn("timeout-minutes: 32", lane)
 
     def test_native2_android_artifact_requires_same_hash_and_only_two_files_after_avd(self):
         from hashlib import sha256
@@ -969,6 +1040,7 @@ class CiRoutes(unittest.TestCase):
         stage = lane.split("      - name: Stage the same verified generated Android APK for download\n", 1)[1].split("      - name: Upload only the verified generated Android preview APK\n", 1)[0]
         upload = lane.split("      - name: Upload only the verified generated Android preview APK\n", 1)[1]
         self.assertLess(lane.index("ANDROID_AVD_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
+        self.assertLess(lane.index("ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
         self.assertIn("if: success()", stage)
         self.assertIn("if: success()", upload)
         self.assertIn("NATIVE2_ANDROID_APK_SHA256=%s", lane)
@@ -1027,7 +1099,7 @@ class CiRoutes(unittest.TestCase):
         install = (shell / "ci_install_linux_deps.sh").read_text()
         build = (shell / "build_linux.sh").read_text()
         actual = (shell / "ci_linux.sh").read_text()
-        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb"):
+        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb", "fonts-noto-cjk fontconfig", "Noto Sans CJK JP"):
             self.assertIn(marker, install)
         self.assertIn('/tools/ci_wine_input.sources"', install)
         self.assertIn('Dir::Etc::sourcelist="$source_list"', install)
@@ -1037,10 +1109,10 @@ class CiRoutes(unittest.TestCase):
         self.assertNotIn('/etc/apt/sources.list.d/ubuntu.sources', install)
         self.assertIn('180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update', install)
         self.assertIn('240s apt-get "${apt_options[@]}" install --no-install-recommends -y', install)
-        packages = install.split('install --no-install-recommends -y', 1)[1].replace(chr(92), '').split()
+        packages = install.split('install --no-install-recommends -y', 1)[1].split('\n# The direct Ethornell fixture', 1)[0].replace(chr(92), '').split()
         self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
                                    'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '
-                                   'xvfb xauth xdotool x11-apps x11-utils openbox').split())
+                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig').split())
         sources = (root / 'tools/ci_wine_input.sources').read_text()
         stanzas = [dict(line.split(': ', 1) for line in section.splitlines()
                         if line and not line.startswith('#')) for section in sources.strip().split('\n\n')]
@@ -1052,13 +1124,17 @@ class CiRoutes(unittest.TestCase):
             ('http://security.ubuntu.com/ubuntu/', 'noble-security')])
         for marker in ("git -C", "pubspec.lock", "--enforce-lockfile", "flutter analyze --no-pub",
                        "flutter test --no-pub", "flutter build linux --release --no-pub",
-                       "--locked --release --features desktop-window"):
+                       "--locked --release --features \"$features\"", "features=desktop-window,siglus-upstream-fixture,ethornell-upstream",
+                       "+16: All tests passed!", "9868ea9edd73240aea8e4e5d6aa15ab58a524c146aab5e7d854bf46db23230d5"):
             self.assertIn(marker, build)
+        self.assertIn('clippy --manifest-path "$native_manifest" --locked --release --all-targets --features "$features" -- -D warnings', build)
         self.assertIn("42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468", actual)
         self.assertIn("sha256sum -c --strict", actual)
         self.assertIn("for backend in vulkan gl", actual)
         self.assertIn("xvfb-run -a", actual)
         self.assertIn("starts=2 input_flips=2 shell_close=1 native_close=1 reopened_count=2", actual)
+        self.assertIn("timeout --kill-after=5s 240s xvfb-run -a", actual)
+        self.assertIn("siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2", actual)
 
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
         for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],

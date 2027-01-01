@@ -5,13 +5,13 @@ set -euo pipefail
 
 [[ $# -ge 1 && $# -le 2 ]]
 profile="${2:-synthetic}"
-# The Wine input runner twice stalled while obtaining freshly signed indexes
+# Wine-input and CopyArea runners stalled obtaining freshly signed indexes
 # through the hosted image's mirror-list transport. Use the canonical Ubuntu
-# archive plus security pockets directly for this profile only. All four
+# archive plus security pockets directly for these two profiles only. All four
 # Noble suites/components and the archive keyring remain explicit, and the
 # same source is used for current plan, package acquisition and install.
 source_list=/etc/apt/sources.list.d/ubuntu.sources
-if [[ "$profile" == wine-input ]]; then
+if [[ "$profile" == wine-input || "$profile" == copyarea ]]; then
   source_list="$(pwd -P)/tools/ci_wine_input.sources"
 fi
 readonly source_list
@@ -126,6 +126,8 @@ case "${1:-}" in
     test -s "$source_list"
     if [[ "$profile" == wine-input ]]; then
       echo 'WINE_INPUT_APT_SOURCE=CANONICAL_NOBLE_DIRECT' >&2
+    elif [[ "$profile" == copyarea ]]; then
+      echo 'WINE_APT_SOURCE=CANONICAL_NOBLE_DIRECT' >&2
     fi
     if [[ "$profile" == synthetic || "$profile" == copyarea || "$profile" == wine-input ]]; then
       bounded architecture 15 dpkg --add-architecture i386
@@ -155,6 +157,8 @@ case "${1:-}" in
         -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 \
         -o APT::Update::Error-Mode=any update -q
     elif [[ "$profile" == siglus-oracle ]]; then
+      bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
+    elif [[ "$profile" == copyarea ]]; then
       bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
     else
       bounded metadata "$metadata_budget" apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
@@ -188,7 +192,7 @@ case "${1:-}" in
     work="${WINE_APT_WORK:?missing Wine APT work directory}"
     validate_work "$work"
     trap 'cleanup_work "$work"' EXIT
-    if [[ "$profile" == wine-input ]]; then test -s "$source_list"; fi
+    if [[ "$profile" == wine-input || "$profile" == copyarea ]]; then test -s "$source_list"; fi
     case "${WINE_APT_QUALIFIED:?missing Wine APT plan receipt}" in
       true)
         # A cache can miss, contain obsolete bytes or fail transport. Every

@@ -393,7 +393,8 @@ jobs:
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
-            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
+            libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
       - name: Require selected clean upstream Siglus embedded dependency and generated witness
         env:
           CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
@@ -458,6 +459,7 @@ jobs:
           # names the exact locked checkout's file and lives in runner scratch.
           fixture="$upstream/crates/siglus_scene_vm/tests/support/scene_fixture.rs"
           test -s "$fixture"
+          echo "9868ea9edd73240aea8e4e5d6aa15ab58a524c146aab5e7d854bf46db23230d5  $fixture" | sha256sum -c --strict
           export SIGLUS_FIXTURE_SOURCE="$fixture"
           export SIGLUS_FIXTURE_MODULE="$RUNNER_TEMP/native2-siglus-generated-module.rs"
           python3 -B - <<'PYTHON'
@@ -474,6 +476,21 @@ jobs:
           grep -Fx 'test siglus::direct::native2_direct_generated_sessions ... ok' "$RUNNER_TEMP/native2-siglus-direct.txt"
           grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-direct.txt"
           echo 'Siglus native2 generated downstream direct host test passed.'
+          features=desktop-window,siglus-upstream-fixture
+          cargo +1.101.0 clippy --locked --all-targets --features "$features" -- -D warnings
+          for test in siglus::generated::tests::generated_save_roots_are_distinct_while_live \
+                      siglus::window::tests::generated_engine_target_blit_and_input_offscreen \
+                      siglus::window::tests::generated_pointer_uses_the_same_stretched_target_geometry; do
+            cargo +1.101.0 test --locked --features "$features" --bin urgal-native-runtime "$test" \
+              -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+          done
+          cargo +1.101.0 build --locked --features "$features"
+          URGAL2_GENERATED_XVFB=1 EGL_PLATFORM=x11 \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/siglus-window-player-x11.py "$CARGO_TARGET_DIR/debug/urgal-native-runtime" | tee "$RUNNER_TEMP/native2-siglus-window.txt"
+          grep -Fx 'native2 direct Siglus player PASS backend=vulkan target_pixels=57600 presented_window=1 input=2 saved=1 closed=1' "$RUNNER_TEMP/native2-siglus-window.txt"
 
   public-native2-ethornell-upstream:
     name: Native2 clean upstream Ethornell (embedded)
@@ -528,7 +545,8 @@ jobs:
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
-            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 fonts-noto-cjk fontconfig
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 fonts-noto-cjk fontconfig \
+            libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
       - name: Require selected exact clean upstream and direct Ethornell fixture
         env:
           RUN_ETHORNELL_UPSTREAM: ${{ needs.scope.outputs.run_native2_ethornell_upstream_group }}
@@ -538,6 +556,31 @@ jobs:
           python3 -B -m unittest discover -s ethornell-adapter -p test_ci_gate.py
           python3 -B ethornell-adapter/ci_gate.py | tee "$RUNNER_TEMP/native2-ethornell-embedded.txt"
           grep -Fx 'ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1' "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          grep -Fx 'ETHORNELL_INTERACTIVE_GENERATED_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1' "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-ethornell-xdg.XXXXXXXX")"
+          export WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}"
+          export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1
+          features=desktop-window,ethornell-upstream
+          cargo +1.101.0 clippy --locked --all-targets --features "$features" -- -D warnings
+          test=ethornell_window::tests::generated_ethornell_owner_stages_real_input_and_renders_directly
+          cargo +1.101.0 test --locked --features "$features" --bin urgal-native-runtime "$test" \
+            -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          cargo +1.101.0 test --locked --features ethornell-upstream --test android_direct_ethornell \
+            -- --test-threads=1 | tee "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          for test in direct_ethornell::tests::actual_encoded_upstream_frame_abandonment_is_not_retryable direct_ethornell::tests::generated_store_waits_for_authored_transition_and_real_owner_deadline; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          done
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          cargo +1.101.0 build --locked --features "$features"
+          URGAL2_GENERATED_XVFB=1 EGL_PLATFORM=x11 \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/ethornell-window-player-x11.py "$CARGO_TARGET_DIR/debug/urgal-native-runtime" | tee "$RUNNER_TEMP/native2-ethornell-window.txt"
+          grep -Fx 'native2 direct Ethornell player PASS backend=vulkan presented_window=1 input_to_store=1 closed=1' "$RUNNER_TEMP/native2-ethornell-window.txt"
 
   public-native2-flutter:
     name: Native2 Flutter generated Linux bundle (real X11 player)
@@ -597,7 +640,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.run_native2_android_group == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: .
@@ -672,6 +715,7 @@ jobs:
           mapfile -t apks < <(sed -n 's/^ANDROID_GENERATED_APK_PATH=//p' "$work/build.txt")
           [[ ${#apks[@]} == 1 && "${apks[0]}" == "$work/out/"*'/build/app/outputs/flutter-apk/app-release.apk' ]]
           grep -E '^ANDROID_GENERATED_APK=PASS abis=2 sha256=[0-9a-f]{64}$' "$work/build.txt"
+          [[ "$(grep -Fxc 'ANDROID_GENERATED_APK_JNI=PASS profile=ethornell-generated abis=2 symbols=6' "$work/build.txt")" == 1 ]]
           mapfile -t apk_hashes < <(sed -nE 's/^ANDROID_GENERATED_APK=PASS abis=2 sha256=([0-9a-f]{64})$/\1/p' "$work/build.txt")
           [[ ${#apk_hashes[@]} == 1 ]]
           for abi in arm64-v8a x86_64; do
@@ -679,12 +723,13 @@ jobs:
           done
           printf 'NATIVE2_ANDROID_APK=%s\nNATIVE2_ANDROID_APK_SHA256=%s\n' "${apks[0]}" "${apk_hashes[0]}" >> "$GITHUB_ENV"
       - name: Require actual dedicated API36 Vulkan software AVD lifecycle
-        timeout-minutes: 25
+        timeout-minutes: 32
         run: |
           set -euo pipefail
           test -s "$NATIVE2_ANDROID_APK"
           bash native/runtime2/android-adapter/start_generated_avd.sh "$NATIVE2_ANDROID_APK" "$RUNNER_TEMP/native2-android-avd"
           grep -E '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+          grep -E '^ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
       - name: Stage the same verified generated Android APK for download
         if: success()
         id: android_artifact

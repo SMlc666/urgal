@@ -12,6 +12,15 @@ use siglus_scene_vm::{
 use crate::siglus_time::delta_ms;
 use urgal_native_runtime::Step;
 
+/// The existing presentation owner's exact shared upstream GPU handles.
+/// This is a borrowed argument group, not a new renderer/device owner.
+pub(crate) struct SiglusGpu<'a> {
+    pub instance: &'a wgpu::Instance,
+    pub adapter: &'a wgpu::Adapter,
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+}
+
 pub(crate) struct SiglusSession {
     host: SiglusHost,
     delivered_ms: u64,
@@ -21,10 +30,7 @@ impl SiglusSession {
     /// The platform retains its own texture and composites/presents on the
     /// same queue. Upstream clones the handles; it owns no window/swapchain.
     pub fn open(
-        instance: &wgpu::Instance,
-        adapter: &wgpu::Adapter,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        gpu: SiglusGpu<'_>,
         target: &wgpu::Texture,
         config: SiglusHostConfig,
         files: Arc<dyn RemoteStorage>,
@@ -45,10 +51,10 @@ impl SiglusSession {
         );
         let view = target.create_view(&Default::default());
         let renderer = Renderer::for_host(
-            instance,
-            adapter,
-            device,
-            queue,
+            gpu.instance,
+            gpu.adapter,
+            gpu.device,
+            gpu.queue,
             &view,
             target.format(),
             size.width,
@@ -94,3 +100,14 @@ impl SiglusSession {
 #[cfg(all(test, feature = "siglus-upstream-fixture"))]
 #[path = "siglus_direct.rs"]
 mod direct;
+
+#[cfg(all(
+    feature = "siglus-upstream-fixture",
+    any(test, feature = "desktop-window")
+))]
+#[path = "siglus_generated.rs"]
+mod generated;
+
+#[cfg(all(feature = "siglus-upstream-fixture", feature = "desktop-window"))]
+#[path = "siglus_window.rs"]
+pub(crate) mod window;

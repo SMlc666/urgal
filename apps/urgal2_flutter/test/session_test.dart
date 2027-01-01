@@ -64,8 +64,9 @@ void main() {
       UrgalApp(
         libraryStore: store,
         receipt: receipts.add,
-        launch: (id) async {
+        launch: (id, engine) async {
           expect(id, 1);
+          expect(engine, GeneratedEngine.demo);
           launches++;
           return child;
         },
@@ -122,18 +123,157 @@ void main() {
     );
   });
 
+  testWidgets(
+    'visible direct engine choices retain exact active history and generated receipts',
+    (tester) async {
+      final stores = {
+        for (final engine in GeneratedEngine.values) engine: MemoryLibrary(),
+      };
+      final children = [FakeChild(), FakeChild()];
+      final launches = <GeneratedEngine>[];
+      final receipts = <String>[];
+      await tester.pumpWidget(
+        UrgalApp(
+          libraryStores: stores,
+          receipt: receipts.add,
+          launch: (id, engine) async {
+            expect(id, launches.length + 1);
+            launches.add(engine);
+            return children[id - 1];
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Siglus (F2)'));
+      await tester.pump();
+      expect(find.text('Generated Siglus'), findsOneWidget);
+      await tester.pump();
+      await tester.tap(find.text('Play Generated Siglus'));
+      await tester.pump();
+      expect(launches, [GeneratedEngine.siglus]);
+      // Selection is refused during the actual active generation.
+      await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+      await tester.pump();
+      expect(find.text('Generated Siglus'), findsOneWidget);
+      children[0].status('URGAL/1 READY 1\n');
+      children[0].err.add(
+        ascii.encode(
+          'SIGLUS_GENERATED_FRAME pixels=57600 backend=Gl type=Cpu adapter="llvmpipe fixture"\nSIGLUS_GENERATED_IN',
+        ),
+      );
+      children[0].err.add(
+        ascii.encode(
+          'PUT x=320 y=180\nETHORNELL_GENERATED_INPUT_STORED\nSIGLUS_GENERATED_SAVED\n',
+        ),
+      );
+      await tester.pump();
+      expect(
+        receipts,
+        containsAll([
+          'SHELL/1 ENGINE 1 siglus FRAME 57600 Gl',
+          'SHELL/1 ENGINE 1 siglus INPUT 320 180',
+          'SHELL/1 ENGINE 1 siglus SAVED',
+        ]),
+      );
+      expect(receipts.where((r) => r.contains('INPUT_STORED')), isEmpty);
+      children[0].status('URGAL/1 CLOSED 1\n');
+      children[0].finish(0);
+      await tester.pump();
+      expect(stores[GeneratedEngine.siglus]!.value.completedSessions, 1);
+      expect(stores[GeneratedEngine.demo]!.saves, 0);
+      expect(stores[GeneratedEngine.ethornell]!.saves, 0);
+      await tester.pump(); // Actual Play focus after clean completion.
+      await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Generated Ethornell'), findsOneWidget);
+      await tester.tap(find.text('Play Generated Ethornell'));
+      await tester.pump();
+      expect(launches, [GeneratedEngine.siglus, GeneratedEngine.ethornell]);
+      children[1].status('URGAL/1 READY 2\nURGAL/1 CLOSED 2\n');
+      children[1].err.add(
+        ascii.encode(
+          'ETHORNELL_GENERATED_INPUT_STORED\nETHORNELL_GENERATED_CLOSED\n',
+        ),
+      );
+      children[1].finish(0);
+      await tester.pump();
+      expect(stores[GeneratedEngine.ethornell]!.value.completedSessions, 1);
+      expect(stores[GeneratedEngine.siglus]!.value.completedSessions, 1);
+      expect(
+        receipts,
+        containsAll([
+          'SHELL/1 ENGINE 2 ethornell INPUT_STORED',
+          'SHELL/1 ENGINE 2 ethornell CLOSED',
+        ]),
+      );
+    },
+  );
+
+  test(
+    'generated diagnostic parser emits only finite matching engine markers',
+    () {
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.siglus,
+          'SIGLUS_GENERATED_INPUT x=1279 y=719',
+        ),
+        'INPUT 1279 719',
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.siglus,
+          'SIGLUS_GENERATED_INPUT x=1280 y=0',
+        ),
+        isNull,
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.siglus,
+          'SIGLUS_GENERATED_INPUT x=01 y=0',
+        ),
+        isNull,
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.ethornell,
+          'SIGLUS_GENERATED_SAVED',
+        ),
+        isNull,
+      );
+      expect(
+        generatedDiagnostic(GeneratedEngine.demo, 'ETHORNELL_GENERATED_CLOSED'),
+        isNull,
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.ethornell,
+          'ETHORNELL_GENERATED_PRESENT width=320 height=240 backend=Vulkan type=Cpu adapter="llvmpipe fixture"',
+        ),
+        'FRAME 76800 Vulkan',
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.ethornell,
+          'ETHORNELL_GENERATED_PRESENT width=320 height=240 backend=Vulkan type=DiscreteGpu adapter="llvmpipe fake"',
+        ),
+        isNull,
+      );
+    },
+  );
+
   test(
     'exact fragmented READY, CLOSED and clean exit; reject overlap',
     () async {
       final child = FakeChild();
       var starts = 0, completions = 0;
       final session = SessionController(
-        startChild: (id) async {
+        startChild: (id, engine) async {
           expect(id, 1);
           starts++;
           return child;
         },
-        onCompleted: () async {
+        onCompleted: (_) async {
           completions++;
         },
       );
@@ -165,11 +305,11 @@ void main() {
       final children = [FakeChild(), FakeChild()];
       var starts = 0, completions = 0;
       final session = SessionController(
-        startChild: (id) async {
+        startChild: (id, engine) async {
           expect(id, starts + 1);
           return children[starts++];
         },
-        onCompleted: () async {
+        onCompleted: (_) async {
           completions++;
         },
       );
@@ -192,8 +332,8 @@ void main() {
       final started = Completer<SessionChild>();
       var completions = 0;
       final session = SessionController(
-        startChild: (_) => started.future,
-        onCompleted: () async {
+        startChild: (_, __) => started.future,
+        onCompleted: (_) async {
           completions++;
         },
       );
@@ -233,8 +373,8 @@ void main() {
         final child = FakeChild();
         var completions = 0;
         final session = SessionController(
-          startChild: (_) async => child,
-          onCompleted: () async {
+          startChild: (_, __) async => child,
+          onCompleted: (_) async {
             completions++;
           },
         );
@@ -255,10 +395,10 @@ void main() {
     final child = FakeChild();
     var completions = 0;
     final session = SessionController(
-      startChild: (_) async => child,
+      startChild: (_, __) async => child,
       startTimeout: const Duration(milliseconds: 20),
       forceTimeout: const Duration(milliseconds: 100),
-      onCompleted: () async {
+      onCompleted: (_) async {
         completions++;
       },
     );
@@ -278,8 +418,8 @@ void main() {
       var completions = 0;
       var finished = false;
       final session = SessionController(
-        startChild: (_) async => child,
-        onCompleted: () async {
+        startChild: (_, __) async => child,
+        onCompleted: (_) async {
           completions++;
         },
       );
@@ -317,11 +457,11 @@ void main() {
       var starts = 0;
       var finished = false;
       final session = SessionController(
-        startChild: (_) async {
+        startChild: (_, __) async {
           starts++;
           return child;
         },
-        onCompleted: () async {
+        onCompleted: (_) async {
           fail('Unverified completion');
         },
       );
@@ -365,12 +505,12 @@ void main() {
       final child = FakeChild();
       var starts = 0;
       final session = SessionController(
-        startChild: (_) {
+        startChild: (_, __) {
           starts++;
           return started.future;
         },
         startTimeout: const Duration(milliseconds: 20),
-        onCompleted: () async {
+        onCompleted: (_) async {
           fail('Unverified completion');
         },
       );
@@ -390,8 +530,8 @@ void main() {
   test('clean process exit but failed library commit is not success', () async {
     final child = FakeChild();
     final session = SessionController(
-      startChild: (_) async => child,
-      onCompleted: () async {
+      startChild: (_, __) async => child,
+      onCompleted: (_) async {
         throw StateError('write failed');
       },
     );

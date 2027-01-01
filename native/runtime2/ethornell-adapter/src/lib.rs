@@ -16,6 +16,19 @@ use ethornell_vm::{
     runtime::HostRuntime,
 };
 
+#[cfg(feature = "generated-player")]
+pub mod generated_player;
+
+/// Borrowed GPU target configuration from the actual platform owner. The
+/// upstream renderer owns its commands; no extra device or render IR exists.
+pub struct EthornellGraphics<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub format: wgpu::TextureFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct EthornellSession {
     runtime: HostRuntime,
     _owner: PhantomData<Rc<()>>,
@@ -30,15 +43,17 @@ impl EthornellSession {
         resources: Arc<dyn ResourceFiles>,
         store: Arc<dyn UserStore>,
         restored: Vec<(String, Vec<u8>)>,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
+        graphics: EthornellGraphics<'_>,
     ) -> Result<Self> {
         let mut runtime =
             HostRuntime::create_with_storage(config, bootstrap, resources, store, restored)?;
-        runtime.attach_graphics(device, queue, format, width, height)?;
+        runtime.attach_graphics(
+            graphics.device,
+            graphics.queue,
+            graphics.format,
+            graphics.width,
+            graphics.height,
+        )?;
         Ok(Self {
             runtime,
             _owner: PhantomData,
@@ -78,6 +93,23 @@ impl EthornellSession {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         self.runtime.render_to(target, encoder)
+    }
+
+    /// Change the real host target dimensions without replacing the engine.
+    pub fn resize_surface(&mut self, width: u32, height: u32) -> Result<()> {
+        self.runtime.resize_surface(width, height)
+    }
+
+    /// A replacement platform surface can have a different format. Reattach
+    /// upstream's own renderer to the same host device and queue explicitly.
+    pub fn attach_graphics(&mut self, graphics: EthornellGraphics<'_>) -> Result<()> {
+        self.runtime.attach_graphics(
+            graphics.device,
+            graphics.queue,
+            graphics.format,
+            graphics.width,
+            graphics.height,
+        )
     }
 
     /// Stereo f32 frames, sampled at 48 kHz for the caller's audio ring.

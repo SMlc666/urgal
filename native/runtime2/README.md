@@ -262,3 +262,69 @@ its presenter must establish valid texture format and extent before encoding.
 No Android JNI/NDK surface integration, APK or device acceptance is claimed
 by this library extraction. Existing software GPU/desktop contracts remain
 unchanged, including odd and single-pixel window scissor geometry.
+
+### Generated direct Siglus desktop player
+
+The explicit `desktop-window,siglus-upstream-fixture` feature adds only the
+native `window-player --session-id N --generated-siglus` witness. Build it with
+the exact unchanged upstream generated fixture module provided by the existing
+independent Siglus gate (`SIGLUS_FIXTURE_MODULE`). Upstream's public embedded
+host owns the engine and paints a persistent RGBA8 target using the same wgpu
+instance, adapter, device and queue as the desktop presentation owner. The
+first generated frame verifies a sentinel overwrite; subsequent presents use
+only a GPU sample of that target, without CPU readback or pixel upload.
+Ordinary X11 pointer motion maps through the same stretched target geometry to
+upstream logical coordinates. Motion is staged until a valid acquired target
+and owner step; focus/resize/target retirement clears pending motion. Only
+actual input state followed by present
+emits the separate diagnostic receipt. The owner drains and explicitly saves
+upstream before closing; the existing finite `URGAL/1` protocol is unchanged.
+
+For actual hosted Vulkan software validation, use the locked build and official
+fixture module, then run `spikes/siglus-window-player-x11.py` under Xvfb, with
+`URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan` and the signed Mesa lavapipe ICD.
+The driver requires this runner's TCP-disabled Xvfb and the exact owned
+process/window PID before sending any input. It requires an actual
+CPU Vulkan adapter receipt, the generated empty scene target and black window
+pixel samples, ordinary X11 pointer delivery, and actual saved/closed receipts.
+This is not commercial game, complete input/audio, physical GPU or Flutter
+integration acceptance; the old synthetic native player remains independent.
+
+### Generated direct Ethornell desktop player
+
+The independent clean Ethornell adapter keeps its own locked workspace. The
+root's optional `ethornell-upstream` feature admits that path dependency
+explicitly; the default root, Android adapter lock and independent Ethornell
+lock are unchanged in behavior. The root lock adds exactly 50 package tuples
+(364 to 414), retaining every existing tuple and dependency edge. Upstream
+remains pinned at `1bb067313b1d9b2460221fac26c205f69b6ee948` and provides its own
+wgpu rendering, VM, audio mixer and host event semantics. The generated player
+invokes `render_to` on the platform owner's actual acquired attachment and
+encoder, not a translated render IR or intermediate CPU image.
+
+The separate generated `interactive_player` test requires the explicit
+`generated-player` feature. Its authored BP scene waits for the actual Enter
+class accumulator, saves `BGI.gdb` only after real upstream input, then yields
+until an explicit upstream close request. The script itself chooses native
+close mode 1. The host never fabricates a modal response or success. The
+native player stages ordered ordinary Enter down/up until a valid draw step,
+clears pending events on pause/target loss, drains PCM/events and uses absolute
+owner time, and reports the actual storage receipt only after queue present.
+The owner drains GPU work and observes real `is_closed`/closed event before the
+unchanged `URGAL/1 CLOSED` acknowledgment.
+
+```sh
+cargo +1.101.0 test --locked --manifest-path ethornell-adapter/Cargo.toml \
+  --features generated-player --test interactive_player
+cargo +1.101.0 build --locked --features desktop-window,ethornell-upstream
+# Explicitly isolated, TCP-disabled Xvfb, signed Mesa software Vulkan ICD:
+URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan \
+  xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+  python3 -B spikes/ethornell-window-player-x11.py target/debug/urgal-native-runtime
+```
+
+Use the same generated-only isolation and exact process/window PID admission
+as Siglus; no personal desktop is targeted. Offscreen independent tests prove
+actual engine pixels, storage and closure; a real X11 surface acceptance is a
+separate hosted witness. There is no commercial-game, full input/audio
+playback, physical GPU, handset or Flutter integration claim.

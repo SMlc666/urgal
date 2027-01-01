@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 import re
 import struct
 import subprocess
+import sys
 from zipfile import ZipFile
 
 MACHINES = {"arm64-v8a": 183, "x86_64": 62}
@@ -42,7 +43,20 @@ def command(args):
     return subprocess.run([str(a) for a in args], check=True, timeout=45, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
 
 
-def check_apk(apk, libs, sdk):
+def check_jni_symbols(nm_output, profile):
+    require(profile in {"demo", "ethornell-generated"}, "unknown JNI build profile")
+    methods = ["Close", "Draw", "Invalidate", "Retire", "Start"]
+    if profile == "ethornell-generated":
+        methods.append("StartEthornell")
+    prefix = "Java_org_urgal_player_preview_native2_NativeGeneratedBridge_native"
+    expected = sorted(prefix + method for method in methods)
+    actual = sorted(line.split()[-1] for line in nm_output.splitlines()
+                    if line.split() and line.split()[-1].startswith("Java_"))
+    require(actual == expected, f"unexpected defined JNI symbol set: profile={profile}")
+    return len(expected)
+
+
+def check_apk(apk, libs, sdk, profile="demo"):
     build = sdk / "build-tools/36.0.0"
     signer = command([build / "apksigner", "verify", "--verbose", "--print-certs", apk])
     require("Verified using v2 scheme (APK Signature Scheme v2): true" in signer or "Verified using v3 scheme (APK Signature Scheme v3): true" in signer, "APK lacks verified v2/v3 signing")
@@ -55,6 +69,8 @@ def check_apk(apk, libs, sdk):
     # standard non-storage internal permissions are reported, not hidden.
     require(not any(re.search(r"EXTERNAL_STORAGE|READ_MEDIA_|MANAGE_MEDIA|MANAGE_DOCUMENTS", p) for p in perms), f"unexpected storage/media permissions: {perms}")
     print("manifest_permissions=" + repr(perms))
+    ndk_nm = sdk / "ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+    require(ndk_nm.is_file(), "missing exact NDK symbol checker")
     with ZipFile(apk) as archive:
         names = archive.namelist()
         require(len(names) == len(set(names)), "duplicate APK entries")
@@ -71,27 +87,37 @@ def check_apk(apk, libs, sdk):
                 check_elf(abi, raw, name)
                 if path.name == ADAPTER:
                     require(raw == (libs / abi / ADAPTER).read_bytes(), f"APK adapter differs from exact built binary for {abi}")
+                    # These exact bytes were already cross-built. Verify
+                    # the actual exported JNI methods at APK acceptance too.
+                    check_jni_symbols(command([ndk_nm, "-D", "--defined-only", libs / abi / ADAPTER]), profile)
                     selected.add(abi)
         require(selected == set(MACHINES), "missing native adapter ABI")
         for abi in MACHINES:
             require(f"lib/{abi}/libflutter.so" in names and f"lib/{abi}/libapp.so" in names, f"missing release Flutter libraries for {abi}")
+    print(f"ANDROID_GENERATED_APK_JNI=PASS profile={profile} abis=2 symbols={6 if profile == 'ethornell-generated' else 5}")
     print(f"ANDROID_GENERATED_APK=PASS abis=2 sha256={sha256(apk.read_bytes()).hexdigest()}")
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--jni", choices=("demo", "ethornell-generated"))
+    parser.add_argument("--profile", choices=("demo", "ethornell-generated"), default="demo")
     parser.add_argument("--elf", nargs=2, metavar=("ABI", "PATH"))
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--libs", type=Path)
     parser.add_argument("--sdk", type=Path)
     args = parser.parse_args()
-    if args.elf:
+    if args.jni:
+        require(not any((args.elf, args.apk, args.libs, args.sdk)), "--jni is exclusive")
+        count = check_jni_symbols(sys.stdin.read(), args.jni)
+        print(f"ANDROID_ADAPTER_JNI=PASS profile={args.jni} symbols={count}")
+    elif args.elf:
         require(not any((args.apk, args.libs, args.sdk)), "--elf is exclusive")
         abi, name = args.elf
         check_elf(abi, Path(name).read_bytes(), name)
     else:
         require(args.apk and args.libs and args.sdk, "expected actual APK, exact built lib directory and SDK")
-        check_apk(args.apk, args.libs, args.sdk)
+        check_apk(args.apk, args.libs, args.sdk, args.profile)
 
 
 if __name__ == "__main__":

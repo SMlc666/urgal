@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,11 @@ import time
 
 SHELL_TITLE = r"^urgal2_shell$"
 PLAYER_TITLE = r"^Urgal native generated player$"
+DIRECT = {
+    "siglus": ("F2", "--generated-siglus", r"^Urgal native generated Siglus player$", 57600, "library-siglus-v1.json"),
+    "ethornell": ("F3", "--generated-ethornell", r"^Urgal native generated Ethornell player$", 76800, "library-ethornell-v1.json"),
+}
+BLACK = (0, 0, 0)
 
 
 def require(value: bool, message: str) -> None:
@@ -204,7 +210,13 @@ class OwnedGroups:
                 failures.append(str(error))
         require(not failures, "; ".join(failures))
 
-def native_child(shell_pid: int, executable: Path, session_id: int) -> int | None:
+def native_argv(executable: Path, session_id: int, engine: str = "demo") -> list[bytes]:
+    require(engine == "demo" or engine in DIRECT, "unsupported generated native choice")
+    flag = "--generated" if engine == "demo" else DIRECT[engine][1]
+    return [os.fsencode(executable), b"window-player", b"--session-id", str(session_id).encode(), flag.encode()]
+
+
+def native_child(shell_pid: int, executable: Path, session_id: int, engine: str = "demo") -> int | None:
     matches = []
     for pid in direct_children(shell_pid):
         try:
@@ -214,8 +226,7 @@ def native_child(shell_pid: int, executable: Path, session_id: int) -> int | Non
             argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
         except FileNotFoundError:
             continue
-        expected = [os.fsencode(executable), b"window-player", b"--session-id",
-                    str(session_id).encode(), b"--generated"]
+        expected = native_argv(executable,session_id,engine)
         require(argv == expected, "unexpected bundled native child arguments")
         matches.append(pid)
     require(len(matches) <= 1, "overlapping native player processes")
@@ -349,6 +360,94 @@ def history(path: Path, count: int) -> None:
                              entry["lastCompletedUtc"]) is not None, "wrong durable history")
 
 
+def select_engine(shell: Shell, wid: str, engine: str, history_count: int, previous_id: int) -> None:
+    selected = f"SELECTED {engine}"
+    library = f"LIBRARY {history_count}"
+    focused = f"PLAY_FOCUSED {previous_id}"
+    prior = [shell.seen(receipt) for receipt in (selected, library, focused)]
+    key(wid, "F1" if engine == "demo" else DIRECT[engine][0])
+    for receipt, count in zip((selected, library, focused), prior):
+        shell.wait(receipt, minimum=count+1)
+
+
+def direct_window(shell: Shell, executable: Path, session_id: int, engine: str, wid: str, pid: int) -> None:
+    require(native_child(shell.proc.pid,executable,session_id,engine)==pid,
+            "generated direct process identity changed")
+    require(unique_window(DIRECT[engine][2])==wid and command("xdotool","getwindowpid",wid).stdout.strip()==str(pid).encode(),
+            "generated direct window is not exact recorded process")
+
+
+def siglus_motion(shell: Shell, executable: Path, session_id: int, wid: str, pid: int) -> None:
+    geometry=dict(line.split("=",1) for line in command("xdotool","getwindowgeometry","--shell",wid).stdout.decode().splitlines() if "=" in line)
+    w,h=int(geometry['WIDTH']),int(geometry['HEIGHT'])
+    require(w>=32 and h>=32,"direct target too small")
+    points=[(3*w//4,3*h//4),(w//4,h//4)]
+    pointer=dict(line.split("=",1) for line in command("xdotool","getmouselocation","--shell").stdout.decode().splitlines() if "=" in line)
+    if (int(pointer['X']),int(pointer['Y']))==(int(geometry['X'])+points[0][0],int(geometry['Y'])+points[0][1]):
+        points[0]=(w//2,h//2)
+    for x,y in points:
+        lx,ly=math.floor(x*1280/w+.5),math.floor(y*720/h+.5)
+        receipt=f"ENGINE {session_id} siglus INPUT {lx} {ly}"
+        prior=shell.seen(receipt)
+        direct_window(shell,executable,session_id,"siglus",wid,pid)
+        command("xdotool","mousemove","--window",wid,str(x),str(y))
+        shell.wait(receipt,minimum=prior+1)
+
+
+def run_direct_choices(shell: Shell,wid: str,executable: Path,history_root: Path,backend: str) -> None:
+    paths={engine:history_root / spec[4] for engine,spec in DIRECT.items()}
+    previous_id=2
+    expected_backend="Vulkan" if backend=="vulkan" else "Gl"
+    for engine in DIRECT:
+        select_engine(shell,wid,engine,0,previous_id)
+        history(paths[engine],0)
+        for iteration in (1,2):
+            session_id=previous_id+1
+            key(wid,"Return")
+            shell.wait(f"STARTING {session_id}")
+            shell.wait(f"READY {session_id}")
+            pid=poll(lambda:native_child(shell.proc.pid,executable,session_id,engine),"exact direct native child")
+            player=poll(lambda:unique_window(DIRECT[engine][2]),"direct native player window")
+            direct_window(shell,executable,session_id,engine,player,pid)
+            history(paths[engine],iteration-1)
+            frame_marker=f"ENGINE {session_id} {engine} FRAME {DIRECT[engine][3]} {expected_backend}"
+            shell.wait(frame_marker)
+            focus(player)
+            wait_colors(player,(BLACK,BLACK))
+            if engine=="siglus":
+                siglus_motion(shell,executable,session_id,player,pid)
+            else:
+                receipt=f"ENGINE {session_id} ethornell INPUT_STORED"
+                require(shell.seen(receipt)==0,"generated Ethornell stored before input")
+                direct_window(shell,executable,session_id,engine,player,pid)
+                key(player,"Return")
+                shell.wait(receipt)
+            direct_window(shell,executable,session_id,engine,player,pid)
+            if iteration==1:
+                shell.wait(f"CLOSE_FOCUSED {session_id}")
+                key(wid,"Return")
+                shell.wait(f"CLOSE_REQUESTED {session_id}")
+            else:
+                key(player,"alt+F4")
+            shell.wait(f"COMPLETED {session_id} {iteration}")
+            shell.wait(f"IDLE {session_id}")
+            marker="SAVED" if engine=="siglus" else "CLOSED"
+            shell.wait(f"ENGINE {session_id} {engine} {marker}")
+            poll(lambda:not windows(DIRECT[engine][2]) and not native_child(shell.proc.pid,executable,session_id,engine),"direct native retirement")
+            history(paths[engine],iteration)
+            history(history_root/"library-v1.json",2)
+            other="ethornell" if engine=="siglus" else "siglus"
+            history(paths[other],0 if engine=="siglus" else 2)
+            exact=(f"STARTING {session_id}",f"READY {session_id}",f"COMPLETED {session_id} {iteration}",f"IDLE {session_id}",frame_marker,f"ENGINE {session_id} {engine} {marker}")
+            if engine=="ethornell":
+                exact += (f"ENGINE {session_id} ethornell INPUT_STORED",)
+            for receipt in exact:
+                require(shell.seen(receipt)==1,f"duplicate or missing direct lifecycle {receipt}")
+            require(shell.seen(f"CLOSE_REQUESTED {session_id}")== (1 if iteration==1 else 0),"wrong direct close ownership")
+            shell.wait(f"PLAY_FOCUSED {session_id}")
+            previous_id=session_id
+
+
 def run(bundle: Path, backend: str) -> None:
     require(backend in ("vulkan", "gl") and os.environ.get("WGPU_BACKEND") == backend,
             "unexpected backend configuration")
@@ -365,7 +464,7 @@ def run(bundle: Path, backend: str) -> None:
     require(authority.is_file() and authority.stat().st_uid == os.getuid(), "private X authority required")
     executable = (bundle / "libexec/urgal-native-runtime").resolve(strict=True)
     shell_exe = (bundle / "urgal2_shell").resolve(strict=True)
-    require(not windows(SHELL_TITLE) and not windows(PLAYER_TITLE), "display not clean")
+    require(not windows(SHELL_TITLE) and not windows(PLAYER_TITLE) and not any(windows(spec[2]) for spec in DIRECT.values()), "display not clean")
     with tempfile.TemporaryDirectory(prefix="urgal2-shell-generated-") as temp:
         root = Path(temp)
         runtime = root / "runtime"
@@ -378,7 +477,7 @@ def run(bundle: Path, backend: str) -> None:
         # external timeout can escalate to SIGKILL. TERM/INT unwind finally.
         old = {sig: signal.signal(sig, groups.interrupt)
                for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM)}
-        signal.setitimer(signal.ITIMER_REAL, 150)
+        signal.setitimer(signal.ITIMER_REAL, 210)
         shell: Shell | None = None
         try:
             wm = groups.spawn(["openbox", "--sm-disable"], env=env,
@@ -429,6 +528,8 @@ def run(bundle: Path, backend: str) -> None:
                         "wrong close ownership")
                 if session_id == 1:
                     shell.wait("PLAY_FOCUSED 1")
+            shell.wait("PLAY_FOCUSED 2")
+            run_direct_choices(shell,wid,executable,path.parent,backend)
             shell.retire(wid)
             shell.cleanup(expect_retired=True)
             shell = Shell(shell_exe, env, groups)
@@ -437,7 +538,11 @@ def run(bundle: Path, backend: str) -> None:
             wid = poll(lambda: unique_window(SHELL_TITLE), "reopened Flutter window")
             associated_window(wid, shell.proc.pid)
             history(path, 2)
-            require(not windows(PLAYER_TITLE), "native process survived shell restart")
+            require(not windows(PLAYER_TITLE) and not any(windows(spec[2]) for spec in DIRECT.values()), "native process survived shell restart")
+            for engine in DIRECT:
+                select_engine(shell,wid,engine,2,0)
+                history(path.parent/DIRECT[engine][4],2)
+            select_engine(shell,wid,"demo",2,0)
             shell.retire(wid)
             shell.cleanup(expect_retired=True)
             history(path, 2)
@@ -451,6 +556,7 @@ def run(bundle: Path, backend: str) -> None:
                     signal.signal(sig, handler)
     print(f"urgal2 shell PASS configured_backend={backend} starts=2 input_flips=2 "
           "shell_close=1 native_close=1 reopened_count=2")
+    print(f"urgal2 direct shells PASS configured_backend={backend} siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2")
 
 
 if __name__ == "__main__":

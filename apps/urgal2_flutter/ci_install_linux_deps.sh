@@ -22,4 +22,6 @@ sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Er
 sudo timeout --kill-after=5s 240s apt-get "${apt_options[@]}" install --no-install-recommends -y \
   build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
   mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 \
-  xvfb xauth xdotool x11-apps x11-utils openbox
+  xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig
+# The direct Ethornell fixture must not depend on an ambient runner font cache.
+fc-match -f '%{family}\n' 'Noto Sans CJK JP' | grep -Fx 'Noto Sans CJK JP'

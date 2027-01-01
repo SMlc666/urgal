@@ -1,7 +1,9 @@
 //! Safe, reusable owner-local Urgal 2 native foundation for platform adapters.
-//! Generated fixture only; no platform handle, JNI, engine or surface ownership.
+//! Generated fixture only; no platform handle, JNI or platform surface ownership.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "ethornell-upstream")]
+pub mod ethornell_player;
 mod fixture_renderer;
 mod session;
 mod target_gate;

@@ -1,8 +1,68 @@
 import 'dart:convert';
 import 'dart:io';
 
+/// Closed generated-only choices. No arbitrary executable, flags or paths.
+enum GeneratedEngine {
+  demo('--generated', 'Generated demo', 'Demo (F1)', 'library-v1.json'),
+  siglus(
+    '--generated-siglus',
+    'Generated Siglus',
+    'Siglus (F2)',
+    'library-siglus-v1.json',
+  ),
+  ethornell(
+    '--generated-ethornell',
+    'Generated Ethornell',
+    'Ethornell (F3)',
+    'library-ethornell-v1.json',
+  );
+
+  const GeneratedEngine(
+    this.argument,
+    this.title,
+    this.choice,
+    this.historyFile,
+  );
+  final String argument;
+  final String title;
+  final String choice;
+  final String historyFile;
+}
+
+/// Finite generated fixture diagnostic receipts, never arbitrary native log
+/// content. Adapter identity is admitted only for actual software llvmpipe.
+String? generatedDiagnostic(GeneratedEngine engine, String line) {
+  switch (engine) {
+    case GeneratedEngine.demo:
+      return null;
+    case GeneratedEngine.siglus:
+      final frame = RegExp(
+        r'^SIGLUS_GENERATED_FRAME pixels=57600 backend=(Vulkan|Gl) type=Cpu adapter="llvmpipe[^"\r\n]*"$',
+      ).firstMatch(line);
+      if (frame != null) return 'FRAME 57600 ${frame.group(1)}';
+      final input = RegExp(
+        r'^SIGLUS_GENERATED_INPUT x=(0|[1-9][0-9]{0,3}) y=(0|[1-9][0-9]{0,2})$',
+      ).firstMatch(line);
+      if (input != null) {
+        final x = int.parse(input.group(1)!);
+        final y = int.parse(input.group(2)!);
+        if (x < 1280 && y < 720) return 'INPUT $x $y';
+      }
+      if (line == 'SIGLUS_GENERATED_SAVED') return 'SAVED';
+      return null;
+    case GeneratedEngine.ethornell:
+      final frame = RegExp(
+        r'^ETHORNELL_GENERATED_PRESENT width=320 height=240 backend=(Vulkan|Gl) type=Cpu adapter="llvmpipe[^"\r\n]*"$',
+      ).firstMatch(line);
+      if (frame != null) return 'FRAME 76800 ${frame.group(1)}';
+      if (line == 'ETHORNELL_GENERATED_INPUT_STORED') return 'INPUT_STORED';
+      if (line == 'ETHORNELL_GENERATED_CLOSED') return 'CLOSED';
+      return null;
+  }
+}
+
 /// Linux application data is separate from game data and the legacy library.
-/// Only the built-in generated demo is persisted in version 1.
+/// The same generated-only version 1 schema is isolated per explicit engine.
 class DemoLibrary {
   const DemoLibrary({this.completedSessions = 0, this.lastCompletedUtc});
   final int completedSessions;
@@ -58,7 +118,10 @@ class LibraryFile {
   final File file;
   static const maxBytes = 65536;
 
-  factory LibraryFile.linux(Map<String, String> env) {
+  factory LibraryFile.linux(
+    Map<String, String> env, {
+    GeneratedEngine engine = GeneratedEngine.demo,
+  }) {
     final xdg = env['XDG_DATA_HOME'];
     final home = env['HOME'];
     final root = xdg != null && xdg.startsWith('/')
@@ -66,7 +129,7 @@ class LibraryFile {
         : home != null && home.startsWith('/')
         ? '$home/.local/share'
         : throw const FormatException('No absolute application data directory');
-    return LibraryFile(File('$root/urgal2/library-v1.json'));
+    return LibraryFile(File('$root/urgal2/${engine.historyFile}'));
   }
 
   Future<DemoLibrary> load() async {

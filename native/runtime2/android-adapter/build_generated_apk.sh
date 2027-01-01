@@ -86,17 +86,17 @@ android {
 GRADLE
 export CARGO_TARGET_DIR="$stage/native-target"
 for abi in arm64-v8a x86_64; do
-  "$here/build_android.sh" "$abi" "$stage/android/app/src/main/jniLibs"
+  "$here/build_android.sh" "$abi" "$stage/android/app/src/main/jniLibs" ethornell-generated
 done
 (
   cd "$stage"
   flutter pub get --enforce-lockfile
   flutter analyze --no-pub
   flutter test --no-pub --reporter expanded --timeout 30s | tee "$stage/flutter-android-tests.txt"
-  grep -E '^[0-9]+:[0-9]+ \+4: All tests passed!$' "$stage/flutter-android-tests.txt"
+  grep -E '^[0-9]+:[0-9]+ \+7: All tests passed!$' "$stage/flutter-android-tests.txt"
   flutter build apk --release --target-platform android-arm64,android-x64 --target lib/android_generated.dart --no-pub
 )
 apk="$stage/build/app/outputs/flutter-apk/app-release.apk"
 test -s "$apk"
-python3 -B "$here/check_generated_apk.py" --apk "$apk" --libs "$stage/android/app/src/main/jniLibs" --sdk "$ANDROID_HOME"
+python3 -B "$here/check_generated_apk.py" --apk "$apk" --libs "$stage/android/app/src/main/jniLibs" --sdk "$ANDROID_HOME" --profile ethornell-generated
 printf 'ANDROID_GENERATED_APK_PATH=%s\n' "$apk"

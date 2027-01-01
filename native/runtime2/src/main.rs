@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+#[cfg(all(feature = "desktop-window", feature = "ethornell-upstream"))]
+mod ethornell_window;
 mod gpu;
 #[cfg(any(feature = "desktop-window", test))]
 mod player_protocol;
@@ -23,6 +25,22 @@ fn main() -> Result<()> {
             if arg == "window-player" && flag == "--session-id" && generated == "--generated" =>
         {
             window::player(id)
+        }
+        #[cfg(all(feature = "desktop-window", feature = "siglus-upstream-fixture"))]
+        [arg, flag, id, generated]
+            if arg == "window-player"
+                && flag == "--session-id"
+                && generated == "--generated-siglus" =>
+        {
+            window::siglus_player(id)
+        }
+        #[cfg(all(feature = "desktop-window", feature = "ethornell-upstream"))]
+        [arg, flag, id, generated]
+            if arg == "window-player"
+                && flag == "--session-id"
+                && generated == "--generated-ethornell" =>
+        {
+            window::ethornell_player(id)
         }
         [arg, device] if arg == "audio-smoke" && device == "null" => audio::smoke(true),
         [arg, device] if arg == "audio-smoke" && device == "device" => audio::smoke(false),

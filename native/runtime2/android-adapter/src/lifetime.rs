@@ -92,6 +92,10 @@ impl Lifetime {
             self.quarantined = true;
         }
     }
+    #[cfg(feature = "ethornell-generated")]
+    pub(crate) fn is_quarantined(&self, id: u64) -> bool {
+        self.owns(id) && self.quarantined
+    }
     /// Only the owning worker calls after it has actually drained/dropped all
     /// targets. Quarantine is sticky until process restart.
     pub(crate) fn finish(&mut self, id: u64) -> i32 {

@@ -202,8 +202,10 @@ class RuntimeMesaProfile(unittest.TestCase):
         helper = Path(__file__).with_name("ci_wine32_apt.sh")
         base = helper.parent.parent
         modes = ("cold", "partial", "warm", "invalid")
-        if self.PROFILE == "wine-input":
+        if self.PROFILE in ("wine-input", "copyarea"):
             modes += ("wrong-pin", "not-seed")
+        if self.PROFILE == "copyarea":
+            modes += ("metadata-fail",)
         if self.PROFILE == "siglus-oracle":
             modes += ("changed", "not-seed")
         for mode in modes:
@@ -250,7 +252,9 @@ archive = next((pathlib.Path(x.split("=",1)[1]) for x in a if x.startswith("Dir:
 payloads = (b"generated mesa first", b"generated mesa second")
 if os.environ["MOCK_MODE"] == "changed":
     payloads = (payloads[0], b"generated mesa update")
-if "--print-uris" in a:
+if "update" in a and os.environ["MOCK_MODE"] == "metadata-fail":
+    sys.exit(124)
+elif "--print-uris" in a:
     for i,p in enumerate(payloads):
         sha = hashlib.sha256(p).hexdigest()
         kind = "SHA1" if os.environ["MOCK_MODE"] == "invalid" else "SHA256"
@@ -269,7 +273,7 @@ elif "--no-download" in a:
                 for exe in (sudo, apt):
                     exe.chmod(0o755)
                 dpkg = scripts / "dpkg"
-                if self.PROFILE == "wine-input":
+                if self.PROFILE in ("wine-input", "copyarea"):
                     dpkg.write_text(r"""#!/usr/bin/env python3
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -307,7 +311,21 @@ else:
                                              cwd=base, env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, status, result.stderr)
                     return result
-                run("plan")
+                planned = run("plan", 124 if mode == "metadata-fail" else 0)
+                if self.PROFILE == "copyarea":
+                    self.assertIn("WINE_APT_SOURCE=CANONICAL_NOBLE_DIRECT", planned.stderr)
+                    self.assertIn("WINE_APT_PHASE=metadata START budget_s=90", planned.stderr)
+                if mode == "metadata-fail":
+                    self.assertEqual(output.read_text(), "")
+                    commands = [json.loads(line) for line in log.read_text().splitlines()]
+                    self.assertEqual(len(commands), 1)
+                    self.assertIn("update", commands[0])
+                    self.assertIn("-q", commands[0])
+                    self.assertNotIn("-qq", commands[0])
+                    self.assertIn("APT::Update::Error-Mode=any", commands[0])
+                    self.assertIn(f"Dir::Etc::sourcelist={base / 'tools/ci_wine_input.sources'}", commands[0])
+                    self.assertFalse(seed.exists())
+                    continue
                 values = dict(x.split("=", 1) for x in output.read_text().splitlines())
                 qualified = mode != "invalid"
                 self.assertEqual(values["qualified"], str(qualified).lower())
@@ -333,7 +351,7 @@ else:
                 self.assertEqual(len(commands), 4)
                 for command in commands:
                     selected_sources = (base / "tools/ci_wine_input.sources"
-                                        if self.PROFILE == "wine-input" else sources)
+                                        if self.PROFILE in ("wine-input", "copyarea") else sources)
                     self.assertIn(f"Dir::Etc::sourcelist={selected_sources}", command)
                     self.assertIn("Dir::Etc::sourceparts=-", command)
                     self.assertIn("Acquire::AllowWeakRepositories=false", command)
@@ -342,21 +360,50 @@ else:
                     retries, wait = ("2", "45") if self.PROFILE == "siglus-oracle" else ("1", "20")
                     for option in (f"Acquire::Retries={retries}", f"Acquire::http::Timeout={wait}",
                                    f"Acquire::https::Timeout={wait}"):
-                        if self.PROFILE == "siglus-oracle":
+                        if self.PROFILE in ("siglus-oracle", "copyarea"):
                             self.assertIn(option, command)
                     if "install" in command:
                         self.assertEqual(command[-len(self.PACKAGES):], self.PACKAGES)
                         self.assertIn("--no-install-recommends", command)
+                if self.PROFILE == "copyarea":
+                    self.assertIn("APT::Update::Error-Mode=any", commands[0])
+                    self.assertIn("-q", commands[0])
+                    self.assertNotIn("-qq", commands[0])
                 self.assertIn("Acquire::ForceHash=SHA256", commands[1])
                 self.assertIn("--download-only", commands[2])
                 self.assertIn("--no-download", commands[3])
-                if self.PROFILE == "wine-input":
+                if self.PROFILE in ("wine-input", "copyarea"):
                     checks = [json.loads(line) for line in (root / "dpkg.jsonl").read_text().splitlines()]
                     self.assertEqual(checks, [["dpkg", "--add-architecture", "i386"],
                         ["dpkg-query", "-W", "-f=${Architecture}:${db:Status-Abbrev}", "wine32:i386"],
                         *[["dpkg-query", "-W", "-f=${db:Status-Abbrev}:${Version}", name]
                           for name in ("wine", "wine32:i386", "libwine:i386")]])
 
+
+
+class CopyAreaProvisioning(RuntimeMesaProfile):
+    PROFILE = "copyarea"
+    DOWNLOAD_MARKER = "WINE_APT_PHASE=download START budget_s=180"
+    PACKAGES = ("wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 "
+                "libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool "
+                "libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev").split()
+
+    def test_copyarea_preserves_exact_profile_and_witness(self):
+        root = Path(__file__).resolve().parents[1]
+        helper = (root / "tools/ci_wine32_apt.sh").read_text()
+        setup = helper.split("\nbounded() {", 1)[0]
+        command = setup + '\nprintf "%s\\n" "${packages[@]}" -- "$metadata_budget/$plan_budget/$restore_budget/$download_seconds/$install_budget" "$work_prefix" "$source_list"'
+        self.assertEqual(subprocess.check_output(["bash", "-c", command, "profile", "plan", "copyarea"], cwd=root, text=True).splitlines(),
+                         [*self.PACKAGES, "--", "90/30/30/180/180", "urgal-wine32-copyarea", str(root / "tools/ci_wine_input.sources")])
+        workflow = (root / ".github/workflows/platform-probes.yml").read_text()
+        lane = workflow.split("  copyarea:\n", 1)[1].split("  synthetic-input:\n", 1)[0]
+        self.assertIn("plan copyarea", lane)
+        self.assertIn("install copyarea", lane)
+        self.assertIn("urgal-apt-noble-x64-wine32-copyarea-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}", lane)
+        self.assertIn("if: success() && github.repository", lane)
+        witness = lane.split("Verify the actual generated Wine transfer route and independently read both windows", 1)[1].split("Prepare verified Wine bytes", 1)[0]
+        self.assertIn('check_wine_gdi.py --copyarea "$work"', witness)
+        self.assertNotIn("continue-on-error", witness)
 
 
 class RGB565Provisioning(RuntimeMesaProfile):
@@ -543,7 +590,7 @@ class WineInputProvisioning(RuntimeMesaProfile):
         # is read from the job environment.
         setup = helper.split("\nbounded() {", 1)[0]
         command = setup + '\nprintf "%s\\n" "$source_list"'
-        for name in ("synthetic", "copyarea", "runtime-mesa", "rgb565"):
+        for name in ("synthetic", "runtime-mesa", "rgb565", "siglus-oracle"):
             self.assertEqual(subprocess.check_output(["bash", "-c", command, "profile", "plan", name],
                                                     text=True).strip(),
                              "/etc/apt/sources.list.d/ubuntu.sources")

@@ -111,6 +111,21 @@ def main():
         require(direct.splitlines().count(
             "ETHORNELL_DIRECT_GPU backend=Vulkan type=Cpu adapter=llvmpipe") == 1,
             "no actual software Vulkan adapter witness")
+        command([*CARGO, "clippy", "--locked", "--all-targets", "--features", "generated-player",
+                 "--", "-D", "warnings"], ADAPTER, env, 900)
+        interactive = cargo_fixture(ADAPTER, env, ["--features", "generated-player", "--test", "interactive_player"],
+                                    "generated_interactive_enter_controls_real_storage_and_close")
+        require(interactive.splitlines().count(
+            "ETHORNELL_INTERACTIVE_GENERATED_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1") == 1,
+            "no actual generated interactive GPU/store/close witness")
+        colored = cargo_fixture(ADAPTER, env, ["--features", "generated-player", "--test", "interactive_player"],
+                                 "generated_authored_visual_changes_only_after_ordinary_enter")
+        require(colored.splitlines().count(
+            "ETHORNELL_AUTHORED_COLOR_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1") == 1,
+            "no actual authored color/input/store/close witness")
+        require(colored.splitlines().count(
+            "ETHORNELL_AUTHORED_DEADLINE_PASS backend=Vulkan retained_pixels=76800 due_pixels=76800") == 1,
+            "no actual pre-deadline retained and due-frame GPU witness")
         require_hash(ADAPTER / "Cargo.lock", ADAPTER_LOCK_SHA)
     print(f"ETHORNELL_NATIVE2_GATE=PASS upstream={REV} official=2 direct=1", flush=True)
 
