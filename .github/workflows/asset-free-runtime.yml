@@ -950,7 +950,7 @@ jobs:
           mapfile -t apks < <(sed -n 's/^ANDROID_GENERATED_APK_PATH=//p' "$work/build.txt")
           [[ ${#apks[@]} == 1 && "${apks[0]}" == "$work/out/"*'/build/app/outputs/flutter-apk/app-release.apk' ]]
           grep -E '^ANDROID_GENERATED_APK=PASS abis=2 sha256=[0-9a-f]{64}$' "$work/build.txt"
-          [[ "$(grep -Fxc 'ANDROID_GENERATED_APK_JNI=PASS profile=ethornell-generated abis=2 symbols=6' "$work/build.txt")" == 1 ]]
+          [[ "$(grep -Fxc 'ANDROID_GENERATED_APK_JNI=PASS profile=combined-generated abis=2 symbols=7' "$work/build.txt")" == 1 ]]
           mapfile -t apk_hashes < <(sed -nE 's/^ANDROID_GENERATED_APK=PASS abis=2 sha256=([0-9a-f]{64})$/\1/p' "$work/build.txt")
           [[ ${#apk_hashes[@]} == 1 ]]
           for abi in arm64-v8a x86_64; do
@@ -958,13 +958,14 @@ jobs:
           done
           printf 'NATIVE2_ANDROID_APK=%s\nNATIVE2_ANDROID_APK_SHA256=%s\n' "${apks[0]}" "${apk_hashes[0]}" >> "$GITHUB_ENV"
       - name: Require actual dedicated API36 Vulkan software AVD lifecycle
-        timeout-minutes: 32
+        timeout-minutes: 38
         run: |
           set -euo pipefail
           test -s "$NATIVE2_ANDROID_APK"
           bash native/runtime2/android-adapter/start_generated_avd.sh "$NATIVE2_ANDROID_APK" "$RUNNER_TEMP/native2-android-avd"
           grep -E '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
           grep -E '^ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+          grep -E '^ANDROID_AVD_ENTIS_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+ screen_frames=10 logical_cells=480$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
       - name: Stage the same verified generated Android APK for download
         if: success()
         id: android_artifact

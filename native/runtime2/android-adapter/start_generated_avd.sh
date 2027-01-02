@@ -59,3 +59,7 @@ grep -Eq '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipt
 # all twenty original Demo cycles before independently requiring direct Ethornell.
 timeout 5m /usr/bin/python3 -B "$here/observe_generated_avd.py" --adb "$adb" --serial "$serial" --avd-name "$avd_name" --apk "$apk" --output "$out/ethornell" --engine ethornell --cycles 2 | tee -a "$out/avd-witness.txt"
 grep -Eq '^ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+$' "$out/avd-witness.txt"
+
+# Independent native Entis VM stage/pixel sequence, same admitted APK and AVD.
+timeout 5m /usr/bin/python3 -B "$here/observe_generated_avd.py" --adb "$adb" --serial "$serial" --avd-name "$avd_name" --apk "$apk" --output "$out/entis" --engine entis --cycles 2 | tee -a "$out/avd-witness.txt"
+grep -Eq '^ANDROID_AVD_ENTIS_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+ screen_frames=10 logical_cells=480$' "$out/avd-witness.txt"

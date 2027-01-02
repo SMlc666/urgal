@@ -92,7 +92,7 @@ impl Lifetime {
             self.quarantined = true;
         }
     }
-    #[cfg(feature = "ethornell-generated")]
+    #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
     pub(crate) fn is_quarantined(&self, id: u64) -> bool {
         self.owns(id) && self.quarantined
     }

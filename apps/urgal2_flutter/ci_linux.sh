@@ -43,4 +43,5 @@ for backend in vulkan gl; do
     python3 -B "$shell/live_shell_x11.py" "$bundle" "$backend" | tee "$work/$backend.txt"
   grep -Fx "urgal2 shell PASS configured_backend=$backend starts=2 input_flips=2 shell_close=1 native_close=1 reopened_count=2" "$work/$backend.txt"
   grep -Fx "urgal2 direct shells PASS configured_backend=$backend siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2" "$work/$backend.txt"
+  grep -Fx "urgal2 Entis shell PASS configured_backend=$backend starts=2 full_frames=6 pixels_checked=460800 shell_close=1 native_close=1 reopened_count=2 inactive_history=unchanged selection_refused=2" "$work/$backend.txt"
 done

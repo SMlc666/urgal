@@ -20,6 +20,7 @@ PATTERNS = {
     "PRESENTED": re.compile(r"PRESENTED session=(\d+) epoch=(\d+) confirm=([01]) width=(\d+) height=(\d+)$"),
     "READY": re.compile(r"READY session=(\d+) epoch=(\d+) texture=(\d+)$"),
     "STORED": re.compile(r"STORED session=(\d+) epoch=(\d+)$"),
+    "ENTIS_STAGE": re.compile(r"ENTIS_STAGE session=(\d+) epoch=(\d+) stage=([012]) revision=([123])$"),
     "INVALIDATED": re.compile(r"INVALIDATED session=(\d+) epoch=(\d+)$"),
     "RETIRED": re.compile(r"RETIRED session=(\d+) epoch=(\d+)$"),
     "CLOSED": re.compile(r"CLOSED session=(\d+) clean=([01])$"),
@@ -54,7 +55,7 @@ INVALIDATE_DIAGNOSTIC = re.compile(r"native_invalidate session=[0-9]+ epoch=[0-9
 GENERATED_ERROR_CODES = frozenset({
     "direct_close_unverified", "direct_followup", "direct_input_interrupted",
     "direct_missing_store", "direct_retire_poisoned", "direct_unexpected_store",
-    "epoch", "native_close", "native_draw", "native_replace", "native_retire",
+    "entis_missing_stage", "entis_stage_mismatch", "epoch", "native_close", "native_draw", "native_replace", "native_retire",
     "native_retry", "native_stale", "owner", "surface", "surface_callback",
     "surface_release", "timeout",
 })
@@ -255,12 +256,18 @@ def trace_state(events, engine="demo"):
             active = event.session
             last = active
             current = {"presented": set(), "invalid": set(), "retired": set(), "extents": {}, "latest": None,
-                       "ready": 0, "confirm": 0, "stored": 0, "frames": 0}
+                       "ready": 0, "confirm": 0, "stored": 0, "frames": 0,
+                       "stage": -1, "stage_receipts": 0, "pending_stage": False}
         require(event.session == active, "overlapping/stale session event")
+        if current["pending_stage"]:
+            require(event.kind == "ENTIS_STAGE", "Entis actual frame lacks adjacent stage receipt")
         if event.kind == "CLOSED":
-            require(event.fields == (1,) and current["ready"] == 1 and current["confirm"] == 1 and current["frames"] >= 4,
+            require(event.fields == (1,) and current["ready"] == 1 and current["confirm"] == (2 if engine == "entis" else 1) and current["frames"] >= (5 if engine == "entis" else 4),
                     "unclean close or missing generated frame/input witnesses")
             require(current["stored"] == (1 if engine == "ethornell" else 0), "missing actual direct store or unexpected Demo store")
+            if engine == "entis":
+                require(current["stage"] == 2 and current["stage_receipts"] == current["frames"],
+                        "missing exact generated Entis stage sequence")
             require(current["invalid"] == current["retired"] and current["presented"] <= current["retired"], "unretired native target at close")
             sessions.append(current)
             active = None
@@ -282,6 +289,23 @@ def trace_state(events, engine="demo"):
             current["presented"].add(epoch)
             current["frames"] += 1
             current["confirm"] += confirm
+            if engine == "entis":
+                current["pending_stage"] = True
+        elif event.kind == "ENTIS_STAGE":
+            require(engine == "entis" and current["pending_stage"] and index > 0,
+                    "unexpected Entis stage receipt")
+            prior = events[index - 1]
+            _, stage, revision = event.fields
+            require(prior.kind == "PRESENTED" and prior.epoch == epoch
+                    and epoch not in current["invalid"], "Entis stage without matching live frame")
+            confirm = prior.fields[1]
+            expected = 0 if current["stage"] < 0 else current["stage"] + confirm
+            require((current["stage"] >= 0 or confirm == 0)
+                    and stage == expected and revision == stage + 1 and stage <= 2,
+                    "Entis stage is stale, skipped or unanchored")
+            current["stage"] = stage
+            current["stage_receipts"] += 1
+            current["pending_stage"] = False
         elif event.kind == "READY":
             require(epoch in current["presented"] and epoch not in current["invalid"], "READY without live actual frame")
             current["ready"] += 1
@@ -324,6 +348,11 @@ def latest_live_present(events, session, after_epoch, previous_extent=None, engi
         expected = int(confirmed)
         if (current["ready"], current["confirm"], current["stored"]) != (1, expected, expected):
             return None
+    elif engine == "entis":
+        if (current["ready"] != 1 or current["pending_stage"] or
+                current["confirm"] != confirmed or current["stage"] != confirmed or
+                current["frames"] != current["stage_receipts"]):
+            return None
     else:
         require(current["ready"] == 1 and current["confirm"] == 1, "missing/duplicate initial ready/input receipt")
     if current["latest"] is None:
@@ -332,10 +361,10 @@ def latest_live_present(events, session, after_epoch, previous_extent=None, engi
     if event.epoch <= after_epoch or event.epoch in current["invalid"] or event.epoch in current["retired"]:
         return None
     extent = event.fields[2:]
-    minimum = (128, 96) if engine == "ethornell" else MIN_TEXTURE_EXTENT
+    minimum = (128, 96) if engine in {"ethornell", "entis"} else MIN_TEXTURE_EXTENT
     if (unconfirmed_frame and event.fields[1] != 0) or extent == previous_extent or any(v < low for v, low in zip(extent, minimum)):
         return None
-    if engine == "ethornell" and abs(3 * extent[0] - 4 * extent[1]) > 7:
+    if engine in {"ethornell", "entis"} and abs(3 * extent[0] - 4 * extent[1]) > 7:
         return None
     return cursor, event
 
@@ -379,8 +408,54 @@ def generated_color_diagnostic(image, extent, anchor=None):
     return result
 
 
+def entis_texture_box(image, stage, extent):
+    """Observe all independently authored logical cells in actual AVD pixels.
+    The two-pixel border of each scaled cell is excluded; sampled pixels are
+    exact RGB. This is a software-AVD display witness, not physical parity.
+    """
+    require(type(stage) is int and 0 <= stage <= 2, "unknown generated Entis stage")
+    fixture = Path(__file__).resolve().parent.parent / "entis-adapter/tests/fixtures/native_owner_scene.rgba.hex"
+    frames = fixture.read_text().splitlines()
+    require(len(frames) == 3 and all(len(bytes.fromhex(line)) == 192 for line in frames),
+            "invalid independent Entis oracle")
+    expected = Image.frombytes("RGBA", (8, 6), bytes.fromhex(frames[stage])).convert("RGB")
+    color = expected.getpixel((1, 1))
+    r, g, b = image.convert("RGB").split()
+    masks = [channel.point([255 if i == value else 0 for i in range(256)])
+             for channel, value in zip((r, g, b), color)]
+    anchor = ImageChops.multiply(ImageChops.multiply(masks[0], masks[1]), masks[2]).getbbox()
+    if not anchor:
+        return None
+    w, h = extent
+    aw, ah = anchor[2] - anchor[0], anchor[3] - anchor[1]
+    if (w < 128 or h < 96 or abs(3 * w - 4 * h) > 7 or
+            abs(aw - w * 6 / 8) > 4 or abs(ah - h * 4 / 6) > 4):
+        return None
+    # The oracle interior color encloses the central 6x4 cells. Infer the
+    # enclosing native surface bounds; then verify every cell incl black rim.
+    left = (anchor[0] + anchor[2] - w) // 2
+    top = (anchor[1] + anchor[3] - h) // 2
+    if left < 0 or top < 0 or left + w > image.width or top + h > image.height:
+        return None
+    rgb = image.convert("RGB")
+    for y in range(6):
+        for x in range(8):
+            x0, x1 = left + x * w // 8 + 2, left + (x + 1) * w // 8 - 2
+            y0, y1 = top + y * h // 6 + 2, top + (y + 1) * h // 6 - 2
+            if x1 <= x0 or y1 <= y0:
+                return None
+            want = expected.getpixel((x, y))
+            cell = rgb.crop((x0, y0, x1, y1))
+            # Exact byte comparison; no hardcoded success colors or mock image.
+            if ImageChops.difference(cell, Image.new("RGB", cell.size, want)).getbbox() is not None:
+                return None
+    return (left, top, left + w, top + h)
+
+
 def texture_box(image, right, extent, engine="demo"):
     """Independent generated-color witness, not a physical-GPU pixel oracle."""
+    if engine == "entis":
+        return entis_texture_box(image, right, extent)
     r, g, b = image.convert("RGB").split()
     high = [255 if i >= 240 else 0 for i in range(256)]
     low = [255 if i <= 15 else 0 for i in range(256)]
@@ -537,7 +612,7 @@ def wait_pixels_successor(adb, pid, cursor, session, after_epoch, previous_exten
             if found:
                 index, event, box = found
                 path.write_bytes(raw)
-                return (len(after) if engine == "ethornell" else index), event, box
+                return (len(after) if engine in {"ethornell", "entis"} else index), event, box
         time.sleep(.2)
     print(f"generated successor failure: session={session} after_epoch={after_epoch} previous_extent={previous_extent} landscape={landscape} right={right}\n{failure_receipts(latest)}", flush=True)
     if engine == "ethornell":
@@ -597,10 +672,67 @@ def run(args):
     verified = False
     try:
         adb.run("shell", "settings", "put", "system", "accelerometer_rotation", "0")
-        if args.engine == "ethornell":
+        if args.engine in {"ethornell", "entis"}:
             adb.label("Demo generated")
-            adb.label("Ethornell generated")
+            adb.label("Ethornell generated" if args.engine == "ethornell" else "Entis generated")
         for cycle in range(args.cycles):
+            if args.engine == "entis":
+                initial_cursor = cursor
+                adb.label("Start generated Entis")
+                cursor, ready = wait_event(adb, pid, cursor, lambda e: e.kind == "READY" and e.session > old_session)
+                cursor, first, box = wait_pixels_successor(
+                    adb, pid, initial_cursor, ready.session, 0, None, None, 0,
+                    args.output / f"cycle-{cycle:02d}-stage0.png", engine="entis", confirmed=0,
+                )
+                session, epoch, extent = first.session, first.epoch, first.fields[2:]
+                tap_cursor = cursor
+                adb.tap((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+                cursor, stage1, _ = wait_pixels_successor(
+                    adb, pid, tap_cursor, session, epoch - 1, None, None, 1,
+                    args.output / f"cycle-{cycle:02d}-stage1.png", engine="entis",
+                    confirmed=1, unconfirmed_frame=False,
+                )
+                require(stage1.epoch == epoch and stage1.fields[2:] == extent, "Entis tap changed target")
+                with Image.open(args.output / f"cycle-{cycle:02d}-stage1.png") as initial:
+                    require(initial.width != initial.height, "rotation requires real display")
+                    initial_landscape = initial.width > initial.height
+                rotation ^= 1
+                adb.run("shell", "settings", "put", "system", "user_rotation", rotation)
+                cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "INVALIDATED" and e.session == session and e.epoch == epoch)
+                cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "RETIRED" and e.session == session and e.epoch == epoch)
+                cursor, rotated, box = wait_pixels_successor(
+                    adb, pid, cursor, session, epoch, extent, not initial_landscape, 1,
+                    args.output / f"cycle-{cycle:02d}-rotated.png", engine="entis", confirmed=1,
+                )
+                epoch, extent = rotated.epoch, rotated.fields[2:]
+                key_cursor = cursor
+                adb.run("shell", "input", "keyevent", "KEYCODE_ENTER")
+                cursor, stage2, box = wait_pixels_successor(
+                    adb, pid, key_cursor, session, epoch - 1, None, not initial_landscape, 2,
+                    args.output / f"cycle-{cycle:02d}-stage2.png", engine="entis",
+                    confirmed=2, unconfirmed_frame=False,
+                )
+                require(stage2.epoch == epoch and stage2.fields[2:] == extent, "Entis Return changed target")
+                # A third edge must never advance or replay the neutral fixture.
+                adb.tap((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+                adb.run("shell", "input", "keyevent", "KEYCODE_ENTER")
+                time.sleep(.5)
+                active, state, _ = trace_state(actual_events(adb, pid), "entis")
+                require(active == session and state["stage"] == 2 and state["confirm"] == 2,
+                        "unexpected third Entis advance")
+                adb.run("shell", "input", "keyevent", "KEYCODE_HOME")
+                cursor, epoch = wait_home_retired(adb, pid, cursor, session, epoch, engine="entis")
+                adb.run("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
+                require(adb.text("shell", "pidof", PACKAGE).strip() == str(pid), "Entis process restarted")
+                cursor, resumed, _ = wait_pixels_successor(
+                    adb, pid, cursor, session, epoch, None, not initial_landscape, 2,
+                    args.output / f"cycle-{cycle:02d}-resumed.png", engine="entis", confirmed=2,
+                )
+                adb.label("Close native owner")
+                cursor, _ = wait_event(adb, pid, cursor, lambda e: e.kind == "CLOSED" and e.session == session and e.fields == (1,))
+                old_session = session
+                print(f"ANDROID_AVD_ENTIS_CYCLE=PASS cycle={cycle + 1} session={session} stage=2 advances=2", flush=True)
+                continue
             if args.engine == "ethornell":
                 initial_cursor = cursor
                 adb.label("Start generated Ethornell")
@@ -680,8 +812,14 @@ def run(args):
                 else:
                     adb.run("shell", "settings", "put", "system", name, value)
             adb.run("shell", "rm", "-f", "/sdcard/urgal-generated-ui.xml")
-    final_marker = "ANDROID_AVD_GENERATED_VULKAN" if args.engine == "demo" else "ANDROID_AVD_ETHORNELL_GENERATED_VULKAN"
-    print(f"{final_marker}=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}")
+    final_marker = {
+        "demo": "ANDROID_AVD_GENERATED_VULKAN",
+        "ethornell": "ANDROID_AVD_ETHORNELL_GENERATED_VULKAN",
+        "entis": "ANDROID_AVD_ENTIS_GENERATED_VULKAN",
+    }[args.engine]
+    coverage = (f" screen_frames={args.cycles * 5} logical_cells={args.cycles * 5 * 48}"
+                if args.engine == "entis" else "")
+    print(f"{final_marker}=PASS api=36 abi=x86_64 cycles={args.cycles} receipts={count}{coverage}")
 
 
 def main():
@@ -691,7 +829,7 @@ def main():
     parser.add_argument("--avd-name", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--engine", choices=("demo", "ethornell"), default="demo")
+    parser.add_argument("--engine", choices=("demo", "ethornell", "entis"), default="demo")
     parser.add_argument("--cycles", type=int, default=20)
     args = parser.parse_args()
     require(1 <= args.cycles <= (20 if args.engine == "demo" else 2), "invalid cycle bound")

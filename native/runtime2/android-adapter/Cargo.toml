@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 [features]
 default = []
 ethornell-generated = ["urgal-native-runtime/ethornell-upstream"]
+entis-generated = []
 
 [dependencies]
 urgal-native-runtime = { path = "..", default-features = false }

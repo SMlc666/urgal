@@ -128,6 +128,10 @@ class GeneratedControls(unittest.TestCase):
         self.assertIn("nativeInvalidate(session: Long, epoch: Long, platform: Boolean): Int", bridge)
         self.assertIn("nativeStartEthornell(session: Long): Int", bridge)
         self.assertIn("NativeGeneratedBridge_nativeStartEthornell(", native)
+        self.assertIn("nativeStartEntis(session: Long): Int", bridge)
+        self.assertIn("NativeGeneratedBridge_nativeStartEntis(", native)
+        self.assertIn('record(Log.INFO, "ENTIS_STAGE session=', plugin)
+        self.assertLess(native.index("self.queue.present(frame)"), native.index(".after_actual_present(&pending, confirm)"))
         self.assertIn('record(Log.INFO, "STORED session=', plugin)
         self.assertNotIn("Log.i(TAG,", plugin)
         observer = (Path(__file__).parent / "observe_generated_avd.py").read_text()
@@ -222,7 +226,12 @@ class GeneratedControls(unittest.TestCase):
         self.assertEqual(check_jni_symbols(nm(names), "demo"), 5)
         combined = names + [prefix + "StartEthornell"]
         self.assertEqual(check_jni_symbols(nm(combined), "ethornell-generated"), 6)
+        all_engines = combined + [prefix + "StartEntis"]
+        self.assertEqual(check_jni_symbols(nm(all_engines), "combined-generated"), 7)
         for profile, wrong in (("demo", combined), ("ethornell-generated", names),
+                               ("combined-generated", combined),
+                               ("combined-generated", all_engines + [all_engines[-1]]),
+                               ("ethornell-generated", all_engines),
                                ("ethornell-generated", combined + [combined[-1]]),
                                ("ethornell-generated", combined + ["Java_unexpected"])):
             with self.assertRaises(ValueError):
@@ -266,6 +275,41 @@ class GeneratedControls(unittest.TestCase):
             parse_log("".join(raw[:3]+raw[4:]),456)
         with self.assertRaisesRegex(RuntimeError,"store"):
             validate_trace(expected[:3]+expected[4:],2,"ethornell")
+
+    def test_native_entis_actual_frame_stage_and_exact_oracle_pixels(self):
+        e = lambda kind, *fields: Event(kind, 1, fields)
+        first = [
+            e("PRESENTED", 1, 0, 320, 240), e("ENTIS_STAGE", 1, 0, 1),
+            e("READY", 1, 0),
+            e("PRESENTED", 1, 1, 320, 240), e("ENTIS_STAGE", 1, 1, 2),
+        ]
+        trace = first + [
+            e("INVALIDATED", 1), e("RETIRED", 1),
+            e("PRESENTED", 2, 0, 480, 360), e("ENTIS_STAGE", 2, 1, 2),
+            e("PRESENTED", 2, 1, 480, 360), e("ENTIS_STAGE", 2, 2, 3),
+            e("INVALIDATED", 2), e("RETIRED", 2),
+            e("PRESENTED", 3, 0, 480, 360), e("ENTIS_STAGE", 3, 2, 3),
+            e("INVALIDATED", 3), e("RETIRED", 3), e("CLOSED", 1),
+        ]
+        self.assertEqual(validate_trace(trace, 1, "entis"), len(trace))
+        for wrong in (
+            trace[:4] + trace[5:],  # missing adjacent actual stage
+            trace[:4] + [e("ENTIS_STAGE", 1, 2, 3)] + trace[5:],  # skipped stage
+            trace[:8] + [e("ENTIS_STAGE", 2, 2, 3)] + trace[9:],  # advance without input
+            trace[:10] + [e("ENTIS_STAGE", 1, 2, 3)] + trace[11:],  # stale epoch
+        ):
+            with self.assertRaises(RuntimeError):
+                validate_trace(wrong, 1, "entis")
+        self.assertIsNone(latest_live_present(first[:-1], 1, 0, None, "entis", 1, False))
+        self.assertEqual(latest_live_present(first, 1, 0, None, "entis", 1, False), (4, first[3]))
+        for stage, color in enumerate(("#903020", "#306060", "#407060")):
+            screen = Image.new("RGB", (400, 300), "white")
+            screen.paste("black", (40, 30, 360, 270))
+            screen.paste(color, (80, 70, 320, 230))
+            self.assertEqual(texture_box(screen, stage, (320, 240), "entis"), (40, 30, 360, 270))
+            self.assertIsNone(texture_box(screen, (stage + 1) % 3, (320, 240), "entis"))
+            screen.putpixel((60, 50), (1, 0, 0))  # wrong retained black rim pixel
+            self.assertIsNone(texture_box(screen, stage, (320, 240), "entis"))
 
     def test_actual_939_store_trace_needs_real_yellow_and_reports_bounded_pixel_evidence(self):
         e = lambda kind, *fields: Event(kind, 1, fields)

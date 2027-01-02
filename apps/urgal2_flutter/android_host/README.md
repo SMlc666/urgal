@@ -37,18 +37,18 @@ ANativeWindow reference, render device, current epoch, submission and drain.
 
 The generated method channel `org.urgal/native2-generated` accepts only:
 
-- `start {engine,width,height}`: explicit immutable `demo` or `ethornell`,
+- `start {engine,width,height}`: explicit immutable `demo`, `ethornell`, or `entis`,
   positive physical pixels up to 4096. Demo uses 16:9 (minimum 128x72),
-  Ethornell the authored 4:3 (minimum 128x96). Returns exactly
-  `sessionId` and `textureId` only after actual native draw/present status 0.
+  Ethornell and Entis the authored 4:3 (minimum 128x96). Returns exactly
+  `sessionId` and `textureId` only after the qualifying actual native draw/present (0 for Demo/Ethornell, 9 for Entis stage 0).
   The direct engine requires the locked native `ethornell-generated` feature
-  and sixth JNI method `nativeStartEthornell`.
+  and sixth JNI method `nativeStartEthornell`. The official combined-generated profile enables the seventh JNI method `nativeStartEntis`.
 - `confirm {sessionId}`: one discrete tap or Return edge, only ready and focused;
   returns `true` only after actual same-epoch present. A stale/busy/error
   request does not replay; bounded transient retry may retain an edge only
   within the exact valid epoch and native retry promises no consumption.
   The direct Ethornell choice admits only one generated input; native status
-  8 proves its actual upstream store and presentation before returning success.
+  8 proves its actual upstream store and presentation before returning success. Entis accepts two authored advances; native status 10/11 proves the corresponding actual VM stage/presentation, not a save. Host refuses a third edge.
 - `resize {sessionId,width,height}`: retires any old target before changing
   producer extent, then requests a fresh higher-epoch present; zero suspends
   and returns only after retirement. No old draw is admitted after invalidation.
@@ -71,7 +71,7 @@ one bounded same-epoch follow-up after 16 ms sends confirm=false. Status 5
 proves drain/drop with poisoned play; do not replace/resume, close the owner.
 Status 6/7 proves owner dropped with poisoned/unverified close, allowing producer
 release and thread shutdown, never a clean success. Status 8 is accepted only
-for the one pending direct input. Direct input interruption fails/retire-closes
+for the one pending Ethornell input. Entis statuses 9/10/11 are actual presented stage 0/1/2. A no-input draw must retain the exact prior stage; a confirm must advance by one. Direct input interruption fails/retire-closes
 rather than replaying across surface epochs. Global positive
 session IDs never reuse; epochs monotonically increase per session. No new
 session after unconfirmed teardown or sticky native quarantine.
@@ -83,7 +83,7 @@ first `READY session=N epoch=M texture=T`, `INVALIDATED session=N epoch=M`
 `CLOSED session=N clean=0|1` (clean=1 iff no previous poison/release failure).
 Direct only: `STORED session=N epoch=M` follows actual status 8 in the current
 epoch. Intermediate direct status 4 logs only actual PRESENTED confirm=0;
-neither READY nor STORED is inferred.
+neither READY nor STORED is inferred. Entis logs `ENTIS_STAGE session=N epoch=M stage=0|1|2 revision=1|2|3` immediately after the paired actual PRESENTED receipt; it never logs STORED.
 These are emitted only after exact JNI success and current generation checks,
 not from texture allocation; generated pixel/physical-device witnesses remain
 independently required.
@@ -93,7 +93,7 @@ Android source test; copy it into the Android build stage's tests explicitly,
 not the existing Linux test set. It covers a layout/lifecycle change while busy,
 then canceled receipt, one bounded non-input retry and no confirm replay.
 It also covers the generated engine selector, compact authored aspect ratios,
-and the one-shot direct input/immutable choice with explicitly mocked method
+and the one-shot Ethornell input, two-step Entis input and immutable choice with explicitly mocked method
 channel receipts. The actual Vulkan, upstream store, native lifecycle and
 Android product still require the independent hosted emulator/device gates.
 
@@ -104,7 +104,7 @@ acceptance remain separate.
 
 ## Acceptance status
 
-Source-only optional direct engine slice. Exact six JNI names and statuses
+Source-only optional direct engine slice. Exact seven JNI names and statuses
 were coordinated with the native adapter. The Flutter SurfaceProducer methods
 were checked against the pinned SDK's official Java source. The local standalone
 Dart 3.14.4 formatter parses the changed Dart sources, but the cloud lacks the

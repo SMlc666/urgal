@@ -34,12 +34,13 @@ for the native player, shell invocation, or arbitrary launch arguments.
 ## Session contract
 
 One child per active session. Positive canonical monotonic IDs fit signed i64.
-The visible Demo, Siglus and Ethornell choices can also be selected with F1,
-F2 and F3. The active generation captures the choice before starting, and
-selection is disabled until that exact child has retired. Launch the same
+The visible Demo, Siglus, Ethornell, Hy and Entis generated choices can also be
+selected with F1–F5, respectively. The active generation captures the choice
+before starting, and selection is disabled until that exact child has retired.
+Launch the same
 `/absolute/bundle/libexec/urgal-native-runtime window-player --session-id <id>`
 with exactly one fixed enum argument: `--generated`, `--generated-siglus`,
-or `--generated-ethornell`.
+`--generated-ethornell`, `--generated-hy` or `--generated-entis`.
 Only stdout lines `URGAL/1 READY <id>` and `URGAL/1 CLOSED <id>` are accepted
 in this order (one each; maximum 128 bytes including LF). A terminal
 `URGAL/1 ERROR <id> PLAYER_FAILED` is failure. Stale/duplicate/oversized or
@@ -57,10 +58,11 @@ successful play. Native-window close may complete naturally. Only READY +
 CLOSED + exit 0 updates history once, after the atomic save succeeds.
 
 The original demo history remains `$XDG_DATA_HOME/urgal2/library-v1.json` or
-`$HOME/.local/share/urgal2/library-v1.json`. Siglus and Ethornell use separate
-`library-siglus-v1.json` and `library-ethornell-v1.json` files in the same
-application directory, with the unchanged strict generated v1 schema and
-independent counts/UTC timestamps. Native generated fixture resources and
+`$HOME/.local/share/urgal2/library-v1.json`. Siglus, Ethornell, Hy and Entis use
+separate `library-siglus-v1.json`, `library-ethornell-v1.json`,
+`library-hy-v1.json` and `library-entis-v1.json` files in the same application
+directory, with the unchanged strict generated v1 schema and independent
+counts/UTC timestamps. Native generated fixture resources and
 stores are also freshly owner-isolated; this is not commercial game-save
 persistence. Invalid existing
 files refuse rather than silently replacing them. Writes use a temporary
@@ -72,10 +74,11 @@ bounds, overlap and generation rejection, cancellation, malformed status,
 crash/timeouts, commit errors, schema and persistence. The prior generated-demo
 13-test baseline is preserved. Three new tests cover direct choice ownership,
 matching bounded generated diagnostics and separate history files (16 total).
-The exact official standalone Dart 3.14.4 formatter parses the changed source;
-the pure Dart history/diagnostic controls execute locally. The complete Flutter
-analyzer, 16 widget/unit tests and integrated real native windows are formal
-hosted acceptance for the new choices, not claimed by standalone Dart checks.
+The Entis choice extends the existing 16 widget/unit tests to verify its
+distinct history, F5 selection, active-generation selection refusal and bounded
+typed diagnostics. The complete Flutter analyzer, widget/unit tests and
+integrated real native windows remain formal hosted acceptance for this addition;
+the source changes alone do not establish a successful bundle run.
 
 ## Hosted real shell acceptance (source ready; not yet run)
 
@@ -115,6 +118,16 @@ commit and actual child/window retirement. The actual shell is then closed and
 reopened with the same isolated data to verify count 2. No direct native
 launch outside the shell, fake process/status, per-frame Dart IPC, or retrying
 input to fabricate a successful frame. A sample parser mismatch fails.
+
+For Entis the same owned shell harness starts two further generated sessions
+with the fixed `--generated-entis` argument, confirms selection remains pinned
+while active, and uses the existing native Entis independent full RGB pixel
+witness for all three generated stages (six 320×240 XWD images). Each session
+exercises two real Return advances; one closes via Flutter Close, one via
+native Alt+F4. It requires the exact native adapter/stage/retirement diagnostics,
+clean process retirement, and count 2 after shell restart, while every
+inactive generated history stays byte-identical (including absence). This is a generated desktop witness;
+it does not claim real title, physical GPU, Android or general Entis parity.
 
 The test executes once with `WGPU_BACKEND=vulkan` plus the verified signed
 Mesa lavapipe ICD, and once with `WGPU_BACKEND=gl` plus software GL. Its

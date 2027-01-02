@@ -212,6 +212,8 @@ class _DemoShelfState extends State<DemoShelf> {
             _select(GeneratedEngine.ethornell),
         const SingleActivator(LogicalKeyboardKey.f4): () =>
             _select(GeneratedEngine.hy),
+        const SingleActivator(LogicalKeyboardKey.f5): () =>
+            _select(GeneratedEngine.entis),
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Urgal / Library')),

@@ -40,7 +40,7 @@ void main() {
               'XDG_DATA_HOME': temp.path,
             }, engine: engine),
         };
-        expect(files.values.map((f) => f.file.path).toSet().length, 4);
+        expect(files.values.map((f) => f.file.path).toSet().length, 5);
         expect(
           files[GeneratedEngine.demo]!.file.path,
           '${temp.path}/urgal2/library-v1.json',
@@ -48,6 +48,10 @@ void main() {
         expect(
           files[GeneratedEngine.hy]!.file.path,
           '${temp.path}/urgal2/library-hy-v1.json',
+        );
+        expect(
+          files[GeneratedEngine.entis]!.file.path,
+          '${temp.path}/urgal2/library-entis-v1.json',
         );
         final now = DateTime.utc(2027, 1, 1);
         await files[GeneratedEngine.hy]!.save(
@@ -76,6 +80,25 @@ void main() {
           2,
         );
         expect((await files[GeneratedEngine.hy]!.load()).completedSessions, 1);
+        expect(
+          (await files[GeneratedEngine.entis]!.load()).completedSessions,
+          0,
+        );
+        await files[GeneratedEngine.entis]!.save(
+          const DemoLibrary().completed(now).completed(now).completed(now),
+        );
+        for (final entry in [
+          (GeneratedEngine.demo, 0),
+          (GeneratedEngine.siglus, 1),
+          (GeneratedEngine.ethornell, 2),
+          (GeneratedEngine.hy, 1),
+          (GeneratedEngine.entis, 3),
+        ]) {
+          expect(
+            (await files[entry.$1]!.load()).completedSessions,
+            entry.$2,
+          );
+        }
       } finally {
         await temp.delete(recursive: true);
       }

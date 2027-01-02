@@ -23,6 +23,79 @@ use std::{
     time::{Duration, Instant},
 };
 use urgal_native_runtime::{Extent, FixtureRenderer, Session, TargetGate};
+#[cfg(feature = "entis-generated")]
+use urgal_native_runtime::entis::{GeneratedEntis, PreparedEntisFrame, WindowRenderer};
+
+#[derive(Clone, Copy)]
+enum EngineSelection {
+    Demo,
+    #[cfg(feature = "ethornell-generated")]
+    Ethornell,
+    #[cfg(feature = "entis-generated")]
+    Entis,
+}
+
+#[cfg(feature = "entis-generated")]
+struct EntisOwner {
+    game: GeneratedEntis,
+    renderer: Option<WindowRenderer>,
+}
+
+#[cfg(feature = "entis-generated")]
+impl EntisOwner {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            game: GeneratedEntis::open()?,
+            renderer: None,
+        })
+    }
+    fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        extent: Extent,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        confirm: bool,
+    ) -> Result<PreparedEntisFrame> {
+        let renderer = self
+            .renderer
+            .get_or_insert_with(|| WindowRenderer::new(device, format));
+        renderer.resize_format(device, format)?;
+        let pending = self.game.prepare(confirm)?;
+        renderer.encode(device, encoder, view, extent, &pending)?;
+        Ok(pending)
+    }
+    fn after_actual_present(&mut self, pending: &PreparedEntisFrame, confirm: bool) -> Result<i32> {
+        self.renderer
+            .as_mut()
+            .context("missing Entis GPU renderer")?
+            .after_present(pending)?;
+        let receipt = self.game.after_present(pending)?;
+        ensure!(
+            receipt.request.revision == receipt.stage + 1,
+            "Entis generated stage/revision changed"
+        );
+        if confirm {
+            ensure!(
+                receipt.changed_revision && !receipt.first_ready && receipt.stage > 0,
+                "Entis missing authored advance"
+            );
+        } else {
+            ensure!(
+                receipt.first_ready == receipt.changed_revision,
+                "unexpected Entis revision without input"
+            );
+        }
+        match receipt.stage {
+            0 => Ok(ENTIS_STAGE_ZERO),
+            1 => Ok(ENTIS_STAGE_ONE),
+            2 => Ok(ENTIS_STAGE_TWO),
+            _ => anyhow::bail!("unqualified authored Entis stage"),
+        }
+    }
+}
+
 
 // Public NDK native_window_jni.h/native_window.h ABI. JNIEnv and jobject are
 // opaque here; the only native use of the Java Surface is fromSurface while
@@ -68,7 +141,7 @@ impl Drop for WindowRef {
 struct LiveSurface {
     epoch: u64,
     surface: wgpu::Surface<'static>,
-    #[cfg(feature = "ethornell-generated")]
+    #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
     format: wgpu::TextureFormat,
     renderer: Option<FixtureRenderer>,
     window: WindowRef,
@@ -90,6 +163,8 @@ struct Owner {
     draw_right: bool,
     #[cfg(feature = "ethornell-generated")]
     direct: Option<DirectEthornell>,
+    #[cfg(feature = "entis-generated")]
+    entis: Option<EntisOwner>,
 }
 
 static LIFE: Mutex<Lifetime> = Mutex::new(Lifetime::new());
@@ -117,14 +192,20 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 // explicitly reconcile these states before enabling the direct choice.
 #[cfg(feature = "ethornell-generated")]
 const DIRECT_FOLLOWUP: i32 = 4;
-#[cfg(feature = "ethornell-generated")]
+#[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
 const DIRECT_RETIRED_POISONED: i32 = 5;
-#[cfg(feature = "ethornell-generated")]
+#[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
 const DIRECT_CLOSED_POISONED: i32 = 6;
 #[cfg(feature = "ethornell-generated")]
 const DIRECT_CLOSE_UNVERIFIED: i32 = 7;
 #[cfg(feature = "ethornell-generated")]
 const DIRECT_INPUT_STORED: i32 = 8;
+#[cfg(feature = "entis-generated")]
+const ENTIS_STAGE_ZERO: i32 = 9;
+#[cfg(feature = "entis-generated")]
+const ENTIS_STAGE_ONE: i32 = 10;
+#[cfg(feature = "entis-generated")]
+const ENTIS_STAGE_TWO: i32 = 11;
 
 fn status(id: u64, epoch: u64) -> i32 {
     LIFE.lock()
@@ -137,9 +218,7 @@ fn quarantine(id: u64) {
 }
 
 impl Owner {
-    fn prepare(id: u64, direct: bool) -> Result<Self> {
-        #[cfg(not(feature = "ethornell-generated"))]
-        ensure!(!direct, "direct engine feature absent");
+    fn prepare(id: u64, _engine: EngineSelection) -> Result<Self> {
         // Only Vulkan is admitted. No environment override or GLES fallback.
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
@@ -183,19 +262,26 @@ impl Owner {
             origin,
             draw_right: false,
             #[cfg(feature = "ethornell-generated")]
-            direct: direct.then(DirectEthornell::default),
+            direct: matches!(_engine, EngineSelection::Ethornell).then(DirectEthornell::default),
+            #[cfg(feature = "entis-generated")]
+            entis: if matches!(_engine, EngineSelection::Entis) {
+                Some(EntisOwner::new()?)
+            } else {
+                None
+            },
         })
     }
 
     fn is_direct(&self) -> bool {
         #[cfg(feature = "ethornell-generated")]
-        {
-            self.direct.is_some()
+        if self.direct.is_some() {
+            return true;
         }
-        #[cfg(not(feature = "ethornell-generated"))]
-        {
-            false
+        #[cfg(feature = "entis-generated")]
+        if self.entis.is_some() {
+            return true;
         }
+        false
     }
 
     /// The caller holds GPU_OPERATION, owns the JNI call's WindowRef and has
@@ -236,7 +322,7 @@ impl Owner {
         let target = LiveSurface {
             epoch,
             surface,
-            #[cfg(feature = "ethornell-generated")]
+            #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
             format: config.format,
             renderer,
             window,
@@ -261,6 +347,16 @@ impl Owner {
         confirm: bool,
     ) -> Result<i32> {
         ensure!(!self.lost.load(Ordering::Acquire), "Vulkan device lost");
+        #[cfg(feature = "entis-generated")]
+        if let Some(entis) = &self.entis {
+            if extent.width < 128
+                || extent.height < 96
+                || !WindowRenderer::drawable(extent)
+                || (confirm && (!entis.game.ready() || entis.game.stage() >= 2))
+            {
+                return Ok(INVALID);
+            }
+        }
         if !window.matches_extent(extent) {
             return Ok(REPLACE);
         }
@@ -344,6 +440,19 @@ impl Owner {
                 } else {
                     None
                 };
+                #[cfg(feature = "entis-generated")]
+                let entis_frame = if let Some(entis) = self.entis.as_mut() {
+                    Some(entis.encode(
+                        &self.device,
+                        target.format,
+                        extent,
+                        &mut encoder,
+                        &view,
+                        confirm,
+                    )?)
+                } else {
+                    None
+                };
                 if !direct_mode {
                     target
                         .renderer
@@ -385,6 +494,15 @@ impl Owner {
                         Presented::InputStored => DIRECT_INPUT_STORED,
                         Presented::Followup => DIRECT_FOLLOWUP,
                     });
+                }
+                #[cfg(feature = "entis-generated")]
+                if let Some(pending) = entis_frame {
+                    OperationPhase::set(9);
+                    return self
+                        .entis
+                        .as_mut()
+                        .context("Entis owner vanished before actual present")?
+                        .after_actual_present(&pending, confirm);
                 }
                 Ok(OK)
             })
@@ -458,6 +576,13 @@ impl Owner {
                 return Ok(DIRECT_RETIRED_POISONED);
             }
         }
+        #[cfg(feature = "entis-generated")]
+        if self.entis.is_some()
+            && LIFE.lock().map_or(true, |life| life.is_quarantined(self.id))
+        {
+            quarantine(self.id);
+            return Ok(DIRECT_RETIRED_POISONED);
+        }
         Ok(OK)
     }
     fn can_close(&self) -> bool {
@@ -506,7 +631,7 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
     _this: *mut c_void,
     id: i64,
 ) -> i32 {
-    start_owner(id, false)
+    start_owner(id, EngineSelection::Demo)
 }
 
 // Opt-in generated direct renderer. Future host code must negotiate this
@@ -518,10 +643,20 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
     _this: *mut c_void,
     id: i64,
 ) -> i32 {
-    start_owner(id, true)
+    start_owner(id, EngineSelection::Ethornell)
 }
 
-fn start_owner(id: i64, direct: bool) -> i32 {
+#[cfg(feature = "entis-generated")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBridge_nativeStartEntis(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    id: i64,
+) -> i32 {
+    start_owner(id, EngineSelection::Entis)
+}
+
+fn start_owner(id: i64, engine: EngineSelection) -> i32 {
     boundary(id, |id| {
         OWNER_SLOT.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -532,7 +667,7 @@ fn start_owner(id: i64, direct: bool) -> i32 {
             if admission != OK {
                 return admission;
             }
-            match Owner::prepare(id, direct) {
+            match Owner::prepare(id, engine) {
                 Ok(owner) => {
                     *slot = Some(owner);
                     OK
@@ -693,16 +828,27 @@ pub extern "system" fn Java_org_urgal_player_preview_native2_NativeGeneratedBrid
                 } else {
                     None
                 };
+            #[cfg(not(feature = "ethornell-generated"))]
+            #[cfg(feature = "entis-generated")]
+            let direct_clean: Option<bool> = None;
+            #[cfg(feature = "entis-generated")]
+            let direct_clean =
+                if let Some(mut entis) = slot.as_mut().and_then(|owner| owner.entis.take()) {
+                    entis.game.close();
+                    Some(true)
+                } else {
+                    direct_clean
+                };
             drop(slot.take());
-            #[cfg(feature = "ethornell-generated")]
+            #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
             let direct_clean = direct_clean
                 .map(|clean| clean && LIFE.lock().is_ok_and(|life| !life.is_quarantined(id)));
-            #[cfg(feature = "ethornell-generated")]
+            #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
             if direct_clean == Some(false) {
                 quarantine(id);
             }
             let result = LIFE.lock().map_or(QUARANTINED, |mut life| life.finish(id));
-            #[cfg(feature = "ethornell-generated")]
+            #[cfg(any(feature = "ethornell-generated", feature = "entis-generated"))]
             if result == OK && direct_clean == Some(false) {
                 return DIRECT_CLOSED_POISONED;
             }
