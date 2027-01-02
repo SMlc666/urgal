@@ -13,6 +13,14 @@ gitlinks, or discard #51 records for the sake of this migration.
 
 ## 1. Source ownership and retirement
 
+Godot remains the compatibility runtime for existing launchers and a source
+oracle for migration tests. Production Rust workspaces under `native/runtime2/`
+keep their own dependency graphs. The CI layout check rejects Godot bindings
+and legacy host cores in their locked dependencies, including those of the
+Android, Entis, and Ethornell adapters. Native codec reuse and the separate
+Godot regression and packaging workflows continue through their existing entry
+points.
+
 | Layer | Existing source | Migration decision |
 |---|---|---|
 | Stable native seam | `native/include/urgal_core_api.h`, `urgal_vfs_api.h`, `native/cores/host/src/{abi,instance,render,vfs}.rs`, `native/src/urgal_core_loader.cpp` | Keep for legacy/independent plugin clients; versioned ABI, instance lifecycle, typed event/clock, exact borrowed-view releases, VFS ownership and save-writer leases are useful semantics. Do not impose the entire ABI/IR on upstreams that have their own embedded host. |
