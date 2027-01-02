@@ -16,6 +16,17 @@ CARGO = ("cargo", "+1.101.0")
 OFFICIAL = "host_owns_device_encoder_and_submission"
 SESSION = "public_sessions_have_independent_saves_clocks_frames_and_pcm"
 DIRECT = "direct_target_uses_upstream_generated_save_bootstrap_and_pcm"
+TIMED = "direct_target_replays_portable_authored_timed_fixture"
+TIMED_VULKAN_RECEIPT = (
+    "ETHORNELL_PORTABLE_TIMED_REPLAY_PASS backend=Vulkan type=Cpu "
+    "steps=13 frames=12 pixels=5760000 changed=1,3,4,5,6,7,8,9,10,12 "
+    "retained=2,11 closed=1"
+)
+CACHED = "generated_cached_transition_and_fused_bitmap_replay"
+CACHED_VULKAN_RECEIPT = (
+    "ETHORNELL_CACHED_TRANSITION_PASS backend=Vulkan pixels=76800 "
+    "cached=112,3,3,255 fused=111,2,2,255"
+)
 ADAPTER = Path(__file__).resolve().parent
 
 
@@ -49,6 +60,16 @@ def validate_test_receipt(out, expected):
                 r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s",
                 summaries[0]) is not None,
             f"missing exact executed fixture receipt: {expected}")
+
+
+def validate_timed_replay(out):
+    require(out.splitlines().count(TIMED_VULKAN_RECEIPT) == 1,
+            "no exact Vulkan portable timed replay witness")
+
+
+def validate_cached_replay(out):
+    require(out.splitlines().count(CACHED_VULKAN_RECEIPT) == 1,
+            "no exact Vulkan cached and fused transition witness")
 
 
 def cargo_fixture(cwd, env, selection, name):
@@ -111,6 +132,8 @@ def main():
         require(direct.splitlines().count(
             "ETHORNELL_DIRECT_GPU backend=Vulkan type=Cpu adapter=llvmpipe") == 1,
             "no actual software Vulkan adapter witness")
+        timed = cargo_fixture(ADAPTER, env, ["--test", "upstream_embedded"], TIMED)
+        validate_timed_replay(timed)
         command([*CARGO, "clippy", "--locked", "--all-targets", "--features", "generated-player",
                  "--", "-D", "warnings"], ADAPTER, env, 900)
         interactive = cargo_fixture(ADAPTER, env, ["--features", "generated-player", "--test", "interactive_player"],
@@ -126,6 +149,9 @@ def main():
         require(colored.splitlines().count(
             "ETHORNELL_AUTHORED_DEADLINE_PASS backend=Vulkan retained_pixels=76800 due_pixels=76800") == 1,
             "no actual pre-deadline retained and due-frame GPU witness")
+        cached = cargo_fixture(ADAPTER, env, ["--features", "generated-player", "--test", "interactive_player"],
+                                CACHED)
+        validate_cached_replay(cached)
         require_hash(ADAPTER / "Cargo.lock", ADAPTER_LOCK_SHA)
     print(f"ETHORNELL_NATIVE2_GATE=PASS upstream={REV} official=2 direct=1", flush=True)
 

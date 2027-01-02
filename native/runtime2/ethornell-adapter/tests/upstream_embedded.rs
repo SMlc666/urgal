@@ -147,3 +147,176 @@ fn direct_target_uses_upstream_generated_save_bootstrap_and_pcm() {
     drop(game);
     assert_eq!(Arc::strong_count(&store), 1);
 }
+
+// The exact generated BP from native bridge timed_fixture(128, false).
+// This is the portable raw-128 timed fade, not the native F0/RGBX path.
+const TIMED_RAW128_BP: [u8; 118] = [
+    0x00, 0x0a, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 0x01, 0x90, 0x11, 0x00, 0x0a, 0x02, 0x00,
+    0x00, 0xc8, 0x00, 0x90, 0x13, 0x00, 0x0a, 0x90, 0x40, 0x00, 0x01, 0x00, 0x01, 0x90, 0x4c, 0x80,
+    0x5f, 0x00, 0x0b, 0x01, 0x20, 0x03, 0x01, 0x58, 0x02, 0x00, 0x01, 0x90, 0x11, 0x00, 0x0b, 0x02,
+    0x00, 0xc8, 0x00, 0x00, 0x90, 0x13, 0x90, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x01, 0x80,
+    0x00, 0x01, 0x00, 0x01, 0x00, 0x64, 0x90, 0x56, 0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x01, 0x90,
+    0x54, 0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x01, 0x80, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x90, 0x22, 0x80, 0x5f, 0x80, 0x5f, 0x02, 0x00, 0x00, 0x00, 0x80, 0x90,
+    0x51, 0x80, 0x5f, 0x80, 0x5f, 0x17,
+];
+
+#[test]
+fn direct_target_replays_portable_authored_timed_fixture() {
+    use std::time::Duration;
+
+    const WIDTH: u32 = 800;
+    const HEIGHT: u32 = 600;
+    const ROW: u32 = WIDTH * 4;
+    const PADDED_ROW: u32 =
+        ROW.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    const SIZE: wgpu::Extent3d = wgpu::Extent3d {
+        width: WIDTH,
+        height: HEIGHT,
+        depth_or_array_layers: 1,
+    };
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    const WAIT: Duration = Duration::from_secs(10);
+
+    // The complete ARC20 has the same FNV-1a and SHA-256 identities as
+    // the old test, not just the same title or nominal sequence.
+    let mut archive = [0; 262];
+    archive[..12].copy_from_slice(b"BURIKO ARC20");
+    archive[12..16].copy_from_slice(&1u32.to_le_bytes());
+    archive[16..23].copy_from_slice(b"ipl._bp");
+    archive[116..120].copy_from_slice(&(TIMED_RAW128_BP.len() as u32).to_le_bytes());
+    archive[144..].copy_from_slice(&TIMED_RAW128_BP);
+    let fnv = archive.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    });
+    assert_eq!(fnv, 0xe87239360c003d98);
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let info = adapter.get_info();
+    if std::env::var_os("URGAL_ETHORNELL_REQUIRE_SOFTWARE_VULKAN").is_some() {
+        assert_eq!(info.backend, wgpu::Backend::Vulkan);
+        assert_eq!(info.device_type, wgpu::DeviceType::Cpu);
+        assert!(info.name.to_ascii_lowercase().contains("llvmpipe"));
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut game = EthornellSession::open(
+        HostConfig::new("game", "user"),
+        "system.arc:ipl._bp",
+        Arc::new(Files(Arc::from(archive))),
+        Arc::new(Saves::default()),
+        Vec::new(),
+        EthornellGraphics {
+            device: &device,
+            queue: &queue,
+            format: FORMAT,
+            width: WIDTH,
+            height: HEIGHT,
+        },
+    )
+    .unwrap();
+    assert_eq!(game.logical_size(), [WIDTH, HEIGHT]);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Ethornell portable timed fixture target"),
+        size: SIZE,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test-only Ethornell portable timed readback"),
+        size: u64::from(PADDED_ROW * HEIGHT),
+        mapped_at_creation: false,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    });
+
+    // EthornellSession::step rejects any CPU frame returned by upstream.
+    // Readback is a test-only copy from the real downstream wgpu target.
+    game.step(0).unwrap();
+    assert!(!game.is_closed());
+    let mut changed = Vec::new();
+    let mut previous_pixel = None;
+    let mut pixels_checked = 0u32;
+    for tick in 1u32..=13 {
+        game.step(u64::from(tick) * 16_000_000).unwrap();
+        assert_eq!(game.is_closed(), tick == 13, "quit at unexpected tick");
+        if tick == 13 {
+            break;
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        game.render_to(&view, &mut encoder).unwrap();
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(PADDED_ROW),
+                    rows_per_image: Some(HEIGHT),
+                },
+            },
+            SIZE,
+        );
+        let submission = queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |value| {
+                tx.send(value).unwrap();
+            });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(WAIT),
+            })
+            .unwrap();
+        rx.recv_timeout(WAIT).unwrap().unwrap();
+
+        let green = match tick {
+            3..=10 => ((tick - 2) * 25) as u8,
+            11 => 200,
+            _ => 0,
+        };
+        let expected = [200 - green, green, 0, 255];
+        {
+            let mapped = readback.slice(..).get_mapped_range().unwrap();
+            assert_eq!(mapped.len(), (PADDED_ROW * HEIGHT) as usize);
+            let (rows, padding) = mapped.as_chunks::<{ PADDED_ROW as usize }>();
+            assert!(padding.is_empty());
+            for (y, row) in rows.iter().enumerate() {
+                let (pixels, tail) = row[..ROW as usize].as_chunks::<4>();
+                assert!(tail.is_empty());
+                for (x, pixel) in pixels.iter().enumerate() {
+                    assert_eq!(
+                        *pixel, expected,
+                        "authored frame tick {tick}, pixel ({x},{y})"
+                    );
+                    pixels_checked += 1;
+                }
+            }
+            // The full frame was just checked uniform, so this sample
+            // determines visible frame change, not a private dirty event.
+            let actual: [u8; 4] = mapped[..4].try_into().unwrap();
+            if previous_pixel.replace(actual) != Some(actual) {
+                changed.push(tick);
+            }
+        }
+        readback.unmap();
+    }
+    assert_eq!(changed, [1, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
+    assert_eq!(pixels_checked, 12 * WIDTH * HEIGHT);
+    println!(
+        "ETHORNELL_PORTABLE_TIMED_REPLAY_PASS backend={:?} type={:?} steps=13 frames=12 pixels={pixels_checked} changed=1,3,4,5,6,7,8,9,10,12 retained=2,11 closed=1",
+        info.backend, info.device_type,
+    );
+}

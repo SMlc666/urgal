@@ -2,7 +2,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from subprocess import CompletedProcess
-from ci_gate import validate_test_receipt, command, cargo_fixture, OFFICIAL
+from ci_gate import (validate_test_receipt, command, cargo_fixture, OFFICIAL,
+                     TIMED_VULKAN_RECEIPT, validate_timed_replay,
+                     CACHED_VULKAN_RECEIPT, validate_cached_replay)
 
 
 class TestReceipt(unittest.TestCase):
@@ -56,6 +58,40 @@ class TestReceipt(unittest.TestCase):
     def test_reject_ambiguous(self):
         with self.assertRaises(RuntimeError):
             validate_test_receipt(self.pass_output.replace("1 passed", "2 passed"), OFFICIAL)
+
+
+class TestTimedReplayReceipt(unittest.TestCase):
+    def test_exact_timed_software_vulkan(self):
+        validate_timed_replay(f"runner log\n{TIMED_VULKAN_RECEIPT}\n")
+
+    def test_reject_missing_wrong_backend_and_wrong_coverage(self):
+        for receipt in (
+            "",
+            TIMED_VULKAN_RECEIPT.replace("Vulkan", "Gl"),
+            TIMED_VULKAN_RECEIPT.replace("5760000", "4800000"),
+            TIMED_VULKAN_RECEIPT.replace("retained=2,11", "retained=2"),
+            TIMED_VULKAN_RECEIPT.replace("closed=1", "closed=0"),
+            f"{TIMED_VULKAN_RECEIPT}\n{TIMED_VULKAN_RECEIPT}",
+        ):
+            with self.subTest(receipt=receipt), self.assertRaises(RuntimeError):
+                validate_timed_replay(receipt)
+
+
+class TestCachedReplayReceipt(unittest.TestCase):
+    def test_exact_cached_and_fused_software_vulkan(self):
+        validate_cached_replay(f"runner log\n{CACHED_VULKAN_RECEIPT}\n")
+
+    def test_reject_missing_wrong_backend_pixels_or_rounding(self):
+        for receipt in (
+            "",
+            CACHED_VULKAN_RECEIPT.replace("Vulkan", "Gl"),
+            CACHED_VULKAN_RECEIPT.replace("76800", "76799"),
+            CACHED_VULKAN_RECEIPT.replace("cached=112,3,3,255", "cached=110,2,2,0"),
+            CACHED_VULKAN_RECEIPT.replace("fused=111,2,2,255", "fused=112,3,3,255"),
+            f"{CACHED_VULKAN_RECEIPT}\n{CACHED_VULKAN_RECEIPT}",
+        ):
+            with self.subTest(receipt=receipt), self.assertRaises(RuntimeError):
+                validate_cached_replay(receipt)
 
 
 if __name__ == "__main__":

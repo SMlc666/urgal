@@ -239,3 +239,58 @@ fn generated_authored_visual_changes_only_after_ordinary_enter() {
         info.backend
     );
 }
+
+#[test]
+fn generated_cached_transition_and_fused_bitmap_replay() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let info = adapter.get_info();
+    assert_eq!(info.device_type, wgpu::DeviceType::Cpu);
+    assert!(info.name.to_ascii_lowercase().contains("llvmpipe"));
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut fixture = InteractiveFixture::open_cached_transition(EthornellGraphics {
+        device: &device,
+        queue: &queue,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        width: WIDTH,
+        height: HEIGHT,
+    })
+    .unwrap();
+    for t in [0, 16_000_000, 32_000_000] {
+        fixture.session_mut().step(t).unwrap();
+        assert_eq!(fixture.drain_events().unwrap(), 0);
+    }
+    assert!(fixture.ready());
+    assert_eq!(fixture.session_mut().logical_size(), [800, 600]);
+    let output = target(&device);
+    let pixels = render_pixels(&mut fixture, &device, &queue, &output);
+    let mut witnesses = [0, 0];
+    for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let x = i as u32 % WIDTH;
+        let y = i as u32 / WIDTH;
+        let expected = match (x, y) {
+            (80..=81, 40..=41) => {
+                witnesses[0] += 1;
+                // The cached bitmap is [146,0,0,191]. The actual direct
+                // renderer blends normalized attachment bytes, not the
+                // CPU bitmap kernel's 7-bit integer truncation.
+                [112, 3, 3, 255]
+            }
+            (160..=161, 40..=41) => {
+                witnesses[1] += 1;
+                [111, 2, 2, 255]
+            }
+            _ => [10, 10, 10, 255],
+        };
+        assert_eq!(*pixel, expected, "generated pixel at {x},{y}");
+    }
+    assert_eq!(witnesses, [4, 4]);
+    fixture.session_mut().request_close().unwrap();
+    assert_eq!(fixture.drain_events().unwrap(), 1);
+    fixture.finish().unwrap();
+    println!(
+        "ETHORNELL_CACHED_TRANSITION_PASS backend={:?} pixels=76800 cached=112,3,3,255 fused=111,2,2,255",
+        info.backend,
+    );
+}
