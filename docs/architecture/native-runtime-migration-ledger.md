@@ -128,9 +128,21 @@ intent: **G/R?** host-plan routing plus exact source semantics
 (`028b6ff 624a9e5 3b24a6d e42a7c0 4b05d0b 35c4163 9f3174d ee57e4b 9b03f9f
 288b689 8a8d3cf 6842ca9 c6e5ba7 d216f6c ca8e150 326702c 424389b aa82558
 c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
-**R/?** native Window backing ownership, message semantics,
-calibration/test separation and console ordering
-(`51d0a85 96d8f44 28d7e9f 52d6b7c 7519dee`).
+**R/?** native Window backing ownership and message semantics
+(`51d0a85 96d8f44`).
+
+- `28d7e9f` — R. Keep the source-form AMD EPYC 9V45 reciprocal calibration
+  with the fork’s perspective path. All 4,096 little-endian table words and
+  reconstructed texture words match the binary predecessor. The pinned
+  upstream uses exact f32 division in place of the CPU-specific estimate.
+  Perspective pixel equivalence remains open.
+- `52d6b7c` — R. Keep the test-only rejection of binary ARGB gating in the
+  floating-point host-plan oracle. This change adds the variant to the
+  existing branch that requires a separate integer reference.
+- `7519dee` — R. Keep the explicit z-order keys for the fork’s ripple and
+  feedback variants in the console renderer. The pinned upstream console
+  renderer lacks those variants. This source check establishes the ordering
+  dispatch coverage. Console execution remains unverified.
 
 - `326dcb0` — R. Preserve the portable `libm` sine and cosine for the
   fork’s fixed16 raster math. Its 11 bit-pattern cases pass on Linux arm64
