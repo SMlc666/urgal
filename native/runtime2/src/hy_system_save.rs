@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::hy::vm::SystemFlags;
+use crate::{hy::vm::SystemFlags, hy_save_lock::with_save_lock};
 
 const STATE_BYTES: usize = 0x3470;
 const MAX_RAW: usize = 8 * 1024 * 1024;
@@ -23,7 +23,6 @@ pub enum Format {
 }
 
 const FILE: &str = "SRSys.sav";
-const LOCK: &str = "SRSys.sav.lock";
 const MAX_FILE: u64 = (8 + MAX_COMPRESSED) as u64;
 
 pub struct SystemSave {
@@ -71,16 +70,12 @@ impl SystemSave {
         }
         self.raw[..8].copy_from_slice(&bits.to_le_bytes());
         let bytes = encode(self.format, &self.raw)?;
-        fs::create_dir_all(&self.directory)?;
-        let lock = self.directory.join(LOCK);
-        fs::create_dir(&lock)?;
-        let candidate = lock.join(FILE);
         let target = self.directory.join(FILE);
-        let result = (|| -> Result<()> {
+        with_save_lock(&self.directory, FILE, |candidate| {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&candidate)?;
+                .open(candidate)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
@@ -88,18 +83,9 @@ impl SystemSave {
                 snapshot(&target)? == self.original,
                 "Hy system save changed before commit"
             );
-            fs::rename(&candidate, &target)?;
+            fs::rename(candidate, &target)?;
             Ok(())
-        })();
-        let cleanup = match fs::remove_file(candidate) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            result => result,
-        };
-        let unlock = fs::remove_dir(lock);
-        result?;
-        cleanup?;
-        unlock?;
-        Ok(())
+        })
     }
 }
 
@@ -471,7 +457,7 @@ mod profile_tests {
         stale.flags = SystemFlags::new(7, true);
         assert!(stale.commit().is_err());
         assert_eq!(fs::read(&path)?, saved);
-        assert!(!directory.join(LOCK).exists());
+        assert!(!directory.join(format!(".{FILE}.pending")).exists());
         fs::write(&path, b"bad")?;
         assert!(SystemSave::load(directory.clone()).is_err());
         assert_eq!(fs::read(&path)?, b"bad");

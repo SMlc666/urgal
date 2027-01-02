@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
-use crate::hy::text::ReadKey;
+use crate::{hy::text::ReadKey, hy_save_lock::with_save_lock};
 
 const MAGIC: &[u8; 4] = b"UHR1";
 const HEADER_BYTES: usize = 8;
@@ -18,7 +18,6 @@ const ENTRY_BYTES: usize = size_of::<ReadKey>();
 const MAX_ENTRIES: usize = 262_144;
 
 const FILE: &str = "SRAuthoredRead-v1.dat";
-const LOCK: &str = "SRAuthoredRead-v1.dat.lock";
 const MAX_BYTES: u64 = (HEADER_BYTES + MAX_ENTRIES * ENTRY_BYTES + DIGEST_BYTES) as u64;
 
 pub struct AuthoredReadLedger {
@@ -50,20 +49,9 @@ impl AuthoredReadLedger {
         {
             return Ok(());
         }
-        fs::create_dir_all(&self.directory)?;
-        let lock = self.directory.join(LOCK);
-        fs::create_dir(&lock)?;
-        let candidate = lock.join(FILE);
-        let result = self.commit_locked(keys, &candidate);
-        let cleanup = match fs::remove_file(&candidate) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            result => result,
-        };
-        let unlock = fs::remove_dir(&lock);
-        result?;
-        cleanup?;
-        unlock?;
-        Ok(())
+        with_save_lock(&self.directory, FILE, |candidate| {
+            self.commit_locked(keys, candidate)
+        })
     }
 
     fn commit_locked(&self, keys: &BTreeSet<ReadKey>, candidate: &Path) -> Result<()> {

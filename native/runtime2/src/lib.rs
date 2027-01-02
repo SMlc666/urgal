@@ -8,6 +8,7 @@ mod fixture_renderer;
 #[path = "../hy/mod.rs"]
 pub mod hy;
 pub mod hy_read_ledger;
+mod hy_save_lock;
 pub mod hy_system_save;
 mod session;
 mod target_gate;
