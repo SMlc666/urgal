@@ -1,7 +1,10 @@
 # Direct Ethornell embedded spike (Urgal 2.0 P2)
 
-Independent scratch crate until actual compilation is confirmed. The
-standalone Cargo.lock is resolved and retained. P1's workspace, lockfile and smoke remain unchanged. The only
+Compilation and generated tests run in `public-native2-ethornell-upstream`.
+The standalone Cargo.lock is resolved and retained. This crate remains
+excluded from the root workspace members (`native/runtime2/Cargo.toml`), while
+root `Cargo.toml` / `Cargo.lock` optionally depend on it via feature
+`ethornell-upstream`. The only
 engine dependency is public clean upstream `xmoezzz/ethornell-rs` pinned to
 `1bb067313b1d9b2460221fac26c205f69b6ee948`, feature `embedded`.
 No legacy render-plan translator, renderer fork, assets or Godot.

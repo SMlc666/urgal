@@ -12,8 +12,8 @@ exclude = ["ethornell-adapter"]
 [features]
 default = []
 desktop-window = ["dep:winit"]
-# Held P2 spike: pinned upstream and locked dependency graph validated;
-# adapter compilation and generated engine acceptance are still pending.
+# Pinned upstream feature locked in Cargo.lock; compiles and passes generated
+# acceptance in public-native2-siglus-upstream.
 siglus-upstream = ["dep:siglus_scene_vm"]
 # Explicit generated test; its exact upstream fixture module is runner-provided.
 siglus-upstream-fixture = ["siglus-upstream"]
