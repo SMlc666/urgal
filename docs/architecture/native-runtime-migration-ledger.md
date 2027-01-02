@@ -125,9 +125,15 @@ No commit is certified safe to drop solely from subject or API availability.
 
 Ethornell in-flight #5 render branch, additional 33 non-merges grouped by
 intent: **G/R?** host-plan routing plus exact source semantics
-(`028b6ff 624a9e5 3b24a6d e42a7c0 4b05d0b 35c4163 9f3174d ee57e4b 9b03f9f
+(`624a9e5 3b24a6d e42a7c0 4b05d0b 35c4163 9f3174d ee57e4b 9b03f9f
 288b689 8a8d3cf 6842ca9 c6e5ba7 d216f6c ca8e150 326702c 424389b aa82558
 c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
+- `028b6ff` — U for the plain integer RGBX bitmap kernels exercised by
+  the fork’s clipped pair and tail test. The fork and upstream `1bb0673`
+  bitmap modules are byte-identical after removing that test. The extracted
+  upstream module passed the unmodified fork test on Linux arm64 with a
+  minimal decoded image type. Retain the test and the fork’s two-source
+  transition contract until the direct renderer can verify equivalent pixels.
 - `51d0a85` — R. Preserve straight Window backing and format provenance
   for clipped bitmap copies. The fork’s regression checks exact RGBA for
   cropped and padded destinations and verifies that the source is preserved.
