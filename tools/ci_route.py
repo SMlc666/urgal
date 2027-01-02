@@ -605,6 +605,7 @@ def main() -> None:
     parser.add_argument("group", choices=("android", "platform", "runtime", "all", "verify", "emit", "verify-jobs"))
     parser.add_argument("--lane-group", choices=tuple(PUBLIC_JOB_LANES))
     parser.add_argument("--require-full", action="store_true")
+    parser.add_argument("--require-any-lane")
     parser.add_argument("--admit-caller", action="store_true")
     parser.add_argument("--emit-caller", action="store_true")
     parser.add_argument("--runtime-only-dispatch", action="store_true")
@@ -619,6 +620,10 @@ def main() -> None:
             admit_caller(plan, os.environ)
             if not expected_groups(policy, plan)[args.lane_group]:
                 raise ValueError("Unselected public group must not be called")
+        if args.require_any_lane is not None:
+            lanes = args.require_any_lane.split(",")
+            if args.lane_group != "platform" or not args.admit_caller or not all(lane in plan["platform"] for lane in lanes) or len(lanes) != len(set(lanes)) or not any(plan["platform"][lane] for lane in lanes):
+                raise ValueError("Selected Platform worker does not match typed plan")
         if args.require_full and plan["scope"] != "full":
             raise ValueError("Manual reusable pilot requires full public scope")
         if args.group == "verify-jobs":

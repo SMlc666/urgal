@@ -139,8 +139,8 @@ class WindowsNativePhases(unittest.TestCase):
 
     def test_required_aggregate_is_strict(self):
         aggregate = section("windows-save")
-        self.assertIn("needs: [route, windows-save-phases, windows-siglus-build, windows-siglus-gui]", aggregate)
-        self.assertIn("always() && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true')", aggregate)
+        self.assertIn("needs: [route, route-tests, windows-save-phases, windows-siglus-build, windows-siglus-gui]", aggregate)
+        self.assertIn("fromJSON(inputs.scope_json).platform.windows_save == true || fromJSON(inputs.scope_json).platform.windows_siglus == true", aggregate)
         self.assertIn("name: Windows Godot 4.7 native contracts (asset-free)", aggregate)
         code = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
         for siglus, expected in (("true", "success"), ("false", "skipped")):

@@ -132,7 +132,7 @@ generated cross-OS seed/Windows steps, including the previous PR canary and
 creator-dispatch checks. The protected Native workflow retains its manual
 entry, jobs, cache guards and owner preflights. No public run calls it.
 The Android matrix independently builds the ordinary and Siglus modes
-when both are selected. The Platform route still invokes the generated
+when both are selected. For automatic Platform calls, the exact parent typed lane plan allocates workers without waiting for the independent route-check job. Each selected worker revalidates the canonical caller and its own lane immediately after checkout; the real route-check job retains the same route, phase and generated transport assertions and is required by the strict group result. The direct manual route still determines worker selection. The Platform route still invokes the generated
 private-bundle transport unit test without real content. Optional
 SAF/performance/Wine-relay diagnostics remain separate options.
 
