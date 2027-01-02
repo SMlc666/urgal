@@ -24,6 +24,7 @@ use winit::{
 use crate::player_protocol::{self, Control};
 use urgal_native_runtime::{
     Extent, FixtureRenderer, HyFixtureRenderer, Session, TargetGate,
+    entis::{GeneratedEntis, WindowRenderer as EntisWindowRenderer},
     hy::{
         generated::{ChoiceDirection, GeneratedHy},
         vm::avg::CtrlSide,
@@ -42,6 +43,7 @@ enum Mode {
     Player(u64),
     HyPlayer(u64),
     HyChoicePlayer(u64),
+    EntisPlayer(u64),
     #[cfg(feature = "siglus-upstream-fixture")]
     SiglusPlayer(u64),
     #[cfg(feature = "ethornell-upstream")]
@@ -51,7 +53,10 @@ impl Mode {
     fn player_id(self) -> Option<u64> {
         match self {
             Self::Smoke => None,
-            Self::Player(id) | Self::HyPlayer(id) | Self::HyChoicePlayer(id) => Some(id),
+            Self::Player(id)
+            | Self::HyPlayer(id)
+            | Self::HyChoicePlayer(id)
+            | Self::EntisPlayer(id) => Some(id),
             #[cfg(feature = "siglus-upstream-fixture")]
             Self::SiglusPlayer(id) => Some(id),
             #[cfg(feature = "ethornell-upstream")]
@@ -77,6 +82,9 @@ impl Mode {
     }
     fn is_hy_choice(self) -> bool {
         matches!(self, Self::HyChoicePlayer(_))
+    }
+    fn is_entis(self) -> bool {
+        matches!(self, Self::EntisPlayer(_))
     }
     fn is_direct(self) -> bool {
         self.is_siglus() || self.is_ethornell()
@@ -164,6 +172,8 @@ struct Presentation {
     hy_read_ledger: Option<AuthoredReadLedger>,
     hy_system_save: Option<SystemSave>,
     hy_choice_input: HyChoiceInput,
+    entis: Option<GeneratedEntis>,
+    entis_renderer: Option<EntisWindowRenderer>,
     #[cfg(feature = "siglus-upstream-fixture")]
     siglus: Option<crate::siglus::window::GeneratedSiglus>,
     #[cfg(feature = "ethornell-upstream")]
@@ -196,6 +206,7 @@ impl Presentation {
                 Mode::Player(_) => "Urgal native generated player",
                 Mode::HyPlayer(_) => "Urgal native generated Hy player",
                 Mode::HyChoicePlayer(_) => "Urgal native generated Hy choice player",
+                Mode::EntisPlayer(_) => "Urgal native generated Entis player",
                 #[cfg(feature = "siglus-upstream-fixture")]
                 Mode::SiglusPlayer(_) => "Urgal native generated Siglus player",
                 #[cfg(feature = "ethornell-upstream")]
@@ -205,13 +216,13 @@ impl Presentation {
                 320,
                 if mode.is_siglus() {
                     180
-                } else if mode.is_ethornell() || mode.is_hy() {
+                } else if mode.is_ethornell() || mode.is_hy() || mode.is_entis() {
                     240
                 } else {
                     200
                 },
             ));
-        let attributes = if mode.is_hy() {
+        let attributes = if mode.is_hy() || mode.is_entis() {
             attributes.with_min_inner_size(PhysicalSize::new(128, 96))
         } else {
             attributes
@@ -280,7 +291,7 @@ impl Presentation {
         } else {
             (session, None)
         };
-        let renderer = (!mode.is_direct() && !mode.is_hy())
+        let renderer = (!mode.is_direct() && !mode.is_hy() && !mode.is_entis())
             .then(|| FixtureRenderer::new(&device, config.format));
         let hy_renderer = mode
             .is_hy()
@@ -307,6 +318,14 @@ impl Presentation {
         if let (Some(hy), Some(ledger)) = (&mut hy, &hy_read_ledger) {
             hy.seed_reads(ledger.keys());
         }
+        let (entis, entis_renderer) = if mode.is_entis() {
+            (
+                Some(GeneratedEntis::open()?),
+                Some(EntisWindowRenderer::new(&device, config.format)),
+            )
+        } else {
+            (None, None)
+        };
         let mut gate = TargetGate::new();
         gate.attach(1, size, surface)
             .map_err(|_| anyhow::anyhow!("initial surface attach rejected"))?;
@@ -317,6 +336,9 @@ impl Presentation {
             // Initial state is a real winit window query; subsequent
             // focus transitions remain actual WindowEvent receipts.
             eprintln!("hy FOCUS focused={focused}");
+        }
+        if mode.is_entis() {
+            eprintln!("entis FOCUS focused={focused}");
         }
         let mut this = Self {
             mode,
@@ -333,6 +355,8 @@ impl Presentation {
             hy_read_ledger,
             hy_system_save,
             hy_choice_input: HyChoiceInput::default(),
+            entis,
+            entis_renderer,
             #[cfg(feature = "siglus-upstream-fixture")]
             siglus,
             #[cfg(feature = "ethornell-upstream")]
@@ -371,8 +395,10 @@ impl Presentation {
             self.focused,
             self.occluded,
             self.surface_occluded,
-            (self.mode.is_ethornell() || self.mode.is_hy()) && !self.ready_presented,
-        ) && (!self.mode.is_hy() || HyFixtureRenderer::drawable(self.size));
+            (self.mode.is_ethornell() || self.mode.is_hy() || self.mode.is_entis())
+                && !self.ready_presented,
+        ) && (!self.mode.is_hy() || HyFixtureRenderer::drawable(self.size))
+            && (!self.mode.is_entis() || EntisWindowRenderer::drawable(self.size));
         if !running && let Some(hy) = self.hy.as_mut() {
             self.hy_choice_input.retire();
             hy.suspended();
@@ -391,7 +417,10 @@ impl Presentation {
 
     fn configure(&mut self) -> Result<()> {
         ensure!(!self.device_lost.load(Ordering::Acquire), "GPU device lost");
-        if !drawable(self.size) || self.mode.is_hy() && !HyFixtureRenderer::drawable(self.size) {
+        if !drawable(self.size)
+            || self.mode.is_hy() && !HyFixtureRenderer::drawable(self.size)
+            || self.mode.is_entis() && !EntisWindowRenderer::drawable(self.size)
+        {
             self.configured = false;
             return Ok(());
         }
@@ -423,6 +452,10 @@ impl Presentation {
                 // extent; no previous Enter edge is replayed after resize.
                 self.hy_choice_input.retire();
                 hy.suspended();
+                self.session.set_running(false, self.origin.elapsed())?;
+                self.session.confirm(false);
+            }
+            if self.mode.is_entis() {
                 self.session.set_running(false, self.origin.elapsed())?;
                 self.session.confirm(false);
             }
@@ -467,6 +500,8 @@ impl Presentation {
             receipt(format_args!("window FOCUS focused={focused}"))?;
         } else if self.mode.is_hy() {
             eprintln!("hy FOCUS focused={focused}");
+        } else if self.mode.is_entis() {
+            eprintln!("entis FOCUS focused={focused}");
         }
         Ok(())
     }
@@ -551,6 +586,25 @@ impl Presentation {
             }
             return Ok(());
         }
+        if let Some(game) = self.entis.as_ref() {
+            match event.state {
+                ElementState::Released => self.session.confirm(false),
+                ElementState::Pressed
+                    if self.ready_presented
+                        && self.focused
+                        && self.configured
+                        && !self.occluded
+                        && !self.surface_occluded
+                        && !event.repeat
+                        && !synthetic
+                        && game.stage() < 2 =>
+                {
+                    self.session.confirm(true)
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
         if !self.mode.is_direct() {
             match event.state {
                 ElementState::Released => self.session.confirm(false),
@@ -611,9 +665,11 @@ impl Presentation {
                         self.focused,
                         self.occluded,
                         self.surface_occluded,
-                        (self.mode.is_ethornell() || self.mode.is_hy()) && !self.ready_presented,
+                        (self.mode.is_ethornell() || self.mode.is_hy() || self.mode.is_entis())
+                            && !self.ready_presented,
                     ) && (!self.mode.is_hy()
-                        || HyFixtureRenderer::drawable(self.size));
+                        || HyFixtureRenderer::drawable(self.size))
+                        && (!self.mode.is_entis() || EntisWindowRenderer::drawable(self.size));
                     self.session.set_running(running, self.origin.elapsed())?;
                     #[cfg(feature = "ethornell-upstream")]
                     if let Some(game) = self.ethornell.as_mut() {
@@ -630,7 +686,7 @@ impl Presentation {
                     game.step(step)?;
                 }
                 let confirmed = step.as_ref().is_some_and(|step| step.confirm_pressed);
-                if confirmed && !self.mode.is_hy() {
+                if confirmed && !self.mode.is_hy() && !self.mode.is_entis() {
                     self.draw_right = !self.draw_right;
                     self.confirms = self
                         .confirms
@@ -667,7 +723,20 @@ impl Presentation {
                 } else {
                     None
                 };
-                if self.mode.is_hy() {
+                let entis_frame = if let Some(game) = self.entis.as_mut() {
+                    let frame = game.prepare(confirmed && self.focused && self.ready_presented)?;
+                    let redrawn = self
+                        .entis_renderer
+                        .as_mut()
+                        .context("missing native Entis renderer")?
+                        .encode(&self.device, &mut encoder, &view, self.size, &frame)?;
+                    Some((frame, redrawn))
+                } else {
+                    None
+                };
+                if self.mode.is_entis() {
+                    ensure!(entis_frame.is_some(), "missing native Entis owner");
+                } else if self.mode.is_hy() {
                     ensure!(hy_frame.is_some(), "missing generated Hy owner");
                 } else if let Some(renderer) = self.renderer.as_ref() {
                     renderer.encode(&mut encoder, &view, self.size, self.draw_right)?;
@@ -691,6 +760,28 @@ impl Presentation {
                 self.last_submission = Some(self.queue.submit([encoder.finish()]));
                 self.window.pre_present_notify();
                 self.queue.present(frame);
+                let entis_ready = if let Some((frame, redrawn)) = entis_frame {
+                    // The target owner has actual submit/present above.
+                    self.entis_renderer
+                        .as_mut()
+                        .context("missing rendered Entis owner")?
+                        .after_present(&frame)?;
+                    let game = self.entis.as_mut().context("missing presented Entis owner")?;
+                    let result = game.after_present(&frame)?;
+                    if result.first_ready || result.changed_revision {
+                        eprintln!(
+                            "entis PRESENTED revision={} stage={} redraw={} first_ready={} executed={}",
+                            result.request.revision,
+                            result.stage,
+                            redrawn,
+                            result.first_ready,
+                            game.executed()
+                        );
+                    }
+                    game.ready()
+                } else {
+                    true
+                };
                 let hy_ready = if let Some(plan) = hy_frame {
                     let hy = self.hy.as_mut().context("missing presented Hy owner")?;
                     let old_reads = hy.read_count();
@@ -737,11 +828,18 @@ impl Presentation {
                 // A mapped window or an uninitialized generated BP frame
                 // is not READY. Emit once on actual authored readiness plus
                 // successful present, retaining the original Demo/Smoke path.
-                if !self.ready_presented && engine_ready && hy_ready {
+                if !self.ready_presented && engine_ready && hy_ready && entis_ready {
                     if self.mode.is_hy() {
                         let info = self.adapter.get_info();
                         eprintln!(
                             "hy TARGET backend={:?} type={:?} adapter={:?}",
+                            info.backend, info.device_type, info.name
+                        );
+                    }
+                    if self.mode.is_entis() {
+                        let info = self.adapter.get_info();
+                        eprintln!(
+                            "entis TARGET backend={:?} type={:?} adapter={:?}",
                             info.backend, info.device_type, info.name
                         );
                     }
@@ -769,6 +867,15 @@ impl Presentation {
                             size.width, size.height, self.presents
                         );
                     }
+                    if let Some(game) = self.entis.as_ref() {
+                        eprintln!(
+                            "entis RESIZE count={count} width={} height={} present={} stage={}",
+                            size.width,
+                            size.height,
+                            self.presents,
+                            game.stage()
+                        );
+                    }
                     self.pending_resize_receipt = None;
                 }
                 if confirmed && self.mode == Mode::Smoke {
@@ -780,7 +887,10 @@ impl Presentation {
                 Ok(FrameStatus::Presented { reconfigure })
             })
             .context("active surface rejected draw")??;
-        if !was_ready && self.ready_presented && (self.mode.is_ethornell() || self.mode.is_hy()) {
+        if !was_ready
+            && self.ready_presented
+            && (self.mode.is_ethornell() || self.mode.is_hy() || self.mode.is_entis())
+        {
             self.sync_running()?;
         }
         match status {
@@ -798,6 +908,11 @@ impl Presentation {
                         if let Some(hy) = self.hy.as_mut() {
                             hy.suspended();
                         }
+                        self.session.set_running(false, self.origin.elapsed())?;
+                        self.session.confirm(false);
+                        self.sync_running()?;
+                    }
+                    if self.mode.is_entis() {
                         self.session.set_running(false, self.origin.elapsed())?;
                         self.session.confirm(false);
                         self.sync_running()?;
@@ -845,6 +960,9 @@ impl Presentation {
             hy.suspended();
             self.session.confirm(false);
         }
+        if self.mode.is_entis() {
+            self.session.confirm(false);
+        }
         #[cfg(feature = "siglus-upstream-fixture")]
         if let Some(siglus) = self.siglus.as_mut() {
             siglus.cancel_input();
@@ -871,6 +989,8 @@ impl Presentation {
             .context("new surface is incompatible with the existing adapter")?;
         if self.mode.is_hy() {
             self.hy_renderer = Some(HyFixtureRenderer::new(&self.device, self.config.format));
+        } else if let Some(renderer) = self.entis_renderer.as_mut() {
+            renderer.resize_format(&self.device, self.config.format)?;
         } else if !self.mode.is_direct() {
             self.renderer = Some(FixtureRenderer::new(&self.device, self.config.format));
         }
@@ -897,6 +1017,15 @@ impl Presentation {
         self.configured = false;
         self.drain()?;
         drop(retired);
+        if let Some(mut game) = self.entis.take() {
+            game.close();
+            drop(self.entis_renderer.take());
+            eprintln!(
+                "entis RETIRED stage={} executed={}",
+                game.stage(),
+                game.executed()
+            );
+        }
         #[cfg(feature = "siglus-upstream-fixture")]
         if let Some(siglus) = self.siglus.as_mut() {
             siglus.save()?;
@@ -1118,6 +1247,11 @@ pub(crate) fn hy_player(raw_id: &str) -> Result<()> {
 pub(crate) fn hy_choice_player(raw_id: &str) -> Result<()> {
     let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
     finish_player(id, Mode::HyChoicePlayer(id))
+}
+
+pub(crate) fn entis_player(raw_id: &str) -> Result<()> {
+    let id = player_protocol::session_id(raw_id).context("invalid player session identifier")?;
+    finish_player(id, Mode::EntisPlayer(id))
 }
 
 #[cfg(feature = "siglus-upstream-fixture")]

@@ -2,6 +2,7 @@
 //! Generated fixture only; no platform handle, JNI or platform surface ownership.
 #![forbid(unsafe_code)]
 
+pub mod entis;
 #[cfg(feature = "ethornell-upstream")]
 pub mod ethornell_player;
 mod fixture_renderer;

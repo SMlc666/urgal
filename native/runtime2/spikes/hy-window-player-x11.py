@@ -78,8 +78,8 @@ def expected_pixels(width, height, scene):
     return bytes(result)
 
 
-def exact_xwd(data, width, height, scene):
-    """Require exact known TrueColor RGB bytes; no screenshot/cursor inference."""
+def exact_rgb_xwd(data, width, height, expected):
+    """Require full exact known TrueColor RGB bytes; no screenshot/cursor inference."""
     if len(data) < 100:
         return False
     h = struct.unpack_from(">25I", data)
@@ -95,7 +95,8 @@ def exact_xwd(data, width, height, scene):
     start = header + ncolors * 12
     if len(data) != start + stride * ht:
         return False
-    expected = expected_pixels(w, ht, scene)
+    if len(expected) != w * ht * 3:
+        return False
     rgb = bytearray(w * ht * 3)
     size = bpp // 8
     for y in range(ht):
@@ -106,6 +107,14 @@ def exact_xwd(data, width, height, scene):
         for lane, source in enumerate(lanes):
             rgb[y*w*3+lane:(y+1)*w*3:3] = row[source::size]
     return rgb == expected
+
+
+def exact_xwd(data, width, height, scene):
+    try:
+        expected = expected_pixels(width, height, scene)
+    except ValueError:
+        return False
+    return exact_rgb_xwd(data, width, height, expected)
 
 
 def receipts(path):

@@ -1007,3 +1007,13 @@ for trans in [1,2,17,63,64,127,128,129,192,254,255]:
 fill_case(display(8,7)+blank(1,6,5,0x112233,1,1)+sc(1,"SetTransparency",i(111))+blank(2,4,3,0x243512,0,0)+sc(2,"FillRect",null,i(0x4989ac),i(133))+sc(2,"SetTransparency",i(137))+sc(1,"AddSprite",i(0),ref(3,2))+sc(0,"AddSprite",i(0),ref(3,1))+fill(0xaabbcc,91)+sc(0,"Refresh"))
 Path("host_geometry.tsv").write_text("".join(b.hex()+"\n" for b in geometry_cases))
 print("host_geometry",len(geometry_cases))
+
+# Neutral actual named entry lifecycle fixture. The old source main calls
+# Start and Advance twice; the native window owner invokes the same named
+# bodies separately on actual acquired target/confirm events.
+owner_storage=vars(b"global",pairs([("w",obj("Window")),("a",obj("Sprite")),("stage",integer(0))]))
+owner_start=enter("Start")+display(8,6)+sc(1,"CreateSprite",i(0x04000001),i(6),i(4))+sc(1,"MovePosition",i(1),i(1))+sc(1,"SetVisible",i(1))+sc(1,"FillRect",null,i(0x903020),i(0))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh")+ref(3,2)+ret
+owner_advance=enter("Advance")+ref(3,2)+i(1)+st(0)+b"\x01"+sc(1,"FillRect",null,i(0x205060)+ref(3,2)+i(0x101000)+bytes([12,2])+bytes([12,0]),i(0))+sc(0,"Refresh")+ref(3,2)+ret
+owner_main=call("Start",0)+b"\x01"+call("Advance",0)+b"\x01"+call("Advance",0)+ret
+owner_scene=fnprog(owner_main,("Start",owner_start),("Advance",owner_advance),storages=(owner_storage,))
+Path("native_owner_geometry.tsv").write_text(owner_scene.hex()+"\n")

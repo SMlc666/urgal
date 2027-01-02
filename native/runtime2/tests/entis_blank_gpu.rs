@@ -3,330 +3,21 @@
 //! acceptance consumer of the source-specific plan, not production shell
 //! integration and not proof of a physical display presentation.
 #![forbid(unsafe_code)]
-#![allow(dead_code)] // Imported complete standalone VM; only one generated path is used.
-#[path = "../entis-adapter/src/container.rs"]
-mod container;
-#[path = "../entis-adapter/src/host_scene.rs"]
-mod host_scene;
-#[path = "../entis-adapter/src/image.rs"]
-mod image;
 #[path = "../entis-adapter/tests/fixtures/opacity_reference.rs"]
 mod opacity_reference;
-#[path = "../entis-adapter/src/pure_vm.rs"]
-mod pure_vm;
-#[path = "../entis-adapter/src/storage.rs"]
-mod storage;
-
 use anyhow::{Context, Result, ensure};
-use host_scene::{BlankWindowProjection, HostScene, WindowRedrawRequest};
-use pure_vm::{PureLoad, PureVm, Step};
 use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
-use urgal_native_runtime::{Extent, TargetGate};
+use urgal_entis_native_adapter::{
+    host_scene::{HostScene, WindowRedrawRequest},
+    pure_vm::{PureLoad, PureVm, Step},
+};
+use urgal_native_runtime::{
+    Extent, TargetGate,
+    entis::{ENTIS_ALPHA_SHADER, SceneEncoder},
+};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const SHADER: &str = r#"
-@group(0) @binding(0) var<uniform> color: vec4f;
-@vertex fn vert(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    let vertices = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return vec4f(vertices[i], 0, 1);
-}
-@fragment fn frag() -> @location(0) vec4f { return color; }
-"#;
-
-// Test-only actual GPU encoder for this narrow Entis plan. No pixels are
-// uploaded, no CPU-generated frame is drawn instead of the authored rects.
-struct SolidPlanEncoder {
-    pipeline: wgpu::RenderPipeline,
-}
-impl SolidPlanEncoder {
-    fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("generated Entis blank-window color"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("generated Entis blank-window plan"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vert"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("frag"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline }
-    }
-    fn encode(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        plan: &BlankWindowProjection,
-    ) -> Result<()> {
-        let layout = self.pipeline.get_bind_group_layout(0);
-        let mut groups = Vec::new();
-        let mut buffers = Vec::new();
-        for region in &plan.regions {
-            ensure!(
-                region.width > 0
-                    && region.height > 0
-                    && region
-                        .x
-                        .checked_add(region.width)
-                        .is_some_and(|x| x <= plan.extent[0])
-                    && region
-                        .y
-                        .checked_add(region.height)
-                        .is_some_and(|y| y <= plan.extent[1]),
-                "out-of-target projection"
-            );
-            let bytes = region
-                .rgba
-                .iter()
-                .flat_map(|v| (f32::from(*v) / 255.0).to_le_bytes())
-                .collect::<Vec<_>>();
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Entis authored solid color"),
-                contents: &bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Entis authored solid region"),
-                layout: &layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            }));
-            buffers.push(buffer);
-        }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        for (region, group) in plan.regions.iter().zip(&groups) {
-            pass.set_bind_group(0, group, &[]);
-            pass.set_scissor_rect(region.x, region.y, region.width, region.height);
-            pass.draw(0..3, 0..1);
-        }
-        Ok(())
-    }
-}
-// Separate per-region compute passes preserve a byte-quantized destination
-// between authored layers. A conventional premultiplied hardware blend
-// cannot reproduce source Color.blend over transparent destinations.
-const ALPHA_SHADER: &str = r#"
-@group(0) @binding(0) var<storage,read_write> pixels:array<u32>;
-@group(0) @binding(1) var<storage,read> params:array<u32>;
-fn quant(v:f32, scale:f32)->u32 {
-    let x=clamp(v*scale,0.0,scale);
-    let lower=floor(x);
-    return u32(lower)+select(0u,1u,x-lower>=0.5);
-}
-fn stored(v:f32)->f32 {return bitcast<f32>(bitcast<u32>(v));}
-fn source_over(d:u32, rgb:vec3<u32>, opacity:u32, divisor:u32)->u32 {
-    let a=bitcast<f32>(opacity);
-    if (a==0.0) {return d;}
-    let source=rgb.x | (rgb.y<<8u) | (rgb.z<<16u) | (255u<<24u);
-    if (a==1.0) {return source;}
-    // Dynamic divisor avoids baking a reciprocal-multiply approximation.
-    let scale=f32(divisor);
-    let da=f32((d>>24u)&255u)/scale;
-    let rem=stored(1.0-a);
-    let ar=stored(stored(da*rem)+a);
-    var result=quant(ar,scale)<<24u;
-    for(var channel=0u;channel<3u;channel+=1u){
-        let dc=f32((d>>(channel*8u))&255u)/scale;
-        let sc=f32(rgb[channel])/scale;
-        let dp=stored(stored(dc*da)*rem);
-        let sp=stored(sc*a);
-        let value=stored(stored(dp+sp)/ar);
-        result|=quant(value,scale)<<(channel*8u);
-    }
-    return result;
-}
-@compute @workgroup_size(8,8)
-fn paint(@builtin(global_invocation_id) id:vec3<u32>){
-    if id.x>=params[2]||id.y>=params[3] {return;}
-    let index=(params[1]+id.y)*params[8]+params[0]+id.x;
-    pixels[index]=source_over(pixels[index],vec3<u32>(params[4],params[5],params[6]),params[7],params[9]);
-}
-// Same deterministic, generated neutral inputs as the actual Godot probe.
-// No destination frame is uploaded: each invocation creates its own test
-// input, then executes the exact same arithmetic as ordinary paint.
-@compute @workgroup_size(64)
-fn probe(@builtin(global_invocation_id) id:vec3<u32>){
-    let index=id.x;
-    if index>=params[0]{return;}
-    let k=index%98304u;
-    let d=k*2654435761u;
-    let c=d*1664525u+1013904223u;
-    var n=1u+k%255u;
-    var q=256u;
-    if k%3u==1u{n*=1u+(k*131u)%255u;q=65536u;}
-    let rgb=vec3<u32>(c&255u,(c>>8u)&255u,(c>>16u)&255u);
-    if index>=98304u {
-        let t=k%257u;
-        let a=((256u-t)*255u+128u)/256u;
-        n=256u;q=256u;
-        if k%3u==1u {n=1u+(k*131u)%255u;}
-        if k%3u==2u {n=(1u+k%255u)*(1u+(k*131u)%255u);q=65536u;}
-        let effective=stored(stored(f32(a)/f32(params[9]))*stored(f32(n)/f32(q)));
-        pixels[index]=source_over(d,rgb,bitcast<u32>(effective),params[9]);
-    } else {
-        pixels[index]=source_over(d,rgb,bitcast<u32>(f32(n)/f32(q)),params[9]);
-    }
-}
-"#;
-
-struct AlphaPlanEncoder {
-    pipeline: wgpu::ComputePipeline,
-}
-impl AlphaPlanEncoder {
-    fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Entis source byte-state alpha"),
-            source: wgpu::ShaderSource::Wgsl(ALPHA_SHADER.into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Entis source-over explicit byte quantization"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("paint"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        Self { pipeline }
-    }
-    fn encode(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::Texture,
-        plan: &BlankWindowProjection,
-    ) -> Result<()> {
-        let row = (plan.extent[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let bytes = u64::from(row) * u64::from(plan.extent[1]);
-        let pixels = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entis GPU-only byte state"),
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        encoder.clear_buffer(&pixels, 0, None);
-        let layout = self.pipeline.get_bind_group_layout(0);
-        for r in &plan.regions {
-            ensure!(
-                r.width > 0
-                    && r.height > 0
-                    && r.x
-                        .checked_add(r.width)
-                        .is_some_and(|x| x <= plan.extent[0])
-                    && r.y
-                        .checked_add(r.height)
-                        .is_some_and(|y| y <= plan.extent[1]),
-                "out-of-target alpha region"
-            );
-            let opacity = f32::from_bits(r.opacity_bits);
-            ensure!(
-                (0.0..=1.0).contains(&opacity)
-                    && r.rgba[3] > 0
-                    && opacity <= f32::from(r.rgba[3]) / 255.0,
-                "unqualified source opacity"
-            );
-            let values = [
-                r.x,
-                r.y,
-                r.width,
-                r.height,
-                u32::from(r.rgba[0]),
-                u32::from(r.rgba[1]),
-                u32::from(r.rgba[2]),
-                r.opacity_bits,
-                row / 4,
-                255,
-            ];
-            let metadata = values
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect::<Vec<_>>();
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Entis rectangle metadata only"),
-                contents: &metadata,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Entis per-layer byte state"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: pixels.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            });
-            // A distinct pass per region orders GPU destination reads/writes
-            // and commits the rounded RGBA8 state before the next layer.
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Entis ordered source layer"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(r.width.div_ceil(8), r.height.div_ceil(8), 1);
-        }
-        encoder.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: &pixels,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(plan.extent[1]),
-                },
-            },
-            target.as_image_copy(),
-            wgpu::Extent3d {
-                width: plan.extent[0],
-                height: plan.extent[1],
-                depth_or_array_layers: 1,
-            },
-        );
-        Ok(())
-    }
-}
-
 fn decode(s: &str) -> Vec<u8> {
     s.trim()
         .as_bytes()
@@ -405,8 +96,7 @@ fn generated_entis_blank_scene_gpu_owner_exact_legacy_pixels() -> Result<()> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .context("actual native GPU device")?;
-    let renderer = SolidPlanEncoder::new(&device);
-    let alpha_renderer = AlphaPlanEncoder::new(&device);
+    let renderer = SceneEncoder::new(&device);
     let mut gate = TargetGate::new();
     let mut pixels_checked = 0usize;
     for (index, (source, rgba, expected_extent, region_count)) in fixtures.into_iter().enumerate() {
@@ -475,7 +165,6 @@ fn generated_entis_blank_scene_gpu_owner_exact_legacy_pixels() -> Result<()> {
         let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         ensure!(extent.width * 4 <= row, "generated row alignment");
         gate.draw(epoch, extent, |target| -> Result<()> {
-            let view = target.create_view(&Default::default());
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("test-only Entis native readback"),
                 size: u64::from(row * extent.height),
@@ -483,15 +172,7 @@ fn generated_entis_blank_scene_gpu_owner_exact_legacy_pixels() -> Result<()> {
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            if plan
-                .regions
-                .iter()
-                .all(|r| r.opacity_bits == 1.0f32.to_bits())
-            {
-                renderer.encode(&device, &mut encoder, &view, &plan)?;
-            } else {
-                alpha_renderer.encode(&device, &mut encoder, target, &plan)?;
-            }
+            renderer.encode(&device, &mut encoder, target, &plan)?;
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -565,7 +246,7 @@ fn generated_entis_opacity_gpu_exact_source_byte_probe() -> Result<()> {
             .context("actual GPU arithmetic device")?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Entis exact source byte probe"),
-        source: wgpu::ShaderSource::Wgsl(ALPHA_SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(ENTIS_ALPHA_SHADER.into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("Entis generated GPU precision witness"),

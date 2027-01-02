@@ -663,6 +663,9 @@ class CiRoutes(unittest.TestCase):
              "native/runtime2/spikes/hy-window-player-x11.py",
              "native/runtime2/spikes/hy-system-recovery-x11.py", "native/runtime2/spikes/test_hy_window_player_x11.py",
              "native/runtime2/tests/entis_blank_gpu.rs",
+             "native/runtime2/tests/entis_native_owner.rs",
+             "native/runtime2/spikes/entis-window-player-x11.py",
+             "native/runtime2/spikes/test_entis_window_player_x11.py",
              "native/runtime2/spikes/install-test-godot48.sh"})
         engines = {"native2_siglus_upstream", "native2_ethornell_upstream"}
         unknown = ("native/runtime2/hy/future.rs",
@@ -883,6 +886,29 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("ENTIS_CSX_STARTUP_DIFFERENTIAL=PASS cases=15 receipts=178", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
+
+    def test_native2_entis_generated_owner_requires_real_shared_target_receipts(self):
+        root = POLICY.parents[1]
+        workflow=(root/".github/workflows/asset-free-runtime.yml").read_text()
+        lane=workflow.split("  public-native2:\n",1)[1].split("  public-native2-siglus-upstream:\n",1)[0]
+        self.assertIn("test generated_entis_owner_only_accepts_current_prepared_frame_and_anchored_input ... ok",lane)
+        self.assertIn('GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --native-owner-geometry | tee',lane)
+        self.assertIn("ENTIS_CSX_NATIVE_OWNER_DIFFERENTIAL=PASS cases=1 steps=85 revisions=3 pixels=144 final_stage=2",lane)
+        self.assertEqual(lane.count("cargo +1.101.0 test --locked --test entis_native_owner -- --ignored --show-output | tee"),2)
+        self.assertIn("test generated_entis_owner_actual_gpu_resize_and_retirement ... ok",lane)
+        self.assertIn("submissions=5 redraws=3 resized=1 retired=2 pixels=4896 physical_present=false cpu_frame_upload=false",lane)
+        self.assertIn("python3 -B -m unittest discover -s spikes -p test_entis_window_player_x11.py",lane)
+        for backend in ("vulkan","gl"):
+            self.assertIn(f'python3 -B spikes/entis-window-player-x11.py "$bin" {backend} | tee',lane)
+            self.assertIn(f"native2 generated Entis player PASS backend={backend} full_frames=4 pixels_checked=364800 redraws=3 input=2 focus_resume=1 resize=1 stale_input=0 closed=1",lane)
+        self.assertNotIn("continue-on-error",lane)
+        renderer=(root/"native/runtime2/src/entis.rs").read_text()
+        self.assertIn("pub struct SceneEncoder",renderer)
+        self.assertIn("pub struct WindowRenderer",renderer)
+        gpu=(root/"native/runtime2/tests/entis_blank_gpu.rs").read_text()
+        self.assertIn("SceneEncoder::new",gpu)
+        self.assertNotIn("struct AlphaPlanEncoder",gpu)
+        self.assertNotIn("struct SolidPlanEncoder",gpu)
 
     def test_native2_entis_versioned_source_and_gpu_gate_is_exact(self):
         root = POLICY.parents[1]

@@ -3249,6 +3249,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "urgal-entis-native-adapter"
+version = "0.1.0"
+
+[[package]]
 name = "urgal-ethornell-native-adapter"
 version = "0.1.0"
 dependencies = [
@@ -3266,6 +3270,7 @@ dependencies = [
  "rtrb",
  "sha2",
  "siglus_scene_vm",
+ "urgal-entis-native-adapter",
  "urgal-ethornell-native-adapter",
  "wgpu",
  "winit",
