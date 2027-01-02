@@ -128,8 +128,17 @@ intent: **G/R?** host-plan routing plus exact source semantics
 (`028b6ff 624a9e5 3b24a6d e42a7c0 4b05d0b 35c4163 9f3174d ee57e4b 9b03f9f
 288b689 8a8d3cf 6842ca9 c6e5ba7 d216f6c ca8e150 326702c 424389b aa82558
 c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
-**R/?** native Window backing ownership and message semantics
-(`51d0a85 96d8f44`).
+- `51d0a85` — R. Preserve straight Window backing and format provenance
+  for clipped bitmap copies. The fork’s regression checks exact RGBA for
+  cropped and padded destinations and verifies that the source is preserved.
+  Pinned upstream `1bb0673` lacks the fork’s own-buffer format bookkeeping.
+  Replay the crop and pad cases through the direct renderer before claiming
+  equivalent pixels.
+- `96d8f44` — R. Retain message kind, default choice and caption metadata.
+  The legacy core reads `message_prompt` for acknowledgements, Yes/No and
+  OK/Cancel. The fork tests valid B0 message variants and rejects malformed
+  argument shapes. The pinned upstream lacks the accessor, so equivalent
+  metadata and dispatch still need verification for the native host.
 
 - `28d7e9f` — R. Keep the source-form AMD EPYC 9V45 reciprocal calibration
   with the fork’s perspective path. All 4,096 little-endian table words and
