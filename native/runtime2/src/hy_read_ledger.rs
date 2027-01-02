@@ -136,8 +136,7 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeSet<ReadKey>> {
     );
 
     let mut keys = BTreeSet::new();
-    for entry in body[HEADER_BYTES..].chunks_exact(ENTRY_BYTES) {
-        let key: ReadKey = entry.try_into()?;
+    for &key in body[HEADER_BYTES..].as_chunks::<ENTRY_BYTES>().0 {
         ensure!(
             valid_key(&key) && keys.insert(key),
             "invalid Hy read ledger entry"
