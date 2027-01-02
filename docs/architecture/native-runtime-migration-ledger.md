@@ -115,12 +115,13 @@ No commit is certified safe to drop solely from subject or API availability.
 | Ethornell integration non-merge commits (all 7) | Triage |
 |---|---|
 | `0a83ca0` | R. Retain the GPU-free `embedded-core` feature for the legacy CPU host, which selects it in `native/cores/ethornell/Cargo.toml`. The fork adds WGPU through `gpu-wgpu`. At upstream `1bb0673`, `embedded` includes WGPU and the CPU-only feature is absent. The native adapter selects upstream `embedded` for its direct GPU route. Any future GPU-free native route needs the feature split or an independently verified upstream equivalent. |
-| `23685df` | R: proportional/native monospace metrics test. |
+| `23685df` | R. Retain tests for proportional and fixed-width metrics against the selected font face. |
 | `bfaac88` | R. Keep the immutable CPU frame lease for the legacy host (`native/cores/ethornell/src/lib.rs`, `take_frame_lease`). Its embedded test retains pixels across session destruction. Upstream `1bb0673` copies the changed CPU framebuffer into an Arc. The native GPU adapter rejects CPU frames in `step` and calls `render_to` on the caller’s target, so this route requires no lease port. |
 | `18d309d` | G. Retain the external packet compiler and texture sink for the legacy host until direct rendering passes the corresponding matrix. The native GPU adapter uses upstream `render_to`. |
 | `18d309d` | R. Preserve the shared text layout, texture lifetime and blend behavior in equivalence tests. The host plan flags unrecovered selectors while standalone WGPU falls back to alpha. Check both outcomes before retiring the bridge. |
 | `7e64437` | R. Keep the two generated plan tests as migration evidence. The compiler prefix is byte-identical and the extracted tests match the original after whitespace normalization. |
-| `b0608e9 8f07769` | R: independent WGPU f32 scissor and authored timed Vulkan oracle retain as evidence. |
+| `b0608e9` | R. Retain independent WGPU pixel assertions at scissor edges where f32 addition rounds to an integer and f64 crosses it. |
+| `8f07769` | R. Retain the timed Vulkan fixture. It compares exact RGBA across 13 steps, checks the ten dirty frames and requires GPU presentation without CPU leases. Replay against the direct adapter to establish equivalence. |
 
 Ethornell in-flight #5 render branch, additional 33 non-merges grouped by
 intent: **G/R?** host-plan routing plus exact source semantics
