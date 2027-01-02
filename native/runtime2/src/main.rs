@@ -43,6 +43,14 @@ fn main() -> Result<()> {
         {
             window::hy_choice_player(id)
         }
+        #[cfg(feature = "desktop-window")]
+        [arg, flag, id, generated]
+            if arg == "window-player"
+                && flag == "--session-id"
+                && generated == "--generated-entis" =>
+        {
+            window::entis_player(id)
+        }
         #[cfg(all(feature = "desktop-window", feature = "siglus-upstream-fixture"))]
         [arg, flag, id, generated]
             if arg == "window-player"
@@ -62,7 +70,7 @@ fn main() -> Result<()> {
         [arg, device] if arg == "audio-smoke" && device == "null" => audio::smoke(true),
         [arg, device] if arg == "audio-smoke" && device == "device" => audio::smoke(false),
         _ => bail!(
-            "usage: urgal-native-runtime <gpu-smoke | audio-smoke <null|device> | window-smoke | window-player --session-id <u64> (--generated | --generated-hy | --generated-hy-choice) (desktop-window feature)>"
+            "usage: urgal-native-runtime <gpu-smoke | audio-smoke <null|device> | window-smoke | window-player --session-id <u64> (--generated | --generated-hy | --generated-hy-choice | --generated-entis) (desktop-window feature)>"
         ),
     }
 }

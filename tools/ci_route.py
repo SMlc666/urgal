@@ -202,6 +202,11 @@ NATIVE2_SEMANTICS_FILES = frozenset({
     "native/runtime2/entis-adapter/tests/fixtures/opacity_reference.rs",
     "native/runtime2/spikes/install-test-godot48.sh",
     "native/runtime2/tests/entis_blank_gpu.rs",
+    "native/runtime2/tests/entis_native_owner.rs",
+    "native/runtime2/spikes/entis-window-player-x11.py",
+    "native/runtime2/spikes/test_entis_window_player_x11.py",
+    "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.hex",
+    "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.rgba.hex",
 })
 
 

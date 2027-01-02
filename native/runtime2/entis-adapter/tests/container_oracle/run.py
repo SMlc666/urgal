@@ -61,10 +61,11 @@ def main():
     startup = sys.argv[1:] == ["--startup"]
     window = sys.argv[1:] == ["--window-updates"]
     scene = sys.argv[1:] == ["--host-scene"]
+    owner_geometry = sys.argv[1:] == ["--native-owner-geometry"]
     observe_geometry47 = sys.argv[1:] == ["--observe-4.7-geometry"]
-    geometry = sys.argv[1:] == ["--host-geometry"] or observe_geometry47
+    geometry = sys.argv[1:] == ["--host-geometry"] or observe_geometry47 or owner_geometry
     if sys.argv[1:] and not (storage or execution or runtime_storage or startup or window or scene or geometry):
-        raise RuntimeError("expected optional --storage, --execution, --runtime-storage, --startup, --window-updates, --host-scene, --host-geometry, --observe-4.7-geometry or --observe-4.8-execution")
+        raise RuntimeError("expected optional --storage, --execution, --runtime-storage, --startup, --window-updates, --host-scene, --host-geometry, --observe-4.7-geometry or --observe-4.8-execution or --native-owner-geometry")
     # Explicit old-source profiles, not a native compatibility mode.
     # Canonical script arithmetic uses the existing CI Godot4.7 baseline;
     # authored geometry uses the measured Godot4.8 byte-rounding baseline.
@@ -98,9 +99,9 @@ def main():
                      ADAPTER / "src/storage.rs", ADAPTER / "src/pure_vm.rs", ADAPTER / "src/host_scene.rs", ADAPTER/"tests/fixtures/opacity_reference.rs"):
             shutil.copyfile(path, root / path.name)
         generator = "generate_execution.py" if execution or runtime_storage or startup or window or scene or geometry else "generate_storage.py" if storage else "generate.py"
-        corpus = "host_geometry.tsv" if geometry else "host_scene.tsv" if scene else "window_updates.tsv" if window else "startup.tsv" if startup else "runtime_storage.tsv" if runtime_storage else "execution.tsv" if execution else "storage.tsv" if storage else "container.tsv"
-        count = 118 if geometry else 93 if scene else 132 if window else 15 if startup else 92 if runtime_storage else 11204 if execution else 100 if storage else 240
-        expected = ("1582a465d92ea7deb385992e48c9e2aadf943d4d629976bf6d8754e4e706355d" if geometry else
+        corpus = "native_owner_geometry.tsv" if owner_geometry else "host_geometry.tsv" if geometry else "host_scene.tsv" if scene else "window_updates.tsv" if window else "startup.tsv" if startup else "runtime_storage.tsv" if runtime_storage else "execution.tsv" if execution else "storage.tsv" if storage else "container.tsv"
+        count = 1 if owner_geometry else 118 if geometry else 93 if scene else 132 if window else 15 if startup else 92 if runtime_storage else 11204 if execution else 100 if storage else 240
+        expected = ("9d28e5ae1236d6eb80fc0bdb672a6516b8662254babd3f2b3bfe24591e52ec69" if owner_geometry else "1582a465d92ea7deb385992e48c9e2aadf943d4d629976bf6d8754e4e706355d" if geometry else
                     "3a4eae404472bd9b6b4e1cb5fbaf8358d72ad50ba533a0426f3897f6f02252b2" if scene else
                     "0f033f4225358c66f2f8ebf5ae4c5c66420381cc7afecd81481e598f7de83c22" if window else
                     "30f8535da8117269b797e8878a02ee75f9a50591fff03856640766d1128be38d" if startup else
@@ -154,6 +155,17 @@ def main():
             print(f"case {i}: old={old[i]!r} new={new[i]!r}",file=sys.stderr)
         if different:
             raise RuntimeError(f"{len(different)} container differences")
+        if owner_geometry:
+            frames=[f for step in old[0] for f in step[-1][-1]]
+            expected=(ADAPTER/"tests/fixtures/native_owner_scene.rgba.hex").read_text().splitlines()
+            if (ADAPTER/"tests/fixtures/native_owner_scene.hex").read_text().strip()!=data.splitlines()[0].decode():
+                raise RuntimeError("native owner source fixture differs")
+            if len(old[0])!=85 or old[0][-1][0]!="halted" or old[0][-1][4]!=("int",2):
+                raise RuntimeError("native owner authored state differs")
+            if [f[:4] for f in frames]!=[(1,1,0,0),(1,2,0,0),(1,3,0,0)] or [f[-1] for f in frames]!=expected or any(len(f[-1])!=8*6*8 for f in frames):
+                raise RuntimeError("native owner source revision/pixels differ")
+            print("ENTIS_CSX_NATIVE_OWNER_DIFFERENTIAL=PASS cases=1 steps=85 revisions=3 pixels=144 final_stage=2")
+            return
         if geometry:
             # Both fixture bytes and expected RGBA8 consumed by the native
             # GPU owner test are anchored to this actual legacy result.

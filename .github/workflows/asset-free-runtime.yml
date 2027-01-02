@@ -239,6 +239,7 @@ jobs:
           grep -Fx 'test player_protocol::tests::malformed_overlap_partial_and_long_input_are_refused ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           grep -Fx 'test external_owner_uses_the_shared_session_and_target_gate ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test generated_entis_owner_only_accepts_current_prepared_frame_and_anchored_input ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
           cargo +1.101.0 test --locked --doc | tee "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
           grep -E '^test src/session\.rs - session::Session \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
           grep -E '^test src/target_gate\.rs - target_gate::TargetGate \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
@@ -354,6 +355,8 @@ jobs:
           grep -Fx 'ENTIS_CSX_4_8_EXECUTION_OBSERVATION=PASS cases=11204 abs_nan_sign_differences=2' "$RUNNER_TEMP/native2-entis-execution-48-observation.txt"
           GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --host-geometry | tee "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
           grep -Fx 'ENTIS_CSX_HOST_GEOMETRY_DIFFERENTIAL=PASS cases=118 steps=6515 halted=118 frames=123 pixels=6960' "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
+          GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --native-owner-geometry | tee "$RUNNER_TEMP/native2-entis-native-owner-oracle.txt"
+          grep -Fx 'ENTIS_CSX_NATIVE_OWNER_DIFFERENTIAL=PASS cases=1 steps=85 revisions=3 pixels=144 final_stage=2' "$RUNNER_TEMP/native2-entis-native-owner-oracle.txt"
           GODOT="$GODOT48_BIN" GODOT47="$GODOT_BIN" python3 -B tests/container_oracle/run_opacity_probe.py --observe-4.7 | tee "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
           grep -Fx 'ENTIS_SOURCE_OPACITY_PROBE=PASS cases=98304 rational_differences=20 stored_alpha=257 bitmap_cases=98304' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
           grep -Fx 'ENTIS_SOURCE_OPACITY_4_7_OBSERVATION=PASS op_differences=91917 stored_differences=128 bitmap_differences=94593' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
@@ -402,9 +405,27 @@ jobs:
             log="$RUNNER_TEMP/native2-entis-gpu-${backend,,}.txt"
             grep -Fx 'test generated_entis_blank_scene_gpu_owner_exact_legacy_pixels ... ok' "$log"
             grep -Fx 'test generated_entis_opacity_gpu_exact_source_byte_probe ... ok' "$log"
-            grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out;' "$log"
+            grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
             grep -E "^ENTIS_BLANK_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* authored_redraws=8 submissions=8 pixels=462 physical_present=false$" "$log"
             grep -E "^ENTIS_OPACITY_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* generated_cases=196608 cpu_frame_upload=false$" "$log"
+          done
+      - name: Require actual generated Entis owner target lifecycle on both software backends
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-entis-owner-gpu.XXXXXXXX")"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_native_owner -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-owner-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_native_owner -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-owner-gl.txt"
+          for backend in Vulkan Gl; do
+            log="$RUNNER_TEMP/native2-entis-owner-${backend,,}.txt"
+            grep -Fx 'test generated_entis_owner_actual_gpu_resize_and_retirement ... ok' "$log"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;' "$log"
+            grep -E "^ENTIS_NATIVE_OWNER_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* submissions=5 redraws=3 resized=1 retired=2 pixels=4896 physical_present=false cpu_frame_upload=false$" "$log"
           done
       - name: Require actual miniaudio Null callback transport
         run: |
@@ -508,6 +529,26 @@ jobs:
             timeout --kill-after=5s 100s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
             python3 -B spikes/hy-window-player-x11.py "$bin" gl choice | tee "$RUNNER_TEMP/native2-hy-choice-gl.txt"
           grep -Fx 'native2 generated Hy choice PASS backend=gl branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2' "$RUNNER_TEMP/native2-hy-choice-gl.txt"
+
+      - name: Require actual generated Entis owned X11 window on both X11 software backends
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s spikes -p test_entis_window_player_x11.py
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-entis-owner-xdg.XXXXXXXX")"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan EGL_PLATFORM=x11 \
+            VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/entis-window-player-x11.py "$bin" vulkan | tee "$RUNNER_TEMP/native2-entis-window-vulkan.txt"
+          grep -Fx 'native2 generated Entis player PASS backend=vulkan full_frames=4 pixels_checked=364800 redraws=3 input=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-entis-window-vulkan.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/entis-window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-entis-window-gl.txt"
+          grep -Fx 'native2 generated Entis player PASS backend=gl full_frames=4 pixels_checked=364800 redraws=3 input=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-entis-window-gl.txt"
 
       - name: Save exact test-only Godot 4.8 archive after successful canonical main
         if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.godot48_cache.outputs.cache-hit != 'true'

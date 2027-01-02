@@ -7,7 +7,7 @@ publish = false
 
 [workspace]
 resolver = "3"
-exclude = ["ethornell-adapter"]
+exclude = ["ethornell-adapter", "entis-adapter"]
 
 [features]
 default = []
@@ -20,6 +20,7 @@ siglus-upstream-fixture = ["siglus-upstream"]
 ethornell-upstream = ["dep:urgal-ethornell-native-adapter", "urgal-ethornell-native-adapter/generated-player"]
 
 [dependencies]
+urgal-entis-native-adapter = { path = "entis-adapter" }
 anyhow = "1"
 miniaudio = { package = "om-fork-miniaudio", version = "=0.12.2" }
 pollster = "0.4"
