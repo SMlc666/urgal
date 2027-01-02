@@ -1,16 +1,16 @@
 # Urgal 2.0 migration evidence audit
 
-[5545457c](https://github.com/SMlc666/urgal/commit/5545457c068e6a98287d235c45db732ae9f8a4a2) is the audited main revision after [#858](https://github.com/SMlc666/urgal/pull/858). The [roadmap](https://github.com/SMlc666/urgal/issues/927) contains 25 items. **9/25 satisfied**, 12 partial and 4 unmet, including the P1.4 follow-up at 37da439f. Each verdict covers the full item. Generated fixtures, Mesa software rendering, Null audio and Android AVD runs establish only the behavior observed in those environments. Real titles, physical devices and original-led comparisons require their own evidence.
+[5545457c](https://github.com/SMlc666/urgal/commit/5545457c068e6a98287d235c45db732ae9f8a4a2) is the audited main revision after [#858](https://github.com/SMlc666/urgal/pull/858). The [roadmap](https://github.com/SMlc666/urgal/issues/927) contains 25 items. **10/25 satisfied**, 11 partial and 4 unmet, including P1.4 at 37da439f and P0.1 at 5a76a1fe. Each verdict covers the full item. Generated fixtures, Mesa software rendering, Null audio and Android AVD runs establish only the behavior observed in those environments. Real titles, physical devices and original-led comparisons require their own evidence.
 
 The [first CI attempt](https://github.com/SMlc666/urgal/actions/runs/53265101692/attempts/1) passed the native lanes cited below. The Windows WGC canary failed on a future timestamp. The [failed-job rerun](https://github.com/SMlc666/urgal/actions/runs/53265101692/attempts/2) passed on the same PR head, 4892c995. The audit uses tracked source and existing results.
 
 ## P0 — Freeze and inventory the legacy architecture
 
-### P0.1 · PARTIAL
+### P0.1 · SATISFIED
 
 Stabilize and preserve the existing Godot-based runtime as a legacy reference. Stop expanding Godot-specific intermediate APIs for the new architecture.
 
-Preserve and stabilize the Godot reference. The P0 ledger and its baseline retain the launcher, Godot test and release lanes, and Urgal 2.0 has an independent source tree. The #858 merge at the audited commit nevertheless significantly expands the legacy Godot handoff (affine draw plan, RD executor, and GDExtension/host ABI) for the ordinary Ethornell Android preview. The changes are on the legacy path and are not evidence of a new runtime dependency, but the legacy path has not been frozen as a reference. See `docs/architecture/native-runtime-migration-ledger.md` §§1, 3 and `5545457c`. Record the legacy reference boundary and enforce it for new architecture work, with the legacy regression lanes intact.
+The Godot launchers, regression tests and packaging workflows preserve the compatibility runtime. The migration ledger defines the boundary for new architecture work. The CI layout validator checks locked Rust package names for Godot bindings and legacy host cores across the native runtime and the Android, Entis and Ethornell adapters. The regression exercises allowed packages, forbidden packages and a missing lockfile. Godot supplies independent test oracles. [Boundary and regression](https://github.com/SMlc666/urgal/pull/948) · [Hosted foundation](https://github.com/SMlc666/urgal/actions/runs/53281198114/job/165004181867) · [Successful retry](https://github.com/SMlc666/urgal/actions/runs/53281198114/attempts/2)
 
 ### P0.2 · SATISFIED
 
@@ -170,16 +170,15 @@ Simplify the build/CI around the native runtime and Flutter application; retain 
 
 The first four items can advance through source review and hosted tests. Ordinary workflows require authorized game data for title-level acceptance. Physical performance, handset and original-led gates are blocked on input. Retirement depends on the corresponding product gates.
 
-1. P0.1 — Record and enforce the legacy reference boundary for new architecture changes.
-2. P0.4 — Resolve mixed fork changes and merge deltas into individually evidenced dispositions.
-3. P2.4 — Prove equivalence or carry forward each genuine fix on the pinned upstream adapters.
-4. P3.1 — Add ordinary library, settings and patch management through Flutter and verify the launch boundary.
-5. P1.2 — Integrate the existing codecs, VFS authority, input, audio and patch/save identities across engines.
-6. P3.2 — Verify ordinary SAF grant persistence, game identity, fonts, input and save/patch operations across Android and desktop.
-7. P4.1 and P4.2 — Complete the engine-specific Hy and Entis behavior gaps listed above with independent source evidence.
-8. P4.4 — Connect both engines to the shared host and Flutter, including the missing Entis player and engine-specific services.
-9. P3.3 and P3.4 — Measure physical performance and verify release artifacts on a handset.
-10. P2.5 and P4.5 — Run authorized titles against Windows originals on physical hardware.
-11. P5.1, P5.2 and P5.3 — Verify per-platform cutovers, complete four-engine acceptance, retire the legacy production paths and simplify CI with original-led coverage.
+1. P0.4 — Resolve mixed fork changes and merge deltas into individually evidenced dispositions.
+2. P2.4 — Prove equivalence or carry forward each genuine fix on the pinned upstream adapters.
+3. P3.1 — Add ordinary library, settings and patch management through Flutter and verify the launch boundary.
+4. P1.2 — Integrate the existing codecs, VFS authority, input, audio and patch/save identities across engines.
+5. P3.2 — Verify ordinary SAF grant persistence, game identity, fonts, input and save/patch operations across Android and desktop.
+6. P4.1 and P4.2 — Complete the engine-specific Hy and Entis behavior gaps listed above with independent source evidence.
+7. P4.4 — Connect both engines to the shared host and Flutter, including the missing Entis player and engine-specific services.
+8. P3.3 and P3.4 — Measure physical performance and verify release artifacts on a handset.
+9. P2.5 and P4.5 — Run authorized titles against Windows originals on physical hardware.
+10. P5.1, P5.2 and P5.3 — Verify per-platform cutovers, complete four-engine acceptance, retire the legacy production paths and simplify CI with original-led coverage.
 
 Each follow-up must identify its roadmap item, the behavior it advances and the evidence required to close it.
