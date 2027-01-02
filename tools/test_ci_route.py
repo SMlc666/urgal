@@ -594,7 +594,10 @@ class CiRoutes(unittest.TestCase):
             str(path.relative_to(root)) for prefix in ("native/runtime2/hy", "native/runtime2/entis-adapter")
             for path in (root / prefix).rglob("*")
             if path.is_file() and not path.name.endswith(".md") and "target" not in path.parts
-        } | {"native/runtime2/tests/hy_calendar.rs"})
+        } | {"native/runtime2/tests/hy_calendar.rs", "native/runtime2/tests/hy_generated.rs",
+             "native/runtime2/spikes/hy-window-player-x11.py", "native/runtime2/spikes/test_hy_window_player_x11.py",
+             "native/runtime2/tests/entis_blank_gpu.rs",
+             "native/runtime2/spikes/install-test-godot48.sh"})
         engines = {"native2_siglus_upstream", "native2_ethornell_upstream"}
         unknown = ("native/runtime2/hy/future.rs",
                    "native/runtime2/entis-adapter/src/future.rs",
@@ -651,6 +654,7 @@ class CiRoutes(unittest.TestCase):
         self.assertIn('cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"', lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"', lane)
         self.assertIn("cargo +1.101.0 fmt --manifest-path entis-adapter/Cargo.toml --all -- --check", lane)
+        self.assertIn("cargo +1.101.0 clippy --manifest-path entis-adapter/Cargo.toml --locked --offline --all-targets -- -D warnings", lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_image | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-tests.txt"', lane)
         self.assertIn("6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
@@ -670,7 +674,7 @@ class CiRoutes(unittest.TestCase):
                 "descriptor_errors_and_physical_section_precedence",
                 "unresolved_placeholders_tail_and_bounded_depth"):
             self.assertIn(receipt, lane)
-        self.assertIn("48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"', lane)
         for receipt in ("sr01_vm_relative_call_preserves_stack_and_live_return_register",
@@ -740,7 +744,64 @@ class CiRoutes(unittest.TestCase):
             self.assertIn(receipt, lane)
         self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee", lane)
         self.assertIn('grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"', lane)
-        self.assertIn("31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        self.assertIn("61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        # Every actual source-declared test is required in the selected same-run gate.
+        generated_hy = (POLICY.parents[1] / "native/runtime2/tests/hy_calendar.rs").read_text()
+        hy_names = re.findall(r"(?m)^#\[test\]\nfn ([A-Za-z0-9_]+)\(", generated_hy)
+        self.assertEqual(len(hy_names), 78)
+        for test in hy_names:
+            self.assertIn(test, lane)
+        oracle_dir = POLICY.parents[1] / "native/runtime2/hy/source_oracle"
+        script = (oracle_dir / "run.sh").read_text()
+        families = re.findall(r"(?m)^run_pair ([a-z_]+) ([0-9]+) ", script)
+        self.assertEqual(len(families), 20)
+        self.assertEqual({name for name, _ in families} | {"arithmetic"},
+                         {p.stem.removeprefix("generate_") for p in oracle_dir.glob("generate_*.py")})
+        self.assertEqual(sum(int(count) for _, count in families) + 6933, 8983)
+        self.assertIn('cmp "$native" "$old"', script)
+        self.assertIn("run_pair calendar 128 'CALENDAR|DISPLAY|RESET' HY_CALENDAR_ORACLE --display", script)
+        self.assertIn("arithmetic_profiles.py", script)
+        profiles = (oracle_dir / "arithmetic_profiles.py").read_text()
+        self.assertIn("HY_LEGACY_ARITH_CASES=6933", profiles)
+        self.assertIn("4.7.stable.official.5b4e0cb0f", profiles)
+        self.assertIn("4.8.stable.official.6b1d9928d", profiles)
+        self.assertIn("HY_ARITH_PROFILE=PASS godot=4.7 defined=6931 isolated_overflow=2", lane)
+        self.assertIn("HY_ARITH_PROFILE=PASS godot=4.8 defined=6933", lane)
+        self.assertIn("HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=650 opcode=0x14 signal=8 exit=SIGABRT", lane)
+        self.assertIn("HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=1183 opcode=0x15 signal=8 exit=SIGABRT", lane)
+        self.assertIn('cmp "$work/choice-owner-native.log" "$work/choice-owner-old.log"', script)
+        self.assertIn('cmp "$work/choice-owner-expected.log" "$work/choice-owner-native.log"', script)
+        self.assertIn("30fe56746ac7c484f2103f5e7106f99eab066f22486067d5910f2d39d0183b1c", script)
+        self.assertIn("HY_GENERATED_CHOICE_DIFFERENTIAL=PASS branches=2 receipts=2", script)
+        self.assertIn("9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", lane)
+        generated_owner = (POLICY.parents[1] / "native/runtime2/tests/hy_generated.rs").read_text()
+        owner_names = re.findall(r"(?m)^#\[test\]\nfn ([A-Za-z0-9_]+)\(", generated_owner)
+        self.assertEqual(len(owner_names), 8) # plus nested internal owner test
+        for test in owner_names:
+            self.assertIn(test, lane)
+        for receipt in (
+            "generated_hy_actual_scene_stage_read_and_input_require_exact_presentation",
+            "generated_hy_suspended_reveal_never_commits_read_or_accepts_input",
+            "generated_hy_suspended_stage_never_releases_or_dispatches",
+            "generated_hy_held_ctrl_reports_only_its_actual_click_dispatch",
+            "hy::generated::tests::generated_intermediate_stage_cannot_release_on_frozen_frame",
+            "HY_SOURCE_DIFFERENTIAL=PASS families=21 cases=8983",
+            'bash hy/source_oracle/run.sh "$GODOT_BIN" "$GODOT48_BIN"',
+            "python3 -B -m unittest discover -s spikes -p test_hy_window_player_x11.py",
+            "hy gpu encoder PASS backend=Vulkan type=Cpu",
+            "hy gpu encoder PASS backend=Gl type=Cpu",
+            "native2 generated Hy player PASS backend=vulkan full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1",
+            "native2 generated Hy player PASS backend=gl full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1",
+            "HY_GENERATED_BRANCH selected=0 asset=110 text=ONE actor=0",
+            "HY_GENERATED_BRANCH selected=2 asset=120 text=NEXT actor=1",
+            "HY_GENERATED_CHOICE_DIFFERENTIAL=PASS branches=2 receipts=2",
+            "window::bootstrap_tests::generated_hy_choice_input_is_one_edge_and_retires_without_replay ... ok",
+            'spikes/hy-window-player-x11.py "$bin" vulkan choice',
+            'spikes/hy-window-player-x11.py "$bin" gl choice',
+            "native2 generated Hy choice PASS backend=vulkan branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2",
+            "native2 generated Hy choice PASS backend=gl branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2",
+        ):
+            self.assertIn(receipt, lane)
         self.assertIn("fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok", lane)
         self.assertIn("external_owner_uses_the_shared_session_and_target_gate ... ok", lane)
         self.assertIn('cargo +1.101.0 test --locked --doc | tee "$RUNNER_TEMP/native2-foundation-doc-tests.txt"', lane)
@@ -756,6 +817,123 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("ENTIS_CSX_STARTUP_DIFFERENTIAL=PASS cases=15 receipts=178", lane)
         self.assertNotIn("tests/oracle/run.py", lane)
         self.assertNotIn("continue-on-error", lane)
+
+    def test_native2_entis_versioned_source_and_gpu_gate_is_exact(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
+        source=(root / "native/runtime2/entis-adapter/tests/generated_execution.rs").read_text()
+        import re
+        names=re.findall(r"^#\[test\]\nfn ([a-z0-9_]+)\(",source,re.M)
+        self.assertEqual(len(names),61)
+        self.assertEqual(len(set(names)),61)
+        self.assertTrue(all(name in lane for name in names))
+        self.assertIn("cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --lib | tee",lane)
+        for name in ("native_bitmap_cells_overwrite_clear_limit_and_reset","native_bitmap_stored_alpha_and_effective_opacity"):
+            self.assertIn(f"test host_scene::tests::{name} ... ok",lane)
+        self.assertIn("Restore pinned Godot 4.7 archive",lane)
+        self.assertIn("Restore pinned Godot 4.8 archive",lane)
+        self.assertIn("bash spikes/install-test-godot48.sh",lane)
+        installer=(root/"native/runtime2/spikes/install-test-godot48.sh").read_text()
+        self.assertIn('readonly archive_sha256="df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893"',installer)
+        self.assertIn('readonly expected_version="4.8.stable.official.6b1d9928d"',installer)
+        self.assertIn("sha256sum --check --status",installer)
+        self.assertEqual(lane.count("godot-4.8-linux-x86_64-df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893"),2)
+        self.assertIn("success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.godot48_cache.outputs.cache-hit != 'true'",lane)
+        for flag, receipt in [
+            ("--execution","ENTIS_CSX_EXECUTION_DIFFERENTIAL=PASS cases=11204 steps=48726 halted=10847 errors=356 running=1"),
+            ("--window-updates","ENTIS_CSX_WINDOW_UPDATES_DIFFERENTIAL=PASS cases=132 steps=738 halted=120 errors=12 redraw_revisions=122"),
+            ("--host-scene","ENTIS_CSX_HOST_SCENE_DIFFERENTIAL=PASS cases=93 steps=1094 halted=93 errors=0 running=0"),
+            ("--observe-4.7-geometry","ENTIS_CSX_4_7_GEOMETRY_OBSERVATION=PASS cases=118 rgba_only_differences=58"),
+        ]:
+            self.assertIn(f'GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py {flag} | tee',lane)
+            self.assertIn(receipt,lane)
+        for flag,receipt in [
+            ("--observe-4.8-execution","ENTIS_CSX_4_8_EXECUTION_OBSERVATION=PASS cases=11204 abs_nan_sign_differences=2"),
+            ("--host-geometry","ENTIS_CSX_HOST_GEOMETRY_DIFFERENTIAL=PASS cases=118 steps=6515 halted=118 frames=123 pixels=6960"),
+        ]:
+            self.assertIn(f'GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py {flag} | tee',lane)
+            self.assertIn(receipt,lane)
+        self.assertIn('GODOT="$GODOT48_BIN" GODOT47="$GODOT_BIN" python3 -B tests/container_oracle/run_opacity_probe.py --observe-4.7 | tee',lane)
+        self.assertIn("ENTIS_SOURCE_OPACITY_PROBE=PASS cases=98304 rational_differences=20 stored_alpha=257 bitmap_cases=98304",lane)
+        self.assertIn("ENTIS_SOURCE_OPACITY_4_7_OBSERVATION=PASS op_differences=91917 stored_differences=128 bitmap_differences=94593",lane)
+        self.assertEqual(lane.count("cargo +1.101.0 test --locked --test entis_blank_gpu -- --ignored --show-output | tee"),2)
+        self.assertIn("native2-entis-gpu-vulkan.txt",lane)
+        self.assertIn("native2-entis-gpu-gl.txt",lane)
+        self.assertIn("test generated_entis_blank_scene_gpu_owner_exact_legacy_pixels ... ok",lane)
+        self.assertIn("test generated_entis_opacity_gpu_exact_source_byte_probe ... ok",lane)
+        self.assertIn("authored_redraws=8 submissions=8 pixels=462 physical_present=false",lane)
+        self.assertIn("generated_cases=196608 cpu_frame_upload=false",lane)
+        self.assertNotIn("continue-on-error",lane)
+
+    def test_native2_combined_hy_entis_profiles_share_one_verified_installer_and_save_last(self):
+        workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
+        lane = workflow.split("  public-native2:\n", 1)[1].split("  public-native2-siglus-upstream:\n", 1)[0]
+        installer = "      - name: Install exact official Godot 4.8 test-only source profile"
+        restore = "      - name: Restore pinned Godot 4.8 archive"
+        save = "      - name: Save exact test-only Godot 4.8 archive after successful canonical main"
+        self.assertEqual(lane.count(installer), 1)
+        self.assertEqual(lane.count(restore), 1)
+        self.assertEqual(lane.count(save), 1)
+        self.assertEqual(lane.count("bash spikes/install-test-godot48.sh"), 1)
+        for gate in ("Require actual generated Entis runtime storage and startup differential",
+                     "Require actual generated Hy old-source differential",
+                     "Require actual Entis generated Vulkan and surfaceless GL byte and scene witnesses",
+                     "Require actual generated Hy owner GPU and X11 full-frame/input witnesses",
+                     "Require actual generated Hy choice branches on both owned X11 backends"):
+            position = lane.index("      - name: "+gate)
+            self.assertLess(lane.index(installer), position)
+            self.assertLess(position, lane.index(save))
+        self.assertEqual(lane.rsplit("      - name:", 1)[1].splitlines()[0].strip(),
+                         "Save exact test-only Godot 4.8 archive after successful canonical main")
+        self.assertIn('bash hy/source_oracle/run.sh "$GODOT_BIN" "$GODOT48_BIN"', lane)
+
+    def test_native2_bounded_apt_uses_same_canonical_signed_source_from_all_workdirs(self):
+        root = POLICY.parents[1]
+        workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
+        common = "build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 "
+        lanes = {
+            "public-native2": ("native/runtime2", 7, common + "xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
+            "public-native2-siglus-upstream": ("native/runtime2", 7, common + "libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-ethornell-upstream": ("native/runtime2", 7, common + "fonts-noto-cjk fontconfig libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-android": (".", 8, "build-essential libclang-dev python3-pil acl"),
+        }
+        self.assertEqual(workflow.count("NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT"), 4)
+        self.assertEqual(workflow.count("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources"), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            temporary = Path(tmp)
+            sudo = temporary / "sudo"
+            sudo.write_text("#!/usr/bin/env python3\nimport json,os,sys\na=sys.argv[1:]\nwith open(os.environ['APT_TEST_LOG'],'a') as f: f.write(json.dumps(a)+'\\n')\nif 'update' in a: sys.exit(int(os.environ['APT_TEST_STATUS']))\n")
+            sudo.chmod(0o755)
+            log = temporary / "argv.jsonl"
+            for name, (workdir, minutes, specs) in lanes.items():
+                with self.subTest(lane=name):
+                    lane = workflow.split(f"  {name}:\n", 1)[1]
+                    lane = re.split(r"^  [a-z0-9-]+:\n", lane, maxsplit=1, flags=re.M)[0]
+                    self.assertIn(f"working-directory: {workdir}", lane)
+                    step = lane.split("      - name: Install signed", 1)[1]
+                    self.assertIn(f"timeout-minutes: {minutes}", step)
+                    body = step.split("        run: |\n", 1)[1].split("      - name:", 1)[0]
+                    body = body.split("          test -c /dev/kvm", 1)[0]
+                    script = textwrap.dedent(body)
+                    self.assertNotIn("continue-on-error", body)
+                    expected_auth = ["-o", f"Dir::Etc::sourcelist={root / 'tools/ci_wine_input.sources'}",
+                                     "-o", "Dir::Etc::sourceparts=-", "-o", "Acquire::AllowInsecureRepositories=false",
+                                     "-o", "Acquire::AllowWeakRepositories=false", "-o", "APT::Get::AllowUnauthenticated=false",
+                                     "-o", "Acquire::Languages=none"]
+                    prefix = ["timeout", "--kill-after=5s", "180s", "apt-get", *expected_auth]
+                    expected_update = [*prefix, "-o", "APT::Update::Error-Mode=any", "update"]
+                    expected_install = [*prefix, "install", "--no-install-recommends", "-y", *specs.split()]
+                    for status in (0, 124):
+                        log.write_text("")
+                        env = {**os.environ, "PATH": str(temporary) + os.pathsep + os.environ["PATH"],
+                               "GITHUB_WORKSPACE": str(root), "APT_TEST_LOG": str(log), "APT_TEST_STATUS": str(status)}
+                        result = subprocess.run(["bash", "-c", script], cwd=root / workdir, env=env,
+                                                text=True, capture_output=True, timeout=10, check=False)
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        self.assertIn("NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT", result.stdout)
+                        actual = [json.loads(line) for line in log.read_text().splitlines()]
+                        self.assertEqual(actual, [expected_update, expected_install] if status == 0 else [expected_update])
 
     def test_native2_desktop_window_gate_requires_real_backend_and_input_receipts(self):
         root = POLICY.parents[1]
@@ -1099,7 +1277,7 @@ class CiRoutes(unittest.TestCase):
         install = (shell / "ci_install_linux_deps.sh").read_text()
         build = (shell / "build_linux.sh").read_text()
         actual = (shell / "ci_linux.sh").read_text()
-        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb", "fonts-noto-cjk fontconfig", "Noto Sans CJK JP"):
+        for marker in ("APT::Update::Error-Mode=any", "APT::Get::AllowUnauthenticated=false", "libgtk-3-dev", "xvfb", "fonts-noto-cjk fontconfig", "Noto Sans CJK JP", "gsettings-desktop-schemas"):
             self.assertIn(marker, install)
         self.assertIn('/tools/ci_wine_input.sources"', install)
         self.assertIn('Dir::Etc::sourcelist="$source_list"', install)
@@ -1112,7 +1290,21 @@ class CiRoutes(unittest.TestCase):
         packages = install.split('install --no-install-recommends -y', 1)[1].split('\n# The direct Ethornell fixture', 1)[0].replace(chr(92), '').split()
         self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
                                    'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '
-                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig').split())
+                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig gsettings-desktop-schemas').split())
+        schema = "gsettings list-schemas | grep -Fx 'org.gnome.desktop.interface'"
+        self.assertIn(schema, install)
+        self.assertLess(install.index("install --no-install-recommends -y"), install.index(schema))
+        self.assertNotIn(schema + " ||", install)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "gsettings"
+            fake.write_text('#!/bin/sh\n[ "$*" = list-schemas ] || exit 2\nprintf "%s\\n" "$TEST_SCHEMA"\n')
+            fake.chmod(0o755)
+            for value, passed in (("org.gnome.desktop.interface", True), ("org.gnome.desktop.other", False),
+                                  ("org.gnome.desktop.interface.invalid", False)):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", schema],
+                                        env={**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+                                             "TEST_SCHEMA": value}, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, passed)
         sources = (root / 'tools/ci_wine_input.sources').read_text()
         stanzas = [dict(line.split(': ', 1) for line in section.splitlines()
                         if line and not line.startswith('#')) for section in sources.strip().split('\n\n')]

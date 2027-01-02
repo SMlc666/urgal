@@ -1,3 +1,7 @@
+#[path = "opacity_reference.rs"]
+mod opacity_reference;
+#[path = "host_scene.rs"]
+mod host_scene;
 #[path = "container.rs"]
 mod container;
 #[path = "image.rs"]
@@ -147,6 +151,7 @@ fn receipt(value: &Value) -> String {
             "[\"array\",[{}]]",
             v.iter().map(receipt).collect::<Vec<_>>().join(",")
         ),
+        Value::HostObject(object)=>format!("[\"host_{}\",{}]",object.class().to_ascii_lowercase(),object.id()),
         Value::RuntimeArray(_) | Value::RuntimeHash(_) | Value::RuntimeObject(_) => panic!("live compound in admission-only receipt"),
         Value::Null => "[\"null\"]".into(),
         Value::Hash(v) | Value::Group(v) => format!("[\"dict\",{}]", ordered_fields(v)),
@@ -228,6 +233,13 @@ fn vm_error(error: pure_vm::Error) -> String {
         E::CallDepthLimit => "调用深度超过上限 (1000)。".into(),
         E::BlockLimit => "函数作用域或局部变量数量超过上限。".into(),
         E::CallStackUnderflow { name, required, actual } => format!("call {name} 指令求值栈不足（需要 {required}，实际 {actual}）。"),
+        E::StringMethodWriteLimit(name)=>format!("{name} 数组/字段索引超过上限。"),
+        E::IntegerMethodWriteLimit(name)=>format!("{name} 数组/字段索引超过上限。"),
+        E::IntegerShiftArguments(name)=>format!("{name} 需要一个移位实参。"),
+        E::IntegerBitRange{method,bit}=>format!("{method} 位索引超出范围：{bit}"),
+        E::NullMemberMissing(name)=>format!("未知 receiver 类型 (<null>) 调用方法 {name}"),
+        E::StringFunctionMissing(name)=>format!("未找到函数: {name}"),
+        E::ArrayMethodLimit => "数组长度超过上限 (65536)。".into(),
         E::ArrayConcatLimit => "数组拼接结果超过上限 (65536)。".into(),
         E::StoreIndexLimit => "store 数组/字段索引超过上限。".into(),
         E::StackLimit => "求值栈超过上限 (65536)。".into(),
@@ -250,7 +262,7 @@ fn vm_error(error: pure_vm::Error) -> String {
     }
 }
 fn key_receipt(key:&storage::HashKey)->String{
-    match key {storage::HashKey::Integer(i)=>receipt(&Value::Integer(*i)),storage::HashKey::String(s)=>receipt(&Value::String(s.clone()))}
+    receipt(&key.value())
 }
 fn same_owner(a:&Value,b:&Value)->bool{
     match(a,b){
@@ -314,7 +326,7 @@ fn item_receipt(vm: &pure_vm::PureVm, item:&pure_vm::Item, arrays:&mut Vec<Value
         Item::NullRef(key)=>format!("[\"nullref\",{},{}]",key_receipt(key),receipt(&Value::Null)),
         Item::ObjectRef{owner,key}=>format!("[\"objectref\",{},{},{}]",exec_value(&Value::RuntimeObject(owner.clone()),arrays),key_receipt(key),exec_value(&vm.resolve(item).unwrap(),arrays)),
         Item::HashRef{owner,key}=>format!("[\"hashref\",{},{},{}]",exec_value(&Value::RuntimeHash(owner.clone()),arrays),key_receipt(key),exec_value(&vm.resolve(item).unwrap(),arrays)),
-        Item::ArrayRef{owner,index}=>format!("[\"arrayref\",{},{index},{}]",exec_value(&Value::RuntimeArray(owner.clone()),arrays),exec_value(&vm.resolve(item).unwrap(),arrays)),
+        Item::ArrayRef{owner,index,key}=>{let raw=if matches!(key,storage::HashKey::Integer(_)){index.to_string()}else{key_receipt(key)};format!("[\"arrayref\",{},{raw},{}]",exec_value(&Value::RuntimeArray(owner.clone()),arrays),exec_value(&vm.resolve(item).unwrap(),arrays))},
     }
 }
 fn items(vm:&pure_vm::PureVm, items:&[pure_vm::Item],arrays:&mut Vec<Value>)->String {
@@ -363,12 +375,26 @@ fn startup_case(i:usize,bytes:&[u8]){
     }
     println!("STARTUPCASE\t{i}\t[{}]",receipts.join(","));
 }
-fn execution_case(i: usize, bytes: &[u8]) {
-    use pure_vm::{Lane, PureVm, Step};
-    let mut vm = PureVm::new(admit_program(bytes).unwrap(), 0);
+fn execution_case(i: usize, bytes: &[u8], window: bool, scene: bool, geometry:bool) {
+    use pure_vm::{Lane, PureLoad, PureVm, Step, WindowUpdates};
+    let seen=std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let redraws=std::rc::Rc::new(std::cell::RefCell::new(Vec::<host_scene::WindowRedrawRequest>::new()));
+    let mut vm = if scene {
+        let sink=redraws.clone();
+        let PureLoad::Ready(vm)=PureVm::load_with_host_scene(bytes,host_scene::HostScene::new(move |req|sink.borrow_mut().push(req)),Some(WindowUpdates::new(|_|{}))).unwrap() else{panic!("scene load")};
+        vm
+    } else if window {
+        let sink=seen.clone();
+        let PureLoad::Ready(vm)=PureVm::load_with_window_updates(bytes,WindowUpdates::new(move |req|sink.borrow_mut().push(req.revision))).unwrap() else {panic!("window load")};
+        vm
+    } else {
+        PureVm::new(admit_program(bytes).unwrap(), 0)
+    };
     let mut steps = Vec::new();
     let mut arrays=Vec::new();
-    for _ in 0..16 {
+    let mut geometry_seen=std::collections::BTreeMap::<u64,i64>::new();
+    for step in 0..if geometry {128} else if scene {64} else {16} {
+        if window && ((i%3==1&&step==0)||(i%3==2&&step==2)) {vm.window_updates_mut().unwrap().shutdown();}
         let result = vm.step();
         let (status, error) = match result {
             Ok(Step::Running) => ("running", String::new()),
@@ -385,18 +411,77 @@ fn execution_case(i: usize, bytes: &[u8]) {
         let stack = items(&vm,vm.stack(),&mut arrays);
         let pending = items(&vm,vm.pending_args(),&mut arrays);
         let returned = vm.returned().map(|v|exec_value(v,&mut arrays)).unwrap_or("null".into());
+        let host=if scene {
+            let graph=vm.host_scene().unwrap();
+            let windows=graph.windows();
+            let sprites=graph.sprites();
+            let log=redraws.borrow();
+            for w in &windows {
+                let revisions=log.iter().filter(|r|r.window==w.id).map(|r|r.revision).collect::<Vec<_>>();
+                assert_eq!(revisions,(1..=w.revision).collect::<Vec<_>>());
+            }
+            let windows=windows.iter().map(|w|format!("[{},{},{:?}]",w.id,w.revision,w.roots)).collect::<Vec<_>>().join(",");
+            let sprites=sprites.iter().map(|s|{
+                let opt=|v:Option<u64>|v.map_or("null".into(),|n|n.to_string());
+                format!("[{},{},{},{},{},{},{},{:?}]",s.id,s.z,s.visible,s.transparency,opt(s.parent),opt(s.window),s.attachment_generation,s.children)
+            }).collect::<Vec<_>>().join(",");
+            format!(",[{},[{windows}],[{sprites}]]",vm.window_updates().unwrap().revision())
+        } else if let Some(updates)=vm.window_updates() {
+            let got=seen.borrow();
+            assert_eq!(got.len(),updates.revision() as usize);
+            assert!(got.iter().enumerate().all(|(n,r)|*r==(n+1) as i64));
+            format!(",[{},{}]",updates.revision(),updates.is_shutdown())
+        } else {String::new()};
+        let geometry_receipt=if geometry {
+            let graph=vm.host_scene().unwrap();
+            let windows=graph.windows();let sprites=graph.sprites();
+            let mut frames=Vec::new();
+            for w in &windows {
+                if w.revision>0 && geometry_seen.get(&w.id)!=Some(&w.revision){
+                    geometry_seen.insert(w.id,w.revision);
+                    let request=host_scene::WindowRedrawRequest{window:w.id,revision:w.revision};
+                    let (status,bytes)=match graph.project_blank_window(request){
+                        Ok(plan)=>{
+                            // Test-only exact rasterization of the qualified
+                            // integer plan. No production CPU renderer exists.
+                            let mut pixels=vec![0u8;plan.extent[0] as usize*plan.extent[1] as usize*4];
+                            for rect in plan.regions{
+                                for y in rect.y..rect.y+rect.height{
+                                    for x in rect.x..rect.x+rect.width{
+                                        let at=(y as usize*plan.extent[0] as usize+x as usize)*4;
+                                        let dst=pixels[at..at+4].try_into().unwrap();
+                                        let blended=opacity_reference::source_over(dst,rect.rgba,rect.opacity_bits);
+                                        pixels[at..at+4].copy_from_slice(&blended);
+                                    }
+                                }
+                            }
+                            (0,pixels.iter().map(|b|format!("{b:02x}")).collect::<String>())
+                        }
+                        Err(host_scene::ProjectionError::Empty)=>(1,String::new()),
+                        Err(e)=>panic!("unexpected unqualified generated projection {e:?}"),
+                    };
+                    frames.push(format!("[{},{},{},0,{}]",w.id,w.revision,status,json_string(&bytes)));
+                }
+            }
+            let windows=windows.iter().map(|w|format!("[{},{:?}]",w.id,w.extent)).collect::<Vec<_>>().join(",");
+            let sprites=sprites.iter().map(|s|format!("[{},{:?},{:?},{},{},{},{}]",s.id,s.position,s.size,s.blank_bitmap,s.back_color,s.back_overridden,s.fill_back_color)).collect::<Vec<_>>().join(",");
+            format!(",[[{windows}],[{sprites}],[{}]]",frames.join(","))
+        }else{String::new()};
         steps.push(format!(
-            "[{status:?},{},{},[{stack}],{returned},{error:?},{},{},[{frames}],{},[{pending}]]",
-            vm.ip(),vm.executed(),exec_names(vm.names(Lane::Global),&mut arrays),
+            "[{status:?},{},{},[{stack}],{returned},{},{},{},[{frames}],{},[{pending}]{host}{geometry_receipt}]",
+            vm.ip(),vm.executed(),json_string(&error),exec_names(vm.names(Lane::Global),&mut arrays),
             exec_names(vm.names(Lane::Data),&mut arrays),vm.pending_return_ip()
         ));
         if status != "running" { break; }
     }
-    println!("EXECUTIONCASE\t{i}\t[{}]", steps.join(","));
+    println!("{}\t{i}\t[{}]", if geometry {"GEOMETRYCASE"}else if scene {"SCENECASE"} else if window {"WINDOWCASE"} else {"EXECUTIONCASE"},steps.join(","));
 }
 fn main() {
     let storage_mode = std::env::args().any(|arg| arg == "--storage");
-    let execution_mode = std::env::args().any(|arg| arg == "--execution");
+    let window_mode = std::env::args().any(|arg| arg == "--window-updates");
+    let geometry_mode=std::env::args().any(|arg|arg=="--host-geometry");
+    let scene_mode=std::env::args().any(|arg|arg=="--host-scene")||geometry_mode;
+    let execution_mode = std::env::args().any(|arg| arg == "--execution") || window_mode || scene_mode;
     let runtime_storage_mode = std::env::args().any(|arg| arg == "--runtime-storage");
     let startup_mode = std::env::args().any(|arg| arg == "--startup");
     for (i, line) in io::stdin().lock().lines().enumerate() {
@@ -408,7 +493,7 @@ fn main() {
         if startup_mode {startup_case(i,&bytes);continue;}
         if runtime_storage_mode { runtime_storage(i,&bytes); continue; }
         if execution_mode {
-            execution_case(i, &bytes);
+            execution_case(i, &bytes, window_mode, scene_mode, geometry_mode);
             continue;
         }
         if storage_mode {

@@ -5,9 +5,10 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from live_shell_x11 import (RED, GREEN, colors_from_xwd, OwnedGroups,
-                            owned_members, native_argv)
+                            owned_members, native_argv, Shell)
 
 
 def image(left, right, byte_order=0, bpp=32, *, masks=(0xff0000, 0xff00, 0xff)):
@@ -48,6 +49,40 @@ class NativeChoice(unittest.TestCase):
             self.assertEqual(native_argv(executable,17,engine),[b'/generated/native-player',b'window-player',b'--session-id',b'17',flag])
         with self.assertRaises(RuntimeError):
             native_argv(executable,17,'--arbitrary')
+
+
+class ShellRetirement(unittest.TestCase):
+    def test_actual_clean_nonzero_and_signal_exits(self):
+        for action, expected in (
+            ("sys.exit(0)", None),
+            ("sys.exit(17)", r"phase=reopened-shelf .*exit=17 signal=-"),
+            ("os.kill(os.getpid(), signal.SIGTERM)",
+             r"phase=reopened-shelf .*exit=-15 signal=SIGTERM"),
+        ):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as directory:
+                exe = Path(directory) / "generated-shell"
+                exe.write_text(
+                    f"#!{sys.executable}\nimport os, signal, sys\n"
+                    "print('SHELL/1 LIBRARY 2', flush=True)\n"
+                    "print('generated diagnostic', file=sys.stderr, flush=True)\n"
+                    f"{action}\n"
+                )
+                exe.chmod(0o700)
+                groups = OwnedGroups()
+                shell = Shell(exe, dict(os.environ), groups)
+                try:
+                    if expected is None:
+                        shell._wait_retired("reopened-shelf")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, expected + r".*LIBRARY 2"):
+                            shell._wait_retired("reopened-shelf")
+                    self.assertEqual(shell.stderr_tail, b"generated diagnostic\n")
+                    self.assertFalse(any(t.is_alive() for t in shell.threads))
+                finally:
+                    groups.cleanup()
+                    for pipe in (shell.proc.stdout, shell.proc.stderr):
+                        assert pipe is not None
+                        pipe.close()
 
 
 class OwnedCleanup(unittest.TestCase):

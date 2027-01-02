@@ -11,6 +11,34 @@ use super::{
     text::{PresentationAdvance, ReadKey, TextHost, TextSession},
 };
 
+#[path = "audio.rs"]
+pub mod audio;
+use audio::{AudioHost, AudioState};
+
+#[path = "flow.rs"]
+pub mod flow;
+use flow::{FlowCommand, FlowHost, FlowRequest, FlowState, FlowWait, FlowWaitKind, MediaKind};
+
+#[path = "scene.rs"]
+pub mod scene;
+use scene::{SceneError, SceneRecord, SceneResolver, SceneTable};
+
+#[path = "avg.rs"]
+pub mod avg;
+
+#[path = "view.rs"]
+pub mod view;
+
+#[path = "session.rs"]
+pub mod session;
+
+#[path = "stage.rs"]
+pub mod stage;
+use stage::{
+    CalendarNotification, MapState, MapWait, StageCommand, StageDisposition, StageHost, StageState,
+    StageWait,
+};
+
 #[path = "timer.rs"]
 pub mod timer;
 use timer::{Timer, TimerAdvance, TimerMode, TimerSnapshot};
@@ -38,6 +66,20 @@ pub enum Stop {
     /// Calendar arithmetic is qualified only with an explicitly bound valid date.
     CalendarNotBound,
     TextHostNotBound,
+    AudioHostNotBound,
+    UnsupportedAudioCommand(u16),
+    StageHostNotBound,
+    UnsupportedStageCommand(u16),
+    StageGenerationExhausted,
+    MapGenerationExhausted,
+    MapHostNotBound,
+    UnsupportedMapRequest,
+    FlowHostNotBound,
+    UnsupportedFlowCommand(u16),
+    FlowGenerationExhausted,
+    SceneTransferRequested,
+    InvalidEndingVariant,
+    ReturnToTitle,
     SystemFlagsNotBound,
     TextGenerationExhausted,
     ChoiceGenerationExhausted,
@@ -175,6 +217,7 @@ pub struct Vm<'a> {
     named_callers: Vec<NamedCaller<'a>>,
     script_resolver: Option<&'a dyn ScriptResolver<'a>>,
     popped_cells: [i64; STACK_LIMIT],
+    popped_overflow: BTreeMap<usize, i64>,
     ret_reg: i64,
     flags: [i32; SLOT_BANK_LEN],
     vars: [i32; SLOT_BANK_LEN],
@@ -183,6 +226,16 @@ pub struct Vm<'a> {
     choice: Option<ChoiceWait>,
     choice_epoch: u64,
     timer: Timer,
+    audio: AudioState,
+    stage: StageState,
+    stage_wait: Option<StageWait>,
+    stage_generation: u64,
+    map: MapState,
+    map_wait: Option<MapWait>,
+    map_generation: u64,
+    flow: FlowState,
+    flow_generation: u64,
+    current_scene_alias: String,
     executed: u64,
     stop: Option<Stop>,
     calendar: Option<Calendar>,
@@ -202,6 +255,7 @@ impl<'a> Vm<'a> {
             named_callers: Vec::new(),
             script_resolver: None,
             popped_cells: [0; STACK_LIMIT],
+            popped_overflow: BTreeMap::new(),
             ret_reg: 0,
             flags: [0; SLOT_BANK_LEN],
             vars: [0; SLOT_BANK_LEN],
@@ -210,6 +264,16 @@ impl<'a> Vm<'a> {
             choice: None,
             choice_epoch: 0,
             timer: Timer::new(),
+            audio: AudioState::new(),
+            stage: StageState::new(),
+            stage_wait: None,
+            stage_generation: 0,
+            map: MapState::new(),
+            map_wait: None,
+            map_generation: 0,
+            flow: FlowState::new(),
+            flow_generation: 0,
+            current_scene_alias: String::new(),
             executed: 0,
             stop: None,
             calendar: None,
@@ -327,6 +391,8 @@ impl<'a> Vm<'a> {
     pub fn set_timer_mode(&mut self, mode: TimerMode) -> bool {
         if self.executed != 0
             || self.timer.blocked()
+            || self.stage_wait.is_some()
+            || self.map_wait.is_some()
             || self
                 .text
                 .as_ref()
@@ -337,6 +403,148 @@ impl<'a> Vm<'a> {
         self.timer.set_mode(mode);
         true
     }
+    pub fn flow_state(&self) -> &FlowState {
+        &self.flow
+    }
+    pub fn complete_media_wait(&mut self, generation: u64, kind: MediaKind) -> bool {
+        if self.flow.wait
+            != Some(FlowWait {
+                generation,
+                kind: FlowWaitKind::Media(kind),
+            })
+        {
+            return false;
+        }
+        self.flow.wait = None;
+        true
+    }
+    pub fn submit_rhythm_result(&mut self, generation: u64, final_gauge: i64) -> bool {
+        if self.flow.wait
+            != Some(FlowWait {
+                generation,
+                kind: FlowWaitKind::Rhythm,
+            })
+        {
+            return false;
+        }
+        self.flow.wait = None;
+        self.flow.pending_song_id = -1;
+        self.stack.push(final_gauge.clamp(0, 59));
+        true
+    }
+
+    pub fn current_scene_alias(&self) -> &str {
+        &self.current_scene_alias
+    }
+
+    /// Complete exactly the outstanding GOTO_SCENE request on the same VM.
+    /// The source step still returns false; host completion installs only an
+    /// admitted immutable image and calendar, preserving slot/system state.
+    /// Player history and resource presentation remain outside this API.
+    pub fn complete_scene_transfer(
+        &mut self,
+        generation: u64,
+        table: &SceneTable,
+        resolver: &dyn SceneResolver<'a>,
+    ) -> Result<SceneRecord, SceneError> {
+        if self.stop != Some(Stop::SceneTransferRequested) || self.flow_generation != generation {
+            return Err(SceneError::StaleRequest);
+        }
+        let name = self
+            .flow
+            .scene_request
+            .as_deref()
+            .ok_or(SceneError::StaleRequest)?;
+        let record = table.candidate(name)?;
+        let resolved = resolver
+            .script(&record.script_file)
+            .ok_or(SceneError::MissingScene)?;
+        let image = ScriptImage::parse(resolved.bytes).ok_or(SceneError::InvalidImage)?;
+        let hosted = self
+            .text
+            .as_ref()
+            .is_some_and(|text| text.image_digest().is_some());
+        if hosted && resolved.authored_digest.is_none() {
+            return Err(SceneError::MissingDigest);
+        }
+        let mut calendar = self.calendar.clone().ok_or(SceneError::CalendarNotBound)?;
+        let (month, day) = record.date;
+        if month > 0 && day > 0 {
+            if !u8::try_from(month)
+                .ok()
+                .zip(u8::try_from(day).ok())
+                .is_some_and(|(m, d)| calendar.set_date(m, d))
+            {
+                return Err(SceneError::InvalidDate);
+            }
+            if record.time.0 >= 0 && record.time.1 >= 0 {
+                calendar.set_time(record.time.0, record.time.1);
+            }
+        }
+        let (date, remainder, _) = calendar.snapshot();
+        let calendar = Calendar::new(date, remainder, record.limit).expect("admitted calendar");
+        self.image = image;
+        self.reset(0);
+        if let Some(text) = &mut self.text {
+            text.replace_image_digest(if hosted {
+                resolved.authored_digest
+            } else {
+                None
+            });
+        }
+        if record.start_pc > 0 && (record.start_pc as usize) < self.image.code().len() {
+            self.pc = i64::from(record.start_pc);
+        }
+        self.calendar = Some(calendar);
+        self.current_scene_alias.clone_from(&record.alias);
+        Ok(record)
+    }
+
+    pub fn map_state(&self) -> &MapState {
+        &self.map
+    }
+    pub fn map_wait(&self) -> Option<MapWait> {
+        self.map_wait
+    }
+    pub fn consume_map_choice(&mut self, generation: u64, tag: i64) -> bool {
+        if !(0..10).contains(&tag)
+            || !self
+                .map_wait
+                .is_some_and(|wait| wait.generation == generation && wait.mask & (1u16 << tag) != 0)
+        {
+            return false;
+        }
+        self.map_wait = None;
+        // The source's external map receipt can append at full operand
+        // capacity; later opcode guards (not the input receipt) own limits.
+        self.stack.push(tag);
+        true
+    }
+
+    pub fn stage_state(&self) -> &StageState {
+        &self.stage
+    }
+    pub fn stage_wait(&self) -> Option<StageWait> {
+        self.stage_wait
+    }
+
+    /// The actual host acknowledges completed presentation and any required
+    /// release delivery; the VM does not guess that a transition has painted.
+    pub fn complete_stage_wait(&mut self, generation: u64) -> bool {
+        if !self
+            .stage_wait
+            .is_some_and(|wait| wait.generation == generation)
+        {
+            return false;
+        }
+        self.stage_wait = None;
+        true
+    }
+
+    pub fn audio_state(&self) -> &AudioState {
+        &self.audio
+    }
+
     pub fn timer_snapshot(&self) -> TimerSnapshot {
         self.timer.snapshot()
     }
@@ -392,11 +600,18 @@ impl<'a> Vm<'a> {
         self.frames.clear();
         self.named_callers.clear();
         self.popped_cells.fill(0);
+        self.popped_overflow.clear();
         self.ret_reg = 0;
         self.executed = 0;
         self.stop = None;
         self.choice = None;
         self.timer.reset();
+        self.audio = AudioState::new();
+        self.stage = StageState::new();
+        self.stage_wait = None;
+        self.map = MapState::new();
+        self.map_wait = None;
+        self.flow = FlowState::new();
         if let Some(text) = &mut self.text {
             text.reset();
         }
@@ -407,7 +622,15 @@ impl<'a> Vm<'a> {
             return 0;
         };
         if self.has_named_call() {
-            self.popped_cells[self.stack.len()] = value;
+            let index = self.stack.len();
+            if let Some(cell) = self.popped_cells.get_mut(index) {
+                *cell = value;
+            } else {
+                // Map input is allowed to push past the normal source stack
+                // guard. Retain rare overflow cells without penalizing the
+                // ordinary fixed operand history.
+                self.popped_overflow.insert(index, value);
+            }
         }
         value
     }
@@ -521,7 +744,13 @@ impl<'a> Vm<'a> {
         self.pc = i64::from(frame.words[2]);
         self.ret_reg = i64::from(frame.words[5]);
         while self.stack.len() < saved {
-            self.stack.push(self.popped_cells[self.stack.len()]);
+            self.stack.push(
+                self.popped_cells
+                    .get(self.stack.len())
+                    .copied()
+                    .or_else(|| self.popped_overflow.get(&self.stack.len()).copied())
+                    .unwrap_or(0),
+            );
         }
         while self.stack.len() > saved {
             self.pop();
@@ -529,6 +758,7 @@ impl<'a> Vm<'a> {
         self.stack.push(value);
         if !self.has_named_call() {
             self.popped_cells.fill(0);
+            self.popped_overflow.clear();
         }
     }
 
@@ -543,17 +773,36 @@ impl<'a> Vm<'a> {
     /// halted state. Header/limit faults precede the instruction counter;
     /// taken invalid branches/calls fault after that counter is incremented.
     pub fn step(&mut self) -> bool {
-        self.step_inner(None)
+        self.step_inner(None, None, None, None)
     }
 
     pub fn step_with_text(&mut self, host: &dyn TextHost) -> bool {
-        self.step_inner(Some(host))
+        self.step_inner(Some(host), None, None, None)
     }
 
-    fn step_inner(&mut self, host: Option<&dyn TextHost>) -> bool {
+    pub fn step_with_services(
+        &mut self,
+        text: Option<&dyn TextHost>,
+        audio: Option<&dyn AudioHost>,
+        stage: Option<&dyn StageHost>,
+        flow: Option<&dyn FlowHost>,
+    ) -> bool {
+        self.step_inner(text, audio, stage, flow)
+    }
+
+    fn step_inner(
+        &mut self,
+        host: Option<&dyn TextHost>,
+        audio_host: Option<&dyn AudioHost>,
+        stage_host: Option<&dyn StageHost>,
+        flow_host: Option<&dyn FlowHost>,
+    ) -> bool {
         if self.stop.is_some()
             || self.choice.is_some()
             || self.timer.blocked()
+            || self.stage_wait.is_some()
+            || self.map_wait.is_some()
+            || self.flow.wait.is_some()
             || self
                 .text
                 .as_ref()
@@ -570,15 +819,14 @@ impl<'a> Vm<'a> {
             }
         };
         let op = ins.opcode;
-        if !matches!(op, 0x00..=0x0b | 0x0e..=0x10 | 0x13..=0x2b | 0x40..=0x4a | 0x6d..=0x75 | 0x78 | 0x81..=0x82)
-        {
+        if !matches!(op, 0x00..=0x0b | 0x0e..=0x10 | 0x13..=0x2b | 0x30 | 0x40..=0x98) {
             // Outside this slice do not pretend the instruction executed or
             // consume its operand; this is deliberately not a legacy fault
             // classification for otherwise implemented opcodes (e.g. mode switch).
             return self.fault(cur_pc, Stop::UnsupportedOpcode(op));
         }
         // Exact subset of GROWING_STACK_OPS present in this family.
-        if matches!(op, 0x01 | 0x08 | 0x0a | 0x2b | 0x6e..=0x71 | 0x73..=0x75)
+        if matches!(op, 0x01 | 0x08 | 0x0a | 0x2b | 0x6e..=0x71 | 0x73..=0x75 | 0x77 | 0x92 | 0x94)
             && self.stack.len() >= STACK_LIMIT
         {
             return self.fault(cur_pc, Stop::OperandStackLimit);
@@ -621,6 +869,150 @@ impl<'a> Vm<'a> {
         }
         if op == 0x48 && !self.timer.can_start() {
             return self.fault(cur_pc, Stop::TimerGenerationExhausted);
+        }
+        let calendar_plan = if matches!(op, 0x6d | 0x72 | 0x81 | 0x82) {
+            let mut calendar = self.calendar.as_ref().expect("checked calendar").clone();
+            let value = *self.stack.last().unwrap_or(&0);
+            match op {
+                0x6d => assert!(calendar.set_date((value / 100) as u8, (value % 100) as u8)),
+                0x72 => calendar.set_time(value / 100, value % 100),
+                0x81 => calendar.add_days(value),
+                0x82 => calendar.add_minutes(value),
+                _ => unreachable!(),
+            }
+            let (month, day, hour, minute) = calendar.snapshot().0.parts();
+            let command = if matches!(op, 0x6d | 0x81) {
+                CalendarNotification::DateSet { month, day }
+            } else {
+                CalendarNotification::TimeSet { hour, minute }
+            };
+            if let Some(stage) = stage_host
+                && !stage.accepts_calendar(&self.image, &calendar, command)
+            {
+                return self.fault(cur_pc, Stop::UnsupportedStageCommand(op));
+            }
+            Some((calendar, command))
+        } else {
+            None
+        };
+        let audio_plan = if matches!(op,0x4b..=0x5b|0x83|0x8a..=0x8f) {
+            let plan = self.audio.plan(op, &self.stack);
+            if let Some(command) = plan.command {
+                let Some(audio) = audio_host else {
+                    return self.fault(cur_pc, Stop::AudioHostNotBound);
+                };
+                if !audio.accepts(&command) {
+                    return self.fault(cur_pc, Stop::UnsupportedAudioCommand(op));
+                }
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        let stage_plan = if matches!(op,0x5c..=0x6c|0x76|0x84..=0x89|0x91|0x93|0x95..=0x98) {
+            let plan = self.stage.plan(op, &self.stack);
+            if plan.commits() && self.stage_generation == u64::MAX {
+                return self.fault(cur_pc, Stop::StageGenerationExhausted);
+            }
+            if plan.events.iter().flatten().next().is_some() {
+                let Some(stage) = stage_host else {
+                    return self.fault(cur_pc, Stop::StageHostNotBound);
+                };
+                if !plan.events.iter().flatten().all(|event| {
+                    stage.accepts_at(
+                        &self.image,
+                        &event.state,
+                        self.calendar.as_ref(),
+                        &event.command,
+                    )
+                }) {
+                    return self.fault(cur_pc, Stop::UnsupportedStageCommand(op));
+                }
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        let rain_plan = stage_plan
+            .as_ref()
+            .filter(|plan| plan.rain_recheck())
+            .and_then(|plan| {
+                self.audio
+                    .rain_plan(plan.final_state.rain_pair(self.audio.rain_audio_id))
+            });
+        if let Some(command) = rain_plan.and_then(|plan| plan.command) {
+            let Some(audio) = audio_host else {
+                return self.fault(cur_pc, Stop::AudioHostNotBound);
+            };
+            if !audio.accepts(&command) {
+                return self.fault(cur_pc, Stop::UnsupportedAudioCommand(op));
+            }
+        }
+        let map_request = if op == 0x80 {
+            let Some(generation) = self.map_generation.checked_add(1) else {
+                return self.fault(cur_pc, Stop::MapGenerationExhausted);
+            };
+            let wait = MapWait {
+                generation,
+                script_id: self.image.id(),
+                site: cur_pc,
+                mask: self.map.effective_mask(),
+            };
+            let Some(host) = stage_host else {
+                return self.fault(cur_pc, Stop::MapHostNotBound);
+            };
+            if !host.accepts_map(&self.image, &wait) {
+                return self.fault(cur_pc, Stop::UnsupportedMapRequest);
+            }
+            Some(wait)
+        } else {
+            None
+        };
+        let bgm_unlock = if op == 0x90 {
+            let track = *self.stack.last().unwrap_or(&0);
+            if (1..=20).contains(&track) {
+                let Some(audio) = audio_host else {
+                    return self.fault(cur_pc, Stop::AudioHostNotBound);
+                };
+                if !audio.accepts_bgm_unlock(&self.image, track as u8) {
+                    return self.fault(cur_pc, Stop::UnsupportedAudioCommand(op));
+                }
+                Some(track as u8)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let flow_command = match op {
+            0x30 => Some(FlowCommand::Scene(
+                self.resolve_string(*self.stack.last().unwrap_or(&0)),
+            )),
+            0x79 => Some(FlowCommand::Opening { id: 0 }),
+            0x7a => self
+                .stack
+                .last()
+                .copied()
+                .filter(|value| (0..4).contains(value))
+                .map(|value| FlowCommand::Ending {
+                    variant: value as u8,
+                }),
+            0x7b => Some(FlowCommand::ReturnToTitle),
+            0x7c => Some(FlowCommand::Rhythm {
+                raw_song_id: *self.stack.last().unwrap_or(&0),
+            }),
+            _ => None,
+        };
+        if let Some(command) = &flow_command {
+            if self.flow_generation == u64::MAX {
+                return self.fault(cur_pc, Stop::FlowGenerationExhausted);
+            }
+            let Some(host) = flow_host else {
+                return self.fault(cur_pc, Stop::FlowHostNotBound);
+            };
+            if !host.accepts(&self.image, command) {
+                return self.fault(cur_pc, Stop::UnsupportedFlowCommand(op));
+            }
         }
         let named_target = if op == 0x07 {
             match self.named_target() {
@@ -835,6 +1227,66 @@ impl<'a> Vm<'a> {
             }
             0x2a => self.ret_reg = self.pop(),
             0x2b => self.stack.push(self.ret_reg),
+            0x30 | 0x79..=0x7c => {
+                if op == 0x7a && flow_command.is_none() {
+                    if !self.stack.is_empty() {
+                        self.pop();
+                    }
+                    self.stop = Some(Stop::InvalidEndingVariant);
+                    return true;
+                }
+                let command = flow_command.expect("qualified flow command");
+                if matches!(op, 0x30 | 0x7a | 0x7c) {
+                    self.pop();
+                }
+                self.flow_generation += 1;
+                let generation = self.flow_generation;
+                match &command {
+                    FlowCommand::Scene(name) => {
+                        // Source emits from a halted image; the host owns
+                        // actual scene-table lookup and replacement.
+                        self.flow.scene_request = Some(name.clone());
+                        self.stop = Some(Stop::SceneTransferRequested);
+                    }
+                    FlowCommand::Opening { .. } => {
+                        self.flow.wait = Some(FlowWait {
+                            generation,
+                            kind: FlowWaitKind::Media(MediaKind::Opening),
+                        })
+                    }
+                    FlowCommand::Ending { .. } => {
+                        self.flow.wait = Some(FlowWait {
+                            generation,
+                            kind: FlowWaitKind::Media(MediaKind::Ending),
+                        })
+                    }
+                    FlowCommand::Rhythm { raw_song_id } => {
+                        self.flow.pending_song_id = *raw_song_id;
+                        self.flow.wait = Some(FlowWait {
+                            generation,
+                            kind: FlowWaitKind::Rhythm,
+                        });
+                    }
+                    FlowCommand::ReturnToTitle => (),
+                }
+                flow_host.expect("checked flow host").command(
+                    &self.image,
+                    &self.flow,
+                    self.stop.is_some(),
+                    FlowRequest {
+                        generation,
+                        command,
+                    },
+                );
+                if op == 0x7b {
+                    self.stop = Some(Stop::ReturnToTitle);
+                }
+                // Source GOTO_SCENE is the exceptional counted false return,
+                // even when an external handler eventually installs a scene.
+                if op == 0x30 {
+                    return false;
+                }
+            }
             0x40 => {
                 let operand = self.pop();
                 self.text.as_mut().expect("checked text binding").dispatch(
@@ -894,6 +1346,81 @@ impl<'a> Vm<'a> {
                     .expect("checked text binding")
                     .set_override(enabled);
             }
+            0x4b..=0x5b | 0x83 | 0x8a..=0x8f => {
+                let plan = audio_plan.expect("qualified audio plan");
+                for _ in 0..plan.operands {
+                    self.pop();
+                }
+                self.audio.apply(plan, &self.image, audio_host);
+            }
+            0x5c..=0x6c | 0x76 | 0x84..=0x89 | 0x91 | 0x93 | 0x95..=0x98 => {
+                let plan = stage_plan.expect("qualified stage plan");
+                for _ in 0..plan.operands {
+                    self.pop();
+                }
+                for event in plan.events.iter().flatten() {
+                    let host = stage_host.expect("checked stage host");
+                    self.stage = event.state;
+                    match event.command {
+                        StageCommand::Notify(command) => {
+                            host.notify(&self.image, &self.stage, command)
+                        }
+                        StageCommand::Commit(command) => {
+                            self.stage_generation += 1;
+                            let generation = self.stage_generation;
+                            if host.commit_at(
+                                &self.image,
+                                &self.stage,
+                                self.calendar.as_ref(),
+                                generation,
+                                command,
+                            ) == StageDisposition::AwaitPresentation
+                            {
+                                self.stage_wait = Some(StageWait {
+                                    generation,
+                                    commit: command,
+                                });
+                            }
+                        }
+                    }
+                }
+                self.stage = plan.final_state;
+                // Full stage commit and intensity writes emit rain only after
+                // the stage signal and only if the selector actually changes.
+                if let Some(plan) = rain_plan {
+                    self.audio.apply(plan, &self.image, audio_host);
+                }
+            }
+            0x90 => {
+                self.pop();
+                if let Some(track) = bgm_unlock {
+                    audio_host
+                        .expect("checked BGM unlock host")
+                        .bgm_unlocked(&self.image, track);
+                }
+            }
+            0x77 => self.stack.push(self.stage.place_id),
+            0x92 => self.stack.push(self.stage.rain_intensity),
+            0x94 => self.stack.push(self.stage.rain_tier()),
+            0x7d => self.map.enabled.fill(false),
+            0x7e => self.map.enabled.fill(true),
+            0x7f => {
+                let enabled = self.pop() != 0;
+                let index = self.pop();
+                if let Ok(index) = usize::try_from(index)
+                    && let Some(cell) = self.map.enabled.get_mut(index)
+                {
+                    *cell = enabled;
+                }
+            }
+            0x80 => {
+                let wait = map_request.expect("checked map host");
+                self.map_generation = wait.generation;
+                self.map_wait = Some(wait);
+                stage_host
+                    .expect("checked map host")
+                    .map_requested(&self.image, wait);
+            }
             0x78 => {
                 let c3 = self.pop();
                 let c2 = self.pop();
@@ -911,19 +1438,15 @@ impl<'a> Vm<'a> {
                 });
             }
             0x6d | 0x72 | 0x81 | 0x82 => {
-                let value = self.pop();
-                let cal = self
-                    .calendar
-                    .as_mut()
-                    .expect("bound calendar checked before dispatch");
-                match op {
-                    0x6d => {
-                        assert!(cal.set_date((value / 100) as u8, (value % 100) as u8));
-                    }
-                    0x72 => cal.set_time(value / 100, value % 100),
-                    0x81 => cal.add_days(value),
-                    0x82 => cal.add_minutes(value),
-                    _ => unreachable!(),
+                self.pop();
+                let (calendar, command) = calendar_plan.expect("checked calendar plan");
+                self.calendar = Some(calendar);
+                if let Some(stage) = stage_host {
+                    stage.calendar_changed(
+                        &self.image,
+                        self.calendar.as_ref().expect("committed calendar"),
+                        command,
+                    );
                 }
             }
             0x6e..=0x71 | 0x73..=0x75 => {

@@ -1,5 +1,10 @@
 extends SceneTree
 
+func _display(tag: String, args: Array, vm: SR01ScriptVM) -> void:
+	if tag != "DATE_SET" and tag != "TIME_SET":
+		return
+	print("DISPLAY\t%s\t%d,%d\t%d,%d,%d,%d,%d" % [tag,args[0],args[1],vm.date_month,vm.date_day,vm.time_hour,vm.time_minute,vm.calendar_remainder_ms])
+
 func _initialize() -> void:
 	var path: String = OS.get_cmdline_user_args()[0]
 	var count := 0
@@ -15,6 +20,8 @@ func _initialize() -> void:
 		vm.time_minute = v[4].to_int()
 		vm.calendar_remainder_ms = v[5].to_int()
 		vm.calendar_limit = Vector4i(v[6].to_int(),v[7].to_int(),v[8].to_int(),v[9].to_int())
+		if OS.get_cmdline_user_args().has("--display"):
+			vm.stage_command.connect(_display.bind(vm))
 		while not vm.halted:
 			if not vm.step():
 				quit(1)

@@ -226,12 +226,12 @@ fn admit<'a>(
                 return Err(E::DuplicateFunction.into());
             }
             tables = Some(function_table(bytes)?);
-        } else if matches!(name.as_str(), "global" | "data") {
-            if let Some(storage) = storage.as_deref_mut() {
-                storage
-                    .read_section(&name, bytes)
-                    .map_err(ProgramError::StorageDescriptor)?;
-            }
+        } else if matches!(name.as_str(), "global" | "data")
+            && let Some(storage) = storage.as_deref_mut()
+        {
+            storage
+                .read_section(&name, bytes)
+                .map_err(ProgramError::StorageDescriptor)?;
         }
         sections.push(Section {
             name,
@@ -357,7 +357,9 @@ pub(crate) fn utf16(bytes: &[u8]) -> Result<String, ContainerError> {
         (bytes, false)
     };
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| {
             if be {
                 u16::from_be_bytes([c[0], c[1]])

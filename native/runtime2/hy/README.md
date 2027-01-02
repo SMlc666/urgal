@@ -120,6 +120,19 @@ godot --headless --path . --script native/runtime2/hy/source_oracle/arithmetic.g
 # HY_LEGACY_ARITH_CASES=6933
 ```
 
+The formal source gate keeps both pinned legacy engine versions explicit.
+Official Godot 4.7.5b4e0cb0f actually processes the other 6,931 defined
+generated arithmetic cases, but its engine raises SIGFPE on the exact
+MIN/-1 division (opcode 0x14) and remainder (0x15) programs. Each known
+overflow is isolated in a separate child, requiring the real signal-8
+crash, outer SIGABRT exit and exact unchanged predecessor source site;
+the fixtures are not dropped. Official Godot 4.8.6b1d9928d independently
+executes the full 6,933-case wrapped arithmetic corpus, which the native
+Rust test also verifies. The remaining 20 source families and both
+generated choice branches run on pinned 4.7. The two official interpreter
+binaries are test-only; the old production GDScript isn't rewritten to
+manufacture parity and neither is a native runtime dependency.
+
 No actual commercial game or host-side arithmetic/calendar/text integration is
 claimed. The generated predecessor run uses only script classes; it can run
 without the optional native GDExtension binary (Godot may log its absence).
@@ -606,3 +619,351 @@ cmp /tmp/hy-presentation-native.log /tmp/hy-presentation-old.log
 
 Generated logical host/state evidence only, not physical frame timing,
 commercial game startup, audio or panel rendering acceptance.
+
+## Executable authored audio command/state family (0x4B–0x5B)
+
+The ordinary SR01 audio opcodes now execute through a typed synchronous
+`AudioHost` command interface. This is the VM command/state scope, not
+audio decoding, playback or a mixer. The host receives the exact current
+script image and updated VM audio state:
+
+- Voice, SE-once and environment play retain signed IDs and the source
+  signed32 pair (the two popped signed64 words narrow as Vector2i).
+  Each pending pair is consumed only after that play's synchronous command
+  returns. Environment also retains its active pair.
+- BGM loop/nonloop and stop variants preserve the authored option boolean,
+  and set/clear looping identity exactly. SE/environment stop do not
+  accidentally consume pending placement; environment stop clears only ID.
+- Per-channel gain opcodes accept 0..100, reject rather than clamp other
+  values, and preserve the two BGM-volume selectors as the same command.
+- Ordinary source commands do not establish a VM wait; stop is a real
+  separate host command, not a fabricated completion or skipped operation.
+
+Missing or declining audio hosts refuse before operand consumption or state
+mutation for actual emissions. Pure pair preparation and invalid gain
+operands need no host because the source emits nothing. The host owns
+channel/media availability, resource routing, actual asynchronous stop and
+cancellation, physical Skip suppression, and mixer/transport policy; this
+interface does not claim those effects happened. No protected or generated
+audio payload is required for the tests. Reset restores all ordinary audio
+state without replaying commands. Pending voice identity is retained for a
+future dialogue/backlog host; actual voice playback/metadata rendering is
+not claimed. Short-form opcodes 0x83 and 0x8A–0x8F remain separate.
+
+Three focused native tests cover signed placement, order of synchronous
+consumption, loop/stop options, gain bounds, underflow, reset and explicit
+host refusal. The actual old SR01 VM signal observer compares generated
+numeric-only commands and pre-consumption callback state with the native
+host. 98 programs include all 17 selectors, nested named frames,
+signed64 endpoint operands, full-stack consumption and underflow.
+Every step records stack/frame/register, updated audio state and exact
+signal arguments plus state at emission.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_audio.py /tmp/hy-audio.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/audio.rs -o /tmp/hy-audio-probe
+/tmp/hy-audio-probe /tmp/hy-audio.tsv > /tmp/hy-audio-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/audio.gd -- /tmp/hy-audio.tsv > /tmp/hy-audio-godot.log 2>&1
+grep -E '^(AUDIO|HY_AUDIO_ORACLE=)' /tmp/hy-audio-godot.log > /tmp/hy-audio-old.log
+cmp /tmp/hy-audio-native.log /tmp/hy-audio-old.log
+```
+
+Generated command/state equality only, not playback, audio-device timing,
+resource loading, commercial original or physical GPU acceptance.
+
+## Executable authored stage/actor command family (0x5C–0x68)
+
+The VM now owns distinct pending/active background and three-actor banks.
+Background set, black/white, actor set/clear and commit opcodes preserve
+signed operands, the source's left/center/right auto-shift and cancellation
+rules, and the original notification order. Invalid actor slots still
+emit the source event without mutating the bank. Full commits update
+background and actors; actor selector 2 commits only the actor bank.
+Selector 1 maps to full-stage effect 2, selectors 0/1 suppress record
+movement, and all other selectors preserve the exact source move/transition
+parameters. The actor-only commit/clear forms 0x67/68 publish mode 3/4
+while the shift word is still visible to the synchronous callback and
+never implicitly commit a pending background.
+
+The typed StageHost receives current admitted image, source command,
+and exact state at each notification. Both emissions of a compound opcode
+are admitted before consumption; missing/declining host refuses before
+any operand, event or state mutation. Commit callbacks return immediate
+or a generation-owned pending presentation. The VM blocks until that
+actual owner completes the matching wait; invalid/stale/duplicate/reset
+receipts do not release another commit. In normal hosted execution the
+actor-only motion and timed full stage must remain pending until host
+completion. The renderer/profile owns actual resource resolution,
+transition selection, skip policy, terminal frame and any separate
+uniform-release deliveries. The VM does not simulate or certify those;
+neutral generated observers return explicit logical completion only.
+
+The weather/place family is not yet admitted. The only reachable default
+place/rain identity in this slice cannot emit the predecessor's rain-pair
+side effect; the generated old signal observer explicitly asserts this.
+No asset path reads, pixels, audio or game playback are involved.
+
+Three native tests cover flank shift cancellation, pending vs active
+banks, selector mapping, signal-visible state order, exact logical waiting
+and transactional host refusal. 99 generated programs exercise every
+13-opcode selector, signed and underflow operands, both flank directions,
+named calls and full-stack consumption. The unchanged old SR01 stage
+signal is compared to the native typed host at each event, including
+compound event order and pre/post callback state. An explicitly neutral
+host elects to defer actor-bank and selected full commits; its logical
+wait/block/release receipts compare exactly. These are not physical
+renderer completion signals.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_stage.py /tmp/hy-stage.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/stage.rs -o /tmp/hy-stage-probe
+/tmp/hy-stage-probe /tmp/hy-stage.tsv > /tmp/hy-stage-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/stage.gd -- /tmp/hy-stage.tsv > /tmp/hy-stage-godot.log 2>&1
+grep -E '^(STAGE|HY_STAGE_ORACLE=)' /tmp/hy-stage-godot.log > /tmp/hy-stage-old.log
+cmp /tmp/hy-stage-native.log /tmp/hy-stage-old.log
+```
+
+Generated source command/state evidence only; no commercial title,
+physical stage/actor rendering, transition-clock or GPU parity claim.
+
+## Executable authored weather, place, rain routing and map choice
+
+The native authored stage state now accepts 0x69–0x6C, 0x76/77, 0x91–0x98:
+raw overlay level and on/off remain independent of bounded weather
+intensity; place accepts only 0..5 and place label is a separate signed
+word. Weather intensity clamps to 0..255 with exact integer tier,
+validated tier-set 0..3, signed64 wrapping add/subtract and the
+source's at-least-one-tier increment/decrement behavior. Invalid
+selectors/operands emit no invented command. The source growth guard
+applies to place/intensity/tier reads before execution.
+
+Rain-pair routing runs only after full stage commit and weather writes,
+not on place assignment or overlay change. It distinguishes place 2,
+ordinary background bank, and black/white/special suffixes retaining the
+prior bank while changing tier. A changed pair emits the exact signed
+zero-based selector after the stage event; no unchanged signal is
+fabricated. 0x83 accepts rain gain 0..100 without clamping an invalid
+operand. Stage and secondary audio events are both admitted before
+consumption, and audio state updates before its typed callback.
+No actual audio resource, image, playback or renderer is supplied.
+
+Map 0x7D–0x80 retains all sixteen source flags but projects only ten
+input tags, with empty projection falling back to tag zero without
+rewriting the raw bank. Opening a map requires an explicit admitted
+host and publishes the exact source site, active image, projection and
+generation. The normal driver blocks until a current enabled tag is
+consumed; invalid/stale/duplicate controls do not change state.
+Consumption pushes the tag, not a thumbnail index, and does not set
+place or return register. Reset clears map flags/waits without reusing
+an epoch. The source's external input receipt can append at full
+operand stack, so ordinary fixed popped-cell history is retained and
+rare overflow cells use a separate sparse history during named calls.
+The source normal run_steps path, not its low-level step bypass, is the
+wait oracle.
+
+Four new native tests cover exact weather-bank transitions and host
+admission, map mask/projection/receipt including full-stack named
+history, and invalid no-event/unbound controls. 99 generated programs
+compare the unchanged VM's actual stage, audio and map signals,
+compound signal order, all raw map flags, weather/place/rain state,
+stack/frames/register, selected/invalid input, normal map blocking,
+terminal and reset. No physical map UI, audio or stage pixels are
+involved.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_world.py /tmp/hy-world.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/world.rs -o /tmp/hy-world-probe
+/tmp/hy-world-probe /tmp/hy-world.tsv > /tmp/hy-world-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/world.gd -- /tmp/hy-world.tsv > /tmp/hy-world-godot.log 2>&1
+grep -E '^(WORLD|HY_WORLD_ORACLE=)' /tmp/hy-world-godot.log > /tmp/hy-world-old.log
+cmp /tmp/hy-world-native.log /tmp/hy-world-old.log
+```
+
+This is generated logical state and command acceptance, not actual
+weather rendering, sound, map interaction hardware or original-title
+parity.
+
+## Executable scene/media/rhythm command and logical completion
+
+The native VM now admits 0x30 and 0x79–0x7C through a typed FlowHost.
+No scene archive, movie, soundtrack or rhythm chart is loaded in this
+slice. An actual command requires explicit host admission before operand
+consumption; a declined or absent host is an explicit unsupported stop.
+
+0x30 resolves the raw signed string index and existing interpolation,
+consumes the operand, advances PC/count, marks the current image halted
+and emits the exact scene request. It returns false even though the
+instruction was counted, unlike normal successful terminal opcodes.
+The caller owns actual scene-table resolution and replacement/admission of
+another scene; this command boundary does not pretend a synchronous new
+image was installed. The source observer uses a neutral non-installing
+host and checks the source GOTO_SCENE terminal reason.
+
+0x79 emits opening id zero and owns an opening wait. 0x7A accepts ending
+variants 0..3 only; absent operand means -1 (not ordinary zero underflow).
+Invalid variants are counted terminal instructions without media event.
+0x7B emits return-to-title before marking the current VM halted. 0x7C
+emits the exact signed song parameter, retains the pending identity and
+blocks until host completion. Media completion checks owner generation
+and media kind, while rhythm completion clears the pending song and
+pushes the clamped 0..59 final gauge; a host abort can supply zero, as
+the predecessor does. It does not change ret_reg. No playback, chart,
+music, score or actual timing is synthesized. Stale/wrong-kind/duplicate
+and reset receipts cannot affect later waits.
+
+Three focused native tests cover counted false scene transfer, raw
+interpolation, emission-halt order, opening/ending/rhythm wait identity
+and gauge limits, invalid ending and explicit declined host. The generated
+oracle uses actual unchanged SR01 signal callbacks with neutral logical
+completion (no media boot or loader), comparing 100 programs, signed
+and underflow operands, nested named frames, exact event timing relative
+to VM state, blocked/complete/duplicate receipts and terminal/reset.
+Actual synchronous scene table/scene install, title UI and physical
+media/rhythm presentation remain distinct host work.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_flow.py /tmp/hy-flow.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/flow.rs -o /tmp/hy-flow-probe
+/tmp/hy-flow-probe /tmp/hy-flow.tsv > /tmp/hy-flow-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/flow.gd -- /tmp/hy-flow.tsv > /tmp/hy-flow-godot.log 2>&1
+grep -E '^(FLOW|HY_FLOW_ORACLE=)' /tmp/hy-flow-godot.log > /tmp/hy-flow-old.log
+cmp /tmp/hy-flow-native.log /tmp/hy-flow-old.log
+```
+
+Only generated source command/logical state evidence; no original game,
+media, music, visual or rhythm-device parity claim.
+
+## Remaining authored 0x84–0x90 event/state selectors
+
+Actor shift 0x84/85 moves the pending bank unconditionally, publishes the
+active actor bank without committing pending background, emits exact
+direction/actors, and clears the shift word after the synchronous event.
+Screen FX 0x86–89 consume the immediate boolean even for redundant
+commands, but emit only on a real change to the separate Date/Time flag.
+No calendar slide or actor animation is fabricated.
+
+Short audio 0x8A–8F preserves exact operand arity and fixed options:
+loop/nonloop BGM short play forces option true, both short BGM stops
+consume zero operands and force true, short environment play consumes
+one ID and forces false while consuming its pending pair after signal,
+and short environment stop consumes no operands and forces true.
+0x90 is a separate BGM-profile unlock event, valid IDs 1..20 only;
+valid repeats still emit the source event. Actual persistence, existing
+profile unlock state and save request belong to the explicitly admitted
+profile owner. Ordinary BGM play never infers an unlock.
+
+Three focused native tests cover exact shift/screen ordering and redundant
+no-event controls, short audio arity/options and distinct BGM unlock,
+and missing/declining profile admission. 98 generated programs compare
+all thirteen remaining selectors, prerequisite long-form audio and actor
+state, signed64/control operands, nested named frames, full-stack no-pop
+commands, pre/post event state, terminal and reset against unchanged SR01
+signal callbacks. No audio/music, graphics or real resource is loaded.
+
+```sh
+python3 -B native/runtime2/hy/source_oracle/generate_extended.py /tmp/hy-extended.tsv
+rustc +1.101.0 --edition 2024 native/runtime2/hy/source_oracle/extended.rs -o /tmp/hy-extended-probe
+/tmp/hy-extended-probe /tmp/hy-extended.tsv > /tmp/hy-extended-native.log
+godot --headless --editor --path . --import
+godot --headless --path . --script native/runtime2/hy/source_oracle/extended.gd -- /tmp/hy-extended.tsv > /tmp/hy-extended-godot.log 2>&1
+grep -E '^(EXTENDED|HY_EXTENDED_ORACLE=)' /tmp/hy-extended-godot.log > /tmp/hy-extended-old.log
+cmp /tmp/hy-extended-native.log /tmp/hy-extended-old.log
+```
+
+All 130 selectors explicitly handled by the predecessor SR01 dispatch
+now have an admitted native execution/state or explicit host command
+path (same exact selector set, unknown opcodes still refuse).
+This is not full product parity: source event delivery such as calendar
+visual notifications, actual scene-table installation, rendering,
+audio/transport, profile/save persistence, and concrete game-host
+integration still require separate work and physical/original acceptance.
+
+## Generated native desktop vertical fixture
+
+The self-authored neutral `generated_fixture/generate.py` constructs two SR01
+images and a scene-index record, with exact SHA-256 identities. The native
+`GeneratedHy` owner actually parses, resolves, installs and executes the next
+image; the retained stage bank selects generated colors and the logical text
+prefix drives a tiny original 5x7 bitmap alphabet. This does **not** implement
+or claim commercial SR asset decoding, artwork, transitions, audio playback,
+history/save compatibility or original pixel parity.
+
+The existing desktop owner can select this generated fixture explicitly:
+
+```
+urgal-native-runtime window-player --session-id 42 --generated-hy
+```
+
+It uses the same winit surface/device/queue, TargetGate, platform clock and
+bounded `URGAL/1 READY/CLOSED` control. READY requires actual presented first
+text followed by the source click wait; a generated draw or read is never
+acknowledged before that exact surface presentation. Enter is one physical
+edge, Ctrl uses its separate held source skip, resize/focus/suspension retire
+stale input. The generated 320x240 geometry is aspect-fit into the live target;
+sub-minimum 128x96 is suspended. stderr emits bounded actual Hy transition/read
+receipts after queue.present, while stdout retains the existing protocol.
+
+An independent GPU encoder witness uses:
+
+```
+urgal-native-runtime hy-gpu-smoke
+```
+
+It checks exact generated initial blue and independent red/green rectangle
+geometry with black letterbox on an actual GPU target; the offscreen witness
+explicitly does not acknowledge a window present or mutate the read ledger.
+Physical or software adapter type is reported as observed. The source owner
+regression tests independently prove dispatch, exact stage/read generations,
+frozen frames and input. Require actual hosted X11 window launch/physical
+input/resize/focus/close plus rendered pixel observations before claiming the
+desktop vertical route itself was exercised.
+
+## Generated authored two-branch choice owner
+
+The independent neutral choice fixture uses the exact existing scene-table,
+SR01 VM, read identity, retained stage and input owner. It starts with the
+same ordinary generated text, then executes source opcode 0x78. Enabled
+slots 0/2 show the authored labels, disabled 1/3 remain absent. Actual
+choice owner navigation uses source bounded Up/Down behavior, without
+wrapping or auto-selecting. Selection is reset to 0 on a new authored
+generation. A fresh frame of its exact selection must be presented before
+input; a changed selection, focus loss or target suspension invalidates
+that authority and does not replay an input. Confirm calls the existing
+AVG/Session choice handler and consumes the selected source stack index.
+The actual SR01 relative branch, not a host color switch, chooses a
+different stage/actor/message path. Existing linear generated fixture
+bytes and owner API remain unchanged.
+
+The new choice geometry is encoded in the existing generated rectangle
+pipeline. This is the generated owner's semantic and presentation-plan
+acceptance, not yet an independently run real window or a commercial
+title. Four focused native tests add both actual branches, exact selection
+marker, disabled rows, nonwrapping/reverse selection, pending/stale/focus
+receipt rejection and held Ctrl. A separate direct probe compares the
+actual unchanged predecessor VM against the new owner on the identical
+216-byte authored choice image:
+
+```sh
+python3 -B native/runtime2/hy/generated_fixture/generate.py --choice-out /tmp/hy-choice.bin
+rustc +1.101.0 --edition 2024 -D warnings native/runtime2/hy/generated_fixture/choice_owner.rs -o /tmp/hy-choice-probe
+/tmp/hy-choice-probe > /tmp/hy-choice-native.log
+godot --headless --audio-driver Dummy --editor --path . --import
+godot --headless --audio-driver Dummy --path . --script native/runtime2/hy/generated_fixture/choice_owner.gd -- /tmp/hy-choice.bin > /tmp/hy-choice-old-raw.log 2>&1
+grep -E '^HY_GENERATED_BRANCH ' /tmp/hy-choice-old-raw.log > /tmp/hy-choice-old.log
+cmp /tmp/hy-choice-native.log /tmp/hy-choice-old.log
+```
+
+Actual legacy branch comparison is logical source state (no actual GPU);
+the native probe supplies only logical presentation acknowledgments. The
+existing X11 story fixture and its exact strict receipts are unchanged;
+the separate `window-player --session-id 64 --generated-hy-choice`
+path now wires ordinary physical Up/Down/Enter into a one-edge native
+acquired-frame owner. The existing X11 driver accepts a separate trailing
+`choice` argument for both owned branches, full selection/branch frame
+pixels, read receipts, focus/resize and close. The actual hosted
+software-GPU X11 and physical device acceptance remains distinct from
+this source implementation; no Flutter/game-media/actual-title claim.

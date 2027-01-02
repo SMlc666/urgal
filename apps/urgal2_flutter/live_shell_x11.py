@@ -330,12 +330,47 @@ class Shell:
             return self.seen(text) >= minimum
         poll(observed, f"shell receipt {text}", seconds)
 
-    def retire(self, wid: str) -> None:
-        key(wid, "alt+F4")
-        require(self.proc.wait(timeout=10) == 0, "shell unclean exit")
+    def _retirement_diagnostic(self, phase: str) -> str:
+        code = self.proc.poll()
+        signal_name = "-"
+        if code is not None and code < 0:
+            try:
+                signal_name = signal.Signals(-code).name
+            except ValueError:
+                signal_name = "unknown"
+        with self.lock:
+            receipts = list(self.receipts[-8:])
+            errors = list(self.errors)
+        return (f"phase={phase} pid={self.proc.pid} exit={code} signal={signal_name} "
+                f"owned_remaining={sorted(owned_members(self.owned.session_id))} "
+                f"pipes_alive={[t.is_alive() for t in self.threads]} "
+                f"last_receipts={receipts!r} receipt_errors={errors!r}")
+
+    def _wait_retired(self, phase: str) -> None:
+        try:
+            code = self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError("shell retirement timeout: " +
+                               self._retirement_diagnostic(phase)) from error
+        # Capture the tail from an exited process before reporting its actual
+        # status. A surviving descendant may hold a pipe open: still bounded,
+        # still a failure, and cleanup reaps only the recorded owned group.
         for thread in self.threads:
             thread.join(timeout=3)
-        require(not any(t.is_alive() for t in self.threads), "shell pipes not drained")
+        detail = self._retirement_diagnostic(phase)
+        require(code == 0, "shell unclean exit: " + detail)
+        require(not any(t.is_alive() for t in self.threads), "shell pipes not drained: " + detail)
+        with self.lock:
+            require(not self.errors, "shell malformed final receipts: " + detail)
+            require(not any(x.startswith("SHELL/1 FAILED ") for x in self.receipts),
+                    "shell reported final session failure: " + detail)
+
+    def retire(self, wid: str, phase: str) -> None:
+        associated_window(wid, self.proc.pid)
+        require(self.proc.poll() is None, "shell exited before retirement: " +
+                self._retirement_diagnostic(phase))
+        key(wid, "alt+F4")
+        self._wait_retired(phase)
 
     def cleanup(self, *, expect_retired: bool = False) -> None:
         killed = self.owned.cleanup()
@@ -530,7 +565,7 @@ def run(bundle: Path, backend: str) -> None:
                     shell.wait("PLAY_FOCUSED 1")
             shell.wait("PLAY_FOCUSED 2")
             run_direct_choices(shell,wid,executable,path.parent,backend)
-            shell.retire(wid)
+            shell.retire(wid, "initial-six-sessions")
             shell.cleanup(expect_retired=True)
             shell = Shell(shell_exe, env, groups)
             shell.wait("LIBRARY 2")
@@ -543,7 +578,7 @@ def run(bundle: Path, backend: str) -> None:
                 select_engine(shell,wid,engine,2,0)
                 history(path.parent/DIRECT[engine][4],2)
             select_engine(shell,wid,"demo",2,0)
-            shell.retire(wid)
+            shell.retire(wid, "reopened-shelf")
             shell.cleanup(expect_retired=True)
             history(path, 2)
         finally:

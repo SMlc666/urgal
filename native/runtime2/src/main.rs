@@ -18,6 +18,7 @@ use anyhow::{Result, bail};
 fn main() -> Result<()> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [arg] if arg == "gpu-smoke" => gpu::smoke(),
+        [arg] if arg == "hy-gpu-smoke" => gpu::hy_fixture_smoke(),
         #[cfg(feature = "desktop-window")]
         [arg] if arg == "window-smoke" => window::smoke(),
         #[cfg(feature = "desktop-window")]
@@ -25,6 +26,22 @@ fn main() -> Result<()> {
             if arg == "window-player" && flag == "--session-id" && generated == "--generated" =>
         {
             window::player(id)
+        }
+        #[cfg(feature = "desktop-window")]
+        [arg, flag, id, generated]
+            if arg == "window-player"
+                && flag == "--session-id"
+                && generated == "--generated-hy" =>
+        {
+            window::hy_player(id)
+        }
+        #[cfg(feature = "desktop-window")]
+        [arg, flag, id, generated]
+            if arg == "window-player"
+                && flag == "--session-id"
+                && generated == "--generated-hy-choice" =>
+        {
+            window::hy_choice_player(id)
         }
         #[cfg(all(feature = "desktop-window", feature = "siglus-upstream-fixture"))]
         [arg, flag, id, generated]
@@ -45,7 +62,7 @@ fn main() -> Result<()> {
         [arg, device] if arg == "audio-smoke" && device == "null" => audio::smoke(true),
         [arg, device] if arg == "audio-smoke" && device == "device" => audio::smoke(false),
         _ => bail!(
-            "usage: urgal-native-runtime <gpu-smoke | audio-smoke <null|device> | window-smoke | window-player --session-id <u64> --generated (desktop-window feature)>"
+            "usage: urgal-native-runtime <gpu-smoke | audio-smoke <null|device> | window-smoke | window-player --session-id <u64> (--generated | --generated-hy | --generated-hy-choice) (desktop-window feature)>"
         ),
     }
 }

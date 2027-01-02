@@ -494,6 +494,314 @@ cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",load_obj("Custom")+
 ctor_loop=bytes([6])+struct.pack("<i",-5)
 cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",ctor_loop)))
 cases.append(fnprog(load_obj("Custom")+ret,("Custom::Custom",this_enter("Outer")+load_obj("Inner")+ret),("Inner::Inner",ctor_loop)))
+# Pure collection member methods act on live owners. Use only source-valid
+# direct Variant equality and int(Variant) domains in this differential.
+from generate_storage import value,real,group
+arrg=vars(b"global",pairs([("a",array(integer(1),value(1),integer(2),integer(3))), ("empty",array())]))
+# Source array members default excess/missing arguments exactly.
+for owner in [ref(3,0),ref(3,1),empty_array]:
+    for method,args in [("GetLength",[]),("GetLength",[i(99)]),("IsEmpty",[]),("Push",[]),("Pop",[]),("Insert",[]),("Insert",[i(1)]),("Remove",[]),("RemoveAll",[]),("Swap",[]),("Swap",[i(1)]),("Clear",[]),("NoSuchPureMember",[])]:
+        add(owner+b"".join(args)+call(method,len(args)+1,2)+ret,arrg)
+    for idx in [i(-4),i(0),i(1),i(3),i(4),i(999),r(1.9),r(-1.9),s("2"),s("-2")]:
+        for method in ["IsEmpty","Remove","RemoveAll"]:
+            add(owner+idx+call(method,2,2)+ret,arrg)
+        for target in [i(7),null,s("new")]:
+            add(owner+idx+target+call("Insert",3,2)+ret,arrg)
+        for count in [i(-1),i(0),i(2),i(10)]:
+            add(owner+idx+count+call("Remove",3,2)+ret,arrg)
+        for j in [i(-1),i(0),i(2),i(99)]:
+            add(owner+idx+j+call("Swap",3,2)+ret,arrg)
+    for target in [i(2),r(2.0),null]:
+        add(owner+target+call("Find",2,2)+ret,arrg)
+        for start in [i(-9),i(0),i(2),i(99),r(1.9),s("2")]:
+            add(owner+target+start+call("Find",3,2)+ret,arrg)
+    for value_ in [i(8),null,s("new"),load_obj("Point"),empty_hash,empty_array]:
+        add(owner+value_+call("Push",2,2)+ret,arrg)
+# Retained reference follows mutated owner index, not element identity.
+for method,args in [("Insert",[i(0),i(8)]),("Remove",[i(0)]),("Swap",[i(0),i(2)]),("Clear",[])]:
+    add(ref(3,0)+element(1)+ref(3,0)+b"".join(args)+call(method,1+len(args),2)+b"\x01"+ret,arrg)
+# Structural Find uses strict nested equality; scalar mixed number equality.
+nested_find=vars(b"global",pairs([("a",array(array(integer(1)),array(real(1.0)))),("needle",array(real(1.0)))]))
+add(ref(3,0)+ref(3,1)+call("Find",2,2)+ret,nested_find)
+# Hash tag order, default missing method behavior and exact typed key erase.
+hg=vars(b"data",pairs([("h",group(pairs([("a",integer(7)),("b",integer(8)),("c",integer(9))]))), ("empty",group([]))]))
+for owner in [ref(4,0),ref(4,1),empty_hash]:
+    for method,args in [("GetLength",[]),("GetTagName",[]),("IsEmpty",[]),("Remove",[]),("RemoveAll",[]),("Clear",[]),("NoSuchPureMember",[])]:
+        add(owner+b"".join(args)+call(method,1+len(args),2)+ret,hg)
+    for idx in [i(-1),i(0),i(1),i(2),i(3),r(1.8),s("2")]:
+        add(owner+idx+call("GetTagName",2,2)+ret,hg)
+    for key in [s("a"),s("c"),s("not"),i(1)]:
+        add(owner+key+call("Remove",2,2)+ret,hg)
+add(ref(4,0)+element(1)+i(7)+st(255)+b"\x01"+ref(4,0)+key_element("1")+i(8)+st(255)+b"\x01"+ref(4,0)+i(1)+call("Remove",2,2)+ret,hg)
+# Capacity error consumes arguments and leaves the full collection unchanged.
+fullg=vars(b"global",pairs([("full",array(*([integer(0)]*65536)))]))
+add(ref(3,0)+i(7)+call("Push",2,2)+ret,fullg)
+add(ref(3,0)+i(0)+i(7)+call("Insert",3,2)+ret,fullg)
+# Distinguish numeric direct equality from structural nested strictness.
+int_large=vars(b"global",pairs([("a",array(integer(4294967295)))]))
+add(ref(3,0)+r(4294967295.0)+call("Find",2,2)+ret,int_large)
+# String methods use Unicode codepoints and actual Godot argument defaults.
+from generate_storage import string as dstr
+for text_ in ["", "A桜😀éZ", "aaaa", "<null> [1] 7", "零　aßİᾀ"]:
+    owner=s(text_)
+    for method in ["GetLength","MakeUpper","MakeLower","NoSuchPureMember","Find","Replace","Middle","Left","Right","Char"]:
+        add(owner+call(method,1,2)+ret)
+    for arg in [s(""),s("桜"),s("😀"),s("́"),s("aa"),i(7),null,empty_array]:
+        add(owner+arg+call("Find",2,2)+ret)
+        for replacement in [s("X"),s(""),i(2),null]:
+            add(owner+arg+replacement+call("Replace",3,2)+ret)
+    for idx in [i(-9),i(-2),i(-1),i(0),i(1),i(2),i(6),i(100),r(1.9),s("2")]:
+        for method in ["Middle","Left","Right","Char"]:
+            add(owner+idx+call(method,2,2)+ret)
+        for count in [i(-2),i(-1),i(0),i(2),i(99)]:
+            add(owner+idx+count+call("Middle",3,2)+ret)
+# All 28 differences between Godot simple mapping and pinned Rust's full
+# scalar fallback, plus multi-char expansion/combining and supplementary.
+case_chars="ßẞİıΣςσﬃKǰǅＡｚ桜😀"+"".join(chr(c) for a,b in [(0x1f80,0x1f88),(0x1f90,0x1f98),(0x1fa0,0x1fa8)] for c in range(a,b))+"ᾳῃῳ"+"𐐨𐐀"
+for method in ["MakeUpper","MakeLower"]:
+    add(s(case_chars)+call(method,1,2)+ret)
+    for lane in [3,4]:
+        gs=vars(b"global",pairs([("s",dstr("aBc"))])) if lane==3 else vars(b"data",pairs([("s",single(dstr("aBc")))]))
+        add(ref(lane,0)+ref(lane,0)+call(method,1,2)+b"\x01"+ret,gs)
+    add(enter("Top")+new("s",6)+s("aBc")+st(255)+ref(1,0)+call(method,1,2)+b"\x01"+ref(1,0)+ret)
+    ga=vars(b"global",pairs([("a",array(dstr("aBc")))]))
+    add(ref(3,0)+element(0)+ref(3,0)+element(0)+call(method,1,2)+b"\x01"+ret,ga)
+    gh=vars(b"data",pairs([("h",group(pairs([("key",dstr("aBc"))])))]))
+    add(ref(4,0)+key_element("key")+ref(4,0)+key_element("key")+call(method,1,2)+b"\x01"+ret,gh)
+    go=vars(b"global",pairs([("o",obj("Custom"))]))
+    add(ref(3,0)+key_element("key")+s("aBc")+st(255)+b"\x01"+ref(3,0)+key_element("key")+call(method,1,2)+b"\x01"+ref(3,0)+key_element("key")+ret,go)
+# Dynamic String.Call passes resolved values and preserves exact source
+# duplicate/fallback name rules, including exact non-ASCII function names.
+for query in ["F","f","関数"]:
+    gs=vars(b"global",pairs([("a",integer(7))]))
+    body=enter("Callee",(1,"n"))+ref(1,0)+i(99)+st(255)+ret
+    cases.append(fnprog(s(query)+ref(3,0)+call("Call",2,2)+b"\x01"+ref(3,0)+ret,("関数" if query=="関数" else "F",body),storages=(gs,)))
+add(s("missing")+call("Call",1,2)+ret)
+# Direct case mutation leaves declaration latch intact; upper/lower write
+# failure preserves the source's out-of-range duplicate-placeholder ordinal.
+gs=vars(b"global",pairs([("s",dstr("aBc"))]))
+add(enter("Top")+new("result",6)+ref(3,0)+call("MakeUpper",1,2)+st(255)+ref(1,0)+ret,gs)
+add(enter("Top")+new_obj("o","Custom")+ref(1,0)+element(65535)+i(7)+st(255)+b"\x01"+ref(1,0)+key_element("__f_0")+s("aBc")+st(255)+b"\x01"+ref(1,0)+element(65536)+call("MakeUpper",1,2)+ret)
+# Qualified pure numeric receiver methods. Integer shifts use signed dwords,
+# rotations preserve the source's unusual 64-bit expression.
+wide=vars(b"global",pairs([("u32",integer(0xffffffff)),("high",integer(0x80000000))]))
+for owner in [i(0),i(1),i(-1),i(7),i(-7),i(2147483647),i(-2147483648),ref(3,0),ref(3,1)]:
+    for method in ["Abs","Format","Char","NoSuchPureMember"]:
+        add(owner+call(method,1,2)+ret,wide)
+    for method in ["ShiftLeft","ShiftRight","TestBit","SetBit","ResetBit","RotateLeft","RotateRight"]:
+        add(owner+call(method,1,2)+ret,wide)
+        add(owner+i(1)+i(2)+call(method,3,2)+ret,wide)
+        for bit in [i(-64),i(-1),i(0),i(1),i(31),i(32),i(63),i(64),i(999),r(1.9),s("-2"),null,empty_array]:
+            add(owner+bit+call(method,2,2)+ret,wide)
+# Wide runtime integer Char narrows to uint32; Abs source MIN wraps.
+min64=i(1)+i(63)+bytes([12,11]);widechar=i(1)+i(32)+bytes([12,11])+i(65)+bytes([12,0])
+for method in ["Abs","Char","Format"]:
+    add(min64+call(method,1,2)+ret)
+    add(widechar+call(method,1,2)+ret)
+for cp in [0,1,65,0xd800,0xdfff,0x1f600,0x10ffff,0x110000,-1]:
+    add(i(cp)+call("Char",1,2)+ret)
+# Direct scalar reference writes, not store declaration latch.
+for method in ["ShiftLeft","ShiftRight","SetBit","ResetBit","RotateLeft","RotateRight"]:
+    add(ref(3,1)+ref(3,1)+i(1)+call(method,2,2)+b"\x01"+ret,wide)
+    add(enter("Top")+new("n",4)+i(7)+st(255)+ref(1,0)+i(1)+call(method,2,2)+b"\x01"+ref(1,0)+ret)
+# Raw floating bits avoid GDScript decimal-literal parser artifacts.
+real_values=[float("-inf"),-10.0,-2.0,-1.0,-0.0,0.0,0.5,1.0,1.25,2.0,10.0,float("inf"),float("nan"),3.141592653589793,1e-250,1e250]
+real_values.extend(struct.unpack("<d",struct.pack("<Q",bits))[0] for bits in [0x7ff8000000000001,0xfff8000000000001,0x7ff0000000000001,0xfff0000000000001,0x0000000000000001,0x8000000000000001])
+for x in real_values:
+    for method in ["Abs","Sqrt","Sin","Cos","Tan","ASin","ACos","ATan","Log","Pi","NoSuchPureMember"]:
+        add(r(x)+call(method,1,2)+ret)
+    add(r(x)+call("Power",1,2)+ret)
+    for power in [r(-2.5),r(-1.0),r(-0.0),r(0.0),r(1.0),r(2.5),r(float("inf")),r(float("nan")),s("2"),null]:
+        add(r(x)+power+call("Power",2,2)+ret)
+for x in [-2.5,-1.5,-0.5,-0.0,0.0,0.5,1.5,2.5,1e-250,-1e-250,-9223372036854775808.0,9223372036854774784.0]:
+    for method in ["Round","Floor"]:add(r(x)+call(method,1,2)+ret)
+# Indexed duplicate placeholder remains readable but mutating numeric method
+# reports its own exact source write error; scalar declaration latch survives.
+add(enter("Top")+new_obj("o","Custom")+ref(1,0)+element(65535)+i(7)+st(255)+b"\x01"+ref(1,0)+key_element("__f_0")+i(3)+st(255)+b"\x01"+ref(1,0)+element(65536)+i(1)+call("ShiftLeft",2,2)+ret)
+add(enter("Top")+new("n",4)+ref(3,1)+i(1)+call("ShiftRight",2,2)+st(255)+ref(1,0)+ret,wide)
+# Actual source usage matcher grammar; retaining live capture owner makes
+# success/failure and capture order visible in every typed execution receipt.
+from itertools import product
+mg=vars(b"global",pairs([("captures",array(dstr("old"),integer(7)))]))
+def usage_case(text_,usage,capture=ref(3,0)):
+    add(s(text_)+s(usage)+capture+call("IsMatchUsage",3,2)+ret,mg)
+digit="(<0-9>*)"
+# Exhaustive short combinations of source literal/greedy/lazy nodes.
+for length in range(3):
+    for seq in product(["a","0",digit,"%s"],repeat=length):
+        for text_ in ["","a","0","00a","a012b","1234","a\nb","😀a"]:
+            usage_case(text_,"".join(seq))
+for seq in product(["a","0",digit,"%s"],repeat=3):
+    for text_ in ["","a123b","1234x","123a456b"]:
+        usage_case(text_,"".join(seq))
+for text_,usage in [
+    ("abc\ndef","%sdef"),("abc\rdef","%sdef"),("abc\r\ndef","%sdef"),("abc\u0085def","%sdef"),("abc\u2028def","%sdef"),
+    ("1234x",digit+digit+"x"),("1234x","%s"+digit+"x"),("1234x",digit+"%s"+digit+"x"),
+    ("abc","&"),("&abc","&abc"),("a&b","&a\\&b&"),("a\\b","&a\\\\b&"),("&abc","&abc\\"),
+    ("a004xtail","a"+digit+"x"),("😀桜xx","%s桜"),("123a456b",digit+"%s"+digit+"b"),
+    ("123a456b","%s"+digit+"%s"+digit+"b"),("&123x","&"+digit+"x"),
+    ("(<0-9>*)rest","&(<0-9>*)&"),("%srest","&%s&"),("a\\b","a\\\\b"),
+    (".*+?^$[]{}()|\\", "&.*+?^$[]{}()|\\\\&"),("abc","&&"),("abc","\\"),("abc","&\\"),
+    ("ID_PAGE_TAG04\\ID_RECmore","&ID_PAGE_TAG&"+digit+"&\\\\ID_REC&"),
+]:
+    usage_case(text_,usage)
+    usage_case(text_,usage,null)
+# Default/Variant text arguments and live retained reference capture.
+add(s("anything")+call("IsMatchUsage",1,2)+ret)
+add(s("<null>rest")+null+ref(3,0)+call("IsMatchUsage",3,2)+ret,mg)
+add(s("[1]rest")+i(1)+ref(3,0)+call("IsMatchUsage",3,2)+ret,mg)
+add(ref(3,0)+s("x004y")+s("x"+digit+"y")+ref(3,0)+call("IsMatchUsage",3,2)+b"\x01"+ret,mg)
+# Pure source global geometry; no sprite/time/filesystem/other host calls.
+for mode in [3,5]:
+    for args in [[],[null],[null,i(1)],[null,i(1),i(2)],[null,empty_array,empty_hash]]:
+        add(b"".join(args)+call("IsHitRect",len(args),mode)+ret)
+    for args in [[],[i(7)],[null,empty_hash]]:
+        add(b"".join(args)+call("InitRandom",len(args),mode)+ret)
+    for bounds in [(i(-2),r(-1.5),s("3"),i(4)),(i(3),i(2),i(-2),i(-1)),(r(float("nan")),i(0),i(3),i(4))]:
+        ctor=this_enter("Ctor")+b"".join(named(2,field)+value_+st(255)+b"\x01" for field,value_ in zip(["left","top","right","bottom"],bounds))+ret
+        for x in [i(-3),i(-2),i(0),i(2),i(3),r(-1.1),r(float("nan")),r(float("inf")),s("-2")]:
+            for y in [r(-1.5),i(-2),i(0),i(3),i(4),s("1"),r(float("nan"))]:
+                cases.append(fnprog(load_obj("Box")+x+y+call("IsHitRect",3,mode)+ret,("Box::Box",ctor)))
+        # Invalid y cast never runs when x misses the source half-open range.
+        cases.append(fnprog(load_obj("Box")+i(99)+null+call("IsHitRect",3,mode)+ret,("Box::Box",ctor)))
+    # Script definitions always win before builtin fallback.
+    for query in ["IsHitRect","ishitrect","InitRandom"]:
+        cases.append(fnprog(call(query,0,mode)+ret,("InitRandom" if query=="InitRandom" else "IsHitRect",enter("Authored")+i(99)+ret)))
+# Implicit mode5 class method precedes global pure builtin.
+cases.append(fnprog(load_obj("Custom")+call("Outer",1,2)+ret,("Custom::Outer",this_enter("Outer")+call("IsHitRect",0,5)+ret),("Custom::IsHitRect",this_enter("Hit")+i(77)+ret)))
+# Builtin Rect uses the same named fields and source half-open edges.
+rg=vars(b"global",pairs([("r",obj("Rect"))]))
+for x,y in [(0,0),(9,9),(10,9),(9,10),(-1,0)]:
+    add(ref(3,0)+key_element("right")+i(10)+st(255)+b"\x01"+ref(3,0)+key_element("bottom")+i(10)+st(255)+b"\x01"+ref(3,0)+i(x)+i(y)+call("IsHitRect",3,3)+ret,rg)
+# Null primitive calls do not mutate even reference-backed receiver.
+ng=vars(b"global",pairs([("n",value(1))]))
+for owner in [null,ref(3,0)]:
+    for method in ["IsEmpty","GetLength","Find","Char","Clear","MakeUpper","MakeLower","Middle","Left","Right","Replace","Trim","Missing"]:
+        add(owner+call(method,1,2)+ret,ng)
+    for method in ["Middle","Left","Right","Find","Char"]:
+        for arg in [i(-1),i(0),i(9),s("2")]:add(owner+arg+call(method,2,2)+ret,ng)
+    for target in [s("x"),null,i(7)]:
+        add(owner+target+s("X")+call("Replace",3,2)+ret,ng)
+# Pure object field-based numeric conversion and source Vector2D arithmetic.
+def class_fields(class_,fields):
+    return (class_+"::"+class_,this_enter("Ctor")+b"".join(named(2,field)+value_+st(255)+b"\x01" for field,value_ in fields)+ret)
+for fields in [[],[("value",i(7))],[("x",i(3)),("value",i(7))],[("x",null),("value",i(7))],[("x",s("-0"))],[("x",r(float("nan")))],[("x",empty_array)]]:
+    constructor=class_fields("Box",fields)
+    for op in [0,1,2,3]:
+        for rhs in [i(0),i(7),r(-2.5),null]:
+            cases.append(fnprog(load_obj("Box")+rhs+bytes([12,op])+ret,constructor))
+            cases.append(fnprog(rhs+load_obj("Box")+bytes([12,op])+ret,constructor))
+    cases.append(fnprog(load_obj("Box")+bytes([13,1])+ret,constructor))
+    cases.append(fnprog(r(2.0)+load_obj("Box")+call("Power",2,2)+ret,constructor))
+# Nested x/value recursion and denominator-zero short circuit.
+cases.append(fnprog(load_obj("Outer")+i(1)+bytes([12,0])+ret,class_fields("Outer",[("x",load_obj("Inner"))]),class_fields("Inner",[("value",i(7))])))
+add(s("bad numeric")+i(0)+bytes([12,3])+ret)
+# Left Vector2D broadcasts scalar or pairs matching-class fields. Missing
+# fields are source null and new result bypasses authored constructor.
+for fields in [[],[("x",i(3)),("y",r(2.5))],[("x",s("12")),("y",i(7))],[("x",null),("y",r(-0.0))]]:
+    constructor=class_fields("Vector2D",fields)
+    for op in [0,1,2,3]:
+        for rhs in [i(0),i(2),r(-2.5),null,load_obj("Vector2D")]:
+            cases.append(fnprog(load_obj("Vector2D")+rhs+bytes([12,op])+ret,constructor))
+        # Right vector only follows ordinary scalar float coercion.
+        cases.append(fnprog(i(2)+load_obj("Vector2D")+bytes([12,op])+ret,constructor))
+# Scalar types and collection fields retain normal recursive operator behavior.
+for a,b in [(empty_array,i(3)),(empty_array,empty_array),(s("x"),s("y")),(s("x"),i(7)),(empty_hash,i(7))]:
+    cases.append(fnprog(load_obj("Vector2D")+b+bytes([12,0])+ret,class_fields("Vector2D",[("x",a),("y",i(2))])))
+# Source pair fields constructed from a live counter; result must not invoke
+# the authored constructor a third time.
+seed=vars(b"global",pairs([("seed",integer(1))]))
+ctor=this_enter("Ctor")+named(2,"x")+ref(3,0)+st(255)+b"\x01"+named(2,"y")+ref(3,0)+i(1)+bytes([12,0])+st(255)+b"\x01"+ref(3,0)+i(1)+st(0)+ret
+for op in [0,1,2,3]:
+    cases.append(fnprog(load_obj("Vector2D")+load_obj("Vector2D")+bytes([12,op])+ret,("Vector2D::Vector2D",ctor),storages=(seed,)))
+# Nested vectors with live owner identity and missing y field.
+vg=vars(b"global",pairs([("outer",obj("Vector2D")),("nested",obj("Vector2D"))]))
+for op in [0,1,2,3]:
+    add(ref(3,1)+key_element("x")+i(5)+st(255)+b"\x01"+ref(3,0)+key_element("x")+ref(3,1)+st(255)+b"\x01"+ref(3,0)+i(2)+bytes([12,op])+ret,vg)
+# Compound assignment replaces the source owner while an earlier field
+# reference retains the original object, not the freshly allocated result.
+add(ref(3,0)+key_element("x")+i(3)+st(255)+b"\x01"+ref(3,0)+key_element("x")+ref(3,0)+i(2)+st(0)+b"\x01"+ret,vg)
+# Recursive array concat failure still produces the vector result, with both
+# fields evaluated, and reports the source ordinary error after push.
+vfull=vars(b"global",pairs([("outer",obj("Vector2D")),("full",array(*([integer(0)]*65536)))]))
+add(ref(3,0)+key_element("x")+ref(3,1)+st(255)+b"\x01"+ref(3,0)+i(2)+bytes([12,0])+ret,vfull)
+# Source scalar reference keys retain raw key types; arrays use direct int
+# coercion, dictionaries distinguish integer/real/string/null key domains.
+karr=vars(b"global",pairs([("a",array(integer(7),integer(8),integer(9)))]))
+for key in [s("0"),s("1"),s("-1"),s("+2"),s("000000000000000000001"),r(-1.9),r(-0.9),r(-0.0),r(0.0),r(1.9),r(2.9),r(3.0)]:
+    add(ref(3,0)+key+bytes([11])+ret,karr)
+    add(ref(3,0)+key+bytes([11])+i(5)+st(255)+ret,karr)
+for key in ["0","1","-1","+2","000000000000000000001"]:
+    add(ref(3,0)+key_element(key)+ret,karr)
+    add(ref(3,0)+key_element(key)+i(5)+st(255)+ret,karr)
+# Keep a raw coerced index through live owner mutation and reference writes.
+add(ref(3,0)+r(1.9)+bytes([11])+ref(3,0)+key_element("0")+i(12)+st(255)+b"\x01"+ret,karr)
+kh=vars(b"global",pairs([("h",value(3)),("other",value(3))]))
+raw_nan=[0x7ff8000000000001,0xfff8000000000001,0x7ff0000000000001]
+knans=[r(struct.unpack("<d",struct.pack("<Q",bits))[0]) for bits in raw_nan]
+keys=[i(0),i(1),s("1"),null,r(1.0),r(1.5),r(-0.0),r(0.0),r(float("inf")),r(float("-inf"))]+knans
+for key in keys:
+    add(ref(3,0)+key+bytes([11])+i(5)+st(255)+ret,kh)
+    add(ref(3,0)+key+bytes([11])+ret,kh)
+    add(ref(3,0)+key+bytes([11])+i(5)+st(255)+b"\x01"+ref(3,0)+key+call("Remove",2,2)+b"\x01"+ref(3,0)+ret,kh)
+for a,b in [(i(1),r(1.0)),(i(0),r(-0.0)),(r(-0.0),r(0.0)),(r(0.0),r(-0.0)),(knans[0],knans[1]),(knans[1],knans[2]),(null,s("<null>"))]:
+    add(ref(3,0)+a+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,0)+b+bytes([11])+i(8)+st(255)+b"\x01"+ref(3,0)+a+bytes([11])+ret,kh)
+    add(ref(3,0)+a+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,1)+b+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,0)+ref(3,1)+bytes([14,1])+ret,kh)
+# Null key text and direct null-key immediate variants without unused bytes.
+add(ref(3,0)+null+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,0)+i(0)+call("GetTagName",2,2)+ret,kh)
+add(ref(3,0)+null+bytes([11])+i(7)+st(255)+b"\x01"+s("hash:")+ref(3,0)+bytes([12,0])+ret,kh)
+for kind in [1,2,3]:
+    add(ref(3,0)+bytes([10,kind])+i(7)+st(255)+ret,kh)
+    add(null+bytes([10,kind])+ret)
+    add(null+bytes([10,kind])+i(7)+st(255)+ret)
+    add(load_obj("Box")+bytes([10,kind])+i(7)+st(255)+ret)
+    add(enter("Top")+new("<null>",4)+i(7)+st(255)+bytes([2,1,kind])+ret)
+    for lane,section in [(3,vars(b"global",pairs([("<null>",integer(7))]))),(4,vars(b"data",pairs([("<null>",single(integer(7)))])))]:
+        add(bytes([2,lane,kind])+ret,section)
+    if kind!=1:
+        cases.append(fnprog(load_obj("Box")+call("F",1,2)+ret,("Box::F",this_enter("F")+bytes([2,2,kind])+i(7)+st(255)+ret)))
+for key in [null,r(1.0),s("x")]:
+    add(null+key+bytes([11])+ret)
+    add(null+key+bytes([11])+i(7)+st(255)+ret)
+add(load_obj("Box")+null+bytes([11])+i(7)+st(255)+ret)
+# Named object <null> and raw null key are the same source field.
+ko=vars(b"global",pairs([("o",obj("Box"))]))
+add(ref(3,0)+null+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,0)+key_element("<null>")+ret,ko)
+# Exact Unicode lower-map dispatch: exact match beats lowercase collision,
+# last duplicate and last lowercase collision win independently. The source
+# does not normalize or perform expanding/contextual Unicode case folding.
+for a,b,q in [("É","é","é"),("ÉX","éx","Éx"),("İX","ix","Ix"),("ΣX","σx","σX"),("ẞX","ßx","ẞx"),("𐐀X","𐐨x","𐐀x"),("KX","kx","Kx"),("ＡX","ａx","Ａx"),("桜X","桜x","桜x")]:
+    fs=((a,enter("First")+i(1)+ret),(a,enter("ExactLast")+i(2)+ret),(b,enter("FoldLast")+i(3)+ret))
+    for query in [a,b,q]:
+        for mode in [3,5]:
+            cases.append(fnprog(call(query,0,mode)+ret,*fs))
+        cases.append(fnprog(s(query)+call("Call",1,2)+ret,*fs))
+for query in ["SS", "ς", "e\u0301", "i\u0307"]:
+    cases.append(fnprog(s(query)+call("Call",1,2)+ret,("ß",enter("F")+i(1)+ret),("Σ",enter("F")+i(2)+ret),("é",enter("F")+i(3)+ret),("İ",enter("F")+i(4)+ret)))
+for query in ["ÉX","éx","Éx"]:
+    fs=(("Box::ÉX",this_enter("First")+i(1)+ret),("Box::ÉX",this_enter("ExactLast")+i(2)+ret),("box::éx",this_enter("FoldLast")+i(3)+ret))
+    cases.append(fnprog(load_obj("Box")+call(query,1,2)+ret,*fs))
+    # Mode5 exact current-this only; folded fallback applies to global name.
+    cases.append(fnprog(load_obj("Box")+call("Outer",1,2)+ret,("Box::Outer",this_enter("Outer")+call(query,0,5)+ret),*fs,("éx",enter("Global")+i(4)+ret)))
+# Real text bounded exact dyadic values and source special strings. Test
+# every admitted consumer, including retained hash key bits versus text.
+format_reals=[0.0,-0.0,1.0,-1.0,-2.5,1.0/256.0,-1.0/256.0,1048576.0,-1048576.0,-1048575.99609375,1048575.99609375,float("inf"),float("-inf"),float("nan")]
+format_reals.extend(struct.unpack("<d",struct.pack("<Q",bits))[0] for bits in [0x7ff8000000000001,0xfff8000000000001,0x7ff0000000000001,0xfff0000000000001])
+format_reals.extend((n-32)/256 for n in range(64))
+format_reals.extend((((n*2654435761)&0x1fffffff)-0x10000000)/256 for n in range(32))
+for real_ in format_reals:
+    rv=r(real_)
+    add(s("x")+rv+bytes([12,0])+ret)
+    add(rv+s("x")+bytes([12,0])+ret)
+    add(s("")+rv+st(255)+ret)
+    add(s("x")+empty_array+rv+bytes([12,0,12,0])+ret)
+    add(s("0")+rv+bytes([14,2])+ret)
+    add(rv+s("0")+bytes([14,5])+ret)
+    add(rv+throw(7,1)+ret)
+    # Explicit raw real key stays distinct from integer and textual key.
+    add(ref(3,0)+rv+bytes([11])+i(7)+st(255)+b"\x01"+ref(3,0)+i(0)+call("GetTagName",2,2)+ret,kh)
+    add(ref(3,0)+rv+bytes([11])+rv+st(255)+b"\x01"+s("hash:")+ref(3,0)+bytes([12,0])+ret,kh)
+    add(s("abc")+rv+s("!") +call("Replace",3,2)+ret)
 Path("execution.tsv").write_text("".join(b.hex()+"\n" for b in cases))
 print("execution",len(cases))
 
@@ -553,3 +861,149 @@ for funcs in [ordinary[:1]+ordinary[2:],ordinary[:1]+[("Warm",ctor_loop)]+ordina
 startup_cases.append(startprog([pro_a],ordinary+[("Custom::Custom",custom_ctor)],(vars(b"global",pairs([("obj",obj("Custom"))])),)))
 Path("startup.tsv").write_text("".join(b.hex()+"\n" for b in startup_cases))
 print("startup",len(startup_cases))
+
+
+# Actual source host redraw request lifecycle. For every base fixture repeat
+# three schedules: open throughout, retire before first step, retire before
+# step 3. Storage constructors execute before the first external retirement.
+window_cases=[]
+wg=vars(b"global",pairs([("previous",integer(7))]))
+def window_case(src):
+    window_cases.extend([src,src,src])
+for mode in [3,5]:
+    for method in ["UpdateWindow","Window::UpdateWindow"]:
+        for actual in [b"",i(7),s("ignored"),null,empty_array,ref(3,0)]:
+            window_case(fnprog(actual+call(method,int(bool(actual)),mode)+b"\x01"+call("UpdateWindow",0,3)+b"\x01"+call("Window::UpdateWindow",0,5)+ret,storages=(wg,)))
+        # Authored case-fallback retains precedence over host method.
+        window_case(fnprog(call(method,0,mode)+ret,(method.lower(),enter("Authored")+i(7)+ret)))
+        # A call whose arguments are missing must not invoke host.
+        window_case(fnprog(call(method,1,mode)+ret))
+        # Caller stack and global writes survive an actual redraw request.
+        window_case(fnprog(ref(3,0)+call(method,0,mode)+st(255)+ret,storages=(wg,)))
+# Actual implicit method precedence and global alias in nested frames.
+for query in ["UpdateWindow","Window::UpdateWindow"]:
+    window_case(fnprog(load_obj("Box")+call("Outer",1,2)+ret,("Box::Outer",this_enter("Outer")+call(query,0,5)+ret),("Box::"+query,this_enter("Inner")+i(8)+ret)))
+    window_case(fnprog(load_obj("Box")+call("Outer",1,2)+ret,("Box::Outer",this_enter("Outer")+call(query,0,5)+ret)))
+    ctor=("Box::Box",this_enter("Ctor")+call(query,0,3)+ret)
+    window_case(fnprog(call(query,0,3)+ret,ctor,storages=(vars(b"global",pairs([("box",obj("Box"))])),)))
+    window_case(fnprog(load_obj("Box")+b"\x01"+call(query,0,3)+ret,ctor))
+Path("window_updates.tsv").write_text("".join(b.hex()+"\n" for b in window_cases))
+print("window_updates",len(window_cases))
+
+
+# Actual retained scene host methods, with no images/media/forms or input.
+scene_cases=[]
+scene_storage=vars(b"global",pairs([("w",obj("Window")),("a",obj("Sprite")),("b",obj("SuperSprite")),("c",obj("MovieSprite")),("w2",obj("Window"))]))
+def sc(receiver,method,*args):return ref(3,receiver)+b"".join(args)+call(method,len(args)+1,2)+b"\x01"
+def scene_case(body,storage=scene_storage,funcs=()):
+    scene_cases.append(fnprog(body+ret,*funcs,storages=(storage,)))
+for z in [-5,0,7]:
+    for owner in [0,1,4]:
+        for child in [1,2,3]:
+            scene_case(sc(owner,"AddSprite",i(z),ref(3,child))+sc(owner,"AddSprite",i(z+1),ref(3,child))+sc(owner,"DetachSprite",ref(3,child)))
+            scene_case(sc(owner,"AddSprite",i(z),ref(3,child))+sc(owner,"DetachAllSprite"))
+for v in [-999,-1,0,1,255,256,999]:
+    scene_case(sc(1,"SetVisible",i(v))+sc(1,"SetTransparency",i(v))+ref(3,1)+call("GetTransparency",1,2))
+    scene_case(sc(1,"SetVisible",i(v))+ref(3,1)+call("IsVisible",1,2))
+for path in ["","\\","missing","a\\b"]:
+    scene_case(sc(1,"SetTransparency",i(111),s(path))+ref(3,1)+call("GetTransparency",1,2))
+scene_case(sc(0,"AddSprite",i(1),ref(3,1))+sc(0,"AddSprite",i(2),ref(3,2))+sc(0,"AddSprite",i(9),ref(3,1))+sc(1,"AddSprite",i(5),ref(3,2))+sc(2,"AddSprite",i(100),ref(3,1))+sc(4,"AddSprite",i(3),ref(3,2)))
+scene_case(sc(1,"AddSprite",i(4),ref(3,2))+sc(2,"AddSprite",i(6),ref(3,3))+sc(3,"AddSprite",i(8),ref(3,1))+sc(4,"AddSprite",i(10),ref(3,2)))
+scene_case(sc(0,"AddSprite",i(4),ref(3,1))+sc(4,"AddSprite",i(3),ref(3,1))+sc(0,"DetachSprite",ref(3,1))+sc(4,"DetachAllSprite"))
+scene_case(sc(0,"UpdateWindow")+sc(4,"Refresh")+sc(0,"Refresh")+call("UpdateWindow",0,3)+b"\x01"+ref(3,1)+call("GetType",1,2))
+for class_ in ["Window","Sprite","SuperSprite","MessageSprite","MovieSprite"]:
+    scene_case(load_obj(class_)+call("GetType",1,2))
+# Weak-root drop versus retained child ownership. Initial slots hold null,
+# so assigning a new handle creates the only live script owner.
+scene_null=vars(b"global",pairs([("w",value(1)),("a",value(1)),("b",value(1))]))
+def assign(n,x):return ref(3,n)+x+st(255)+b"\x01"
+base=assign(0,load_obj("Window"))+assign(1,load_obj("Sprite"))+assign(2,load_obj("Sprite"))
+scene_case(base+sc(0,"AddSprite",i(1),ref(3,1))+assign(1,null),scene_null)
+scene_case(base+sc(0,"AddSprite",i(1),ref(3,1))+sc(1,"AddSprite",i(3),ref(3,2))+assign(2,null)+assign(1,null),scene_null)
+scene_case(base+sc(1,"AddSprite",i(3),ref(3,2))+assign(2,null)+sc(1,"DetachAllSprite"),scene_null)
+scene_case(base+sc(0,"AddSprite",i(1),ref(3,1))+assign(0,null)+ref(3,1)+call("GetType",1,2),scene_null)
+scene_case(base+sc(0,"AddSprite",i(1),ref(3,1))+assign(0,null)+assign(0,load_obj("Window"))+sc(0,"AddSprite",i(2),ref(3,1)),scene_null)
+# Type-1 formal referencing a source host RefCounted resolves to an owner,
+# not a raw variable reference. Return and equality preserve object identity.
+scene_case(ref(3,1)+call("F",1,3)+ref(3,1)+bytes([14,1]),funcs=(("F",enter("F",(1,"v"))+ref(1,0)+ret),))
+# Source direct Variant equality supports both mixed RefCounted object
+# categories; the mismatched owner is false, then Find continues normally.
+mixed_storage=vars(b"global",pairs([("host",obj("Sprite")),("pure",obj("Box")),("other",obj("Window"))]))
+for x,y,target in [(0,1,1),(1,0,0),(0,1,2),(1,0,2),(0,1,0),(1,0,1)]:
+    scene_case(empty_array+ref(3,x)+bytes([12,0])+ref(3,y)+bytes([12,0])+ref(3,target)+call("Find",2,2),mixed_storage)
+Path("host_scene.tsv").write_text("".join(b.hex()+"\n" for b in scene_cases))
+print("host_scene",len(scene_cases))
+
+# Blank sprite source geometry and full Window.readback_bitmap pixel oracle.
+# Qualified authored fills, integer translation, inherited opacity and
+# generated blank/opaque-cell bitmap ownership in this projection slice.
+geometry_cases=[]
+def geo_case(body):
+    geometry_cases.append(fnprog(body+ret,storages=(scene_storage,)))
+def display(w,h,window=0):
+    return sc(window,"CreateDisplay",i(0),i(0),i(w),i(h))
+def blank(sprite,w,h,rgb,x,y,enable=-1,visible=-1):
+    return sc(sprite,"CreateSprite",i(0x04000001),i(w),i(h))+sc(sprite,"SetBackColor",i(rgb),i(enable))+sc(sprite,"MovePosition",i(x),i(y))+sc(sprite,"SetVisible",i(visible))
+for w,h in [(0,-5),(1,1),(3,4),(12,8)]:
+    for x,y in [(0,0),(-2,-1),(8,7)]:
+        geo_case(display(10,8)+blank(1,w,h,0x123456,x,y)+sc(0,"AddSprite",i(1),ref(3,1))+sc(0,"Refresh"))
+# No implicit backdrop from a blank image; authored enable controls pixels.
+for enabled in [0,-1]:
+    geo_case(display(9,7)+blank(1,6,5,-1,2,1,enabled)+sc(0,"AddSprite",i(1),ref(3,1))+sc(0,"UpdateWindow"))
+geo_case(display(9,7)+sc(1,"CreateSprite")+sc(1,"SetVisible",i(1))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+# The source preserves an earlier valid bitmap owner on ordinary rejection.
+geo_case(display(9,7)+blank(1,3,2,0x112233,1,2)+sc(1,"CreateSprite",i(0),i(16777217),i(1))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+for za,zb in [(0,0),(3,1),(1,3),(-1,-2)]:
+    geo_case(display(10,8)+blank(1,6,5,0xff0000,1,1)+blank(2,5,4,0x00ff00,3,2)+sc(0,"AddSprite",i(za),ref(3,1))+sc(0,"AddSprite",i(zb),ref(3,2))+sc(0,"Refresh"))
+# Parent/child translation, no parent clipping, hidden ancestors.
+for hide in ["none","visible","transparent"]:
+    state=sc(1,"SetVisible",i(0)) if hide=="visible" else sc(1,"SetTransparency",i(256)) if hide=="transparent" else b""
+    geo_case(display(12,9)+blank(1,2,2,0x444444,3,2)+blank(2,5,4,0x1122aa,1,-1)+sc(1,"AddSprite",i(0),ref(3,2))+sc(0,"AddSprite",i(0),ref(3,1))+state+sc(0,"Refresh"))
+# Multiple legitimate redraw revisions, changes and blank state preservation.
+geo_case(display(10,8)+blank(1,3,3,0xff0000,1,1)+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh")+sc(1,"SetPos",i(5),i(2))+sc(0,"Refresh")+sc(1,"SetBackColor",i(0),i(0))+sc(0,"Refresh"))
+geo_case(display(10,8)+blank(1,3,3,0x111111,0,0)+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh")+sc(0,"ChangeDisplaySize",i(-1),i(5))+sc(0,"Refresh")+sc(0,"ChangeDisplaySize",i(5),i(4))+sc(0,"Refresh"))
+geo_case(display(0,8)+sc(0,"Refresh"))
+geo_case(display(6,5)+blank(1,3,3,0x99aabb,0,0)+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh")+sc(0,"DetachAllSprite")+sc(0,"Refresh"))
+# Exact inherited opacity and per-layer quantization. Single-pixel ties
+# are source-generated real Color.blend cases where rational/FMA differs.
+for n in [1,2,3,16,64,127,128,129,192,254,255]:
+    geo_case(display(6,5)+blank(1,4,3,0xb97705,1,1)+sc(1,"SetTransparency",i(256-n))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+for dst,da,src,n in [(0x2cb14d,57,0x9b7a44,16),(0xb189d2,21,0x5c7745,18),(0x5d6263,51,0x1800c1,160),(0x9b2e1a,17,0x3e1378,64),(0xa0d041,31,0x7f4b86,4),(0x888c7f,255,0x47462f,120)]:
+    back_n=da if da<=128 else da+1
+    geo_case(display(1,1)+blank(1,1,1,dst,0,0)+sc(1,"SetTransparency",i(256-back_n))+blank(2,1,1,src,0,0)+sc(2,"SetTransparency",i(256-n))+sc(0,"AddSprite",i(2),ref(3,1))+sc(0,"AddSprite",i(1),ref(3,2))+sc(0,"Refresh"))
+for parent_alpha,child_alpha in [(128,128),(127,129),(255,1),(1,255),(64,192),(17,133)]:
+    geo_case(display(10,8)+blank(1,5,4,0xff00a0,1,1)+sc(1,"SetTransparency",i(256-parent_alpha))+blank(2,4,4,0x1097ff,2,1)+sc(2,"SetTransparency",i(256-child_alpha))+sc(1,"AddSprite",i(0),ref(3,2))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+# A transparent blank parent with a partially transparent inherited child
+# contributes no invented backdrop itself.
+geo_case(display(8,7)+blank(1,4,4,0xabcdef,0,0,0)+sc(1,"SetTransparency",i(63))+blank(2,3,3,0x654321,2,2)+sc(2,"SetTransparency",i(89))+sc(1,"AddSprite",i(0),ref(3,2))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+# Authored bitmap replacement, not backdrop blending. Rect source fields
+# and clipped/nonpositive-area fallback; only opaque/fully transparent alpha.
+fill_storage=vars(b"global",pairs([("w",obj("Window")),("a",obj("Sprite")),("b",obj("SuperSprite")),("c",obj("MovieSprite")),("w2",obj("Window")),("r",obj("Rect"))]))
+def fill_case(body):
+    geometry_cases.append(fnprog(body+ret,storages=(fill_storage,)))
+def set_rect(l,t,r,b):
+    return b"".join(ref(3,5)+key_element(k)+i(v)+st(255)+b"\x01" for k,v in zip(("left","top","right","bottom"),(l,t,r,b)))
+def fill(color,trans=0,rect=null):
+    return sc(1,"FillRect",rect,i(color),i(trans),i(99))
+base_fill=display(8,7)+blank(1,6,5,0x112233,1,1,0)+sc(0,"AddSprite",i(0),ref(3,1))
+fill_case(base_fill+fill(0xabcdef)+sc(0,"Refresh"))
+for rect in [(-2,-1,3,2),(1,1,4,4),(4,3,10,10),(12,12,14,14),(1,1,1,3),(3,3,1,1)]:
+    for trans in [0,256]:
+        fill_case(base_fill+fill(0x0102fe)+set_rect(*rect)+fill(0x9b3145,trans,ref(3,5))+sc(0,"Refresh"))
+# Source bitmap above backdrop but before children. Clear leaves backdrop;
+# opaque overwritten cells only contribute once under inherited opacity.
+for n in [1,64,128,255,256]:
+    fill_case(display(8,7)+blank(1,6,5,0x112233,1,1)+sc(1,"SetTransparency",i(256-n))+sc(0,"AddSprite",i(0),ref(3,1))+fill(0xaabbcc)+set_rect(1,1,5,4)+fill(0x997733,256,ref(3,5))+set_rect(2,0,4,5)+fill(0xd41137,0,ref(3,5))+sc(0,"Refresh"))
+fill_case(base_fill+fill(0x123456)+sc(1,"CreateSprite",i(0),i(6),i(5))+sc(0,"Refresh"))
+fill_case(base_fill+fill(0x123456)+sc(1,"CreateSprite",i(0),i(16777217),i(1))+sc(0,"Refresh"))
+fill_case(display(8,7)+fill(0x123456)+sc(1,"SetVisible",i(1))+sc(0,"AddSprite",i(0),ref(3,1))+sc(0,"Refresh"))
+# Real RGBA8 stored alpha from FillRect, distinct from inherited opacity.
+# Replacing existing bitmap cells must not composite the fill twice.
+fill_case(display(8,7)+blank(1,6,5,0x112233,1,1)+sc(1,"SetTransparency",i(75))+sc(0,"AddSprite",i(0),ref(3,1))+fill(0xaabbcc,91)+set_rect(1,1,5,4)+fill(0x997733,256,ref(3,5))+set_rect(2,0,4,5)+fill(0xd41137,129,ref(3,5))+sc(0,"Refresh"))
+for trans in [1,2,17,63,64,127,128,129,192,254,255]:
+    for inherited in [1,127,256]:
+        fill_case(base_fill+fill(0x31a7c3,trans)+sc(1,"SetTransparency",i(256-inherited))+sc(0,"Refresh"))
+    fill_case(display(8,7)+blank(1,6,5,0x112233,1,1)+sc(0,"AddSprite",i(2),ref(3,1))+fill(0x31a7c3,trans)+set_rect(-1,-1,4,4)+fill(0x653823,129,ref(3,5))+sc(0,"Refresh"))
+fill_case(display(8,7)+blank(1,6,5,0x112233,1,1)+sc(1,"SetTransparency",i(111))+blank(2,4,3,0x243512,0,0)+sc(2,"FillRect",null,i(0x4989ac),i(133))+sc(2,"SetTransparency",i(137))+sc(1,"AddSprite",i(0),ref(3,2))+sc(0,"AddSprite",i(0),ref(3,1))+fill(0xaabbcc,91)+sc(0,"Refresh"))
+Path("host_geometry.tsv").write_text("".join(b.hex()+"\n" for b in geometry_cases))
+print("host_geometry",len(geometry_cases))

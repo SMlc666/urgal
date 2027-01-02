@@ -230,6 +230,8 @@ pub enum Value {
     Object(Instance),
     /// Live constructor-free script object; descriptor admission never produces it.
     RuntimeObject(RuntimeObject),
+    /// Live native host scene handle; unavailable to static descriptors.
+    HostObject(crate::host_scene::HostObject),
     Group(Fields),
 }
 
@@ -259,6 +261,24 @@ impl RuntimeArray {
         }
         entries[index] = value;
     }
+    pub(crate) fn push(&self, value: Value) {
+        self.0.borrow_mut().push(value);
+    }
+    pub(crate) fn pop(&self) -> Option<Value> {
+        self.0.borrow_mut().pop()
+    }
+    pub(crate) fn insert(&self, index: usize, value: Value) {
+        self.0.borrow_mut().insert(index, value);
+    }
+    pub(crate) fn remove_range(&self, start: usize, count: usize) {
+        self.0.borrow_mut().drain(start..start + count);
+    }
+    pub(crate) fn swap(&self, i: usize, j: usize) {
+        self.0.borrow_mut().swap(i, j);
+    }
+    pub(crate) fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
 }
 impl fmt::Debug for RuntimeArray {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -273,11 +293,67 @@ impl PartialEq for RuntimeArray {
     }
 }
 
-/// Qualified Godot dictionary key subset; integer and string remain distinct.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// Qualified Godot scalar dictionary keys. Raw real bits are retained
+/// for ordered key receipts while lookup canonicalizes signed zero and NaNs.
+#[derive(Debug, Clone)]
 pub enum HashKey {
     Integer(i64),
     String(String),
+    Real(u64),
+    Null,
+}
+impl HashKey {
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Integer(_) => 0,
+            Self::String(_) => 1,
+            Self::Real(_) => 2,
+            Self::Null => 3,
+        }
+    }
+    fn canonical_real(bits: u64) -> u64 {
+        if bits << 1 == 0 {
+            0
+        } else if bits & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
+            && bits & 0x000f_ffff_ffff_ffff != 0
+        {
+            0x7ff8_0000_0000_0000
+        } else {
+            bits
+        }
+    }
+    pub fn value(&self) -> Value {
+        match self {
+            Self::Integer(i) => Value::Integer(*i),
+            Self::String(s) => Value::String(s.clone()),
+            Self::Real(bits) => Value::Real(f64::from_bits(*bits)),
+            Self::Null => Value::Null,
+        }
+    }
+}
+impl PartialEq for HashKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for HashKey {}
+impl PartialOrd for HashKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for HashKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => a.cmp(b),
+            (Self::String(a), Self::String(b)) => a.cmp(b),
+            (Self::Real(a), Self::Real(b)) => {
+                Self::canonical_real(*a).cmp(&Self::canonical_real(*b))
+            }
+            (Self::Null, Self::Null) => std::cmp::Ordering::Equal,
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -317,6 +393,21 @@ impl RuntimeHash {
             values.index.insert(key.clone(), i);
             values.entries.push((key, value));
         }
+    }
+    pub(crate) fn remove(&self, key: &HashKey) {
+        let mut values = self.0.borrow_mut();
+        if let Some(i) = values.index.remove(key) {
+            values.entries.remove(i);
+            let HashEntries { entries, index } = &mut *values;
+            for (offset, (key, _)) in entries[i..].iter().enumerate() {
+                index.insert(key.clone(), i + offset);
+            }
+        }
+    }
+    pub(crate) fn clear(&self) {
+        let mut values = self.0.borrow_mut();
+        values.entries.clear();
+        values.index.clear();
     }
 }
 impl fmt::Debug for RuntimeHash {
@@ -390,11 +481,19 @@ impl RuntimeObject {
         let e = self.entries.borrow();
         (e.names.clone(), e.fields.entries().to_vec())
     }
+    /// Inspect a named field without cloning a heap-owned scalar. Recursive
+    /// pure operations can borrow shared DAG leaves before allocating results.
+    pub(crate) fn with_named<R>(&self, name: &str, read: impl FnOnce(Option<&Value>) -> R) -> R {
+        let entries = self.entries.borrow();
+        read(entries.fields.get(name))
+    }
     pub(crate) fn get(&self, key: &HashKey) -> Option<Value> {
         let e = self.entries.borrow();
         let n = match key {
             HashKey::Integer(i) => e.names.get(usize::try_from(*i).ok()?).map(String::as_str)?,
             HashKey::String(s) => s.as_str(),
+            HashKey::Null => "<null>",
+            HashKey::Real(_) => return None, // real-to-text instance keys unqualified
         };
         e.fields.get(n).cloned()
     }

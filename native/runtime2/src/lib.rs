@@ -5,9 +5,11 @@
 #[cfg(feature = "ethornell-upstream")]
 pub mod ethornell_player;
 mod fixture_renderer;
+#[path = "../hy/mod.rs"]
+pub mod hy;
 mod session;
 mod target_gate;
 
-pub use fixture_renderer::FixtureRenderer;
+pub use fixture_renderer::{FixtureRenderer, HyFixtureRenderer};
 pub use session::{Session, Step};
 pub use target_gate::{Extent, TargetGate};
