@@ -114,7 +114,7 @@ No commit is certified safe to drop solely from subject or API availability.
 
 | Ethornell integration non-merge commits (all 7) | Triage |
 |---|---|
-| `0a83ca0` | U/? New upstream embedded host already separates desktop/device audio; GPU-free feature split differs, relevant only if native shell needs CPU/headless fixtures. Test capability, no assumption equivalent. |
+| `0a83ca0` | R. Retain the GPU-free `embedded-core` feature for the legacy CPU host, which selects it in `native/cores/ethornell/Cargo.toml`. The fork adds WGPU through `gpu-wgpu`. At upstream `1bb0673`, `embedded` includes WGPU and the CPU-only feature is absent. The native adapter selects upstream `embedded` for its direct GPU route. Any future GPU-free native route needs the feature split or an independently verified upstream equivalent. |
 | `23685df` | R: proportional/native monospace metrics test. |
 | `bfaac88` | R. Keep the immutable CPU frame lease for the legacy host (`native/cores/ethornell/src/lib.rs`, `take_frame_lease`). Its embedded test retains pixels across session destruction. Upstream `1bb0673` copies the changed CPU framebuffer into an Arc. The native GPU adapter rejects CPU frames in `step` and calls `render_to` on the caller’s target, so this route requires no lease port. |
 | `18d309d` | G. Retain the external packet compiler and texture sink for the legacy host until direct rendering passes the corresponding matrix. The native GPU adapter uses upstream `render_to`. |
