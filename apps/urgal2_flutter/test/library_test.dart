@@ -40,12 +40,19 @@ void main() {
               'XDG_DATA_HOME': temp.path,
             }, engine: engine),
         };
-        expect(files.values.map((f) => f.file.path).toSet().length, 3);
+        expect(files.values.map((f) => f.file.path).toSet().length, 4);
         expect(
           files[GeneratedEngine.demo]!.file.path,
           '${temp.path}/urgal2/library-v1.json',
         );
+        expect(
+          files[GeneratedEngine.hy]!.file.path,
+          '${temp.path}/urgal2/library-hy-v1.json',
+        );
         final now = DateTime.utc(2027, 1, 1);
+        await files[GeneratedEngine.hy]!.save(
+          const DemoLibrary().completed(now),
+        );
         await files[GeneratedEngine.siglus]!.save(
           const DemoLibrary().completed(now),
         );
@@ -68,6 +75,7 @@ void main() {
           (await files[GeneratedEngine.ethornell]!.load()).completedSessions,
           2,
         );
+        expect((await files[GeneratedEngine.hy]!.load()).completedSessions, 1);
       } finally {
         await temp.delete(recursive: true);
       }

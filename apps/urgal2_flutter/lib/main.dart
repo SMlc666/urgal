@@ -210,6 +210,8 @@ class _DemoShelfState extends State<DemoShelf> {
             _select(GeneratedEngine.siglus),
         const SingleActivator(LogicalKeyboardKey.f3): () =>
             _select(GeneratedEngine.ethornell),
+        const SingleActivator(LogicalKeyboardKey.f4): () =>
+            _select(GeneratedEngine.hy),
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Urgal / Library')),

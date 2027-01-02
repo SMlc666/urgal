@@ -2287,10 +2287,8 @@ fn to_float_depth(value: &Value, depth: usize) -> Result<f64, Unsupported> {
         _ => Err(Unsupported::CompoundValue),
     }
 }
-// Source uses Godot Variant str(real), not Rust Display. Qualify only
-// exact dyadic finite values n/256 within ±2^20 (≤15 decimal digits),
-// and source-observed nonfinite strings. No rounding approximation for
-// arbitrary f64. Normalize signed zero only for textual representation.
+// Godot Variant str(real) uses fixed decimal precision based on magnitude.
+// Keep the qualified magnitude bounded and preserve .0 on integral values.
 fn real_text(value: f64) -> Result<String, Unsupported> {
     if value.is_nan() {
         return Ok("nan".into());
@@ -2303,20 +2301,25 @@ fn real_text(value: f64) -> Result<String, Unsupported> {
         }
         .into());
     }
-    let scaled = value * 256.0;
-    if value.abs() > 1_048_576.0 || scaled.fract() != 0.0 {
+    let magnitude = value.abs();
+    if magnitude > 1_048_576.0 {
         return Err(Unsupported::RealStringFormat);
     }
-    let n = scaled as i64;
-    let mag = n.unsigned_abs();
-    let whole = mag / 256;
-    let fraction = format!("{:08}", (mag % 256) * 390_625);
-    let fraction = fraction.trim_end_matches('0');
-    let sign = if n < 0 { "-" } else { "" };
-    Ok(format!(
-        "{sign}{whole}.{}",
-        if fraction.is_empty() { "0" } else { fraction }
-    ))
+    if value.fract() == 0.0 {
+        return Ok(format!("{}.0", value as i64));
+    }
+    let decimals = if magnitude > 10.0 {
+        14 - magnitude.log10().floor() as usize
+    } else {
+        14
+    };
+    let fixed = format!("{value:.decimals$}");
+    let trimmed = fixed.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        Ok(format!("{trimmed}0"))
+    } else {
+        Ok(trimmed.into())
+    }
 }
 
 fn text(value: &Value) -> Result<String, Unsupported> {

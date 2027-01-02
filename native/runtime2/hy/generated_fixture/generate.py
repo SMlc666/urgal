@@ -17,7 +17,7 @@ def image(sid,body,strings):
     return bytes(h)+code+text
 root=image(7001,cmd(0x30,1),[b"neutral"])
 target=image(7002,cmd(0x62,110,0)+cmd(0x40,1)+op(0x49)
-    +op(0x42)+cmd(0x5f,21,1)+cmd(0x62,120,0)+cmd(0x40,2)+op(0x49)+op(0x0f),
+    +op(0x42)+cmd(0x22,63,1)+cmd(0x5f,21,1)+cmd(0x62,120,0)+cmd(0x40,2)+op(0x49)+op(0x0f),
     [b"HELLO",b"NEXT"])
 # Independent ordinary choice: slots 1/3 disabled; source-selected index
 # decides which authored branch runs. Relative jump starts at its opcode.

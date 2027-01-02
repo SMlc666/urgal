@@ -1358,13 +1358,13 @@ fn compound_numeric_defaults_truthiness_and_explicit_comparison_boundary() {
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     run_existing(&mut vm, 8);
     assert_eq!(vm.returned(), Some(&Value::Integer(0)));
-    // Arbitrary non-dyadic compound real stringification remains outside the verified domain.
+    // Out-of-range compound real stringification remains outside the verified domain.
     // Left array Add appends strings; force the compound into a textual
     // right operand instead.
     let code = [
         string("x"),
         immediate_array(),
-        real(0.1),
+        real(1e100),
         vec![12, 0, 12, 0, 9, 0],
     ]
     .concat();
@@ -3211,7 +3211,7 @@ fn pure_vector2d_recursive_left_arithmetic_and_fresh_ownership() {
         vec![3, 255, 9, 0],
     ]
     .concat();
-    let main = [load_object("Vector2D"), real(-0.1), vec![12, 0, 9, 0]].concat();
+    let main = [load_object("Vector2D"), real(-1e100), vec![12, 0, 9, 0]].concat();
     let source = function_program(&main, &[("Vector2D::Vector2D", ctor)]);
     let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);
     vm.step().unwrap();
@@ -3511,7 +3511,7 @@ fn pure_real_null_hash_key_equivalence_and_retention() {
     assert!(matches!(entries[1].0,HashKey::Real(bits) if bits==1.0f64.to_bits()));
     let code = [
         g(),
-        real(0.1),
+        real(1e100),
         vec![11],
         integer(7),
         vec![3, 255, 1],
@@ -3633,6 +3633,12 @@ fn pure_bounded_real_text_scalar_collection_and_key_formatting() {
         (-0.0, "0.0"),
         (1.0, "1.0"),
         (-2.5, "-2.5"),
+        (0.1, "0.1"),
+        (1.234567890123456, "1.23456789012346"),
+        (12345.67890123456, "12345.6789012346"),
+        (99.99999999999999, "100.0"),
+        (f64::from_bits(1), "0.0"),
+        (-f64::from_bits(1), "-0.0"),
         (1.0 / 256.0, "0.00390625"),
         (1048576.0, "1048576.0"),
         (-1048575.99609375, "-1048575.99609375"),
@@ -3684,7 +3690,7 @@ fn pure_bounded_real_text_scalar_collection_and_key_formatting() {
 }
 #[test]
 fn pure_real_text_explicit_domain_boundary() {
-    for value in [0.1, f64::from_bits(1), 1048576.00390625, -1048577.0, 1e100] {
+    for value in [1048576.00390625, -1048577.0, 1e100] {
         let code = [string("x"), real(value), vec![12, 0, 9, 0]].concat();
         let source = program(&code, &[]);
         let mut vm = PureVm::new(admit_program(&source).unwrap(), 0);

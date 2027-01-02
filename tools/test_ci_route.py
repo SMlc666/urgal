@@ -1298,7 +1298,7 @@ class CiRoutes(unittest.TestCase):
         packages = install.split('install --no-install-recommends -y', 1)[1].split('\n# The direct Ethornell fixture', 1)[0].replace(chr(92), '').split()
         self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
                                    'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '
-                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig gsettings-desktop-schemas').split())
+                                   'xvfb xauth xdotool x11-apps x11-utils openbox fonts-noto-cjk fontconfig gsettings-desktop-schemas gdb').split())
         schema = "gsettings list-schemas | grep -Fx 'org.gnome.desktop.interface'"
         self.assertIn(schema, install)
         self.assertLess(install.index("install --no-install-recommends -y"), install.index(schema))

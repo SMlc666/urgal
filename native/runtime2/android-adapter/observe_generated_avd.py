@@ -51,6 +51,23 @@ SEQUENCE = re.compile(r"seq=([1-9][0-9]{0,18}) (.+)$")
 INVALIDATE_DIAGNOSTIC = re.compile(r"native_invalidate session=[0-9]+ epoch=[0-9]+ source=(?:app|cleanup|detach) phase=[A-Z_]+ status=-?[0-9]+ reason=(?:deadline|poisoned_guard|admission) gpu_phase=[0-9]+ elapsed_ms=[0-9]+$")
 
 
+GENERATED_ERROR_CODES = frozenset({
+    "direct_close_unverified", "direct_followup", "direct_input_interrupted",
+    "direct_missing_store", "direct_retire_poisoned", "direct_unexpected_store",
+    "epoch", "native_close", "native_draw", "native_replace", "native_retire",
+    "native_retry", "native_stale", "owner", "surface", "surface_callback",
+    "surface_release", "timeout",
+})
+
+
+def failure_payload(level, payload):
+    if level == "E" and (payload in GENERATED_ERROR_CODES or INVALIDATE_DIAGNOSTIC.fullmatch(payload)):
+        return payload
+    if level == "W" and payload == "reply_delivery_failed":
+        return payload
+    return None
+
+
 @dataclass(frozen=True)
 class Receipt:
     sequence: int
@@ -70,7 +87,7 @@ def parse_receipt(line, pid):
     require(sequence is not None, "missing/malformed native receipt sequence")
     serial, payload = sequence.groups()
     require(level == "I", "native host failure: " + (
-        payload if INVALIDATE_DIAGNOSTIC.fullmatch(payload) else "generated error receipt"))
+        failure_payload(level, payload) or "generated error receipt"))
     for kind, pattern in PATTERNS.items():
         result = pattern.fullmatch(payload)
         if result:
@@ -475,6 +492,8 @@ def failure_receipts_from_raw(text, pid):
     # strict parse_log rejects an error. Never print arbitrary logcat.
     events = []
     for line in text.splitlines():
+        if len(line.encode("utf-8")) > MAX_LINE_BYTES:
+            continue
         match = LOG.fullmatch(line)
         if not match or int(match.group(2)) != pid:
             continue
@@ -485,7 +504,7 @@ def failure_receipts_from_raw(text, pid):
         serial, event = sequence.groups()
         if level == "I" and any(pattern.fullmatch(event) for pattern in PATTERNS.values()):
             events.append(f"seq={serial} {event}")
-        elif level == "E" and INVALIDATE_DIAGNOSTIC.fullmatch(event):
+        elif failure_payload(level, event) is not None:
             events.append(f"seq={serial} {event}")
     return "\n".join(events[-40:])
 

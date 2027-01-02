@@ -152,6 +152,25 @@ class GeneratedControls(unittest.TestCase):
             "seq=1 PRESENTED session=1 epoch=2 confirm=0 width=320 height=180", "seq=2 " + diagnostic])
         self.assertEqual(failure_receipts_from_raw(log, 999), "")
 
+    def test_generated_failure_codes_are_reported_and_still_fatal(self):
+        for level, payload, visible in (
+            ("E", "native_draw", True),
+            ("W", "reply_delivery_failed", True),
+            ("I", "native_draw", False),
+            ("W", "native_draw", False),
+            ("E", "reply_delivery_failed", False),
+            ("E", "native_draw detail=private", False),
+            ("E", "unknown_code", False),
+        ):
+            with self.subTest(level=level, payload=payload):
+                raw = f"{level}/UrgalGenerated( 123): seq=1 {payload}\n"
+                message = ("unexpected native receipt kind" if level == "I" else
+                           "native host failure: " + (payload if visible else "generated error receipt"))
+                with self.assertRaisesRegex(RuntimeError, "^" + message + "$"):
+                    parse_log(raw, 123)
+                self.assertEqual(failure_receipts_from_raw(raw, 123),
+                                 f"seq=1 {payload}" if visible else "")
+
     def test_pinned_flutter_gradle_template_and_explicit_refusals(self):
         # Exercise the precise build script implementation, not a duplicate
         # validator. Constants match Flutter framework fd84ba6d templates.

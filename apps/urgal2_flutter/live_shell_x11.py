@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import resource
 import struct
 import subprocess
 import sys
@@ -282,15 +283,43 @@ def wait_colors(wid: str, expected) -> None:
     poll(observed, f"generated same-window colors {expected}", 8)
 
 
+def crash_frames(exe: Path, directory: Path, pid: int) -> str:
+    # Only inspect a local core from this private generated launch directory.
+    # Never upload the dump or print process memory, arguments or locals.
+    try:
+        for name in (f"core.{pid}", "core"):
+            core = directory / name
+            if core.is_symlink() or not core.is_file():
+                continue
+            result = subprocess.run(
+                ["gdb", "-nx", "-nh", "-batch", "-iex", "set auto-load off",
+                 "-iex", "set debuginfod enabled off", "-ex", "set print frame-arguments none",
+                 "-ex", "bt 24", str(exe), str(core)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12,
+            )
+            frames = [line[:300] for line in result.stdout.decode(errors="replace").splitlines()
+                      if re.match(r"^#[0-9]+ +", line)]
+            if frames:
+                return "\n".join(frames[:24])
+        return "no local stack available"
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"stack unavailable ({type(error).__name__})"
+
+
 class Shell:
     def __init__(self, exe: Path, env: dict[str, str], groups: OwnedGroups):
-        self.owned = groups.spawn([str(exe), "--generated-smoke-receipts"],
+        self.exe = exe.resolve()
+        self.crash_dir = tempfile.TemporaryDirectory(prefix="urgal2-retire-")
+        self.started_monotonic = time.monotonic()
+        self.owned = groups.spawn([str(self.exe), "--generated-smoke-receipts"],
+                                  cwd=self.crash_dir.name,
                                   env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.proc = self.owned.proc
         self.receipts: list[str] = []
         self.errors: list[str] = []
         self.stderr_tail = b""
+        self._stderr_printed = False
         self.lock = threading.Lock()
         self.threads = [threading.Thread(target=self._stdout, daemon=True),
                         threading.Thread(target=self._stderr, daemon=True)]
@@ -314,8 +343,9 @@ class Shell:
 
     def _stderr(self) -> None:
         assert self.proc.stderr is not None
-        while raw := self.proc.stderr.read(4096):
-            self.stderr_tail = (self.stderr_tail + raw)[-4096:]
+        while raw := self.proc.stderr.read1(4096):
+            with self.lock:
+                self.stderr_tail = (self.stderr_tail + raw)[-4096:]
 
     def seen(self, text: str) -> int:
         with self.lock:
@@ -330,7 +360,7 @@ class Shell:
             return self.seen(text) >= minimum
         poll(observed, f"shell receipt {text}", seconds)
 
-    def _retirement_diagnostic(self, phase: str) -> str:
+    def _retirement_diagnostic(self, phase: str, *, wait_s: float | None = None) -> str:
         code = self.proc.poll()
         signal_name = "-"
         if code is not None and code < 0:
@@ -338,26 +368,37 @@ class Shell:
                 signal_name = signal.Signals(-code).name
             except ValueError:
                 signal_name = "unknown"
+        elapsed_s = max(0.0, time.monotonic() - self.started_monotonic)
+        wait_text = "-" if wait_s is None else f"{max(0.0, wait_s):.3f}"
         with self.lock:
             receipts = list(self.receipts[-8:])
             errors = list(self.errors)
+            stderr_tail = self.stderr_tail[-4096:]
+        stderr_text = stderr_tail.decode("utf-8", errors="replace")
         return (f"phase={phase} pid={self.proc.pid} exit={code} signal={signal_name} "
+                f"elapsed_s={elapsed_s:.3f} wait_s={wait_text} "
                 f"owned_remaining={sorted(owned_members(self.owned.session_id))} "
                 f"pipes_alive={[t.is_alive() for t in self.threads]} "
-                f"last_receipts={receipts!r} receipt_errors={errors!r}")
+                f"last_receipts={receipts!r} receipt_errors={errors!r} "
+                f"stderr_tail={stderr_text!r}")
 
     def _wait_retired(self, phase: str) -> None:
+        wait_started = time.monotonic()
         try:
             code = self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired as error:
+            wait_s = time.monotonic() - wait_started
             raise RuntimeError("shell retirement timeout: " +
-                               self._retirement_diagnostic(phase)) from error
+                               self._retirement_diagnostic(phase, wait_s=wait_s)) from error
+        wait_s = time.monotonic() - wait_started
         # Capture the tail from an exited process before reporting its actual
         # status. A surviving descendant may hold a pipe open: still bounded,
         # still a failure, and cleanup reaps only the recorded owned group.
         for thread in self.threads:
             thread.join(timeout=3)
-        detail = self._retirement_diagnostic(phase)
+        detail = self._retirement_diagnostic(phase, wait_s=wait_s)
+        if code == -signal.SIGSEGV:
+            detail += "\n" + crash_frames(self.exe, Path(self.crash_dir.name), self.proc.pid)
         require(code == 0, "shell unclean exit: " + detail)
         require(not any(t.is_alive() for t in self.threads), "shell pipes not drained: " + detail)
         with self.lock:
@@ -367,15 +408,37 @@ class Shell:
 
     def retire(self, wid: str, phase: str) -> None:
         associated_window(wid, self.proc.pid)
-        require(self.proc.poll() is None, "shell exited before retirement: " +
-                self._retirement_diagnostic(phase))
-        key(wid, "alt+F4")
+        if self.proc.poll() is not None:
+            stderr_thread = self.threads[1]
+            if stderr_thread.is_alive():
+                stderr_thread.join(timeout=1)
+            raise RuntimeError("shell exited before retirement: " +
+                               self._retirement_diagnostic(phase))
+        try:
+            key(wid, "alt+F4")
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            if self.proc.poll() is not None:
+                self.threads[1].join(timeout=1)
+            raise RuntimeError("shell retirement input failed: " +
+                               self._retirement_diagnostic(phase)) from error
         self._wait_retired(phase)
+
+    def emit_stderr(self) -> None:
+        if self._stderr_printed:
+            return
+        stderr_thread = self.threads[1]
+        if self.proc.poll() is not None and stderr_thread.is_alive():
+            stderr_thread.join(timeout=1)
+        with self.lock:
+            tail = self.stderr_tail[-4096:]
+        self.crash_dir.cleanup()
+        self._stderr_printed = True
+        if tail:
+            print(tail.decode("utf-8", errors="replace"), file=sys.stderr)
 
     def cleanup(self, *, expect_retired: bool = False) -> None:
         killed = self.owned.cleanup()
-        if self.stderr_tail:
-            print(self.stderr_tail.decode(errors="replace"), file=sys.stderr)
+        self.emit_stderr()
         if expect_retired:
             require(killed == 0, "shell left an owned subprocess after clean retirement")
 
@@ -487,6 +550,7 @@ def run(bundle: Path, backend: str) -> None:
     require(backend in ("vulkan", "gl") and os.environ.get("WGPU_BACKEND") == backend,
             "unexpected backend configuration")
     # Refuse an ordinary user desktop, even if a title happens to match.
+    # Enable private postmortem collection only for the isolated witness.
     display = re.fullmatch(r":(\d+)(?:\.0)?", os.environ.get("DISPLAY", ""))
     require(os.environ.get("URGAL2_GENERATED_XVFB") == "1" and display is not None,
             "isolated generated Xvfb wrapper required")
@@ -502,6 +566,10 @@ def run(bundle: Path, backend: str) -> None:
     require(not windows(SHELL_TITLE) and not windows(PLAYER_TITLE) and not any(windows(spec[2]) for spec in DIRECT.values()), "display not clean")
     with tempfile.TemporaryDirectory(prefix="urgal2-shell-generated-") as temp:
         root = Path(temp)
+        _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+        print("generated core pattern:", Path("/proc/sys/kernel/core_pattern").read_text().strip()[:100],
+              "limit:", hard, flush=True)
         runtime = root / "runtime"
         runtime.mkdir(mode=0o700)
         env = dict(os.environ, XDG_DATA_HOME=str(root / "appdata"),
@@ -587,8 +655,12 @@ def run(bundle: Path, backend: str) -> None:
             try:
                 groups.cleanup()
             finally:
-                for sig, handler in old.items():
-                    signal.signal(sig, handler)
+                try:
+                    if shell is not None:
+                        shell.emit_stderr()
+                finally:
+                    for sig, handler in old.items():
+                        signal.signal(sig, handler)
     print(f"urgal2 shell PASS configured_backend={backend} starts=2 input_flips=2 "
           "shell_close=1 native_close=1 reopened_count=2")
     print(f"urgal2 direct shells PASS configured_backend={backend} siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2")
