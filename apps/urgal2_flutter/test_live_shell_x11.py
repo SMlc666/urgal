@@ -1,4 +1,6 @@
 """Generated XWD parser controls, not an actual window test."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import signal
@@ -7,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import live_shell_x11
 from live_shell_x11 import (RED, GREEN, colors_from_xwd, OwnedGroups,
                             owned_members, native_argv, Shell)
 
@@ -83,6 +87,109 @@ class ShellRetirement(unittest.TestCase):
                     for pipe in (shell.proc.stdout, shell.proc.stderr):
                         assert pipe is not None
                         pipe.close()
+
+    def test_sigsegv_retirement_includes_timings_and_bounded_stderr_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "generated-shell"
+            exe.write_text(
+                f"#!{sys.executable}\nimport os, resource, signal, sys\n"
+                "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+                "print('SHELL/1 LIBRARY 2', flush=True)\n"
+                "sys.stderr.buffer.write(b'X' * 5000 + b'\\xffSIGSEGV_TAIL_MARKER\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "os.kill(os.getpid(), signal.SIGSEGV)\n"
+            )
+            exe.chmod(0o700)
+            groups = OwnedGroups()
+            shell = Shell(exe, dict(os.environ), groups)
+            try:
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"shell unclean exit: phase=reopened-shelf pid=\d+ exit=-11 "
+                    r"signal=SIGSEGV elapsed_s=\d+\.\d{3} wait_s=\d+\.\d{3} "
+                    r".*last_receipts=\['SHELL/1 LIBRARY 2'\] "
+                    r".*stderr_tail='.*SIGSEGV_TAIL_MARKER\\n'",
+                ) as caught:
+                    shell._wait_retired("reopened-shelf")
+                message = str(caught.exception)
+                self.assertEqual(len(shell.stderr_tail), 4096)
+                self.assertLessEqual(message.count("X"), 4096)
+                self.assertIn("\ufffdSIGSEGV_TAIL_MARKER", message)
+                self.assertFalse(any(t.is_alive() for t in shell.threads))
+                captured = io.StringIO()
+                with contextlib.redirect_stderr(captured):
+                    shell.emit_stderr()
+                    shell.emit_stderr()
+                self.assertEqual(captured.getvalue().count("SIGSEGV_TAIL_MARKER"), 1)
+                self.assertIn("\ufffdSIGSEGV_TAIL_MARKER", captured.getvalue())
+            finally:
+                groups.cleanup()
+                for pipe in (shell.proc.stdout, shell.proc.stderr):
+                    assert pipe is not None
+                    pipe.close()
+
+    def test_wait_retired_timeout_includes_timings_and_stderr_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "generated-shell"
+            exe.write_text(
+                f"#!{sys.executable}\nimport sys, time\n"
+                "print('TIMEOUT_TAIL_MARKER', file=sys.stderr, flush=True)\n"
+                "time.sleep(60)\n"
+            )
+            exe.chmod(0o700)
+            groups = OwnedGroups()
+            shell = Shell(exe, dict(os.environ), groups)
+            try:
+                live_shell_x11.poll(lambda: b"TIMEOUT_TAIL_MARKER" in shell.stderr_tail,
+                                    "stderr marker", 5)
+                with mock.patch.object(
+                    shell.proc, "wait",
+                    side_effect=subprocess.TimeoutExpired(cmd=str(exe), timeout=10),
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        r"shell retirement timeout: phase=reopened-shelf pid=\d+ exit=None "
+                        r"signal=- elapsed_s=\d+\.\d{3} wait_s=\d+\.\d{3} "
+                        r".*stderr_tail='.*TIMEOUT_TAIL_MARKER\\n'",
+                    ):
+                        shell._wait_retired("reopened-shelf")
+            finally:
+                groups.cleanup()
+                for thread in shell.threads:
+                    thread.join(timeout=2)
+                for pipe in (shell.proc.stdout, shell.proc.stderr):
+                    assert pipe is not None
+                    pipe.close()
+
+    def test_retire_when_already_exited_includes_timings_and_stderr_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "generated-shell"
+            exe.write_text(
+                f"#!{sys.executable}\nimport os, resource, signal, sys\n"
+                "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+                "print('EARLY_CRASH_MARKER', file=sys.stderr, flush=True)\n"
+                "os.kill(os.getpid(), signal.SIGSEGV)\n"
+            )
+            exe.chmod(0o700)
+            groups = OwnedGroups()
+            shell = Shell(exe, dict(os.environ), groups)
+            try:
+                self.assertEqual(shell.proc.wait(timeout=5), -signal.SIGSEGV)
+                with mock.patch.object(live_shell_x11, "associated_window"):
+                    with self.assertRaisesRegex(
+                        RuntimeError,
+                        r"shell exited before retirement: phase=reopened-shelf pid=\d+ "
+                        r"exit=-11 signal=SIGSEGV elapsed_s=\d+\.\d{3} wait_s=- "
+                        r".*stderr_tail='.*EARLY_CRASH_MARKER\\n'",
+                    ):
+                        shell.retire("12345", "reopened-shelf")
+            finally:
+                groups.cleanup()
+                for thread in shell.threads:
+                    thread.join(timeout=2)
+                for pipe in (shell.proc.stdout, shell.proc.stderr):
+                    assert pipe is not None
+                    pipe.close()
 
 
 class OwnedCleanup(unittest.TestCase):
