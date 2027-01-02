@@ -7,6 +7,7 @@ pub mod ethornell_player;
 mod fixture_renderer;
 #[path = "../hy/mod.rs"]
 pub mod hy;
+pub mod hy_read_ledger;
 mod session;
 mod target_gate;
 
