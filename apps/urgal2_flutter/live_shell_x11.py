@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import resource
 import struct
 import subprocess
 import sys
@@ -282,10 +283,36 @@ def wait_colors(wid: str, expected) -> None:
     poll(observed, f"generated same-window colors {expected}", 8)
 
 
+def crash_frames(exe: Path, directory: Path, pid: int) -> str:
+    # Only inspect a local core from this private generated launch directory.
+    # Never upload the dump or print process memory, arguments or locals.
+    try:
+        for name in (f"core.{pid}", "core"):
+            core = directory / name
+            if core.is_symlink() or not core.is_file():
+                continue
+            result = subprocess.run(
+                ["gdb", "-nx", "-nh", "-batch", "-iex", "set auto-load off",
+                 "-iex", "set debuginfod enabled off", "-ex", "set print frame-arguments none",
+                 "-ex", "bt 24", str(exe), str(core)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12,
+            )
+            frames = [line[:300] for line in result.stdout.decode(errors="replace").splitlines()
+                      if re.match(r"^#[0-9]+ +", line)]
+            if frames:
+                return "\n".join(frames[:24])
+        return "no local stack available"
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"stack unavailable ({type(error).__name__})"
+
+
 class Shell:
     def __init__(self, exe: Path, env: dict[str, str], groups: OwnedGroups):
+        self.exe = exe.resolve()
+        self.crash_dir = tempfile.TemporaryDirectory(prefix="urgal2-retire-")
         self.started_monotonic = time.monotonic()
-        self.owned = groups.spawn([str(exe), "--generated-smoke-receipts"],
+        self.owned = groups.spawn([str(self.exe), "--generated-smoke-receipts"],
+                                  cwd=self.crash_dir.name,
                                   env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.proc = self.owned.proc
@@ -370,6 +397,8 @@ class Shell:
         for thread in self.threads:
             thread.join(timeout=3)
         detail = self._retirement_diagnostic(phase, wait_s=wait_s)
+        if code == -signal.SIGSEGV:
+            detail += "\n" + crash_frames(self.exe, Path(self.crash_dir.name), self.proc.pid)
         require(code == 0, "shell unclean exit: " + detail)
         require(not any(t.is_alive() for t in self.threads), "shell pipes not drained: " + detail)
         with self.lock:
@@ -402,6 +431,7 @@ class Shell:
             stderr_thread.join(timeout=1)
         with self.lock:
             tail = self.stderr_tail[-4096:]
+        self.crash_dir.cleanup()
         self._stderr_printed = True
         if tail:
             print(tail.decode("utf-8", errors="replace"), file=sys.stderr)
@@ -520,6 +550,7 @@ def run(bundle: Path, backend: str) -> None:
     require(backend in ("vulkan", "gl") and os.environ.get("WGPU_BACKEND") == backend,
             "unexpected backend configuration")
     # Refuse an ordinary user desktop, even if a title happens to match.
+    # Enable private postmortem collection only for the isolated witness.
     display = re.fullmatch(r":(\d+)(?:\.0)?", os.environ.get("DISPLAY", ""))
     require(os.environ.get("URGAL2_GENERATED_XVFB") == "1" and display is not None,
             "isolated generated Xvfb wrapper required")
@@ -535,6 +566,10 @@ def run(bundle: Path, backend: str) -> None:
     require(not windows(SHELL_TITLE) and not windows(PLAYER_TITLE) and not any(windows(spec[2]) for spec in DIRECT.values()), "display not clean")
     with tempfile.TemporaryDirectory(prefix="urgal2-shell-generated-") as temp:
         root = Path(temp)
+        _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+        print("generated core pattern:", Path("/proc/sys/kernel/core_pattern").read_text().strip()[:100],
+              "limit:", hard, flush=True)
         runtime = root / "runtime"
         runtime.mkdir(mode=0o700)
         env = dict(os.environ, XDG_DATA_HOME=str(root / "appdata"),
