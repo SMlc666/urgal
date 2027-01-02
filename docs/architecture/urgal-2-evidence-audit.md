@@ -56,6 +56,8 @@ Validate crash/restart, pause/resume, resize, focus, save atomicity, audio trans
 
 Rust session tests verify pause and resume timing, stale-input rejection, and resource cleanup. The hosted native foundation job exercised resize and focus recovery through X11, orderly player close, and 1,024 PCM frames through the miniaudio Null callback. The same job killed the generated Hy player before and after first publication of `SRSys.sav`, checked exact bytes and pending-file cleanup, and reopened the same profile in a fresh player. Local Xvfb and llvmpipe runs also covered both interruption boundaries for an existing SR10 save and for the UHR1 read ledger. Those runs verified complete old or new bytes, successful retry, and fresh admission. [Process-owned save locks](https://github.com/SMlc666/urgal/pull/945) · [Merged recovery gate](https://github.com/SMlc666/urgal/pull/946) · [Hosted native foundation](https://github.com/SMlc666/urgal/actions/runs/53275357367/job/164985484920)
 
+## P2 — Reconnect Siglus RS and Ethornell RS from upstream
+
 ### P2.1 · SATISFIED
 
 Integrate the clean upstream embedded APIs using independent thin adapters, keeping the upstream VM and native wgpu renderer:
