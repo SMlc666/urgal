@@ -137,8 +137,12 @@ c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
 - `96d8f44` — R. Retain message kind, default choice and caption metadata.
   The legacy core reads `message_prompt` for acknowledgements, Yes/No and
   OK/Cancel. The fork tests valid B0 message variants and rejects malformed
-  argument shapes. The pinned upstream lacks the accessor, so equivalent
-  metadata and dispatch still need verification for the native host.
+  argument shapes. At the pinned upstream revision, the existing host-routing
+  test passes on Linux arm64 and asserts message text and response arity for
+  B0:80–82. It submits the same two-argument input for all three opcodes.
+  The upstream handler takes the first string and chooses arity from the
+  opcode, leaving kind, caption and default choice unavailable to the
+  native adapter. Exact argument validation and metadata remain gaps.
 
 - `28d7e9f` — R. Keep the source-form AMD EPYC 9V45 reciprocal calibration
   with the fork’s perspective path. All 4,096 little-endian table words and
