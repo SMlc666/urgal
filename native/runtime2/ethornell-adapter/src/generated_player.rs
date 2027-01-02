@@ -137,6 +137,80 @@ fn interactive_bp(colored: bool) -> Vec<u8> {
     bp
 }
 
+// Source-generated one-pixel RGBX counterexample expanded to a 5x5 tile
+// so a 320x240 host target observes an exact 2x2 patch at 0.4x game scale.
+fn cached_transition_bp() -> Vec<u8> {
+    fn sprite_ptr(bp: &mut Vec<u8>) {
+        bp.extend_from_slice(&[0x04, 4, 0]); // u16 frame offset
+    }
+    fn push_sprite(bp: &mut Vec<u8>) {
+        sprite_ptr(bp);
+        bp.extend_from_slice(&[0x08, 2]);
+    }
+    fn new_sprite(bp: &mut Vec<u8>) {
+        sprite_ptr(bp);
+        bp.extend_from_slice(&[0x90, 0x50, 0x0c, 2, 1]);
+        push_sprite(bp);
+    }
+    fn enable_sprite(bp: &mut Vec<u8>) {
+        push_sprite(bp);
+        push_int(bp, 1);
+        bp.extend_from_slice(&[0x90, 0x54]);
+    }
+
+    let mut bp = Vec::new();
+    push_int(&mut bp, 1);
+    bp.extend_from_slice(&[0x80, 0x68]); // native close mode
+    push_int(&mut bp, 4);
+    bp.push(0x11); // reserve guest frame space for the sprite handle
+    for value in [1, 1] {
+        push_int(&mut bp, value);
+    }
+    bp.extend_from_slice(&[0x90, 0x4c]); // enable the real background manager
+    for (bitmap, width, height, format, color) in [
+        (1, 800, 600, 1, 0x000a_0a0a),
+        (4, 5, 5, 1, 0x000a_0a0a),
+        (2, 5, 5, 2, 0xffc8_0000u32 as i32),
+        (3, 5, 5, 2, 0x8028_0000u32 as i32),
+    ] {
+        for value in [bitmap, width, height, format] {
+            push_int(&mut bp, value);
+        }
+        bp.extend_from_slice(&[0x90, 0x11]);
+        push_int(&mut bp, bitmap);
+        push_int(&mut bp, color);
+        bp.extend_from_slice(&[0x90, 0x13]); // format 2 preserves all four ARGB bytes
+    }
+    // Actual upstream BP 7F fuses the two inputs into the RGBX bitmap.
+    for value in [4, 2, 3, 128, 0] {
+        push_int(&mut bp, value);
+    }
+    bp.push(0x7f);
+    // Graph90:58 materializes the cache; the ordinary renderer composites it.
+    new_sprite(&mut bp);
+    for value in [200, 100, 2, 3, 128, 0, 123, 1] {
+        push_int(&mut bp, value);
+    }
+    bp.extend_from_slice(&[0x90, 0x58]);
+    enable_sprite(&mut bp);
+    // Show the actual fused control through a separate ordinary opaque sprite.
+    new_sprite(&mut bp);
+    for value in [400, 100, 4, 128, 0, 124] {
+        push_int(&mut bp, value);
+    }
+    bp.extend_from_slice(&[0x90, 0x56]);
+    enable_sprite(&mut bp);
+    colored_background(&mut bp, 1);
+    let title_opcode = bp.len();
+    bp.extend_from_slice(&[0x05, 0, 0, 0x80, 0x66]);
+    bp.extend_from_slice(&[0x80, 0x5f, 0x06, 0xfe, 0xff, 0x14]);
+    let literal = i16::try_from(bp.len() - title_opcode).expect("small generated BP");
+    bp[title_opcode + 1..title_opcode + 3].copy_from_slice(&literal.to_le_bytes());
+    bp.extend_from_slice(READY_TITLE.as_bytes());
+    bp.push(0);
+    bp
+}
+
 use ethornell_vm::core::{EthornellError, Result};
 
 /// The exact generated-only interactive scene and its exclusive in-memory
@@ -158,12 +232,21 @@ impl InteractiveFixture {
         Self::open_impl(graphics, true)
     }
 
+    /// Generated-only cached mode-1 and fused bitmap witness.
+    pub fn open_cached_transition(graphics: EthornellGraphics<'_>) -> Result<Self> {
+        Self::open_bp(graphics, &cached_transition_bp(), false)
+    }
+
     fn open_impl(graphics: EthornellGraphics<'_>, colored: bool) -> Result<Self> {
+        Self::open_bp(graphics, &interactive_bp(colored), colored)
+    }
+
+    fn open_bp(graphics: EthornellGraphics<'_>, bp: &[u8], colored: bool) -> Result<Self> {
         let store = Arc::new(Saves::default());
         let session = EthornellSession::open(
             HostConfig::new("game", "user"),
             "system.arc:ipl._bp",
-            archive(&interactive_bp(colored)),
+            archive(bp),
             store.clone(),
             vec![],
             graphics,

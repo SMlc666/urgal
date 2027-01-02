@@ -121,7 +121,7 @@ No commit is certified safe to drop solely from subject or API availability.
 | `18d309d` | R. Preserve the shared text layout, texture lifetime and blend behavior in equivalence tests. The host plan flags unrecovered selectors while standalone WGPU falls back to alpha. Check both outcomes before retiring the bridge. |
 | `7e64437` | R. Keep the two generated plan tests as migration evidence. The compiler prefix is byte-identical and the extracted tests match the original after whitespace normalization. |
 | `b0608e9` | U for scissor arithmetic. The fork and upstream `1bb0673` share an identical `game_clip_to_scissor_in` implementation. Running the extracted helper with the fork fixture's horizontal and vertical inputs at unit scale gives an exclusive endpoint of 2 on each axis, while the widened f64 negative control rounds up to 3. A local offscreen Vulkan replay on Mesa llvmpipe matched all 4,096 RGBA pixels in each generated solid-texture case, including the original endpoint of 2 and a wider control at 3 on both axes. The replay used `GALLIVM_PERF=nopt` and `LP_NUM_THREADS=1` after the default driver settings produced an illegal instruction. Retain the fork’s textured plan comparison for sampling and host routing coverage. |
-| `8f07769` | R. Retain the timed Vulkan fixture. It compares exact RGBA across 13 steps, checks the ten dirty frames and requires GPU presentation without CPU leases. Replay against the direct adapter to establish equivalence. |
+| `8f07769` | R. Retain the independent timed Vulkan fixture. The direct adapter at the unmodified upstream `1bb0673` pin replays the same generated 262-byte raw-128 ARC20 (SHA-256 `accd004b88ae2838505c5c8feb81e8287459676ef8dbcd47ea9602d324c1e620`). Local wgpu GL and Vulkan (Mesa software) each matched all 5,760,000 RGBA pixels across 12 complete 800×600 frames, visual changes at ticks 1, 3–10 and 12, holds at 2 and 11, and quit on step 13, with no CPU frame lease. The native Ethornell CI gate requires the same direct-adapter replay on software Vulkan. This qualifies only the portable raw-128 profile, not native F0, cached RGBX transition rounding, physical GPU or real-title acceptance. |
 
 Ethornell in-flight #5 render branch, additional 33 non-merges grouped by
 intent: **G/R?** host-plan routing plus exact source semantics
@@ -136,9 +136,22 @@ c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
   upstream two-source integer bitmap test for truncation and transparency.
   The upstream bitmap operation calls that kernel. For mode 1 graph
   presentation, upstream materializes a blended image, while the fork’s
-  host plan can carry two source textures to the compositor. Retain the
-  fork’s transition contract and verify direct-renderer pixel equivalence
-  before retiring it.
+  host plan can carry two source textures to the compositor. A one-pixel
+  CPU comparison using the pinned bitmap kernels produced `[110, 2, 2, 0]`
+  for cached format-2 interpolation followed by mode 1 over RGBX, versus
+  `[111, 2, 2, 0]` for the fused operation. Preserve the two-source contract
+  and use this rounding difference when qualifying the direct renderer.
+  On the unmodified upstream pin, a generated BP replay expands each
+  witness to a 5×5 tile (2×2 host pixels at 320×240), exercises Graph90:58
+  cached presentation and the independent fused 7F bitmap control. Local
+  wgpu GL and Vulkan (Mesa llvmpipe software) each matched all 76,800
+  output RGBA pixels:
+  cached `[112, 3, 3, 255]`, fused `[111, 2, 2, 255]`, with the unchanged
+  background `[10, 10, 10, 255]` elsewhere. The GPU cached result differs
+  from the CPU cached result above; the output attachment is opaque.
+  The native CI gate now requires this witness on software Vulkan as well.
+  This is a measured discrepancy, not fork equivalence or a claim of
+  physical GPU/real-title acceptance.
 - `51d0a85` — R. Preserve straight Window backing and format provenance
   for clipped bitmap copies. The fork’s regression checks exact RGBA for
   cropped and padded destinations and verifies that the source is preserved.
