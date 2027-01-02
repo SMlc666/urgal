@@ -84,6 +84,12 @@ does not establish behavioral equivalence of integration changes.
 
 ### Downstream disposition (commit-level triage, no deletions)
 
+For #927 P0.4, the four Ethornell integration merges in `1bb0673..ca53641`
+(`fa6ee962`, `df611c3d`, `f84ced05`, `d9bbf5ae`) each have the same
+tree as their second parent. Comparing the tree IDs with `git rev-parse`
+establishes that the incoming commits contain the full integrated changes.
+
+
 Codes: **R** genuine reusable semantic/performance correction or evidence
 to upstream/reapply if still missing; **U** upstream has an overlapping
 mechanism that is the preferred replacement candidate (run equivalent
@@ -110,8 +116,10 @@ No commit is certified safe to drop solely from subject or API availability.
 |---|---|
 | `0a83ca0` | U/? New upstream embedded host already separates desktop/device audio; GPU-free feature split differs, relevant only if native shell needs CPU/headless fixtures. Test capability, no assumption equivalent. |
 | `23685df` | R: proportional/native monospace metrics test. |
-| `bfaac88` | R/? Retained immutable frame lease may be useful for legacy ABI, no mandatory full-frame copies in native GPU path. |
-| `18d309d 7e64437` | G/R? Foreign host-owned plan/compiler and generated checks: native renderer becomes default if same physical output; retain exact geometry/ownership tests and any native graph semantic fixes. |
+| `bfaac88` | R. Keep the immutable CPU frame lease for the legacy host (`native/cores/ethornell/src/lib.rs`, `take_frame_lease`). Its embedded test retains pixels across session destruction. Upstream `1bb0673` copies the changed CPU framebuffer into an Arc. The native GPU adapter rejects CPU frames in `step` and calls `render_to` on the caller’s target, so this route requires no lease port. |
+| `18d309d` | G. Retain the external packet compiler and texture sink for the legacy host until direct rendering passes the corresponding matrix. The native GPU adapter uses upstream `render_to`. |
+| `18d309d` | R. Preserve the shared text layout, texture lifetime and blend behavior in equivalence tests. The host plan flags unrecovered selectors while standalone WGPU falls back to alpha. Check both outcomes before retiring the bridge. |
+| `7e64437` | R. Keep the two generated plan tests as migration evidence. The compiler prefix is byte-identical and the extracted tests match the original after whitespace normalization. |
 | `b0608e9 8f07769` | R: independent WGPU f32 scissor and authored timed Vulkan oracle retain as evidence. |
 
 Ethornell in-flight #5 render branch, additional 33 non-merges grouped by
