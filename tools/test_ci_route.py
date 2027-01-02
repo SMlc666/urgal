@@ -13,6 +13,8 @@ from unittest import mock
 
 from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, source_errors, workflow_errors
 
+from check_ci_layout import NATIVE_RUNTIME_LOCKS, native_runtime_dependency_errors
+
 from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, NATIVE2_FLUTTER_FILES, NATIVE2_ANDROID_FILES, NATIVE2_ANDROID_HOST_FILES, NATIVE2_ANDROID_ADAPTER_FILES, NATIVE2_SHARED_SHELL_FILES, comparison_paths, expected_groups, glob_matches,
                       admit_caller, admit_runtime_phase, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
@@ -1954,6 +1956,25 @@ class CiBoundaries(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "admit the independently reviewed contract")
             self.assertEqual(new_tool_errors(root, base), [])
+
+    def test_native_runtime_lockfiles_exclude_legacy_runtime_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in NATIVE_RUNTIME_LOCKS:
+                lock = root / rel
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                lock.write_text('[[package]]\nname = "wgpu"\nversion = "30.0.1"\n')
+            self.assertEqual(native_runtime_dependency_errors(root), [])
+            for rel, name in zip(
+                NATIVE_RUNTIME_LOCKS, ("godot", "godot-core", "gdnative", "urgal_core_host"),
+                strict=True,
+            ):
+                lock = root / rel
+                with lock.open("a") as stream:
+                    stream.write(f'[[package]]\nname = "{name}"\nversion = "1.0.0"\n')
+            self.assertEqual(len(native_runtime_dependency_errors(root)), 4)
+            lock.unlink()
+            self.assertTrue(any("cannot check" in error for error in native_runtime_dependency_errors(root)))
 
     def test_generic_identifiers_and_production_fixture_leaks_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

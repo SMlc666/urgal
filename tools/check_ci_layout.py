@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 
 CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "ethornell-core-ci.yml", "urgal-android-apk.yml", "native-public-contract.yml"}
@@ -138,16 +139,46 @@ def new_tool_errors(root: Path, base: str) -> list[str]:
     ]
 
 
+# The native workspaces are built independently, including their optional
+# engine adapters. Cargo.lock exposes transitive packages under their real names.
+NATIVE_RUNTIME_LOCKS = (
+    "native/runtime2/Cargo.lock",
+    "native/runtime2/android-adapter/Cargo.lock",
+    "native/runtime2/entis-adapter/Cargo.lock",
+    "native/runtime2/ethornell-adapter/Cargo.lock",
+)
+LEGACY_NATIVE_CORES = {"urgal-core-host", "urgal-siglus-core", "urgal-ethornell-core"}
+
+
+def native_runtime_dependency_errors(root: Path) -> list[str]:
+    errors = []
+    for rel in NATIVE_RUNTIME_LOCKS:
+        try:
+            with (root / rel).open("rb") as lock:
+                packages = tomllib.load(lock)["package"]
+        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+            errors.append(f"{rel}: cannot check native runtime dependencies: {error}")
+            continue
+        for package in packages:
+            name = package["name"]
+            normalized = name.lower().replace("_", "-")
+            family = normalized.split("-", 1)[0]
+            if family in {"godot", "gdnative", "gdext"} or normalized in LEGACY_NATIVE_CORES:
+                errors.append(f"{rel}: legacy runtime dependency {name}")
+    return errors
+
+
 def check(root: Path, comparison_base: str | None = None) -> int:
     errors, pins = workflow_errors(root)
     errors += source_errors(root)
+    errors += native_runtime_dependency_errors(root)
     if comparison_base is not None:
         errors += new_tool_errors(root, comparison_base)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
     print(f"CI layout PASS: {len(CORE)} core pipelines, {len(APPROVED_ORIGINAL)} approved-original utilities, {pins} pinned action uses")
-    print("Source boundaries PASS: neutral shared GDScript, bounded large files, feature-gated Rust fixture modules")
+    print("Source boundaries PASS: neutral shared GDScript, bounded large files, feature-gated Rust fixture modules, independent native runtime lockfiles")
     return 0
 
 
