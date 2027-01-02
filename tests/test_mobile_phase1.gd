@@ -18,7 +18,7 @@ var failures := 0
 var checks := 0
 
 
-class MultiGrants:
+class MultiGrants extends UrgalAndroidTreeGrant:
 	var active := ""
 	var valid_trees := {} # uri -> bool
 	var released := []
@@ -41,10 +41,25 @@ class MultiGrants:
 		single_queries += 1
 		return bool(valid_trees.get(path, false))
 
-	func remember_tree(path: String) -> String:
-		active = path
-		valid_trees[path] = true
+	func _permission_state(uri: String) -> int:
+		return GRANT_PRESENT if bool(valid_trees.get(uri, false)) else GRANT_ABSENT
+
+	func _take_read_permission(uri: String) -> String:
+		valid_trees[uri] = true
 		return ""
+
+	func _release_read_permission(uri: String) -> bool:
+		if fail_release:
+			return false
+		valid_trees.erase(uri)
+		released.append(uri)
+		return true
+
+	func store_tree(uri: String, make_active := true) -> bool:
+		if make_active:
+			active = uri
+		valid_trees[uri] = true
+		return true
 
 	func release_tree(path: String) -> bool:
 		if fail_release:

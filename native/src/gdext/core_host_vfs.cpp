@@ -142,7 +142,7 @@ int32_t resolve_read_path(const UrgalCoreHostInstance& host, const std::string& 
         }
     }
     from_overlay = false;
-    if (host.game_dir.empty() || base_excluded(host, rel)) return -ENOENT;
+    if (host.read_provider || host.game_dir.empty() || base_excluded(host, rel)) return -ENOENT;
     return checked_child(host.game_dir, rel, false, false, out);
 }
 
@@ -155,13 +155,13 @@ int32_t vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
 
     *out_stat = {};
-    if (host->read_provider && !is_save_path(rel)) {
-        const ActiveFlag busy(host->provider_call);
-        return host->read_provider->stat(rel, *out_stat);
-    }
     CheckedPath resolved;
     bool from_overlay = false;
     const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
+    if (rc == -ENOENT && host->read_provider && !is_save_path(rel) && !base_excluded(*host, rel)) {
+        const ActiveFlag busy(host->provider_call);
+        return host->read_provider->stat(rel, *out_stat);
+    }
     if (rc != 0) return rc;
     const auto& st = resolved.status;
     std::error_code ec;
@@ -196,21 +196,76 @@ int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, vo
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
 
     if (host->read_provider && !is_save_path(rel)) {
-        VfsEntries entries;
-        {
-            const ActiveFlag busy(host->provider_call);
-            const int32_t rc = host->read_provider->read_dir(rel, entries);
-            if (rc != 0) return rc;
+        VfsEntries merged;
+        std::unordered_set<std::string> seen;
+        bool has_overlay_dir = false;
+        if (!host->overlay_dir.empty()) {
+            CheckedPath local;
+            const auto rc = checked_child(host->overlay_dir, rel, false, false, local);
+            if (rc != 0 && rc != -ENOENT) return rc;
+            if (rc == 0) {
+                if (!fs::is_directory(local.status)) return -ENOTDIR;
+                has_overlay_dir = true;
+                std::error_code ec;
+                fs::directory_iterator it(local.path, ec), end;
+                if (ec) return map_fs_error(ec);
+                while (it != end) {
+                    const auto name = to_utf8(it->path().filename());
+                    if (rel.empty() && is_save_path(name)) {
+                        it.increment(ec);
+                        if (ec) return map_fs_error(ec);
+                        continue;
+                    }
+                    // A denied local overlay entry shadows its lower name
+                    // rather than exposing the base through an invalid path.
+                    if (urgal::local_vfs::safe_segment(name) &&
+                        name.size() <= urgal::local_vfs::kMaxPathBytes && seen.insert(name).second) {
+                        fs::file_status st;
+                        const auto inspected = inspect_no_link(it->path(), st);
+                        if (inspected != 0 && inspected != -ELOOP && inspected != -EACCES) return inspected;
+                        if (inspected == 0 && fs::exists(st))
+                            merged.emplace_back(name, fs::is_regular_file(st) ? URGAL_VFS_KIND_FILE : URGAL_VFS_KIND_DIR);
+                    }
+                    it.increment(ec);
+                    if (ec) return map_fs_error(ec);
+                }
+            }
         }
-        // Validate the complete typed response before notifying the core.
-        std::unordered_set<std::string_view> names;
-        for (const auto& [name, kind] : entries) {
-            if (!urgal::local_vfs::safe_segment(name) || name.size() > urgal::local_vfs::kMaxPathBytes ||
-                (kind != URGAL_VFS_KIND_FILE && kind != URGAL_VFS_KIND_DIR) || !names.insert(name).second)
-                return -EIO;
+        if (!base_excluded(*host, rel)) {
+            VfsEntries entries;
+            {
+                const ActiveFlag busy(host->provider_call);
+                const auto rc = host->read_provider->read_dir(rel, entries);
+                if (rc != 0) {
+                    if (rc == -ENOTDIR && has_overlay_dir) {
+                        UrgalVfsStat lower{};
+                        const auto stat = host->read_provider->stat(rel, lower);
+                        if (stat != 0) return stat;
+                        if (lower.kind != URGAL_VFS_KIND_FILE) return -EIO;
+                    } else if (rc != -ENOENT || !has_overlay_dir) {
+                        return rc;
+                    }
+                    entries.clear();
+                }
+            }
+            // Refuse malformed complete provider inventory before any callbacks,
+            // including hidden/shadowed entries.
+            std::unordered_set<std::string_view> names;
+            for (const auto& [name, kind] : entries) {
+                if (!urgal::local_vfs::safe_segment(name) || name.size() > urgal::local_vfs::kMaxPathBytes ||
+                    (kind != URGAL_VFS_KIND_FILE && kind != URGAL_VFS_KIND_DIR) || !names.insert(name).second)
+                    return -EIO;
+            }
+            for (const auto& [name, kind] : entries) {
+                if ((rel.empty() && is_save_path(name)) ||
+                    base_excluded(*host, rel.empty() ? name : rel + "/" + name) ||
+                    !seen.insert(name).second) continue;
+                merged.emplace_back(name, kind);
+            }
+        } else if (!has_overlay_dir) {
+            return -ENOENT;
         }
-        for (const auto& [name, kind] : entries) {
-            if (rel.empty() && is_save_path(name)) continue;
+        for (const auto& [name, kind] : merged) {
             if (cb(cb_user, name.c_str(), static_cast<uint32_t>(name.size()), kind) != 0) break;
         }
         return 0;
@@ -280,21 +335,20 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, false)) return -EINVAL;
 
-    if (host->read_provider && !is_save_path(rel)) {
+    CheckedPath resolved;
+    bool from_overlay = false;
+    const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
+    if (rc == -ENOENT && host->read_provider && !is_save_path(rel) && !base_excluded(*host, rel)) {
         if (host->open_files.size() >= 256) return -EMFILE;
         const ActiveFlag busy(host->provider_call);
         auto file = std::make_unique<HostVfsFile>();
-        const int32_t rc = host->read_provider->open(rel, file->reader);
-        if (rc != 0) return rc;
+        const int32_t provider_rc = host->read_provider->open(rel, file->reader);
+        if (provider_rc != 0) return provider_rc;
         if (!file->reader) return -EIO;
         file->size = file->reader->length;
         if (!std::in_range<int64_t>(file->size)) return -EOVERFLOW;
         return register_file(*host, std::move(file), *out_handle);
     }
-
-    CheckedPath resolved;
-    bool from_overlay = false;
-    const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
     if (rc != 0) return rc;
     if (!fs::is_regular_file(resolved.status)) return -EISDIR;
 
@@ -313,16 +367,12 @@ int32_t vfs_open_owned_read(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV
     if (!ctx || !path_utf8 || !out || out->struct_size < sizeof(UrgalVfsOwnedReadV1)) return -EINVAL;
     *out = UrgalVfsOwnedReadV1{static_cast<uint32_t>(sizeof(UrgalVfsOwnedReadV1)),
                               URGAL_VFS_NATIVE_HANDLE_NONE, 0, 0};
-    const auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
     if (!host.on_owner_thread()) return -EPERM;
     if (host.provider_call) return -EBUSY;
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, false)) return -EINVAL;
     if (is_save_path(rel)) return -EPERM;
-    // Godot/SAF provider objects are scene-thread-owned. No native descriptor
-    // has been promised by that provider; never fall back to a physical path.
-    if (host.read_provider) return URGAL_VFS_OWNED_READ_UNSUPPORTED;
-
     urgal::local_vfs::OwnedNativeRead file;
     if (!host.overlay_dir.empty()) {
         const auto rc = urgal::local_vfs::open_owned_resource(host.overlay_dir, rel, file);
@@ -332,7 +382,16 @@ int32_t vfs_open_owned_read(void* ctx, const char* path_utf8, UrgalVfsOwnedReadV
         }
         if (rc != -ENOENT) return rc; // A denied overlay must never select the base.
     }
-    if (host.game_dir.empty() || base_excluded(host, rel)) return -ENOENT;
+    if (base_excluded(host, rel)) return -ENOENT;
+    if (host.read_provider) {
+        const ActiveFlag busy(host.provider_call);
+        const auto rc = host.read_provider->open_owned(rel, file);
+        if (rc != 0) return rc;
+        if (file.empty()) return -EIO;
+        file.transfer(*out);
+        return 0;
+    }
+    if (host.game_dir.empty()) return -ENOENT;
     const auto rc = urgal::local_vfs::open_owned_resource(host.game_dir, rel, file);
     if (rc == 0) file.transfer(*out);
     return rc;

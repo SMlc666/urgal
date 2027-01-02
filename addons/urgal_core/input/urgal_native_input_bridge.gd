@@ -24,6 +24,11 @@ func configure_viewport(p_logical_w: float, p_logical_h: float, p_viewport_w: fl
 	viewport_height = maxf(1.0, p_viewport_h)
 
 
+## Only after the native owner has actually cleared its input records.
+func clear_pointer_latches() -> void:
+	_buttons.clear()
+
+
 func get_dispatched_count() -> int:
 	return _dispatched_count
 

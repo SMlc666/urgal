@@ -100,6 +100,23 @@ func _initialize() -> void:
 	assert(UrgalResourcePath.is_tree(saf_tree) and not UrgalResourcePath.is_tree(saf_sub),
 		"Grant URI and relative SAF address have separate contracts")
 	assert(UrgalResourcePath.canonical(saf_tree + "#name%GG.txt").is_empty(), "Malformed URI escaping is invalid")
+	assert(UrgalResourcePath.saf_relative_child(saf_tree, encoded_name) == decoded_name,
+		"exact SAF projection retains Unicode/plus/literal percent")
+	assert(UrgalResourcePath.saf_relative_child(saf_tree, saf_tree + "2#patch").is_empty(),
+		"another selected tree cannot become a relative origin")
+	assert(UrgalResourcePath.saf_relative_child(saf_sub, saf_nested) == "a.txt",
+		"nested SAF origin is relative to that exact root")
+	var manifest := UrgalPatchManifest.new()
+	manifest.patch_root = saf_tree + "#patches/disabled"
+	assert(UrgalPatchCatalog._native_base_exclusions(saf_tree, manifest.patch_root + "/urgal_patch.toml", manifest) ==
+		PackedStringArray(["patches/disabled"]), "disabled same-tree origin is hidden in native base")
+	manifest.patch_root = saf_tree
+	manifest.file_overlays = [{"path":"patch/overlay", "mount_point":"", "priority":100}]
+	assert(UrgalPatchCatalog._native_base_exclusions(saf_tree, saf_tree + "#urgal_patch.toml", manifest) ==
+		PackedStringArray(["patch/overlay", "urgal_patch.toml"]), "root manifest only hides declared source paths")
+	manifest.patch_root = base_dir
+	assert(UrgalPatchCatalog._native_base_exclusions(saf_tree, base_dir.path_join("urgal_patch.toml"), manifest).is_empty(),
+		"external private patch is not part of the SAF base")
 	print("[PASS] UrgalResourcePath SAF nested fragment & parent_dir OK")
 
 	# 3. Fail-closed bounded reads & provider normalization

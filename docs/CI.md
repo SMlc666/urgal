@@ -10,7 +10,7 @@ lane or a reproducible script, not a new persistent workflow.
 | [Platform Probes CI](../.github/workflows/platform-probes.yml) | Generated Windows desktop, DirectSound, render endpoint and Godot saves, Wine/X11/Godot input and display, Entis Windows codec, and native HyPack sanitizers. Dispatch with the named `probe` to run one probe without the others. |
 | [Siglus Rust Core CI](../.github/workflows/siglus-core-ci.yml) | Feature-free release ABI, generated multi-engine fixtures, independent CPU lockstep and Vulkan/Lavapipe oracle. Production and test/oracle builds have separate Cargo targets. |
 | [Ethornell Rust Core CI](../.github/workflows/ethornell-core-ci.yml) | Exact public source-only pin, headless embedded CPU VM/PCM/independent storage contracts on Linux and Windows, preservation of the existing WGPU host with a real Vulkan software device, real Urgal C ABI/native VFS and ordinary Godot launcher on generated BGI input/PCM/save/patch fixtures (Linux and Windows), linked Android ARM64 native library, and no inherited window/GPU/device-audio dependencies in the headless core. Generated independent WGPU vs actual Godot Vulkan resident affine matrix (7 cases; complete device and displayed-canvas pixels) and ordinary Linux native hardware launcher with both patch modes, in addition to the CPU/portable contracts. Not an APK, Android SAF/device, or stock-title parity claim. |
-| [Android CI](../.github/workflows/urgal-android-apk.yml) | Urgal or Entis debug APK, plus native ARM64 Android/Bionic codec via the `bionic` lane. APK build, signature and virtual tests do not establish handset/device behavior. |
+| [Android CI](../.github/workflows/urgal-android-apk.yml) | Urgal or Entis debug APK, separate opted-in Ethornell playable preview, plus native ARM64 Android/Bionic codec via the `bionic` lane. APK build, signature and virtual tests do not establish handset/device behavior. |
 
 Ethornell's initial upstream integration retains its runtime behavior rather than changing recovered numeric constants or native dispatch to satisfy lints. On the original upstream baseline `1bb067313b1d9b2460221fac26c205f69b6ee948` and the reviewed embedded-core candidate, plain library Clippy reports the same eight existing errors: six approximate constants in `image/cbg.rs` (four), `image/cbg2_encode.rs` and `logic/space.rs`, and two duplicate native selector conditions in `lib.rs` (0x90/0xbe and 0x90/0xcc). This CI verifies builds and the real host tests; strict Clippy is not claimed green. Correct those lints independently with behavior tests, not a blanket allow or a change to reverse-engineered algorithms.
 
@@ -418,7 +418,16 @@ acceptance shortcut.
 
 ### Opt-in Siglus ARM64 packaging audit
 
-For the separate generated SAF device test, use the same manual packaging lane with `saf_probe=true`; see [Android SAF device witness](ANDROID_SAF_WITNESS.md). No production SAF switch is enabled.
+For the separate generated SAF device test, use the same manual packaging lane with `saf_probe=true`; see [Android SAF device witness](ANDROID_SAF_WITNESS.md). The generated diagnostic remains isolated from ordinary play.
+
+The `ethornell_preview` Android lane exports a distinct debug app using the
+ordinary bookshelf and exact feature-free ARM64 Ethornell core, with the
+`urgal_ethornell_saf_preview` feature. Relevant internal pull requests run this
+variant alongside (without replacing) the stock Android packaging gate.
+Owner-dispatched main can also select `package=ethornell_preview`. No game
+data is included. The resulting audited APK is a handset **preview**, not
+evidence that JNI, selected-tree I/O, real-game boot, touch, sound or rendering
+has already passed on Android.
 
 Use Android CI with `package=siglus_packaging` on owner-dispatched main,
 or matching packaging changes on an in-repository PR. This cross-builds

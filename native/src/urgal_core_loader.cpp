@@ -28,6 +28,8 @@ constexpr std::size_t kMaxCorePathBytes = 32768;
 struct CoreEntry {
     void* resident_handle = nullptr;
     const UrgalCoreApiV1* api = nullptr;
+    const UrgalHostInteractionApiV1* host_interaction = nullptr;
+    const UrgalHostBitmapWorkApiV1* host_bitmap_work = nullptr;
     std::thread::id loading_thread;
 };
 
@@ -254,6 +256,54 @@ UrgalCoreGetApiFn lookup_get_api_symbol(void* handle, const std::string& path, s
 }
 #endif
 
+template<typename Getter>
+Getter lookup_same_core_getter(void* handle, UrgalCoreGetApiFn base, const char* symbol) {
+#if defined(_WIN32)
+    (void)base;
+    auto sym = GetProcAddress(static_cast<HMODULE>(handle), symbol);
+    if (!sym) return nullptr;
+    HMODULE owner = nullptr;
+    LPCWSTR address = nullptr;
+    static_assert(sizeof(address) == sizeof(sym));
+    std::memcpy(&address, &sym, sizeof(address));
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address, &owner) ||
+        owner != static_cast<HMODULE>(handle)) return nullptr;
+#else
+    (void)dlerror();
+    auto sym = dlsym(handle, symbol);
+    if (dlerror() != nullptr) return nullptr;
+    // dlsym may also find a dependency's symbol. This capability must come
+    // from the module providing the admitted base API, not a co-loaded core.
+    void* base_address = nullptr;
+    static_assert(sizeof(base_address) == sizeof(base));
+    std::memcpy(&base_address, &base, sizeof(base));
+    Dl_info a{}, b{};
+    if (!sym || !dladdr(base_address,&a) || !dladdr(sym,&b) || a.dli_fbase != b.dli_fbase) return nullptr;
+#endif
+    if (!sym) return nullptr;
+    Getter fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(sym));
+    std::memcpy(&fn, &sym, sizeof(fn));
+    return fn;
+}
+const UrgalHostInteractionApiV1* lookup_host_interaction(void* handle, UrgalCoreGetApiFn base) {
+    auto fn=lookup_same_core_getter<UrgalHostInteractionGetApiFn>(handle,base,URGAL_HOST_INTERACTION_EXPORT_SYMBOL);
+    if(!fn)return nullptr;
+    const auto* api = fn(URGAL_HOST_INTERACTION_VERSION_1);
+    if (!api || api->abi_version != URGAL_HOST_INTERACTION_VERSION_1 ||
+        api->struct_size < sizeof(UrgalHostInteractionApiV1) || !api->enable || !api->peek || !api->respond)
+        return nullptr;
+    return api;
+}
+
+const UrgalHostBitmapWorkApiV1* lookup_host_bitmap_work(void* handle,UrgalCoreGetApiFn base) {
+    auto fn=lookup_same_core_getter<UrgalHostBitmapWorkGetApiFn>(handle,base,URGAL_HOST_BITMAP_WORK_EXPORT_SYMBOL);
+    if(!fn)return nullptr;
+    const auto* api=fn(URGAL_HOST_BITMAP_WORK_VERSION_1);
+    return api&&api->abi_version==URGAL_HOST_BITMAP_WORK_VERSION_1&&api->struct_size>=sizeof(UrgalHostBitmapWorkApiV1)&&api->enable?api:nullptr;
+}
+
 std::string describe_abi_failure(const UrgalCoreApiV1* api, const std::string& path) {
     if (!api) {
         return "library '" + path + "' returned NULL from " +
@@ -362,6 +412,8 @@ CoreLoadResult UrgalCoreLoader::load(const std::string& library_path) {
             if (it != state.entries.end()) {
                 if (it->second.api) {
                     result.api = it->second.api;
+                    result.host_interaction = it->second.host_interaction;
+                    result.host_bitmap_work = it->second.host_bitmap_work;
                     result.resolved_path = it->first;
                     result.from_cache = true;
                     return result;
@@ -406,12 +458,16 @@ CoreLoadResult UrgalCoreLoader::load(const std::string& library_path) {
         return result;
     }
 
+    const auto* interaction = lookup_host_interaction(candidate.get(), get_api);
+    const auto* bitmap_work = lookup_host_bitmap_work(candidate.get(),get_api);
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         // Published V1 tables never expire; the OS releases the module at
         // process exit. Do not introduce eviction under capacity pressure.
         entry->resident_handle = candidate.release();
         entry->api = api;
+        entry->host_interaction = interaction;
+        entry->host_bitmap_work = bitmap_work;
         entry->loading_thread = {};
         ++state.resident_count;
         reservation.committed = true;
@@ -419,6 +475,8 @@ CoreLoadResult UrgalCoreLoader::load(const std::string& library_path) {
     state.cv.notify_all();
 
     result.api = api;
+    result.host_interaction = interaction;
+    result.host_bitmap_work = bitmap_work;
     result.resolved_path = std::move(key);
     return result;
 }

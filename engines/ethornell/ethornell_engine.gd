@@ -10,11 +10,13 @@ const FRAME_DIRTY := 1 << 0
 const IR_DIRTY := 1 << 1
 const AUDIO_ACTIVE := 1 << 2
 const QUIT_REQUESTED := 1 << 3
+const HOST_INTERACTION_PENDING := 1 << 6
 const _AffinePlan := preload("res://addons/urgal_core/render/urgal_affine_draw_plan.gd")
 const _AffineRenderer := preload("res://addons/urgal_core/render/urgal_affine_rd_renderer.gd")
 const _TextureCapture := preload("res://addons/urgal_core/render/urgal_render_texture_capture.gd")
 const _ResidentSession := preload("res://addons/urgal_core/render/urgal_resident_presentation_session.gd")
 const _ResidentRetirement := preload("res://addons/urgal_core/render/urgal_resident_retirement.gd")
+const _BitmapWork:=preload("res://addons/urgal_core/render/urgal_native_bitmap_work.gd")
 
 var core_host: Object
 var core_search_dirs := PackedStringArray()
@@ -33,6 +35,7 @@ var _resident: _ResidentSession
 var _resident_generation := 0
 var _resident_submission_stats: Dictionary = {}
 var _pending_quit := false
+var _interaction: Dictionary = {}
 var _capture_requested := false
 var _capture_generation := 0
 var _player: Control
@@ -66,7 +69,55 @@ func matches_mobile_directory(path: String) -> bool:
 func validate_mobile_directory(path: String) -> Dictionary:
 	if not matches_mobile_directory(path):
 		return {"ok": false, "reason": "未找到可识别的 BGI 游戏文件。"}
-	return {"ok": false, "reason": "已识别 BGI 布局；Android SAF 原生读取与真机运行尚未完成验收。"}
+	# This recognition can run on the library scan worker. Inspect real
+	# Android/Java/native loader capability separately on the main thread.
+	if not OS.has_feature("android") or not OS.has_feature("debug") or not OS.has_feature("urgal_ethornell_saf_preview"):
+		return {"ok":false, "reason":"已识别 BGI 布局；此版本尚未开放 BGI 安卓预览。"}
+	if not UrgalResourcePath.is_tree(path):
+		return {"ok":false, "reason":"请在安卓文件夹选择器中单独选择已解压的 BGI 游戏主目录。"}
+	return {"ok":true, "title":"Ethornell / BGI"}
+
+
+func mobile_runtime_capability() -> Dictionary:
+	return android_saf_preview_capability()
+
+## The side-by-side Android preview may admit real selected BGI trees. This
+## checks actual packaged/runtime capability on the main thread, never a
+## title allow-list. The exact tree grant/owned descriptor is checked again
+## by ordinary boot after the existing selection transaction stages it.
+func android_saf_preview_capability() -> Dictionary:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		return {"ok":false, "reason":"无法在后台线程确认 BGI 原生运行库。"}
+	if not OS.has_feature("android") or not OS.has_feature("debug") or not OS.has_feature("urgal_ethornell_saf_preview"):
+		return {"ok":false, "reason":"此版本尚未开放 BGI 安卓预览。"}
+	if ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", false) != true:
+		return {"ok":false, "reason":"本版本缺少普通触屏输入支持。"}
+	if not Engine.has_singleton("AndroidRuntime") or not Engine.has_singleton("JavaClassWrapper"):
+		return {"ok":false, "reason":"系统缺少 Android 文档读取接口。"}
+	var java: Variant = Engine.get_singleton("JavaClassWrapper")
+	var version: Variant = java.wrap("android.os.Build$VERSION")
+	if java.get_exception() != null or version == null or not version.SDK_INT is int or int(version.SDK_INT)<26:
+		return {"ok":false, "reason":"BGI 安卓预览需要 Android 8.0 或更新版本。"}
+	var docs := UrgalAndroidDocuments.new()
+	if not docs.has_method("open_owned_document"):
+		return {"ok":false, "reason":"本版本缺少原生文档描述符读取支持。"}
+	if not ClassDB.class_exists("UrgalCoreHost"):
+		return {"ok":false, "reason":"本版本缺少 Urgal 原生运行接口。"}
+	var host: Object = ClassDB.instantiate("UrgalCoreHost")
+	if host == null:
+		return {"ok":false, "reason":"无法加载 Urgal 原生运行接口。"}
+	for method: String in ["load_core_from_paths", "create_instance_with_read_provider", "get_supported_render_modes",
+			"get_core_name", "exclude_base_resource", "set_overlay_dir"]:
+		if not host.has_method(method):
+			return {"ok":false, "reason":"本版本原生读取或私人补丁接口不完整。"}
+	var loaded := UrgalNativeCoreSupport.load_core(host, CORE_NAME, "", PackedStringArray())
+	if not bool(loaded.get("ok", false)) or String(host.call("get_core_name")) != CORE_NAME:
+		return {"ok":false, "reason":"未能加载 APK 内的 ARM64 BGI 原生核心。"}
+	var modes := int(host.call("get_supported_render_modes"))
+	if (modes & 1) == 0 and ((modes & 2) == 0 or RenderingServer.get_rendering_device() == null):
+		return {"ok":false, "reason":"当前设备没有 BGI 可用的显示后端。"}
+	return {"ok":true}
+
 
 func supports_hosted_patches() -> bool:
 	return true
@@ -91,13 +142,20 @@ func _mount_patches() -> Dictionary:
 func boot(path: String) -> Error:
 	if is_booted:
 		return ERR_ALREADY_IN_USE
-	game_dir = path.rstrip("/")
-	if not bool(probe_game_dir(game_dir).matched):
+	game_dir = path if UrgalResourcePath.is_saf(path) else path.rstrip("/")
+	var source: RefCounted
+	if UrgalResourcePath.is_saf(game_dir):
+		var delegated := UrgalNativeCoreSupport.document_read_provider(game_dir)
+		if not delegated.ok:
+			last_error = String(delegated.error)
+			return ERR_UNAVAILABLE
+		source = delegated.provider
+		if InstallationProbe.provider_markers(source).is_empty():
+			last_error = "No matching native BGI archive in the selected document tree"
+			return ERR_FILE_UNRECOGNIZED
+	elif not bool(probe_game_dir(game_dir).matched):
 		last_error = "No matching native BGI archive layout"
 		return ERR_FILE_UNRECOGNIZED
-	if UrgalResourcePath.is_saf(game_dir):
-		last_error = "The current native BGI core requires an owner-issued seekable resource descriptor"
-		return ERR_UNAVAILABLE
 	if vfs != null:
 		vfs.clear()
 		vfs.mount_directory("", game_dir, 0, "base_game_dir")
@@ -139,10 +197,16 @@ func boot(path: String) -> Error:
 		last_error = "Native BGI core has no CPU presentation capability"
 		core_host = null
 		return ERR_UNAVAILABLE
-	if not bool(core_host.call("create_instance", game_dir, save_dir, _render_mode, 800, 600)):
+	var created := bool(core_host.call("create_instance_with_read_provider", source, save_dir, _render_mode, 800, 600)) if source != null else \
+		bool(core_host.call("create_instance", game_dir, save_dir, _render_mode, 800, 600))
+	if not created:
 		last_error = String(core_host.call("get_last_error"))
 		core_host = null
 		return ERR_INVALID_DATA
+	# Optional capability: a pre-existing V1 core/host remains usable, and
+	# still explicitly refuses any host request it cannot negotiate.
+	if core_host.has_method("enable_host_interactions"):
+		core_host.call("enable_host_interactions")
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true
@@ -151,7 +215,10 @@ func boot(path: String) -> Error:
 
 
 func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch: bool) -> Error:
-	if require_touch:
+	# Ordinary touch uses the project's single mouse emulation. Device
+	# acceptance is distinct from the opted-in playable preview.
+	if require_touch and (not OS.has_feature("android") or
+			ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", false) != true):
 		return ERR_UNAVAILABLE
 	if not is_booted or not hosted_mount_ready(parent):
 		return ERR_UNCONFIGURED
@@ -169,6 +236,10 @@ func attach_hosted_player(parent: Control, _detection: Dictionary, require_touch
 	if _render_mode == 1:
 		_texture_capture = _TextureCapture.new()
 		_resident = _ResidentSession.new(framebuffer,func(): return _AffineRenderer.new(),_texture_capture.source())
+		# Negotiated on the ordinary hosted owner before the first VM step.
+		# Old cores explicitly refuse work they cannot support.
+		if core_host.has_method("enable_host_bitmap_work"):
+			core_host.call("enable_host_bitmap_work",_BitmapWork.new(_resident,_texture_capture))
 	# First real native frame determines the actual game canvas; no guessed
 	# native size is exposed as a submitted frame.
 	_audio.configure(48000, 0.05)
@@ -230,10 +301,29 @@ func take_native_frame_capture(generation: int) -> Dictionary:
 	return result
 
 
+func host_respond_interaction(request_id: int, generation: int, action: int) -> Dictionary:
+	if core_host == null or _interaction.is_empty() or _interaction["request_id"] != request_id or \
+			_interaction["generation"] != generation or action not in [0,1] or (_interaction["kind"] == 1 and action != 1):
+		return {"ok":false,"error":"Native host message response is stale or invalid"}
+	if _resident != null and _resident.is_pending():
+		return {"ok":false,"error":"Native host message presentation is not retired"}
+	if int(core_host.call("respond_host_interaction",request_id,generation,action)) != 0:
+		return {"ok":false,"error":"Native host message response failed"}
+	# HostRuntime completed the exact continuation and cleared native input.
+	_input.clear_pointer_latches()
+	_fractional_ms = 0.0
+	var next := UrgalNativeCoreSupport.read_host_interaction(core_host,false)
+	if not next.ok:
+		return {"ok":false,"error":"Native host message continuation is invalid"}
+	_interaction = next.message
+	return {"ok":true}
+
+
 func host_tick(delta: float) -> Dictionary:
 	if not is_booted or core_host == null or not bool(core_host.call("is_instance_active")):
 		return {"error": "Native BGI core stopped unexpectedly"}
-	_fractional_ms += maxf(0.0, delta) * 1000.0
+	if _interaction.is_empty():
+		_fractional_ms += maxf(0.0, delta) * 1000.0
 	if _resident != null:
 		var was_pending := _resident.is_pending()
 		var receipt := _resident.poll()
@@ -247,7 +337,7 @@ func host_tick(delta: float) -> Dictionary:
 			# scene callback. A following frame may execute another VM step.
 			var ready_audio := _pump_native_audio()
 			if not ready_audio.ok: return {"error":ready_audio.get("error","Native audio output failed")}
-			return {"quit":_pending_quit}
+			return {"interaction":_interaction} if not _interaction.is_empty() else {"quit":_pending_quit}
 		elif was_pending:
 			# Preserve elapsed time while an exact render owner is in flight.
 			# Do not step the mutable native graph behind its packet or invent
@@ -258,6 +348,8 @@ func host_tick(delta: float) -> Dictionary:
 			var pending_audio := _pump_native_audio()
 			if not pending_audio.ok: return {"error":pending_audio.get("error","Native audio output failed")}
 			return {"quit":false}
+	if not _interaction.is_empty():
+		return {"interaction":_interaction}
 	if _fractional_ms > 1000.0:
 		last_error = "Native BGI presentation was not retired within one second"
 		return {"error":last_error}
@@ -268,6 +360,12 @@ func host_tick(delta: float) -> Dictionary:
 	if last_step_flags < 0:
 		last_error = String(core_host.call("get_last_error"))
 		return {"error": last_error}
+	if last_step_flags & HOST_INTERACTION_PENDING:
+		var pending := UrgalNativeCoreSupport.read_host_interaction(core_host,true)
+		if not pending.ok or (last_step_flags & QUIT_REQUESTED) != 0:
+			return {"error":"Native host message is unavailable or inconsistent"}
+		_interaction = pending.message
+		_fractional_ms = 0.0
 	if last_step_flags & FRAME_DIRTY:
 		if _render_mode != 0:
 			return {"error":"Native BGI hardware mode unexpectedly produced a CPU frame"}
@@ -287,9 +385,12 @@ func host_tick(delta: float) -> Dictionary:
 		last_error = String(audio_result.get("error","Native audio output failed"))
 		return {"error":last_error}
 	_pending_quit = bool(last_step_flags & QUIT_REQUESTED)
+	if not _interaction.is_empty() and (_resident == null or not _resident.is_pending()):
+		return {"interaction":_interaction}
 	return {"quit":_pending_quit and (_resident == null or not _resident.is_pending())}
 
 func host_input(event: InputEvent) -> bool:
+	if not _interaction.is_empty(): return true
 	if not is_booted or core_host == null or framebuffer == null \
 			or (_render_mode == 0 and framebuffer.surface == null) \
 			or (_render_mode == 1 and _resident_generation <= 0):
@@ -320,6 +421,7 @@ func get_runtime_status() -> Dictionary:
 
 
 func shutdown() -> void:
+	_interaction.clear()
 	_audio.detach_player(_audio_player)
 	_audio_player = null
 	if _resident != null:

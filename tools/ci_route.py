@@ -510,7 +510,7 @@ def validate_group_results(policy: dict, plan: dict, results: dict) -> None:
 # generated private-bundle control is a step of route, not a private run.
 PUBLIC_JOB_LANES = {
     "android": {
-        "debug-apk": ("urgal", "siglus_packaging"),
+        "debug-apk": ("urgal", "siglus_packaging", "ethornell_preview"),
         "entis-debug-apk": ("entis",),
         "ndk-build": ("bionic",),
         "native-run": ("bionic",),
@@ -566,8 +566,8 @@ def validate_job_results(policy: dict, plan: dict, group: str, results: dict) ->
 
 def apk_modes(lanes: dict[str, bool], *, reusable: bool) -> list[str]:
     # Standalone workflows retain the historical single debug APK choice.
-    # Unified full acceptance requires two real, separately audited APKs.
-    modes = [name for name in ("urgal", "siglus_packaging") if lanes[name]]
+    # Unified full acceptance builds each selected package independently.
+    modes = [name for name in ("urgal", "siglus_packaging", "ethornell_preview") if lanes[name]]
     return modes if reusable else modes[-1:]
 
 

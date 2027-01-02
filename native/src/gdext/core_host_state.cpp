@@ -13,6 +13,8 @@ void UrgalCoreHostInstance::destroy_instance() {
     fb_width = 0;
     fb_height = 0;
     frame_index = 0;
+    interactions_enabled = false;
+    interaction_pending = false;
     cached_ir_frame_index = 0;
     if (texture_instance_epoch != 0) {
         texture_instance_epoch = texture_instance_epoch == std::numeric_limits<uint64_t>::max()
@@ -25,6 +27,7 @@ void UrgalCoreHostInstance::destroy_instance() {
         message_boxes.clear();
     });
     if (old && api && api->destroy) api->destroy(old);
+    bitmap_work_provider.reset();
 }
 
 } // namespace urgal::gdext

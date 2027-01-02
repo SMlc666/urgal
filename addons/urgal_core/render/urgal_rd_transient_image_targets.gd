@@ -134,6 +134,21 @@ func snapshot(source: RID, size: Vector2i, reuse := RID()) -> RID:
 	return dest
 
 
+## Exact same-format snapshot of the resident color prefix. Source stays
+## with its resident owner; only the scratch allocation is transient.
+## A recorded clear/raster prefix is mandatory, even for a first effect.
+func snapshot_resident_prefix(owner: Resident, source: RID, framebuffer: RID, size: Vector2i, generation: int, dest: RID) -> bool:
+	if not _on_owner() or owner == null or source==dest or not matches(dest,size) \
+			or _targets[dest].get("resident") != null or not _batch.has_recorded_draw_list(framebuffer) \
+			or not owner.prefix_attachment_valid(source,framebuffer,size,generation,_batch) \
+			or not _batch.reserve_upload(0):
+		return false
+	if _rd.texture_copy(source,dest,Vector3.ZERO,Vector3.ZERO,Vector3(size.x,size.y,1),0,0,0,0)!=OK:
+		return false
+	_batch.recorded_image_copy()
+	return true
+
+
 func storage_uniform(binding: int, target: RID, size: Vector2i) -> RDUniform:
 	if binding < 0 or not _batch.owns_active_frame(_rd) or not matches(target, size): return null
 	var uniform := RDUniform.new()
@@ -178,6 +193,21 @@ func version_uniform(binding: int, token: RefCounted, size: Vector2i) -> RDUnifo
 	var uniform := RDUniform.new()
 	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 	uniform.binding = binding
+	uniform.add_id(rid)
+	return uniform
+
+
+## Borrow an already sealed immutable version, never its mutable attachment.
+func sampled_version_uniform(binding:int,token:RefCounted,size:Vector2i,linear:bool)->RDUniform:
+	if token==null:return null
+	var rid:RID=_versions.get(token,RID())
+	if binding<0 or not version_binding_valid(rid) or _targets[rid].lease!=token or _targets[rid].size!=size:return null
+	var sampler:=_cache.borrow_base_sampler(_rd,_batch,linear)
+	if not sampler.is_valid():return null
+	var uniform:=RDUniform.new()
+	uniform.uniform_type=RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding=binding
+	uniform.add_id(sampler)
 	uniform.add_id(rid)
 	return uniform
 

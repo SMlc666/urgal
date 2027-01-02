@@ -4,6 +4,8 @@ extends SceneTree
 ## permission, provider, JNI, or native Siglus acceptance is claimed here.
 const Provider = preload("read_provider.gd")
 const Android = preload("android_documents.gd")
+const TreeGrant = preload("res://addons/urgal_core/platform/android_tree_grant.gd")
+const EthornellProbe = preload("res://engines/ethornell/installation_probe.gd")
 const ROOT := "opaque:some/root+%"
 const FOLDER := "unrelated%id:37"
 const EMPTY := "not/a/path-to-root"
@@ -66,11 +68,11 @@ class FakeSecurityException extends RefCounted:
 		return "java.lang.SecurityException"
 
 class FakeExtras extends RefCounted:
-	var loading := false
-	var error := false
-	func getBoolean(_key: String, _default: bool) -> bool:
+	var loading: Variant = false
+	var error: Variant = false
+	func getBoolean(_key: String, _default: bool) -> Variant:
 		return loading
-	func containsKey(_key: String) -> bool:
+	func containsKey(_key: String) -> Variant:
 		return error
 
 class FakeCursor extends RefCounted:
@@ -79,18 +81,28 @@ class FakeCursor extends RefCounted:
 	var index := -1
 	var closes := 0
 	var mode := ""
+	var jni_int := false
 	var extras := FakeExtras.new()
 	func getColumnIndex(name: String) -> int:
 		return Android.PROJECTION.find(name)
-	func moveToNext() -> bool:
+	func moveToNext() -> Variant:
 		index += 1
 		if mode == "denied":
 			java.problem = FakeSecurityException.new()
 			return false
-		return index == 0 and mode != "empty"
+		if mode == "bad_move":
+			return 2
+		var more := index == 0 and mode != "empty"
+		return int(more) if jni_int else more
 	func getExtras() -> RefCounted:
-		extras.loading = mode == "loading" or (mode == "late_loading" and index > 0)
-		extras.error = mode == "error"
+		var loading := mode == "loading" or (mode == "late_loading" and index > 0)
+		var error := mode == "error"
+		extras.loading = int(loading) if jni_int else loading
+		extras.error = int(error) if jni_int else error
+		if mode == "bad_loading":
+			extras.loading = 2
+		if mode == "bad_error":
+			extras.error = "0"
 		return extras
 	func getType(col: int) -> int:
 		match typeof(row[col]):
@@ -160,8 +172,244 @@ func _test_cursor() -> void:
 	resolver.null_denied = true
 	_check(backend._query(uri) == "EACCES", "null cursor with SecurityException")
 
+# Typed fake Java calls verify the ownership contract on desktop. Only the
+# actual Android witness below can establish JNI/provider ABI behavior.
+class FakeUri extends RefCounted:
+	var text: String
+	func _init(value: String) -> void: text = value
+	func toString() -> String: return text
+
+class FakePermission extends RefCounted:
+	var uri: FakeUri
+	var readable: Variant = true
+	func isReadPermission() -> Variant: return readable
+	func getUri() -> RefCounted: return uri
+
+class FakeIterator extends RefCounted:
+	var values: Array
+	var pos := 0
+	var jni_int := false
+	var malformed := false
+	func _init(items: Array, as_int: bool, bad: bool) -> void:
+		values = items
+		jni_int = as_int
+		malformed = bad
+	func hasNext() -> Variant:
+		if malformed: return 2
+		return int(pos < values.size()) if jni_int else pos < values.size()
+	func next() -> Variant:
+		var result: Variant = values[pos]
+		pos += 1
+		return result
+
+class FakePermissions extends RefCounted:
+	var values: Array
+	var jni_int := false
+	var malformed := false
+	func iterator() -> RefCounted: return FakeIterator.new(values, jni_int, malformed)
+
+class FakeDocumentClass extends RefCounted:
+	var tree: FakeUri
+	var wanted_id := ""
+	var invalid := false
+	func buildDocumentUriUsingTree(root: FakeUri, id: String) -> RefCounted:
+		tree = root
+		wanted_id = id
+		return FakeUri.new("content://provider/tree/root/document/.." if invalid else "content://provider/tree/root/document/opaque%2Fid")
+
+class FakePfd extends RefCounted:
+	var java: FakeJava
+	var reported_size: Variant = 4
+	var fd: Variant = 47
+	var close_calls := 0
+	var size_error := false
+	var fd_error := false
+	var close_error := false
+	func getStatSize() -> Variant:
+		java.problem = FakeSecurityException.new() if size_error else null
+		return reported_size
+	func getFd() -> Variant:
+		java.problem = FakeSecurityException.new() if fd_error else null
+		return fd
+	func close() -> void:
+		close_calls += 1
+		java.problem = FakeSecurityException.new() if close_error else null
+
+class OwnedResolver extends RefCounted:
+	var java: FakeJava
+	var permission_list := FakePermissions.new()
+	var pfd: FakePfd
+	var open_calls := 0
+	var denied := false
+	var exact_read := false
+	func getPersistedUriPermissions() -> RefCounted: return permission_list
+	func openFileDescriptor(uri: FakeUri, mode: String) -> Variant:
+		open_calls += 1
+		exact_read = uri.text == "content://provider/tree/root/document/opaque%2Fid" and mode == "r"
+		java.problem = FakeSecurityException.new() if denied else null
+		return pfd
+
+class OwnedTree extends FakeTree:
+	var backend: UrgalAndroidDocuments
+	var owned_id := ""
+	var owned_size := -1
+	func check_grant() -> String: return backend.check_grant()
+	func open_owned_document(id: String, expected: int) -> Variant:
+		owned_id = id
+		owned_size = expected
+		return backend.open_owned_document(id, expected)
+
+func _test_owned_descriptor() -> void:
+	var java := FakeJava.new()
+	var backend := Android.new()
+	var root := FakeUri.new("content://provider/tree/root")
+	var permission := FakePermission.new()
+	permission.uri = root
+	var documents := FakeDocumentClass.new()
+	var resolver := OwnedResolver.new()
+	resolver.java = java
+	resolver.permission_list.values = [permission]
+	backend._java = java
+	backend._tree = root
+	backend._uri_string = root.text
+	backend._resolver = resolver
+	backend._documents = documents
+	var tree := OwnedTree.new()
+	tree.backend = backend
+	tree.rows[ROOT] = [_row(TEXT, "file.bin", 1, 4)]
+	var provider := Provider.new(tree)
+	var pfd := FakePfd.new()
+	pfd.java = java
+	resolver.pfd = pfd
+	var lease: Variant = provider.vfs_open_owned("file.bin")
+	_check(lease is RefCounted and lease.urgal_owned_fd() == 47 and lease.urgal_owned_size() == 4 and pfd.close_calls == 0,
+		"borrowed fd lease retains exact Java original")
+	_check(documents.tree == root and documents.wanted_id == TEXT and tree.owned_id == TEXT and tree.owned_size == 4 and resolver.exact_read,
+		"opaque ID, exact tree, known size and read-only PFD")
+	if lease is RefCounted:
+		_check(lease.urgal_owned_close() and lease.urgal_owned_close() and pfd.close_calls == 1 and lease.urgal_owned_fd() == -1,
+			"explicit close idempotent, original closes once")
+	lease = null
+	_check(pfd.close_calls == 1 and provider.owned_opened[0].get_ref() == null, "closed lease cannot escape")
+	for kind: String in ["unknown", "mismatch", "bad_size", "size_denied", "bad_fd", "fd_denied", "open_denied"]:
+		pfd = FakePfd.new()
+		pfd.java = java
+		resolver.pfd = pfd
+		resolver.denied = kind == "open_denied"
+		match kind:
+			"unknown": pfd.reported_size = -1
+			"mismatch": pfd.reported_size = 5
+			"bad_size": pfd.reported_size = "4"
+			"size_denied": pfd.size_error = true
+			"bad_fd": pfd.fd = -1
+			"fd_denied": pfd.fd_error = true
+		var result: Variant = provider.vfs_open_owned("file.bin")
+		var expected := "ENOTSUP" if kind == "unknown" else ("EACCES" if kind.ends_with("denied") else "EIO")
+		_check(result == expected and pfd.close_calls == 1, "rejected PFD closes: " + kind)
+	resolver.denied = false
+	resolver.pfd = null
+	_check(provider.vfs_open_owned("file.bin") == "EIO", "null PFD refused")
+	documents.invalid = true
+	var before := resolver.open_calls
+	_check(provider.vfs_open_owned("file.bin") == "EIO" and resolver.open_calls == before, "malformed document URI refused before PFD")
+	documents.invalid = false
+	tree.rows[ROOT] = [_row(TEXT, "file.bin", 1, -1)]
+	_check(provider.vfs_open_owned("file.bin") == "ENOTSUP" and resolver.open_calls == before, "unknown metadata size refused before PFD")
+	tree.rows[ROOT] = [_row(TEXT, "file.bin", 1, 4)]
+	permission.readable = false
+	_check(provider.vfs_open_owned("file.bin") == "EACCES" and resolver.open_calls == before, "revoked grant refuses new descriptor")
+	# A closed-on-destruction lease must not expose a borrowed fd after caller abort.
+	permission.readable = true
+	pfd = FakePfd.new()
+	pfd.java = java
+	resolver.pfd = pfd
+	lease = provider.vfs_open_owned("file.bin")
+	lease = null
+	_check(pfd.close_calls == 1, "unconsumed lease closes its original")
+	# Production does not record raw logical names or a historical descriptor list.
+	pfd = FakePfd.new()
+	pfd.java = java
+	resolver.pfd = pfd
+	var production := UrgalDocumentReadProvider.new(tree)
+	lease = production.vfs_open_owned("file.bin")
+	_check(lease is RefCounted and production.owned_opened.is_empty() and production.owned_open_count == 0,
+		"production has no diagnostic ownership history")
+	lease = null
+	_check(pfd.close_calls == 1, "production abort closes original")
+	# Exactly the maximum complete list is absence, overflow is a query failure.
+	resolver.permission_list.values.resize(Android.MAX_GRANTS)
+	resolver.permission_list.values.fill(permission)
+	permission.readable = false
+	_check(backend.check_grant() == "EACCES", "complete grant list at cap establishes absence")
+	resolver.permission_list.values.append(permission)
+	_check(backend.check_grant() == "EIO", "incomplete grant list beyond cap fails closed")
+
+
+# Godot 4.7 returns JNI jboolean (uint8_t) through Variant's integer
+# overload. Exercise the actual production stage and provider classifiers
+# with those values, including an empty permission list on first use.
+func _test_jni_boolean_transport() -> void:
+	var java := FakeJava.new()
+	var backend := Android.new()
+	var resolver := OwnedResolver.new()
+	resolver.java = java
+	resolver.permission_list.jni_int = true
+	var root := FakeUri.new("content://provider/tree/exact")
+	var permission := FakePermission.new()
+	permission.uri = root
+	backend._java = java
+	backend._resolver = resolver
+	backend._tree = root
+	backend._uri_string = root.text
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {}, "JNI empty permission list is qualified absence")
+	_check(backend.check_grant() == "EACCES", "JNI empty permission list cannot grant access")
+	resolver.permission_list.values = [permission]
+	permission.readable = 0
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {}, "JNI unreadable exact grant is absence")
+	_check(backend.check_grant() == "EACCES", "JNI unreadable grant denies provider")
+	permission.readable = 1
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == {root.text: true}, "JNI readable exact grant is present")
+	_check(backend.check_grant() == "", "JNI readable exact grant admits provider")
+	permission.uri = FakeUri.new("content://provider/tree/unrelated")
+	_check(backend.check_grant() == "EACCES", "JNI unrelated grant cannot admit selected tree")
+	permission.uri = root
+	for malformed: Variant in [null, -1, 2, 0.0, "1", [], {}]:
+		permission.readable = malformed
+		_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "malformed Java read flag cannot establish absence")
+		_check(backend.check_grant() == "EIO", "malformed Java read flag cannot grant")
+	permission.readable = 1
+	resolver.permission_list.malformed = true
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "malformed iterator flag cannot establish absence")
+	_check(backend.check_grant() == "EIO", "malformed iterator flag cannot grant")
+	resolver.permission_list.malformed = false
+	java.problem = FakeSecurityException.new()
+	_check(TreeGrant._query_persisted_read_grants(resolver, java) == null, "permission query exception remains unknown")
+	_check(backend.check_grant() == "EACCES", "permission query exception remains denied")
+	java.problem = null
+	var query := FakeResolver.new()
+	query.java = java
+	backend._resolver = query
+	for mode: String in ["", "empty", "loading", "late_loading", "error", "bad_loading", "bad_error", "bad_move"]:
+		var cursor := FakeCursor.new()
+		cursor.java = java
+		cursor.jni_int = true
+		cursor.mode = mode
+		query.cursor = cursor
+		var rows: Variant = backend._query(root)
+		match mode:
+			"":
+				_check(rows is Array and rows == [{"id": "opaque:file", "name": "file.txt", "kind": 1, "size": 4, "mtime": 0}], "JNI integer cursor and extras complete")
+			"empty":
+				_check(rows is Array and rows == [], "JNI cursor false ends complete empty query")
+			_:
+				_check(rows is String and rows == "EIO", "JNI loading/error/malformed bool refuses partial rows: " + mode)
+		_check(cursor.closes == 1, "JNI shape closes cursor: " + mode)
+
+
 func _initialize() -> void:
 	_test_cursor()
+	_test_owned_descriptor()
+	_test_jni_boolean_transport()
 	_check(Android._direct_document_uri("content://provider/tree/root%3Aid/document/opaque%2F%2B%25"), "direct tree-bound encoded document")
 	for bad_uri in ["content://provider/tree/root/document/..", "content://provider/document/opaque",
 			"content://provider/tree/root/document/opaque#x", "content://provider/tree/root/document/opaque?x",
@@ -191,6 +439,8 @@ func _initialize() -> void:
 		_row("reserved", "@save", 2, 0)], FOLDER: [_row(TEXT, NAME, 1, 4)], EMPTY: []}
 	var provider := Provider.new(tree)
 	_check(Android.new().setup("content://test/tree/fixture") == "EACCES", "no non-Android setup")
+	_check(not UrgalNativeCoreSupport.document_read_provider("content://test/tree/fixture").ok,
+		"production provider cannot pretend to have a desktop Android grant")
 	_check(provider.vfs_stat("") == [2, 0, 0, 0], "root directory")
 	_check(provider.vfs_read_dir("") == [2, "probe", 2, "empty", 1, "empty.bin", 1, "sparse.bin"], "root listing excludes @save")
 	_check(provider.vfs_read_dir("empty") == [], "qualified empty directory")
@@ -222,6 +472,30 @@ func _initialize() -> void:
 	_check(provider.opened.size() == 2 and provider.opened[0].get_ref() == null \
 			and provider.opened[1].get_ref() == null, "released descriptor references")
 
+	var production := UrgalDocumentReadProvider.new(tree)
+	for i in 12:
+		var item: Variant = production.vfs_open("probe/" + NAME)
+		_check(item is FileAccess and production.opened.size() == 1 and production.opened_paths.is_empty(),
+			"production weak list tracks only live descriptors")
+		if item is FileAccess:
+			item.close()
+		item = null
+	_check(production.vfs_open_owned("probe/" + NAME) == "ENOTSUP", "legacy provider explicitly has no detached descriptor")
+	var archive := root.path_join("bootstrap.bin")
+	writer = FileAccess.open(archive, FileAccess.WRITE)
+	writer.store_buffer("BURIKO ARC20".to_ascii_buffer())
+	writer.close()
+	writer = null
+	var original_root: Array = tree.rows[ROOT]
+	tree.rows[ROOT] = [_row(TEXT, "SYSTEM.JP.ARC", 1, 12)]
+	tree.paths[TEXT] = archive
+	_check(EthornellProbe.provider_markers(production) == PackedStringArray(["SYSTEM.JP.ARC"]),
+		"production detects recognized BGI marker using exact provider identity")
+	tree.rows[ROOT] = "EIO"
+	_check(EthornellProbe.provider_markers(production).is_empty(), "incomplete metadata not recognized as BGI")
+	tree.rows[ROOT] = original_root
+	tree.paths[TEXT] = text
+	DirAccess.remove_absolute(archive)
 	var big: Variant = provider.vfs_open("sparse.bin")
 	_check(big is FileAccess, "length and real nonzero seek accepted")
 	if big is FileAccess:

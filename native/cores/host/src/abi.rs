@@ -294,6 +294,7 @@ pub const URGAL_STEP_FLAG_AUDIO_ACTIVE: u32 = 1 << 2;
 pub const URGAL_STEP_FLAG_QUIT_REQUESTED: u32 = 1 << 3;
 /// The available CPU frame omits at least one visible E-mote draw.
 pub const URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE: u32 = 1 << 4;
+pub const URGAL_STEP_FLAG_HOST_INTERACTION_PENDING: u32 = 1 << 6;
 
 #[repr(C)]
 pub struct UrgalCoreInstance {
@@ -507,6 +508,70 @@ pub struct UrgalCoreApiV1 {
     pub last_error: Option<UrgalCoreLastErrorFn>,
 }
 
+pub const URGAL_HOST_INTERACTION_VERSION_1: u32 = 1;
+pub const URGAL_HOST_INTERACTION_NONE: u32 = 0;
+pub const URGAL_HOST_INTERACTION_ACK: u32 = 1;
+pub const URGAL_HOST_INTERACTION_YES_NO: u32 = 2;
+pub const URGAL_HOST_INTERACTION_OK_CANCEL: u32 = 3;
+pub const URGAL_HOST_INTERACTION_TEXT_MAX: usize = 64 * 1024;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalHostInteractionViewV1 {
+    pub struct_size: u32,
+    pub kind: u32,
+    pub default_first: u32,
+    pub reserved: u32,
+    pub request_id: u64,
+    pub generation: u64,
+    pub text_utf8: *const c_char,
+    pub text_len: usize,
+    pub caption_utf8: *const c_char,
+    pub caption_len: usize,
+}
+#[repr(C)]
+pub struct UrgalHostInteractionApiV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub enable: Option<unsafe extern "C" fn(*mut UrgalCoreInstance) -> i32>,
+    pub peek: Option<
+        unsafe extern "C" fn(*mut UrgalCoreInstance, *mut UrgalHostInteractionViewV1) -> i32,
+    >,
+    pub respond: Option<unsafe extern "C" fn(*mut UrgalCoreInstance, u64, u64, i32) -> i32>,
+}
+pub const URGAL_HOST_BITMAP_WORK_VERSION_1: u32 = 1;
+pub const URGAL_HOST_BITMAP_WORK_RETAINED: u32 = 1;
+pub const URGAL_HOST_BITMAP_WORK_DRAW: u32 = 2;
+#[repr(C)]
+pub struct UrgalHostBitmapWorkRequestV1 {
+    pub struct_size: u32,
+    pub kind: u32,
+    pub request_id: u64,
+    pub frame_index: u64,
+    pub width: u32,
+    pub height: u32,
+    pub draw_plan: *const UrgalRenderIrViewV1,
+    pub output_rgba8: *mut u8,
+    pub output_len: usize,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalHostBitmapWorkCallbacksV1 {
+    pub struct_size: u32,
+    pub reserved: u32,
+    pub user_data: *mut c_void,
+    pub execute:
+        Option<unsafe extern "C" fn(*mut c_void, *const UrgalHostBitmapWorkRequestV1) -> i32>,
+}
+#[repr(C)]
+pub struct UrgalHostBitmapWorkApiV1 {
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub enable: Option<
+        unsafe extern "C" fn(*mut UrgalCoreInstance, *const UrgalHostBitmapWorkCallbacksV1) -> i32,
+    >,
+}
+
 // SAFETY: `UrgalCoreApiV1` holds only immutable static C strings and function pointers.
 unsafe impl Sync for UrgalCoreApiV1 {}
 
@@ -589,5 +654,7 @@ mod tests {
         layout!(UrgalTextureProvenanceV1, 24, immutable_token, 8);
         layout!(UrgalRenderIrWithProvenanceV1, 72, provenance, 64);
         layout!(UrgalCoreApiV1, 136, last_error, 128);
+        layout!(UrgalHostInteractionViewV1, 64, text_utf8, 32);
+        layout!(UrgalHostInteractionApiV1, 32, respond, 24);
     }
 }

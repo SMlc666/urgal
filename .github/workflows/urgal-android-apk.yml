@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "Urgal or Entis APK, Bionic codecs, or an opt-in Siglus packaging audit"
+        description: "Urgal or Entis APK, Bionic codecs, Siglus packaging, or Ethornell playable preview"
         type: choice
-        options: [urgal, entis, bionic, siglus_packaging]
+        options: [urgal, entis, bionic, siglus_packaging, ethornell_preview]
         default: urgal
         required: true
       perf_probe:
@@ -39,6 +39,7 @@ jobs:
     outputs:
       urgal: ${{ steps.select.outputs.urgal }}
       siglus_packaging: ${{ steps.select.outputs.siglus_packaging }}
+      ethornell_preview: ${{ steps.select.outputs.ethornell_preview }}
       entis: ${{ steps.select.outputs.entis }}
       bionic: ${{ steps.select.outputs.bionic }}
       apk_matrix: ${{ steps.select.outputs.apk_matrix }}
@@ -48,13 +49,20 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Reject unsupported optional diagnostic combinations
-        if: github.event_name == 'workflow_dispatch' && inputs.saf_probe == true
+        if: github.event_name == 'workflow_dispatch'
         env:
           PACKAGE: ${{ inputs.package }}
           PERF_PROBE: ${{ inputs.perf_probe }}
+          SAF_PROBE: ${{ inputs.saf_probe }}
         run: |
-          test "$PACKAGE" = "siglus_packaging"
-          test "$PERF_PROBE" != "true"
+          set -euo pipefail
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            test "$PACKAGE" = "siglus_packaging"
+            test "$PERF_PROBE" != "true"
+          fi
+          if [[ "$PERF_PROBE" = "true" ]]; then
+            test "$PACKAGE" = "urgal"
+          fi
       - name: Match changed files and verify the routing policy
         id: select
         env:
@@ -72,9 +80,9 @@ jobs:
           fi
 
   debug-apk:
-    name: ${{ inputs.scope_json != '' && format('debug-apk ({0})', matrix.package) || 'debug-apk' }}
+    name: ${{ matrix.package == 'ethornell_preview' && 'Ethornell playable preview APK' || (inputs.scope_json != '' && format('debug-apk ({0})', matrix.package) || 'debug-apk') }}
     needs: route
-    if: ${{ (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true') && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+    if: ${{ (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true' || needs.route.outputs.ethornell_preview == 'true') && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -85,9 +93,11 @@ jobs:
       YOSUGA_GAME_DIR: ''
       YOSUGA_BUILD_JOBS: '3'
       SIGLUS_PACKAGING: ${{ matrix.package == 'siglus_packaging' }}
+      ETHORNELL_PREVIEW: ${{ matrix.package == 'ethornell_preview' }}
+      SAF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.saf_probe == true }}
     steps:
       - name: Authorize optional diagnostic build
-        if: github.event_name == 'workflow_dispatch' && (inputs.perf_probe == true || inputs.saf_probe == true || inputs.package == 'siglus_packaging')
+        if: github.event_name == 'workflow_dispatch' && (inputs.perf_probe == true || inputs.saf_probe == true || inputs.package == 'siglus_packaging' || inputs.package == 'ethornell_preview')
         env:
           PERF_PROBE: ${{ inputs.perf_probe }}
           SAF_PROBE: ${{ inputs.saf_probe }}
@@ -102,6 +112,10 @@ jobs:
           if [[ "$SAF_PROBE" = "true" ]]; then
             test "$SIGLUS_PACKAGING" = "true"
           fi
+          if [[ "$ETHORNELL_PREVIEW" = "true" ]]; then
+            test "$PERF_PROBE" != "true"
+            test "$SAF_PROBE" != "true"
+          fi
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -115,11 +129,14 @@ jobs:
             # The source checkout runs the strict guard again before generated files exist.
             bash tools/checkout_siglus_ci_source.sh
           fi
+          if [[ "$SAF_PROBE" = "true" || "$ETHORNELL_PREVIEW" = "true" ]]; then
+            bash tools/checkout_engine_ci_source.sh ethornell
+          fi
           python3 tools/prepare_entis.py
           apps/entis/godot_port/tools/install_ci_godot.sh
 
-      - name: Prepare Rust for the asset-free Siglus packaging audit
-        if: env.SIGLUS_PACKAGING == 'true'
+      - name: Prepare Rust for the asset-free native core packaging
+        if: env.SIGLUS_PACKAGING == 'true' || env.ETHORNELL_PREVIEW == 'true'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: '1.100.1'
@@ -160,6 +177,12 @@ jobs:
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             CARGO_TARGET_DIR="$RUNNER_TEMP/siglus-android-target" bash native/cores/siglus/build_android.sh
           fi
+          if [[ "$SAF_PROBE" = "true" || "$ETHORNELL_PREVIEW" = "true" ]]; then
+            CARGO_TARGET_DIR="$RUNNER_TEMP/ethornell-android-target" bash native/cores/ethornell/build_android.sh
+          fi
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            cmake --build native/build --target test_ethornell_core_bridge --parallel 2
+          fi
           python3 tools/prepare_entis_player.py --android-codec
           python3 tools/prepare_entis_player.py --android-codec --check
 
@@ -181,6 +204,10 @@ jobs:
             test "$SIGLUS_PACKAGING" = "true"
             test "$PERF_PROBE" != "true"
             suffix="-saf"
+          elif [[ "$ETHORNELL_PREVIEW" = "true" ]]; then
+            test "$SIGLUS_PACKAGING" != "true"
+            test "$PERF_PROBE" != "true"
+            suffix="-ethornell"
           elif [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             test "$PERF_PROBE" != "true"
             suffix="-siglus-packaging"
@@ -273,26 +300,42 @@ jobs:
             cargo build --locked --release --manifest-path native/cores/siglus/Cargo.toml \
               --features test-fixtures --bin siglus_fixture_gen --target-dir "$fixture_target"
             python3 -B tools/android_saf_probe/stage_fixture.py \
-              --fixture-generator "$fixture_target/release/siglus_fixture_gen" --out "$saf_fixture"
+              --fixture-generator "$fixture_target/release/siglus_fixture_gen" --out "$saf_fixture" \
+              --ethornell-fixture-generator native/build/test_ethornell_core_bridge \
+              --ethornell-tone third_party/ethornell-rs/crates/ethornell-vm/testdata/sine-440hz-10007-frames.ogg
             python3 -B tools/android_saf_probe/stage_export.py stage \
               --project "$GITHUB_WORKSPACE" --backup "$saf_backup" \
               --manifest "$saf_fixture/fixture_manifest.json"
             godot --import
           fi
-          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
-            test -s native/bin/android/arm64-v8a/liburgal_siglus_core.so
+          if [[ "$ETHORNELL_PREVIEW" = "true" ]]; then
+            cp -- export_presets.cfg "$preset_backup"
+            python3 - <<'PY'
+          from pathlib import Path
+          from tools.android_saf_probe.stage_export import ethornell_preview_preset
+          preset = Path("export_presets.cfg")
+          preset.write_text(ethornell_preview_preset(preset.read_text(encoding="utf-8")), encoding="utf-8")
+          PY
+          fi
+          if [[ "$SIGLUS_PACKAGING" = "true" || "$ETHORNELL_PREVIEW" = "true" ]]; then
             if grep -Fxq '[dependencies]' urgal.gdextension; then
               echo "Unexpected Android dependency block in the stock export" >&2
               exit 1
             fi
             cp -- urgal.gdextension "$extension_backup"
-            cat >> urgal.gdextension <<'SIGLUS_DEPS'
-
-          [dependencies]
-          android.debug.arm64 = {
-              "res://native/bin/android/arm64-v8a/liburgal_siglus_core.so": ""
-          }
-          SIGLUS_DEPS
+            {
+              printf '\n[dependencies]\nandroid.debug.arm64 = {\n'
+              if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+                test -s native/bin/android/arm64-v8a/liburgal_siglus_core.so
+                printf '    "res://native/bin/android/arm64-v8a/liburgal_siglus_core.so": ""'
+              fi
+              if [[ "$SAF_PROBE" = "true" || "$ETHORNELL_PREVIEW" = "true" ]]; then
+                test -s native/bin/android/arm64-v8a/liburgal_ethornell_core.so
+                if [[ "$SIGLUS_PACKAGING" = "true" ]]; then printf ',\n'; fi
+                printf '    "res://native/bin/android/arm64-v8a/liburgal_ethornell_core.so": ""'
+              fi
+              printf '\n}\n'
+            } >> urgal.gdextension
           fi
           godot --export-debug "Android ARM64" "$apk"
           restore_saf
@@ -313,6 +356,9 @@ jobs:
           if [[ "$SAF_PROBE" = "true" ]]; then
             grep -Fx "application-label:'Urgal SAF Preview'" "$tmp/badging"
             audit_mode=(--saf-manifest "$saf_fixture/fixture_manifest.json")
+          elif [[ "$ETHORNELL_PREVIEW" = "true" ]]; then
+            grep -Fx "application-label:'Urgal Ethornell Preview'" "$tmp/badging"
+            audit_mode=(--ethornell-preview)
           elif [[ "$PERF_PROBE" = "true" ]]; then
             grep -Fx "application-label:'Urgal Perf Preview'" "$tmp/badging"
             audit_mode=(--perf)
@@ -322,7 +368,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$tmp/manifest.xml"
           python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk" "${audit_mode[@]}"
-          python3 - "$apk" "$PERF_PROBE" "$SAF_PROBE" <<'PY'
+          python3 - "$apk" "$PERF_PROBE" "$SAF_PROBE" "$ETHORNELL_PREVIEW" <<'PY'
           import io, struct, sys, zipfile
 
           with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -351,6 +397,8 @@ jobs:
               raise SystemExit("Packaged local performance feature does not match the dispatch input")
           if (b"urgal_saf_probe" in features) != (sys.argv[3] == "true"):
               raise SystemExit("Packaged SAF diagnostic feature does not match the dispatch input")
+          if (b"urgal_ethornell_saf_preview" in features) != (sys.argv[4] == "true"):
+              raise SystemExit("Packaged playable Ethornell feature does not match the selected lane")
           expected_main = (b"res://diagnostics/android_saf_probe/screen.tscn" if sys.argv[3] == "true"
                            else b"res://scenes/urgal_main.tscn")
           if main_scene != expected_main:
@@ -372,10 +420,13 @@ jobs:
             echo "Optional local Hy performance probe feature enabled. No device run performed." >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$SAF_PROBE" = "true" ]]; then
-            echo "Separate SAF debug APK and generated fixture packaged. Actual content provider, cursor, native CPU and device acceptance still require the handset." >> "$GITHUB_STEP_SUMMARY"
+            echo "Separate Siglus/Ethornell SAF debug APK and generated fixtures packaged. Actual JNI/provider, detached native reads, touch, presentation, audio and device acceptance still require the handset." >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             echo "Siglus ARM64 library packaged and audited; no Android dynamic load, SAF, audio, or device run performed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$ETHORNELL_PREVIEW" = "true" ]]; then
+            echo "Ordinary bookshelf Ethornell SAF playable preview: distinct app and audited ARM64 native core. Real selected-tree JNI, touch, audio and rendering await handset acceptance." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
 

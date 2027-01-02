@@ -114,3 +114,29 @@ paths; no shared offset, full-archive copy or libc access to a URI.
 - `addons/urgal_core/render/render_backend.gd` (`UrgalRenderBackend`) probes active backend capabilities (`vulkan_mobile` vs `gl_compatibility` vs `headless`).
 - **Siglus**: Automatically selects `RENDER_MODE_RENDER_IR` (Vulkan `RenderingDevice` GPU backend) when the native `UrgalCoreHost` Render IR texture transfer bridge (`get_render_ir_texture_*` with content-addressed FNV-1a cache) and Vulkan RD are ready, and automatically falls back to `RENDER_MODE_CPU_FRAMEBUFFER` on OpenGL ES 3, headless, or RD init failure.
 - **Filter Chain**: Routes `VN-SR C08/C12/C16` (7-pass fused `shaders/vnsr-mrt/`) and `Anime4K CNN M/L` through GPU-resident `UrgalRdComputeFilter` (100% render-thread-owned main `RenderingDevice` creation/dispatch/disposal + `Texture2DRD` zero-readback GLSL 450 Compute, verified under `--render-thread separate`), with Plan-Before-Allocate VRAM budget enforcement and automatic runtime fallback to `shaders/vnsr/` single-output multi-pass `SubViewport` execution on OpenGL ES 3 or RD error.
+
+
+## Ethornell / BGI playable Android preview
+
+Install the separately named `Urgal-Preview-debug-ethornell.apk` from the
+**Ethornell playable preview APK** Android CI artifact. Verify the supplied
+SHA256SUMS first if desired. This ARM64 debug package is a separate app
+(`org.urgal.player.preview.ethornell`), so it does not overwrite ordinary
+Urgal or its data. Android 8.0+ and a seekable document provider are required.
+Each CI build uses an ephemeral debug signing key; a later differently signed
+preview cannot replace the earlier one directly (preserve your preview saves
+before removing the old test app).
+
+Open its ordinary bookshelf, use the system game-folder picker, choose the
+already-extracted exact game directory containing `system.arc` or a supported
+language-specific System archive, and tap play. The selected tree is read
+through the persisted read-only grant, acquired during ordinary launch; the
+native core opens each seekable archive independently, with no whole-game
+copy or broad storage permission. Saves and installed physical patch overlays
+remain in this app's private storage. Unsupported patch kinds and nonseekable
+or unknown-length documents are explicitly refused.
+
+This is a playable **preview for device verification**, not a stock-title or
+handset certification. First check actual boot, first visible image, tap to
+advance, audio and saving/reopening; test longer play and animations before
+treating it as accepted.

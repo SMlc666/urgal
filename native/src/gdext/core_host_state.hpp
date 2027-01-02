@@ -4,6 +4,7 @@
 #include "urgal_core_api.h"
 #include "urgal_reader.hpp"
 #include "urgal_local_save_writer.hpp"
+#include "urgal_local_owned_read.hpp"
 
 #include <atomic>
 #include <deque>
@@ -51,6 +52,15 @@ struct VfsReadProvider {
     virtual int32_t stat(const std::string& relative, UrgalVfsStat& out) = 0;
     virtual int32_t read_dir(const std::string& relative, VfsEntries& out) = 0;
     virtual int32_t open(const std::string& relative, Reader::Ptr& out) = 0;
+    // Optional: detach a regular native descriptor, never a provider callback.
+    virtual int32_t open_owned(const std::string&, local_vfs::OwnedNativeRead&) {
+        return URGAL_VFS_OWNED_READ_UNSUPPORTED;
+    }
+};
+
+struct BitmapWorkProvider {
+    virtual ~BitmapWorkProvider() = default;
+    virtual int32_t execute(const UrgalHostBitmapWorkRequestV1& request) = 0;
 };
 
 struct HostVfsFile {
@@ -72,6 +82,11 @@ void init_host_tables(UrgalCoreHostInstance* host);
 // is copied and released inside its native method; no view escapes to Godot.
 struct UrgalCoreHostInstance {
     const UrgalCoreApiV1* api = nullptr;
+    const UrgalHostInteractionApiV1* interaction_api = nullptr;
+    const UrgalHostBitmapWorkApiV1* bitmap_work_api = nullptr;
+    std::unique_ptr<core_host::BitmapWorkProvider> bitmap_work_provider;
+    bool interactions_enabled = false;
+    bool interaction_pending = false;
     UrgalCoreInstance* core_instance = nullptr;
     std::string last_error;
     std::string game_dir;

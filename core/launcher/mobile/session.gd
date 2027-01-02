@@ -140,18 +140,26 @@ func _play(path: String) -> void:
 		return
 	var patch_opts := library.store.get_patch_options(path, library.read_root)
 	var filter_chain := library.store.get_effective_filter_chain(path)
+	# Native SAF opens require the persisted read permission during boot.
+	# Stage permission without committing the selected-root/shelf metadata.
+	var stage: Dictionary = library.grants.stage_tree(path)
+	if not bool(stage.get("ok", false)):
+		library.show_error(String(stage.get("error", "无法保留目录读取权限。")))
+		return
+	var token := int(stage["token"])
 	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts, filter_chain, _compute_game_bounds())
 	if not result.ok:
-		library.show_error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
+		var cleanup: String = library.grants.rollback_staged_tree(token)
+		library.show_error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。") + cleanup)
 		return
-	# Commit only after a real launch. Failed persistence leaves the prior
-	# grant unchanged and retires the candidate rather than presenting it.
-	var reason: String = library.grants.remember_tree(path)
+	# Commit only after a real launch. On refusal close the candidate
+	# provider/player before withdrawing any permission this launch acquired.
+	var reason: String = library.grants.commit_staged_tree(token)
 	if not reason.is_empty():
 		_rollback = true
 		host.stop_game()
 		_rollback = false
-		library.show_error(reason)
+		library.show_error(reason + String(library.grants.rollback_staged_tree(token)))
 		return
 	var det: Dictionary = result.get("detection", {})
 	var title := String(det.get("title", ""))
@@ -221,8 +229,9 @@ func should_close_session(engine: UrgalEngine) -> bool:
 	return true
 
 
-func returned() -> void:
+func returned(problem := "") -> void:
 	_persist_playtime(true)
+	var returning_path := _active_path
 	_active_path = ""
 	_session_accum_ms = 0
 	_foreground = false
@@ -237,7 +246,10 @@ func returned() -> void:
 	_orientation(false)
 	library.show()
 	if not _rollback:
-		library.reload()
+		if problem.is_empty():
+			library.reload()
+		else:
+			library.present_runtime_error(returning_path, problem)
 
 
 func _compute_game_bounds() -> Rect2:
@@ -259,6 +271,7 @@ func _notification(what: int) -> void:
 	if not is_node_ready() or not is_inside_tree():
 		return
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if host.has_host_interaction(): return # Require an explicit visible choice.
 		if host.active_engine != null:
 			_back_dispatch_frame = Engine.get_process_frames()
 			if overlay != null:

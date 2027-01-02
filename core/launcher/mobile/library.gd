@@ -114,6 +114,29 @@ func reload() -> void:
 			show_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
+# A running engine's failure is not evidence that Android revoked its read
+# grant. The exact committed owner is already validated; no reload worker may
+# overwrite this error or transiently describe a valid directory as revoked.
+func present_runtime_error(path: String, reason: String) -> void:
+	current = "" if grants == null else grants.selected_root()
+	candidate = ""
+	freshly_picked = false
+	_last_title = ""
+	_last_engine_id = ""
+	if not path.is_empty() and path == current and grants != null and grants.has_read_grant(path):
+		candidate = path
+		var entry := store.get_game(path)
+		_last_title = String(entry.get("title", ""))
+		_last_engine_id = String(entry.get("engine_id", ""))
+	_present()
+	if candidate.is_empty() and not current.is_empty():
+		# A failed query is not proof of revocation either. Actual admission
+		# still requires a verified grant before the next normal launch.
+		_set_status_badge("SAF 授权待核实", "warn")
+	_rebuild_shelf()
+	show_error(reason)
+
+
 func refresh_grants() -> void:
 	if _busy or _picker:
 		return
@@ -358,7 +381,7 @@ func _validate(path: String, launch := false, picked := false) -> void:
 	_checking_path = path
 	_checking_picker = picked
 	_launch_after_check = launch
-	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path))) != OK:
+	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path), false)) != OK:
 		show_error("无法检查文件夹，请重试。")
 
 
@@ -366,12 +389,19 @@ func _process(_delta: float) -> void:
 	if not _check.is_started() or _check.is_alive():
 		return
 	var result: Variant = _check.wait_to_finish()
+	# The worker just recognized the installation. Verify the selected
+	# adapter's actual platform/runtime capability before presenting it or
+	# emitting play_requested. No persisted-grant mutation happens here.
+	if result is Dictionary and result.get("ok", false):
+		var capability := registry.verify_mobile_runtime(String(result.get("runtime_factory", result.get("engine_id", ""))))
+		if not bool(capability.get("ok", false)):
+			result = capability
 	if not result is Dictionary or not result.get("ok", false):
 		if _checking_path == candidate:
 			candidate = ""
 			freshly_picked = false
 			_present()
-		show_error(result.reason if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
+		show_error(String(result.get("reason", "无法检查游戏的运行条件。")) if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
 		return
 	candidate = _checking_path
 	freshly_picked = _checking_picker

@@ -5,8 +5,21 @@ extends RefCounted
 ## grants intact when switching games and releasing only when explicitly removed.
 # The standalone asset-free entry points run without an editor class cache.
 const ResourcePath := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
+const JavaValue := preload("android_java_value.gd")
 const READ_GRANT := 1 # Android Intent.FLAG_GRANT_READ_URI_PERMISSION
+const MAX_GRANTS := 1024
+const GRANT_UNKNOWN := -1
+const GRANT_ABSENT := 0
+const GRANT_PRESENT := 1
 var path: String
+
+# The normal mobile host stages exactly one launch on its scene thread.
+# Authority and selected-root/library metadata have different lifetimes.
+var _stage_serial := 0
+var _stage_token := 0
+var _stage_uri := ""
+var _stage_acquired := false
+var _cleanup_pending := false
 
 
 func _init(p_path := "user://urgal-source.cfg") -> void:
@@ -105,25 +118,56 @@ static func _java_uri(uri: String) -> Variant:
 	return uri_class.parse(uri) if uri_class != null else null
 
 
-static func _collect_persisted_read_grants(resolver: Variant) -> Dictionary:
+static func _java_bridge() -> Variant:
+	return Engine.get_singleton("JavaClassWrapper") if Engine.has_singleton("JavaClassWrapper") else null
+
+
+static func _java_failed() -> bool:
+	var java: Variant = _java_bridge()
+	return java == null or java.get_exception() != null
+
+
+## Unknown permission state is not proof that no prior grant existed.
+static func _query_persisted_read_grants(resolver: Variant, java: Variant) -> Variant:
 	var result := {}
-	if resolver == null:
-		return result
+	if resolver == null or java == null:
+		return null
 	var permissions: Variant = resolver.getPersistedUriPermissions()
-	if permissions == null:
-		return result
+	if permissions == null or java.get_exception() != null:
+		return null
 	var cursor: Variant = permissions.iterator()
-	if cursor == null:
-		return result
-	while cursor.hasNext():
+	if cursor == null or java.get_exception() != null:
+		return null
+	for i in range(MAX_GRANTS + 1):
+		var more: Variant = JavaValue.boolean(cursor.hasNext())
+		if java.get_exception() != null or not more is bool:
+			return null
+		if not more:
+			return result
+		if i == MAX_GRANTS:
+			return null
 		var permission: Variant = cursor.next()
-		if permission != null and permission.isReadPermission():
-			var granted: Variant = permission.getUri()
-			if granted != null:
-				var uri := str(granted.toString())
-				if ResourcePath.is_tree(uri):
-					result[uri] = true
-	return result
+		if permission == null or java.get_exception() != null:
+			return null
+		var readable: Variant = JavaValue.boolean(permission.isReadPermission())
+		if java.get_exception() != null or not readable is bool:
+			return null
+		if not readable:
+			continue
+		var granted: Variant = permission.getUri()
+		if granted == null or java.get_exception() != null:
+			return null
+		var uri: Variant = granted.toString()
+		if java.get_exception() != null or not uri is String:
+			return null
+		if ResourcePath.is_tree(uri):
+			result[uri] = true
+	return null
+
+
+static func _collect_persisted_read_grants(resolver: Variant) -> Dictionary:
+	var grants: Variant = _query_persisted_read_grants(resolver, _java_bridge())
+	return grants if grants is Dictionary else {}
 
 
 static func _already_persisted(resolver: Variant, uri: String) -> bool:
@@ -134,26 +178,109 @@ func persisted_read_grants() -> Dictionary:
 	return _collect_persisted_read_grants(_resolver())
 
 
+func _permission_state(uri: String) -> int:
+	var grants: Variant = _query_persisted_read_grants(_resolver(), _java_bridge())
+	if not grants is Dictionary:
+		return GRANT_UNKNOWN
+	return GRANT_PRESENT if grants.has(uri) else GRANT_ABSENT
+
+
 func has_read_grant(uri: String) -> bool:
+	return ResourcePath.is_tree(uri) and _permission_state(uri) == GRANT_PRESENT
+
+
+# Transport-only operations; the actual launch transaction below decides
+# whether acquisition/release is necessary and when to commit metadata.
+func _take_read_permission(uri: String) -> String:
 	var resolver: Variant = _resolver()
-	return resolver != null and ResourcePath.is_tree(uri) and _already_persisted(resolver, uri)
+	var document: Variant = _java_uri(uri)
+	if resolver == null or document == null or _java_failed():
+		return "系统目录授权不可用。"
+	resolver.takePersistableUriPermission(document, READ_GRANT)
+	return "无法保留此目录的读取权限。请用系统文件选择器选本机目录。" if _java_failed() else ""
+
+
+func _release_read_permission(uri: String) -> bool:
+	if _permission_state(uri) == GRANT_ABSENT:
+		return true
+	var resolver: Variant = _resolver()
+	var document: Variant = _java_uri(uri)
+	if resolver == null or document == null or _java_failed():
+		return false
+	resolver.releasePersistableUriPermission(document, READ_GRANT)
+	return not _java_failed() and _permission_state(uri) == GRANT_ABSENT
+
+
+func _clear_stage() -> void:
+	_stage_token = 0
+	_stage_uri = ""
+	_stage_acquired = false
+	_cleanup_pending = false
+
+
+## Persist the exact selected tree before native initialization, but leave
+## the selected-root and all remembered library roles untouched.
+func stage_tree(uri: String) -> Dictionary:
+	if _stage_token != 0:
+		if not _cleanup_pending or not rollback_staged_tree(_stage_token).is_empty():
+			return {"ok": false, "error": "上次目录授权尚未结束，请重试。"}
+	if not ResourcePath.is_tree(uri):
+		return {"ok": false, "error": "系统目录授权不可用。"}
+	var before := _permission_state(uri)
+	if before not in [GRANT_ABSENT, GRANT_PRESENT]:
+		return {"ok": false, "error": "无法验证现有目录授权，请重试。"}
+	_stage_serial += 1
+	_stage_token = _stage_serial
+	_stage_uri = uri
+	_stage_acquired = false
+	if before == GRANT_ABSENT:
+		var reason := _take_read_permission(uri)
+		if not reason.is_empty():
+			_clear_stage()
+			return {"ok": false, "error": reason}
+		# A successful take after a qualified absence belongs to this
+		# operation, including the case where subsequent verification fails.
+		_stage_acquired = true
+		if _permission_state(uri) != GRANT_PRESENT:
+			var cleanup := rollback_staged_tree(_stage_token)
+			return {"ok": false, "error": "无法确认此次目录读取授权。" + cleanup}
+	return {"ok": true, "token": _stage_token}
+
+
+## A failed commit leaves the stage owned by the caller, so it may close
+## the booted player/provider before rolling back its new permission.
+func commit_staged_tree(token: int, make_active := true) -> String:
+	if token == 0 or token != _stage_token or _cleanup_pending:
+		return "目录授权事务已失效。"
+	if _permission_state(_stage_uri) != GRANT_PRESENT:
+		return "目录读取权限已失效。"
+	if not store_tree(_stage_uri, make_active):
+		return "无法保存目录选择。已取消本次启动。"
+	_clear_stage()
+	return ""
+
+
+## Stale tokens and pre-existing permissions are never released. Retain a
+## failed cleanup for a bounded retry when the next launch is attempted.
+func rollback_staged_tree(token: int) -> String:
+	if token == 0 or token != _stage_token:
+		return "目录授权事务已失效。"
+	_cleanup_pending = true
+	if _stage_acquired and not _release_read_permission(_stage_uri):
+		return "此次临时读取权限未能撤回，请重试。"
+	_clear_stage()
+	return ""
 
 
 func remember_tree(uri: String, make_active := true) -> String:
-	var resolver: Variant = _resolver()
-	var document: Variant = _java_uri(uri)
-	if resolver == null or document == null:
-		return "系统目录授权不可用。"
-	var existing := _already_persisted(resolver, uri)
-	if not existing:
-		resolver.takePersistableUriPermission(document, READ_GRANT)
-		if not _already_persisted(resolver, uri):
-			return "无法保留此目录的读取权限。请用系统文件选择器选本机目录。"
-	if not store_tree(uri, make_active):
-		if not existing:
-			resolver.releasePersistableUriPermission(document, READ_GRANT)
-		return "无法保存目录选择。原文件和存档都没有改动。"
-	return ""
+	var stage := stage_tree(uri)
+	if not stage.ok:
+		return String(stage.error)
+	var token := int(stage.token)
+	var reason := commit_staged_tree(token, make_active)
+	if not reason.is_empty():
+		reason += rollback_staged_tree(token)
+	return reason
 
 
 func remember_auxiliary_tree(uri: String) -> String:
@@ -171,7 +298,7 @@ func release_game_tree(uri: String, retain_permission: bool, fallback_games: Pac
 
 
 func _remove_tree_role(uri: String, retain_permission: bool, fallback_games: Variant = null) -> bool:
-	if not ResourcePath.is_tree(uri):
+	if not ResourcePath.is_tree(uri) or (_stage_token != 0 and uri == _stage_uri):
 		return false
 	var kept := remembered_trees()
 	if not retain_permission:

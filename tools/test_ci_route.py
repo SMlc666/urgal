@@ -177,7 +177,7 @@ class CiRoutes(unittest.TestCase):
                                              env={**os.environ, **env}, capture_output=True, text=True)
                     self.assertEqual(process.returncode, 0, process.stderr)
                     if mode == "emit" and group == "android":
-                        self.assertIn('apk_matrix=["urgal", "siglus_packaging"]', process.stdout)
+                        self.assertIn('apk_matrix=["urgal", "siglus_packaging", "ethornell_preview"]', process.stdout)
                 rejected = subprocess.run(["python3", "-B", str(POLICY.with_name("ci_route.py")),
                                            "emit", "--lane-group", group, "--require-full"],
                                           cwd=root, env={**os.environ, "CI_SCOPE_JSON": json.dumps(docs)},
@@ -187,7 +187,7 @@ class CiRoutes(unittest.TestCase):
     def test_full_pilot_apk_matrix_keeps_both_and_direct_selection_unchanged(self):
         for urgal in (False, True):
             for siglus in (False, True):
-                lanes = {"urgal": urgal, "siglus_packaging": siglus}
+                lanes = {"urgal": urgal, "siglus_packaging": siglus, "ethornell_preview": False}
                 expected = [name for name, enabled in lanes.items() if enabled]
                 self.assertEqual(apk_modes(lanes, reusable=True), expected)
                 self.assertEqual(apk_modes(lanes, reusable=False), expected[-1:])
@@ -1420,7 +1420,7 @@ class CiRoutes(unittest.TestCase):
         shared = public_plan(self.rules, "pull_request", "main",
                              ["addons/urgal_core/render/urgal_rd_affine_executor.gd"])
         self.assertTrue(shared["core"]["siglus"] and shared["core"]["ethornell"])
-        self.assertNotIn("ethornell_preview", shared["android"])
+        self.assertTrue(shared["android"]["ethornell_preview"])
         preview = copy.deepcopy(self.rules)
         preview["android"]["ethornell_preview"] = {
             "pull_request": {"branches": ["main"], "paths": ["engines/ethornell/**"]},
@@ -1612,14 +1612,32 @@ class CiRoutes(unittest.TestCase):
                          {"siglus_packaging"})
         self.assertEqual(self.selected("android", "pull_request",
                                        paths=["native/cores/host/src/vfs.rs"]),
-                         {"siglus_packaging"})
+                         {"siglus_packaging", "ethornell_preview"})
         self.assertEqual(self.selected("android", "pull_request",
                                        paths=["native/cores/build_android_core.sh"]),
-                         {"siglus_packaging"})
+                         {"siglus_packaging", "ethornell_preview"})
         self.assertEqual(self.selected("android", "pull_request", paths=["addons/urgal_core/engine/model.gd"]),
-                         {"urgal"})
+                         {"urgal", "ethornell_preview"})
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
                                        paths=["native/cores/siglus/build_android.sh"]), set())
+
+    def test_android_java_grant_boundary_reaches_all_consumers(self):
+        for path in ("addons/urgal_core/platform/android_java_value.gd",
+                     "addons/urgal_core/platform/android_tree_grant.gd"):
+            self.assertEqual(self.selected("android", "pull_request", paths=[path]),
+                             {"urgal", "ethornell_preview", "entis"})
+
+    def test_ethornell_preview_selects_both_ordinary_and_preview_when_needed(self):
+        self.assertEqual(self.selected("android", "workflow_dispatch", manual="ethornell_preview"),
+                         {"ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["engines/ethornell/ethornell_engine.gd"]),
+                         {"urgal", "ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["native/cores/ethornell/build_android.sh"]),
+                         {"ethornell_preview"})
+        self.assertEqual(self.selected("android", "pull_request", branch="experiment",
+                                       paths=["engines/ethornell/ethornell_engine.gd"]), set())
 
     def test_siglus_live_frontier_direct_dependencies_are_routed(self):
         # This is the real native/Godot lane; the generic runtime lane skips

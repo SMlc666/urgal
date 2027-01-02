@@ -92,3 +92,32 @@ The asset-free desktop tests use a generated provider, real Godot
 integration still needs its own provider/grant checks, distinct failure and
 empty-directory handling, a validated seekable descriptor, and generated
 on-platform acceptance before the launcher enables `content://`.
+
+
+## Optional host messages
+
+An engine need not implement a message UI in its own renderer. A resident
+core may export the independent `urgal_core_get_host_interaction_api(1)`
+table from that same module; older V1 and input-observation tails retain
+their layouts. The ordinary scene host explicitly enables it before its
+first native step. Missing/invalid optional tables do not prevent loading a
+legacy core, and an unnegotiated message still fails explicitly. A valid
+pending view is bounded UTF-8 plus an instance-owned request ID and
+generation; the native bridge copies it immediately. A pending frame's
+clock/input do not advance, and only an explicit visible choice for the
+current HostedSession may complete its continuation. Destroying the session
+discards the unanswered request, never invents a response. No prompt text
+is logged or serialized into a comparison or diagnostic artifact.
+
+The current Ethornell implementation covers BP 0x78 Yes/No (the actual
+confirmation opcode, not an incidental preceding native call), BP 0x79
+acknowledgement and source-confirmed UserB0:80/81/82 (acknowledgement,
+Yes/No, or typed OK/Cancel). Native default-button flags set focus only,
+never an answer. The real authored bridge exercises both choices/defaults
+and stale/cross-thread/borrowed-view refusals for these forms. The ordinary
+launcher fixture verifies actual Viewport clicks, pre-held activation
+release, exact frame and clock pause, owner replacement and save branches;
+the existing graphical gate additionally requires full resident GPU RGBA
+and zero CPU submission for both response branches. File-retry and
+structured input/selection/date/segmented/modeless dialogs remain distinct
+unsupported capabilities; they must not be silently mapped to Yes/No.

@@ -1,6 +1,7 @@
 // Asset-free test of the actual production host-owned resource descriptor API.
 #include "core_host_state.hpp"
 #include "urgal_local_vfs_path.hpp"
+#include "fixture_document_provider.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +15,9 @@
 #else
 # include <fcntl.h>
 # include <unistd.h>
+# if defined(__linux__)
+#  include <sys/wait.h>
+# endif
 #endif
 
 namespace {
@@ -164,6 +168,10 @@ void test_lifecycle_and_policy(const fs::path& root) {
 
         host.read_provider = std::make_unique<UnsupportedProvider>();
         auto* provider = static_cast<UnsupportedProvider*>(host.read_provider.get());
+        Descriptor patch;
+        assert(acquire(host, "asset", patch) == 0 && patch.read() == "patch");
+        assert(provider->calls == 0);
+        host.overlay_dir.clear();
         assert(acquire(host, "asset", denied) == URGAL_VFS_OWNED_READ_UNSUPPORTED);
         assert(provider->calls == 0);
         host.reset_vfs_session();
@@ -177,6 +185,124 @@ void test_lifecycle_and_policy(const fs::path& root) {
     a.join();
     b.join();
 }
+
+using urgal::test::FixtureProvider;
+
+void test_provider_projection(const fs::path& root) {
+    const auto base = root / "delegated";
+    const auto overlay = root / "delegated-overlay";
+    const auto save = root / "delegated-save";
+    write(base / "asset", "base");
+    write(base / "original", "original");
+    write(base / "source" / "hidden", "hidden-base");
+    write(base / "tree" / "lower", "lower");
+    write(base / "shadow_dir", "base-file");
+    write(base / "shadow_file" / "lower", "base-dir");
+    write(base / "@save" / "slot", "wrong");
+    write(overlay / "asset", "patch");
+    write(overlay / "tree" / "upper", "upper");
+    write(overlay / "source" / "exposed", "virtual");
+    write(overlay / "shadow_dir" / "item", "overlay-dir");
+    write(overlay / "shadow_file", "overlay-file");
+    write(save / "slot", "save");
+    Descriptor retained;
+    {
+        UrgalCoreHostInstance host;
+        host.game_dir = std::string(urgal::gdext::core_host::kProviderGameRoot);
+        host.overlay_dir = to_utf8(overlay);
+        host.save_dir = to_utf8(save);
+        host.base_exclusions = {"source"};
+        auto provider = std::make_unique<FixtureProvider>(base);
+        auto* observed = provider.get();
+        host.read_provider = std::move(provider);
+        init_host_tables(&host);
+        auto& vfs = host.vfs.owned_read.base;
+        const auto read_legacy = [&](const char* name) {
+            UrgalVfsFileHandle h{};
+            assert(vfs.open_read(vfs.ctx, name, &h) == 0);
+            uint8_t buffer[32]{};
+            const auto n = vfs.file_read(vfs.ctx, h, buffer, sizeof(buffer));
+            assert(n >= 0);
+            vfs.file_close(vfs.ctx, h);
+            return std::string(reinterpret_cast<const char*>(buffer), static_cast<size_t>(n));
+        };
+        assert(read_legacy("asset") == "patch" && observed->opens == 0);
+        assert(read_legacy("original") == "original" && observed->opens == 1);
+        assert(read_legacy("@save/slot") == "save" && observed->opens == 1);
+        UrgalVfsStat info{};
+        assert(vfs.stat(vfs.ctx, "asset", &info) == 0 && (info.flags & URGAL_VFS_FLAG_FROM_OVERLAY_PATCH));
+        assert(vfs.stat(vfs.ctx, "original", &info) == 0 && info.size_bytes == 8);
+        assert(vfs.stat(vfs.ctx, "source/hidden", &info) == -ENOENT);
+        assert(vfs.stat(vfs.ctx, "source/exposed", &info) == 0);
+        using Names = std::vector<std::string>;
+        const auto collect = [](void* ctx, const char* name, uint32_t len, uint32_t) -> int32_t {
+            static_cast<Names*>(ctx)->emplace_back(name, len);
+            return 0;
+        };
+        const auto list = [&](const char* path, int32_t expected) {
+            Names names;
+            assert(vfs.read_dir(vfs.ctx, path, collect, &names) == expected);
+            std::sort(names.begin(), names.end());
+            return names;
+        };
+        assert(list("", 0) == Names({"asset", "original", "shadow_dir", "shadow_file", "source", "tree"}));
+        assert(list("tree", 0) == Names({"lower", "upper"}));
+        assert(list("source", 0) == Names({"exposed"}));
+        assert(list("shadow_dir", 0) == Names({"item"}));
+        assert(list("shadow_file", -ENOTDIR).empty());
+        assert(list("@save", 0) == Names({"slot"}));
+        observed->malformed = true;
+        assert(list("", -EIO).empty());
+        observed->malformed = false;
+        observed->denied = true;
+        assert(list("", -EACCES).empty()); // not a partial overlay-only inventory
+        observed->denied = false;
+        Descriptor refuse;
+        assert(acquire(host, "source/hidden", refuse) == -ENOENT);
+        assert(acquire(host, "@save/slot", refuse) == -EPERM);
+        assert(acquire(host, "original", retained) == 0);
+        host.reset_vfs_session();
+    }
+    // The worker's independently owned read remains valid after host/provider teardown.
+    std::thread worker([&] { assert(retained.read() == "original"); retained.close(); });
+    worker.join();
+}
+
+#if !defined(_WIN32)
+void test_borrowed_descriptor(const fs::path& root) {
+    using namespace urgal::local_vfs;
+    const auto path = root / "borrowed";
+    write(path, "source");
+    const int original = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    assert(original >= 0);
+    OwnedNativeRead out;
+    assert(duplicate_borrowed_resource(original, 7, out) == -EIO && out.empty());
+    assert(::lseek(original, 3, SEEK_SET) == 3);
+    assert(duplicate_borrowed_resource(original, 6, out) == 0 && out.fd != original);
+    assert(::fcntl(out.fd, F_GETFD) & FD_CLOEXEC);
+    assert(::close(original) == 0);
+    char bytes[6]{};
+    assert(::read(out.fd, bytes, sizeof(bytes)) == 6 && std::string(bytes,6) == "source");
+    const int writable = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    assert(writable >= 0);
+    OwnedNativeRead bad;
+    assert(duplicate_borrowed_resource(writable, 6, bad) == URGAL_VFS_OWNED_READ_UNSUPPORTED && bad.empty());
+    ::close(writable);
+    int pipefd[2];
+    assert(::pipe(pipefd) == 0);
+    assert(duplicate_borrowed_resource(pipefd[0], 0, bad) == URGAL_VFS_OWNED_READ_UNSUPPORTED && bad.empty());
+    ::close(pipefd[0]); ::close(pipefd[1]);
+    const auto large = root / "borrowed-large";
+    const auto offset = (int64_t{1} << 31) + 13;
+    const int writer = ::open(large.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    assert(writer >= 0 && ::lseek(writer, offset, SEEK_SET) == offset && ::write(writer, "!", 1) == 1);
+    ::close(writer);
+    const int fd = ::open(large.c_str(), O_RDONLY | O_CLOEXEC);
+    assert(fd >= 0 && duplicate_borrowed_resource(fd, static_cast<uint64_t>(offset + 1), bad) == 0);
+    ::close(fd);
+    assert(::lseek(bad.fd, offset, SEEK_SET) == offset && ::read(bad.fd, bytes, 1) == 1 && bytes[0] == '!');
+}
+#endif
 
 void test_symlinks_and_replacement(const fs::path& root) {
     const auto base = root / "link-base";
@@ -369,13 +495,97 @@ void test_save_writer_lease(const fs::path& root) {
 #endif
 }
 
+#if defined(__linux__) && defined(O_PATH)
+void test_search_only_save_ancestor(const fs::path& root) {
+    // Android's app-private files are reached through parents that the app
+    // may search but cannot list. Reproduce real Unix permissions with the
+    // unprivileged test process (no chmod of any external/user directory).
+    if (::geteuid() == 0) {
+        std::puts("SEARCH_ONLY_SAVE_ANCESTOR=NOT_RUN_ROOT");
+        return;
+    }
+    const auto ancestor = root / "search-only";
+    const auto save = ancestor / "private" / "saves";
+    const auto other = ancestor / "private" / "other";
+    fs::create_directories(save);
+    fs::create_directory(other);
+    struct RestoreMode {
+        fs::path path;
+        ~RestoreMode() { assert(::chmod(path.c_str(), S_IRWXU) == 0); }
+    } restore{ancestor};
+    assert(::chmod(ancestor.c_str(), S_IXUSR) == 0);
+    errno = 0;
+    const int cannot_list = ::open(ancestor.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    assert(cannot_list == -1 && errno == EACCES);
+    urgal::local_vfs::CheckedPath checked;
+    assert(urgal::local_vfs::checked_absolute(to_utf8(save), false, checked) == 0 &&
+           fs::is_directory(checked.status) && checked.path == save);
+    urgal::local_vfs::OwnedNativeRead directory;
+    const auto descriptor_rc = urgal::local_vfs::open_owned_directory(save, directory);
+    if (descriptor_rc != 0) {
+        std::fprintf(stderr, "Search-only ancestor directory descriptor returned %d\n", descriptor_rc);
+    }
+    assert(descriptor_rc == 0 && !directory.empty());
+    assert((::fcntl(directory.fd, F_GETFL) & O_PATH) == 0); // real final directory for flock
+    struct stat info{};
+    assert(::fstat(directory.fd, &info) == 0 && S_ISDIR(info.st_mode));
+    UrgalCoreHostInstance first, second, separate;
+    for (auto* host : {&first, &second, &separate}) init_host_tables(host);
+    first.save_dir = second.save_dir = to_utf8(save);
+    separate.save_dir = to_utf8(other);
+    uint64_t token = 0, refused = 999, unrelated = 0;
+    assert(first.vfs.acquire_save_writer(&first, &token) == 0 && token);
+    assert(second.vfs.acquire_save_writer(&second, &refused) == URGAL_VFS_SAVE_WRITER_BUSY && refused == 0);
+    assert(separate.vfs.acquire_save_writer(&separate, &unrelated) == 0 && unrelated);
+    // Independent process opens its own directory descriptor. The inherited
+    // parent lock stays alive while the competing process is denied.
+    const pid_t child = ::fork();
+    assert(child >= 0);
+    if (child == 0) {
+        UrgalCoreHostInstance competitor;
+        init_host_tables(&competitor);
+        competitor.save_dir = to_utf8(save);
+        uint64_t candidate = 123;
+        const auto rc = competitor.vfs.acquire_save_writer(&competitor, &candidate);
+        ::_exit(rc == URGAL_VFS_SAVE_WRITER_BUSY && candidate == 0 ? 0 : 1);
+    }
+    int status = 0;
+    assert(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    const uint8_t bytes[] = {'s', 'a', 'v', 'e'};
+    assert(first.vfs.owned_read.base.write_all(&first, "@save/slot", bytes, sizeof(bytes)) == 0);
+    assert(std::distance(fs::directory_iterator(save), fs::directory_iterator{}) == 1);
+    assert(first.vfs.release_save_writer(&first, token) == 0);
+    assert(second.vfs.acquire_save_writer(&second, &token) == 0 && token);
+    second.destroy_instance();
+    assert(first.vfs.acquire_save_writer(&first, &token) == 0 && token);
+    assert(first.vfs.release_save_writer(&first, token) == 0);
+    assert(separate.vfs.release_save_writer(&separate, unrelated) == 0);
+    // Reject a linked descendant rather than canonicalizing arbitrary
+    // aliases while walking through the search-only parent.
+    const auto link = ancestor / "private" / "link";
+    fs::create_directory_symlink(save, link);
+    first.save_dir = to_utf8(link);
+    assert(first.vfs.acquire_save_writer(&first, &refused) != 0 && refused == 0);
+    urgal::local_vfs::OwnedNativeRead rejected;
+    assert(urgal::local_vfs::open_owned_directory(link, rejected) != 0 && rejected.empty());
+    std::puts("SEARCH_ONLY_SAVE_ANCESTOR=PASS EXCLUSIVE_PROCESS_REACQUIRE NO_LINK NO_ARTIFACT");
+}
+#endif
+
 } // namespace
 
 int main() {
     Scratch scratch;
     test_lifecycle_and_policy(scratch.root);
+    test_provider_projection(scratch.root);
+#if !defined(_WIN32)
+    test_borrowed_descriptor(scratch.root);
+#endif
     test_symlinks_and_replacement(scratch.root);
     test_exact_base_projection(scratch.root);
     test_save_writer_lease(scratch.root);
+#if defined(__linux__) && defined(O_PATH)
+    test_search_only_save_ancestor(scratch.root);
+#endif
     std::puts("[PASS] Native owned-read descriptor lifetime, overlay, writer lease and legacy VFS contracts");
 }

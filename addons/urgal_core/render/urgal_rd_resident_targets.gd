@@ -117,6 +117,14 @@ func allocate(size: Vector2i, color_attachment := false, direct_storage := false
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 	format.usage_bits |= RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT if color_attachment \
 		else RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	# The same resident color attachment can receive ordered exact bitmap
+	# kernels as storage access on capable devices. Keep ordinary hardware
+	# raster targets available on a device without this optional usage pair.
+	var storage_usage := format.usage_bits | RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	var mixed_storage := color_attachment and _rd.texture_is_format_supported_for_usage(format.format,storage_usage)
+	if mixed_storage: format.usage_bits = storage_usage
+	var retained_copy:=color_attachment and mixed_storage and _rd.texture_is_format_supported_for_usage(format.format,format.usage_bits|RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT)
+	if retained_copy:format.usage_bits|=RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	if direct_storage:
 		if not direct_storage_supported(): return RID()
 		format.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
@@ -131,7 +139,7 @@ func allocate(size: Vector2i, color_attachment := false, direct_storage := false
 		if not framebuffer.is_valid():
 			_rd.free_rid(rid)
 			return RID()
-	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer, "observable": false, "direct_storage": direct_storage, "loan": null}
+	_targets[rid] = {"size": size, "generation": 0, "framebuffer": framebuffer, "mixed_storage": mixed_storage, "retained_copy":retained_copy, "observable": false, "direct_storage": direct_storage, "loan": null}
 	return rid
 
 
@@ -180,6 +188,29 @@ func framebuffer(target: RID, size: Vector2i, generation: int) -> RID:
 	return _targets[target].framebuffer if accepts(target, size, generation) else RID()
 
 
+## Borrow only the exact tracked framebuffer/texture pair on this owner.
+func storage_attachment(target: RID, framebuffer: RID) -> RID:
+	if not _owns_main_graph() or not _targets.has(target): return RID()
+	var entry: Dictionary = _targets[target]
+	return target if entry.framebuffer == framebuffer and entry.mixed_storage else RID()
+
+
+## A destination-reading affine pass uses this exact caller-owned spare
+## color/storage attachment, never another owner's target or an old generation.
+func prefix_attachment_valid(target: RID, framebuffer: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:
+	return batch != null and batch == _storage_batch and batch.owns_global_graph(_rd) \
+		and accepts(target,size,generation) and framebuffer.is_valid() \
+		and _targets[target].framebuffer == framebuffer and _targets[target].mixed_storage
+
+
+func begin_prefix_frame(target: RID, framebuffer: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:
+	if not prefix_attachment_valid(target,framebuffer,size,generation,batch): return false
+	# Any failure after the first target write must not expose stale bytes as
+	# the previous generation. The scene still holds its other displayed RID.
+	_targets[target].observable = false
+	return true
+
+
 func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> bool:
 	if not accepts(target, size, generation) or not _targets[target].framebuffer.is_valid() \
 			or batch == null or not batch.owns_global_graph(_rd) or not batch.has_recorded_draw_list(_targets[target].framebuffer):
@@ -187,6 +218,39 @@ func mark_drawn(target: RID, size: Vector2i, generation: int, batch: _Batch) -> 
 	_targets[target].generation = generation
 	_targets[target].observable = true
 	return true
+
+## This is the explicit game opcode's bitmap result, not an ordinary
+## presentation/readback fallback. Godot 4.7 texture_get_data is legal on
+## the actual render thread and performs its own graph flush/fence.
+func readback_script_bitmap(target:RID,size:Vector2i,generation:int)->PackedByteArray:
+	if not _owns_main_graph() or not _targets.has(target) or _storage_batch==null \
+			or _storage_batch.owns_active_frame(_rd):return PackedByteArray()
+	var entry:Dictionary=_targets[target]
+	if not entry.observable or entry.loan!=null or entry.generation!=generation or entry.size!=size:return PackedByteArray()
+	var bytes:=size.x*size.y*4
+	var ticket:=_capture_budget.reserve(bytes)
+	if ticket<=0:return PackedByteArray()
+	var result:=_rd.texture_get_data(target,0)
+	_capture_budget.complete(ticket)
+	return result if result.size()==bytes else PackedByteArray()
+
+
+## A forced native present of the same accepted scene reuses its actual
+## retained final image. It is not a second execution of stateful draws.
+func copy_retained(source:RID,source_generation:int,target:RID,size:Vector2i,generation:int,batch:_Batch)->bool:
+	if source==target or not accepts(target,size,generation) or not _targets[target].retained_copy \
+			or not _targets.has(source) or batch==null or batch!=_storage_batch or not batch.owns_global_graph(_rd):
+		return false
+	var entry:Dictionary=_targets[source]
+	if entry.size!=size or entry.generation!=source_generation or not entry.observable or entry.loan!=null \
+			or not entry.framebuffer.is_valid() or not batch.reserve_upload(0):return false
+	_targets[target].observable=false
+	if _rd.texture_copy(source,target,Vector3.ZERO,Vector3.ZERO,Vector3(size.x,size.y,1),0,0,0,0)!=OK:return false
+	batch.recorded_image_copy()
+	_targets[target].generation=generation
+	_targets[target].observable=true
+	return true
+
 
 ## Borrow a direct storage target for precisely one main-graph frame.
 ## Unlike a final resolve, direct drawing may partially overwrite the spare

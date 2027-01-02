@@ -60,6 +60,23 @@ static func resolve(
 static func _native_base_exclusions(root_path: String, manifest_path: String, manifest: UrgalPatchManifest) -> PackedStringArray:
 	var out := PackedStringArray()
 	if UrgalResourcePath.is_saf(root_path):
+		var tree := UrgalResourcePath.canonical(root_path)
+		var origin := UrgalResourcePath.canonical(manifest.patch_root)
+		if tree.is_empty() or origin.is_empty():
+			return out
+		var nested := UrgalResourcePath.saf_relative_child(tree, origin)
+		if not nested.is_empty():
+			out.append(nested)
+			return out
+		if origin != tree:
+			return out # Separately installed private patch is not in the base.
+		for item: Dictionary in manifest.file_overlays + manifest.archive_overlays:
+			var path := String(item.get("path", "")).replace("\\", "/")
+			if UrgalResourcePath.is_safe_relative(path) and not out.has(path):
+				out.append(path)
+		var relative := UrgalResourcePath.saf_relative_child(tree, manifest_path)
+		if not relative.is_empty() and not out.has(relative):
+			out.append(relative)
 		return out
 	var root := UrgalResourcePath.canonical(root_path).rstrip("/")
 	if root.is_empty():

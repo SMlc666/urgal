@@ -18,6 +18,8 @@ class RenderOwner:
 	var _renderer: Object
 	var _displayed := RID()
 	var _displayed_size := Vector2i.ZERO
+	var _displayed_generation:=0
+	var _last_work_id:=0
 	var _spare := RID()
 	var _spare_size := Vector2i.ZERO
 	var _staged := RID()
@@ -187,6 +189,7 @@ class RenderOwner:
 				_send("control_error", {"ok": false, "error": "Resident worker could not retire detached resize target"}); return
 		_displayed = _staged
 		_displayed_size = _staged_size
+		_displayed_generation=_staged_generation
 		_staged = RID()
 		_staged_generation = 0
 		_staged_needs_commit = false
@@ -212,6 +215,40 @@ class RenderOwner:
 		_staged_needs_commit = false
 		_staged_committed = false
 		_staged_finalized = false
+
+	## Synchronous explicitly requested script bitmap, not ordinary frame
+	## acceptance. Native core is suspended inside its issuing opcode.
+	func bitmap_work(epoch:RefCounted,request_id:int,generation:int,size:Vector2i,plan:Dictionary,packet:_Packet,retained:bool)->void:
+		var receipt:Dictionary={"ok":false,"request_id":request_id,"generation":generation}
+		if not _owns(epoch) or _staged.is_valid() or request_id<=_last_work_id or generation<=_last_generation:
+			_send("bitmap_work",receipt);return
+		_last_work_id=request_id
+		var init:=_ensure_renderer()
+		if not init.ok:
+			_send("bitmap_work",receipt);return
+		var pixels:=PackedByteArray()
+		if retained:
+			if _displayed.is_valid() and size==_displayed_size and _renderer.has_method("read_retained_bitmap_work"):
+				pixels=_renderer.read_retained_bitmap_work(_displayed,_displayed_generation,size)
+		else:
+			if packet==null or not packet.belongs_to(_source) or packet.native_frame_index()!=generation \
+					or not _renderer.has_method("execute_bitmap_work"):
+				_send("bitmap_work",receipt);return
+			# The old spare wrapper was detached on its scene owner. The
+			# explicit offscreen target is never assigned to the display.
+			if _spare.is_valid():
+				if not _renderer.release_resident_target(_spare):
+					_send("bitmap_work",receipt);return
+				_spare=RID();_spare_size=Vector2i.ZERO
+			var target:RID=_renderer.allocate_resident_target(size)
+			if target.is_valid():
+				var transfer:Dictionary=_renderer.apply_native_texture_packet(packet)
+				if transfer.ok:pixels=_renderer.execute_bitmap_work(plan,target,generation,size)
+				if not _renderer.release_resident_target(target):pixels=PackedByteArray()
+		if pixels.size()==size.x*size.y*4:
+			receipt["ok"]=true;receipt["bytes"]=pixels
+		_send("bitmap_work",receipt)
+
 
 	func dispose(epoch: RefCounted) -> void:
 		if not _owns(epoch):
@@ -364,6 +401,33 @@ func retain_unchanged(logical_size: Vector2i, packet: _Packet, generation: int, 
 		return {}
 	_last_generation = generation # logical only; render owner remains at physical generation
 	return {"retained":true,"native_generation":generation,"physical_generation":_accepted_physical_generation,"size":size}
+
+
+## Explicit synchronous game bitmap operation. RenderingServer force_sync
+## drains the owner callback; the callback itself only reads the requested
+## bitmap. Never re-enter the native core or submit a CPU scene.
+func execute_bitmap_work(request_id:int,generation:int,size:Vector2i,plan:Dictionary,packet:_Packet,retained:bool)->PackedByteArray:
+	if not _on_scene() or _closed or _closing or _broken or is_pending() or not is_instance_valid(_display) \
+			or request_id<=0 or generation<=_last_generation or size.x<=0 or size.y<=0:return PackedByteArray()
+	if retained:
+		if packet!=null or not plan.is_empty():return PackedByteArray()
+	else:
+		if packet==null or not packet.belongs_to(_source) or packet.native_frame_index()!=generation or not _json_tree(plan,false):
+			return PackedByteArray()
+		_json_tree(plan,true)
+		for rid:RID in _wrappers.keys():
+			if rid!=_displayed:_detach(rid)
+		_clear_retention()
+	if RenderingServer.is_on_render_thread():
+		_worker.bitmap_work(_epoch,request_id,generation,size,plan,packet,retained)
+	else:
+		RenderingServer.call_on_render_thread(_worker.bitmap_work.bind(_epoch,request_id,generation,size,plan,packet,retained))
+		RenderingServer.force_sync()
+	var receipt:=_worker.take("bitmap_work")
+	if not receipt.get("ok",false) or receipt.get("epoch")!=_epoch or receipt.get("request_id")!=request_id \
+			or receipt.get("generation")!=generation or not receipt.get("bytes") is PackedByteArray:
+		return PackedByteArray()
+	return receipt.bytes
 
 
 func submit_owned(plan: Dictionary, packet: _Packet, generation: int, capture := false, retention_signature := "") -> bool:

@@ -18,6 +18,7 @@ STANDALONE_CORE = (
     "input/urgal_win32_keys.gd",
     "platform/android_safe_area.gd",
     "platform/android_tree_grant.gd",
+    "platform/android_java_value.gd",
     "save/save_sandbox.gd",
     "vfs/urgal_resource_path.gd",
 )

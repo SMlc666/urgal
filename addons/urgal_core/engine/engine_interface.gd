@@ -133,6 +133,12 @@ func host_tick(delta_sec: float) -> Dictionary:
 	return {}
 
 
+## A host_tick may expose an exact owned native message in its "interaction"
+## field. Only a real launcher user action should respond to that identity.
+func host_respond_interaction(_request_id: int, _generation: int, _action: int) -> Dictionary:
+	return {"ok":false, "error":"The active engine cannot answer this host message."}
+
+
 func host_input(_event: InputEvent) -> bool:
 	# Node-owned players receive viewport input directly.
 	return false
@@ -144,6 +150,12 @@ func matches_mobile_directory(_path: String) -> bool:
 
 func validate_mobile_directory(_path: String) -> Dictionary:
 	return {"ok": false, "reason": "This engine cannot open that folder on mobile."}
+
+
+## Optional runtime admission after worker-side file recognition. Native
+## libraries and platform authorities must be checked on the scene thread.
+func mobile_runtime_capability() -> Dictionary:
+	return {"ok": true}
 
 
 func install_mobile_library_options(_library: Control) -> void:
