@@ -2013,6 +2013,16 @@ def main() -> None:
             f"WGPU_REFERENCE={'PASS' if reference_dir is not None else 'NOT_RUN'}" not in timed or
             "SCRIPT ERROR" in timed or "ObjectDB instance" in timed):
         raise RuntimeError("Actual ordinary timed native CPU fixture failed")
+    paced_cpu = run([*timed_args, timed_game, scratch / "paced-cpu-save", launcher_core.parent, "cpu-paced"],
+                     env=env, capture=True, timeout=45)
+    print(paced_cpu, end="")
+    # The paced script verifies one submission per dirty step, including quiet steps.
+    # The fixed-step comparison above owns the exact ten-frame requirement.
+    if ("ETHORNELL_PACING_NORMAL=PASS BACKEND=cpu NONZERO_CALLBACKS=13 VM_STEPS=13 ELAPSED_QUARTERS=831 "
+            "CLOCK_MS=207 PENDING_CALLBACKS=0 RECEIPTS=0" not in paced_cpu or
+            "EXACT_OWNER_CLOCK CPU_SUBMISSIONS=" not in paced_cpu or
+            "SCRIPT ERROR" in paced_cpu or "ObjectDB instance" in paced_cpu):
+        raise RuntimeError("Ordinary paced CPU native callback clock failed")
     negative = subprocess.run([str(x) for x in [*timed_args, slow_game, scratch / "timed-slow-save",
                                launcher_core.parent, "cpu"]], env=env, cwd=ROOT, timeout=120,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -2077,6 +2087,17 @@ def main() -> None:
         if ("ETHORNELL_TIMED_NORMAL=PASS BACKEND=vulkan VM_STEPS=13 DIRTY_FRAMES=10" not in timed_gpu or
                 "CPU_SUBMISSIONS=0" not in timed_gpu or "WGPU_REFERENCE=PASS" not in timed_gpu or "SCRIPT ERROR" in timed_gpu or "ObjectDB instance" in timed_gpu):
             raise RuntimeError("Actual ordinary timed native hardware fixture failed")
+        paced_gpu = run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
+                         godot, "--rendering-method", "mobile", "--rendering-driver", "vulkan",
+                         "--audio-driver", "Dummy", "--path", ROOT, "--script",
+                         "res://tests/ethornell/timed_native_transition.gd", "--", timed_game,
+                         scratch / "paced-gpu-save", launcher_core.parent, "vulkan-paced"],
+                        env=env, capture=True, timeout=45)
+        print(paced_gpu, end="")
+        if ("ETHORNELL_PACING_NORMAL=PASS BACKEND=vulkan" not in paced_gpu or
+                "EXACT_OWNER_CLOCK CPU_SUBMISSIONS=0" not in paced_gpu or
+                "SCRIPT ERROR" in paced_gpu or "ObjectDB instance" in paced_gpu):
+            raise RuntimeError("Ordinary paced resident callback clock or exact owner lifecycle failed")
         rgbx_gpu=run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render -noreset",
                       godot,"--rendering-method","mobile","--rendering-driver","vulkan",
                       "--audio-driver","Dummy","--path",ROOT,"--script",

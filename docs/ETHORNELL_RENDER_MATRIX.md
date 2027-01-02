@@ -64,7 +64,7 @@ selector**. No source-over approximation is original evidence.
 | Geometry and sampling | Normalized UV crop, nearest/linear, rect, explicit quad, rotation, scissor; f32 endpoint arithmetic before floor/ceil | `replace-nearest-crop`, `source-over-linear-rotation`, `additive-affine`, `fractional-f32-scissor-edge` (both axes) | Dynamic clipping, scaling and overlapping animated layers through real VM |
 | Text | Native styled text and glow lowered to owned glyph bitmap, then same texture operation | `native-styled-text-glow`, `ordered-composite` | Dialogue reveal, font differences, IME, script-native text timings with actual titles |
 | Texture and frame lifetime | Exact stream/sequence/native generation, immutable retained views, same-source binding, bounded commands, released owners | Real native stale/wrong/foreign lease negatives, ordinary CPU vs IR exact bitmap; resident acceptance and retirement; accepted #853 negotiated allocation proof avoids re-copy/comparison where immutable identity genuinely matches | Broaden direct resident typed transfer and measure device cost; no unconditional hash-only cache identity assumptions |
-| Timing and transitions | VM native time advances via host ticks; graphics completion owner matches accepted generation | Two ordinary authored input transitions; local exact 128ms native graph fade and release over 13 real VM steps, CPU and independent WGPU full RGBA equal; duration and reference-byte mutation first divergence at tick 3 | Hosted ordinary main-device Vulkan comparison of the same timed program; normal nonzero-delta pacing, sustained device frame-time and touch→visible-frame latency |
+| Timing and transitions | VM native time advances via host ticks; graphics completion owner matches accepted generation | Two ordinary authored input transitions; exact 128ms native graph fade and release over 13 real VM steps, CPU, independent WGPU and actual ordinary hosted Godot Vulkan full RGBA equal; duration and reference-byte mutation first divergence at tick 3 | Nonzero-delta resident receipt pacing, sustained real-device frame-time and touch→visible-frame latency |
 | Audio and input | Common host PCM and native input/resize/quit event path, no second device mixer | Authored synthetic PCM equality and ordinary mixer; keyboard wait → visible mutation → isolated save → quit | Commercial voice/BGM/SE/movie playback, A/V sync, physical Android touch |
 | Device and original-side verification | ARM64 cross-build/export is distinct from actual launcher/device execution | Hosted platform compilation/link and generated Linux/Windows paths; separate #858 audited real ARM64 ordinary SAF preview APK | Actual Android selected tree/JNI/FD/touch/audio/save acceptance, real title boot/config/route; independent original profile for #51 |
 
@@ -89,6 +89,7 @@ in the matrix is byte-equal across CPU and GPU.
 |---|---|---|
 | [#835](https://github.com/SMlc666/urgal/pull/835), native plan + actual Godot resident owner | `8263da0b334e3d8dcf16a8325d46eb8b45af4549` → merge `a7c475ca6...` | [Ethornell Rust Core CI #52334638618](https://github.com/SMlc666/urgal/actions/runs/52334638618), all six workflows success |
 | [#841](https://github.com/SMlc666/urgal/pull/841), common-device owner and shared affine raster | `5346795bfd489573ecd5ae5582ee7d3b8ac66221` → merge `5289617756...` | [Ethornell Rust Core CI #52498372913](https://github.com/SMlc666/urgal/actions/runs/52498372913), all five workflows success |
+| [#861](https://github.com/SMlc666/urgal/pull/861), actual authored timed CPU/WGPU/Godot matrix | `acafcf24688345e6e460b6b9f118c97a47b94c81` → merge `dfbf31b9930440c4f5640ec1892b4dfb0f51d85a` | [Ethornell Rust Core CI #52526574465](https://github.com/SMlc666/urgal/actions/runs/52526574465), all five workflows success |
 
 The later [#853](https://github.com/SMlc666/urgal/pull/853) immutable native
 texture provenance merged after all six official engine/runtime/platform gates;
@@ -123,10 +124,29 @@ no production VM/runtime change is part of that upstream test pin.
   reference. Actual local exact parity passed; intentionally changing the
   authored native duration from 128 to 160ms or one reference byte at tick 3
   both correctly identify tick 3 as the first divergence.
-- The existing Linux `--gpu-normal` path now requires the same reference
-  and actual resident main-device readback. That hosted timed Godot Vulkan
-  gate is **not yet run** on this candidate, and no FPS or stock animation
-  result follows from the current local reference.
+- Exact #861 [Linux actual native launcher job 162509067321](https://github.com/SMlc666/urgal/actions/runs/52526574465/job/162509067321)
+  passed the actual resident Godot 4.7 Forward Mobile Vulkan 1.4.318
+  (llvmpipe LLVM20.1.2) path: ten complete reference frames exact,
+  `CPU_SUBMISSIONS=0 WGPU_REFERENCE=PASS`. Both deliberate mutations first
+  diverged at tick 3. This is hosted generated Vulkan, not handset FPS or
+  original-runtime animation proof.
+
+### Nonzero-delta ordinary pacing control
+
+The same authored timed game now has a distinct pacing control using an
+ordinary launcher callback on every real scene frame, with alternating
+15.75/16.25ms inputs. The local CPU control has 13 callbacks/13 native steps,
+207.75ms supplied → 207ms native integer clock (fraction retained). The paced
+CPU gate requires one ordinary canvas submission per dirty step and none on
+quiet steps. The fixed 16ms pixel gate independently requires all ten dirty
+frames. The actual hosted Vulkan case must also exercise
+nonzero pending and receipt callbacks, require each dirty native generation to
+be accepted exactly once by its displayed Texture2DRD owner before a new VM
+step, consume every prior callback delta, and never submit CPU pixels. It
+allows fewer intermediate animation steps if longer actual in-flight chains
+consume more supplied time, but never drops elapsed time or a submitted owner.
+This controlled time-conservation test is not a wall-time/FPS benchmark or a
+scheduler defect claim; its hosted resident result is pending.
 
 Reproduce the existing native and graphical gates from a clean source-only
 checkout using `tools/checkout_engine_ci_source.sh ethornell` and
@@ -1805,13 +1825,12 @@ required, with exact full bytes and no CPU frame.
 
 ## 5. Completion conditions
 
-The next gap is not another diagnostic wrapper: close the hosted normal
-Godot Vulkan gate for the same real authored timed archive, using the exact
-independent reference and negative mutations already passing locally in CPU
-mode. Then broaden actual layered/clipped graph coverage and measure ordinary
-nonzero-delta pacing without changing the VM clock to hide missing frames.
-Retain genuine device and original-runtime unknowns rather than treating
-source-plan coverage as stock parity.
+The next gap is not another diagnostic wrapper: close hosted normal nonzero-delta
+pacing for the actual authored archive without changing the VM clock to hide
+missing frames. Broaden actual layered/clipped graph coverage, then measure
+sustained real-device frame times and touch-to-visible-frame latency. Retain
+original-runtime unknowns rather than treating source-plan coverage as stock
+parity.
 
 For #51, accept only an independent original-side Ethornell profile
 and actual semantic discovery/actions with the shared original-led
