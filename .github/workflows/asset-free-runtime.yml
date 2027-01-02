@@ -13,6 +13,10 @@ on:
         options: [quick-guards, full-regression]
         required: true
         default: full-regression
+      public_routing_pilot:
+        description: "Owner/main only: run every public CI group via same-revision reusable workflows"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,23 +26,37 @@ defaults:
     working-directory: apps/entis
 
 concurrency:
-  group: runtime-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: runtime-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
     name: Select regression scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # History checkout retries can each spend >2m on a GitHub transport timeout.
+    # Allow bounded retries without cancelling a successful late classification.
+    timeout-minutes: 10
     outputs:
       run_quick_guards: ${{ steps.select.outputs.run_quick_guards }}
       run_full_regression: ${{ steps.select.outputs.run_full_regression }}
       run_codec_sanitizers: ${{ steps.select.outputs.run_codec_sanitizers }}
+      scope_json: ${{ steps.select.outputs.scope_json }}
+      run_runtime_group: ${{ steps.select.outputs.run_runtime_group }}
+      run_android_group: ${{ steps.select.outputs.run_android_group }}
+      run_platform_group: ${{ steps.select.outputs.run_platform_group }}
+      run_siglus_group: ${{ steps.select.outputs.run_siglus_group }}
+      run_ethornell_group: ${{ steps.select.outputs.run_ethornell_group }}
+      run_native_public_group: ${{ steps.select.outputs.run_native_public_group }}
+      run_native2_group: ${{ steps.select.outputs.run_native2_group }}
+      run_native2_siglus_upstream_group: ${{ steps.select.outputs.run_native2_siglus_upstream_group }}
+      run_native2_ethornell_upstream_group: ${{ steps.select.outputs.run_native2_ethornell_upstream_group }}
+      run_native2_flutter_group: ${{ steps.select.outputs.run_native2_flutter_group }}
+      run_native2_android_group: ${{ steps.select.outputs.run_native2_android_group }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           persist-credentials: false
 
       - name: Reject unreviewed new tools
@@ -50,13 +68,884 @@ jobs:
       - name: Select quick guards and full regression
         id: select
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REGRESSION_MODE: ${{ inputs.regression_mode }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          PUSH_AFTER_SHA: ${{ github.event.after }}
-        run: bash godot_port/tools/runtime_ci_scope.sh
+          PUBLIC_ROUTING_PILOT: ${{ inputs.public_routing_pilot == true }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLIC_ROUTING_PILOT" == true ]]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REPOSITORY" = SMlc666/urgal
+            test "$GITHUB_REF" = refs/heads/main
+            test "${GITHUB_ACTOR,,}" = "${OWNER,,}"
+            test "${GITHUB_TRIGGERING_ACTOR,,}" = "${OWNER,,}"
+            test "$REGRESSION_MODE" = full-regression
+            python3 -B ../../tools/ci_route.py all --emit-caller
+          else
+            python3 -B ../../tools/ci_route.py all --emit-caller --runtime-only-dispatch
+          fi
+
+  public-android:
+    needs: scope
+    if: needs.scope.outputs.run_android_group == 'true'
+    uses: ./.github/workflows/urgal-android-apk.yml
+    with:
+      scope_json: ${{ needs.scope.outputs.scope_json }}
+
+  public-platform:
+    needs: scope
+    if: needs.scope.outputs.run_platform_group == 'true'
+    uses: ./.github/workflows/platform-probes.yml
+    with:
+      scope_json: ${{ needs.scope.outputs.scope_json }}
+
+  public-siglus:
+    needs: scope
+    if: needs.scope.outputs.run_siglus_group == 'true'
+    uses: ./.github/workflows/siglus-core-ci.yml
+    with:
+      scope_json: ${{ needs.scope.outputs.scope_json }}
+
+  public-ethornell:
+    needs: scope
+    if: needs.scope.outputs.run_ethornell_group == 'true'
+    uses: ./.github/workflows/ethornell-core-ci.yml
+    with:
+      scope_json: ${{ needs.scope.outputs.scope_json }}
+
+  public-native-public:
+    needs: scope
+    if: needs.scope.outputs.run_native_public_group == 'true'
+    uses: ./.github/workflows/native-public-contract.yml
+    with:
+      scope_json: ${{ needs.scope.outputs.scope_json }}
+
+  public-native2:
+    name: Urgal native2 foundation (real software GPU and Null audio)
+    needs: scope
+    if: needs.scope.outputs.run_native2_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: native/runtime2
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Require source-only native workspace
+        working-directory: .
+        run: |
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          printf 'CARGO_TARGET_DIR=%s/native2-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed public compiler and Mesa dependencies
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
+          apt_options=(
+            -o Dir::Etc::sourcelist="$source_list"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
+            xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils
+      - name: Format, lint, test and build the locked native workspace
+        run: |
+          set -euo pipefail
+          [[ "$(rustc +1.101.0 --version)" == rustc\ 1.101.0\ * ]]
+          cargo +1.101.0 fmt --all -- --check
+          cargo +1.101.0 clippy --locked --all-targets -- -D warnings
+          cargo +1.101.0 test --locked --all-targets | tee "$RUNNER_TEMP/native2-foundation-tests.txt"
+          # Hy is a normal root Cargo integration test. Require its actual
+          # seventy-eight named test passes from this same all-targets invocation.
+          for test in subminute_signed_rollover_and_cap_match_generated_source \
+            authored_year_limit_and_signed_endpoint_controls relative_and_authored_limits_remain_distinct \
+            signed_native_millisecond_wrap_and_invalid_state_admission raw_cp932_units_match_independent_materialized_oracle \
+            deferred_novel_charges_original_cells_once_and_latches_read_at_dispatch raw_signed_indices_and_missing_read_identity_do_not_invent_authored_time \
+            text_charge_uses_same_calendar_wrap_and_cap_as_authored_time native_read_pair_limits_are_distinct_from_valid_authored_string_indices \
+            authored_table_truncates_at_first_nul_before_cp932_unit_count \
+            sr01_image_admits_exact_generated_halt_and_reserved_string sr01_image_text_table_feeds_authored_novel_commit \
+            sr01_function_body_admission_respects_padding_and_signed_immediates \
+            sr01_image_rejects_malformed_size_count_overlap_and_records_transactionally \
+            sr01_image_accepts_nonoverlapping_reversed_tables_and_exact_count_limits \
+            sr01_vm_relative_call_preserves_stack_and_live_return_register sr01_vm_branch_targets_are_signed_opcode_relative_and_condition_pop_is_exact \
+            sr01_vm_bounds_and_fault_order_match_generated_recursive_fixture sr01_vm_growth_limits_and_unsupported_ops_are_explicit \
+            sr01_vm_generated_stack_vectors_match_independent_materialized_oracle sr01_vm_nested_relative_return_is_lifo_and_does_not_prevalidate_saved_pc \
+            sr01_vm_arithmetic_matches_signed_source_vectors sr01_vm_arithmetic_consumes_before_pushing_at_full_stack \
+            sr01_vm_calendar_dispatches_bound_valid_states_and_preserves_reset sr01_vm_calendar_limits_and_unqualified_states_are_explicit \
+            sr01_vm_text_bound_host_commits_once_and_consumes_separate_click sr01_vm_text_novel_deferred_analysis_and_unbound_are_explicit \
+            sr01_named_call_restores_popped_cells_and_truncated_register sr01_named_call_failures_and_first_exact_definition_are_distinct \
+            sr01_named_call_uses_declared_record_geometry_not_body_length \
+            sr01_slot_banks_signed32_bounds_and_reset_preserve_values sr01_slot_banks_underflow_full_read_and_external_bank_refusal \
+            sr01_system_flags_explicit_shared_profile_boolean_dirty_semantics sr01_system_flags_underflow_full_read_invalid_wide_index_and_dirty_latch \
+            sr01_string_variables_canonical_interpolation_and_dynamic_named_call sr01_string_interpolation_nonrecursive_wide_index_and_display_template \
+            sr01_string_unicode_scalar_expansion_limit_and_original_template_fallback sr01_cross_image_calls_restore_exact_image_and_nested_same_image_frame \
+            sr01_cross_image_admission_failure_and_reset_do_not_install_wrong_image sr01_cross_image_capacity_preflight_never_calls_resolver \
+            sr01_cross_image_text_exact_digest_and_generation_restore sr01_choice_authored_operands_mask_navigation_and_one_shot_receipt \
+            sr01_choice_underflow_full_stack_and_reset_epoch_remain_distinct sr01_hosted_timer_requires_negative_unlock_and_separate_resume_delivery \
+            sr01_timer_analysis_signed_charge_underflow_and_reset_generation sr01_text_visibility_novel_motion_uses_nonzero_delivery_not_batch_ticks \
+            sr01_text_mode_confirm_override_and_separate_release_delivery sr01_text_position_exact_cp932_cells_rows_and_invalid_coordinates \
+            sr01_audio_pairs_consumed_after_synchronous_play_and_stop_preserves_other_pair sr01_audio_loop_options_volume_rejection_and_source_underflow \
+            sr01_audio_unbound_or_declined_command_refuses_before_consumption sr01_stage_actor_shift_commit_selector_and_signal_state_order \
+            sr01_stage_wait_receipt_blocks_next_operand_and_reset_never_reuses_generation sr01_stage_unbound_or_declined_multi_event_refuses_transactionally \
+            sr01_weather_bank_and_tier_pair_updates_only_at_source_sites sr01_weather_compound_stage_rain_host_refusal_is_transactional \
+            sr01_map_projection_wait_index_and_full_stack_named_history sr01_world_invalid_no_event_and_map_host_refusal_are_explicit \
+            sr01_scene_request_counted_false_and_raw_interpolation_host_boundary sr01_media_rhythm_wait_owner_kind_and_signed_gauge_result \
+            sr01_ending_invalid_and_declined_flow_do_not_invent_media sr01_actor_shift_and_screen_fx_change_only_source_events \
+            sr01_short_audio_defaults_and_bgm_unlock_are_distinct sr01_extended_no_event_and_unlock_host_refusal_are_explicit \
+            sr01_calendar_display_signals_include_unchanged_and_clamped_state sr01_calendar_display_refusal_precedes_operand_mutation \
+            sr01_scene_table_order_duplicates_partial_and_limit sr01_scene_transfer_actual_image_and_calendar_atomic_completion \
+            sr01_scene_hosted_missing_digest_and_malformed_image_keep_pending_request sr01_native_session_dispatches_one_barrier_and_commits_read_before_next_text \
+            sr01_native_session_stage_choice_map_media_and_scene_receipts sr01_native_session_panel_ack_mode_confirm_and_positive_resume \
+            sr01_retained_stage_variant_and_logical_reveal_after_scene_load sr01_stage_variant_special_banks_and_typewriter_interval_source_rules \
+            sr01_avg_auto_wait_does_not_charge_voice_or_modal_time_or_new_barrier sr01_avg_manual_crop_ctrl_sides_and_choice_owner_preserve_vm_state \
+            sr01_avg_unread_reveal_clears_skip_toggle_not_held_ctrl sr01_avg_manual_confirm_fills_restored_partial_click_without_consuming; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
+          done
+          grep -E '^test result: ok\. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          for test in generated_hy_actual_scene_stage_read_and_input_require_exact_presentation \
+            generated_hy_suspended_reveal_never_commits_read_or_accepts_input \
+            generated_hy_suspended_stage_never_releases_or_dispatches \
+            generated_hy_held_ctrl_reports_only_its_actual_click_dispatch \
+            generated_hy_choice_navigation_is_authored_and_input_follows_presented_selection \
+            generated_hy_choice_default_branch_and_reverse_navigation_are_actual_vm_dispatch \
+            generated_hy_choice_focus_suspend_and_held_ctrl_never_replay_unpainted_input \
+            generated_hy_choice_rejects_overlapping_command_without_mutating_pending_owner \
+            hy::generated::tests::generated_intermediate_stage_cannot_release_on_frozen_frame; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-foundation-tests.txt"
+          done
+          grep -E '^test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test player_protocol::tests::positive_canonical_ids_and_matching_close_or_eof ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test player_protocol::tests::malformed_overlap_partial_and_long_input_are_refused ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test fixture_renderer::tests::generated_scissor_matches_existing_even_odd_and_single_pixel_geometry ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          grep -Fx 'test external_owner_uses_the_shared_session_and_target_gate ... ok' "$RUNNER_TEMP/native2-foundation-tests.txt"
+          cargo +1.101.0 test --locked --doc | tee "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test src/session\.rs - session::Session \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test src/target_gate\.rs - target_gate::TargetGate \(line [0-9]+\) - compile fail \.\.\. ok$' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-foundation-doc-tests.txt"
+          cargo +1.101.0 build --locked
+      - name: Require the independent locked Entis CSX semantics suite
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/native2-entis-target"
+          cargo +1.101.0 fmt --manifest-path entis-adapter/Cargo.toml --all -- --check
+          cargo +1.101.0 clippy --manifest-path entis-adapter/Cargo.toml --locked --offline --all-targets -- -D warnings
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --lib | tee "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -Fx 'test host_scene::tests::native_bitmap_cells_overwrite_clear_limit_and_reset ... ok' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -Fx 'test host_scene::tests::native_bitmap_stored_alpha_and_effective_opacity ... ok' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-owner-unit.txt"
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_image | tee "$RUNNER_TEMP/native2-entis-tests.txt"
+          for test in authored_fixed_width_vectors authored_literal_real_and_reference all_variable_operand_forms_and_targets \
+            branch_order_and_bounds malformed_scalar_and_source_error_order authored_batch_boundary_and_size_caps; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-tests.txt"
+          done
+          grep -E '^test result: ok\. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-tests.txt"
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_container | tee "$RUNNER_TEMP/native2-entis-container-tests.txt"
+          for test in authored_hosted_main_and_prologue first_sections_padding_name_rules_and_unvalidated_epilogues \
+            authored_constants_bom_nul_reference_and_unqualified_surrogates header_section_and_function_errors \
+            source_admission_order_and_constant_errors; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-container-tests.txt"
+          done
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-container-tests.txt"
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_storage | tee "$RUNNER_TEMP/native2-entis-storage-tests.txt"
+          for test in initialized_primitive_storage_and_duplicate_lookup exact_pure_instance_defaults_and_case_sensitive_constructor \
+            explicit_host_and_constructor_refusal_after_code_admission descriptor_errors_and_physical_section_precedence \
+            unresolved_placeholders_tail_and_bounded_depth; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-storage-tests.txt"
+          done
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-storage-tests.txt"
+          cargo +1.101.0 test --manifest-path entis-adapter/Cargo.toml --locked --offline --test generated_execution | tee "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          for test in executes_all_scalar_arithmetic_selectors_and_types executes_scalar_unary_compare_and_source_defaults \
+            branches_preserve_source_taken_condition_and_stack_behavior admitted_storage_refs_conststr_and_missing_names \
+            source_error_order_and_explicit_unsupported_stop \
+            scalar_store_mutates_named_references_without_reindexing scalar_store_coercion_error_order_and_dictionary_capacity \
+            script_call_frames_and_reference_ownership script_frame_scopes_defaults_and_limits \
+            scalar_local_declarations_and_initializer_latch scalar_local_reference_writes_and_capacity \
+            live_array_elements_and_retained_owner_identity live_array_growth_index_failures_and_explicit_cycle_stop \
+            live_hash_typed_keys_and_grouped_data_ownership live_hash_capacity_mixed_alias_and_cycle_refusals \
+            compound_array_add_shallow_ownership_and_error_side_effects compound_numeric_defaults_truthiness_and_explicit_comparison_boundary \
+            compound_structural_equality_is_type_strict_and_owner_aware compound_text_formatting_escapes_order_and_bounds \
+            script_exception_unwinds_frame_stack_and_lexical_ownership script_exception_ordinary_errors_and_scope_limits \
+            pure_object_fields_placeholder_order_and_reference_identity pure_object_named_and_indexed_capacities_and_constructor_boundaries \
+            pure_member_dispatch_current_owner_and_inheritance pure_member_null_errors_get_type_and_checked_declaration_cap \
+            pure_constructor_shared_state_and_isolated_continuation pure_constructor_failures_and_nested_budget \
+            runtime_storage_constructors_preserve_order_and_live_initial_aliases runtime_storage_failure_keeps_prior_effects_and_stops_entry \
+            pure_startup_prologues_and_named_entry_replacement pure_startup_first_prologue_failure_and_sync_budget \
+            pure_array_builtin_mutation_alias_and_retained_reference pure_collection_builtin_find_and_typed_hash_order \
+            pure_string_builtin_unicode_codepoint_and_case_semantics pure_string_builtin_reference_case_and_resolved_call_transfer \
+            pure_integer_builtin_dword_shift_rotate_and_reference_mutation pure_real_builtin_math_clamp_round_and_signed_zero \
+            pure_usage_matcher_ordered_capture_and_live_alias pure_usage_matcher_explicit_work_and_pattern_boundaries \
+            pure_global_rectangle_hit_boundaries_and_authored_precedence pure_null_primitive_member_no_reference_write_and_host_refusal \
+            pure_vector2d_recursive_left_arithmetic_and_fresh_ownership pure_object_float_priority_division_guard_and_recursive_bounds \
+            pure_scalar_reference_keys_array_conversion_and_null_names pure_real_null_hash_key_equivalence_and_retention \
+            unicode_function_lookup_exact_precedence_and_simple_lowercase unicode_function_lookup_named_entry_and_member_modes \
+            pure_bounded_real_text_scalar_collection_and_key_formatting pure_real_text_explicit_domain_boundary \
+            native_window_updates_callback_order_lifecycle_and_authored_precedence native_window_updates_fresh_load_and_sync_effects_persist \
+            native_host_scene_weak_window_roots_strong_children_and_reparent native_host_scene_redraw_identity_and_qualified_boundaries \
+            native_host_scene_external_entry_foreign_nested_preflight native_host_scene_mixed_object_find_identity \
+            native_blank_geometry_source_fixture_order_and_exact_projection native_blank_geometry_exact_failure_and_unqualified_projection \
+            native_blank_opacity_source_ties_and_inherited_byte_state native_blank_opacity_deeper_unqualified_grid_refuses \
+            native_bitmap_fill_generated_legacy_pixels native_bitmap_stored_alpha_generated_legacy_pixels; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+          done
+          grep -E '^test result: ok\. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-entis-execution-tests.txt"
+      # Test-only unchanged legacy comparison; the native Rust player,
+      # library, adapter and APK do not depend on Godot.
+      - name: Restore pinned Godot 4.7 archive for test-only Entis oracle
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+      - name: Install exact existing official Godot for test-only Entis oracle
+        working-directory: .
+        run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Restore pinned Godot 4.8 archive for version-specific test-only source oracle
+        id: godot48_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-test-godot-4.8/Godot_v4.8-stable_linux.x86_64.zip
+          key: godot-4.8-linux-x86_64-df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+      - name: Install exact official Godot 4.8 test-only source profile
+        run: bash spikes/install-test-godot48.sh
+      - name: Require actual generated Entis runtime storage and startup differential
+        working-directory: native/runtime2/entis-adapter
+        run: |
+          set -euo pipefail
+          [[ "$("$GODOT_BIN" --version)" == 4.7.stable.official* ]]
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --runtime-storage | tee "$RUNNER_TEMP/native2-entis-runtime-storage-oracle.txt"
+          grep -Fx 'ENTIS_CSX_RUNTIME_STORAGE_DIFFERENTIAL=PASS cases=92 accepted=81 rejected=11' "$RUNNER_TEMP/native2-entis-runtime-storage-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --startup | tee "$RUNNER_TEMP/native2-entis-startup-oracle.txt"
+          grep -Fx 'ENTIS_CSX_STARTUP_DIFFERENTIAL=PASS cases=15 receipts=178' "$RUNNER_TEMP/native2-entis-startup-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py | tee "$RUNNER_TEMP/native2-entis-container-oracle.txt"
+          grep -Fx 'ENTIS_CSX_CONTAINER_DIFFERENTIAL=PASS cases=240 accepted=30 rejected=210' "$RUNNER_TEMP/native2-entis-container-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --storage | tee "$RUNNER_TEMP/native2-entis-storage-oracle.txt"
+          grep -Fx 'ENTIS_CSX_STORAGE_DIFFERENTIAL=PASS cases=100 accepted=67 rejected=33' "$RUNNER_TEMP/native2-entis-storage-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --execution | tee "$RUNNER_TEMP/native2-entis-execution-oracle.txt"
+          grep -Fx 'ENTIS_CSX_EXECUTION_DIFFERENTIAL=PASS cases=11204 steps=48726 halted=10847 errors=356 running=1' "$RUNNER_TEMP/native2-entis-execution-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --window-updates | tee "$RUNNER_TEMP/native2-entis-window-updates-oracle.txt"
+          grep -Fx 'ENTIS_CSX_WINDOW_UPDATES_DIFFERENTIAL=PASS cases=132 steps=738 halted=120 errors=12 redraw_revisions=122' "$RUNNER_TEMP/native2-entis-window-updates-oracle.txt"
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --host-scene | tee "$RUNNER_TEMP/native2-entis-host-scene-oracle.txt"
+          grep -Fx 'ENTIS_CSX_HOST_SCENE_DIFFERENTIAL=PASS cases=93 steps=1094 halted=93 errors=0 running=0' "$RUNNER_TEMP/native2-entis-host-scene-oracle.txt"
+          # Known version-specific source math is tracked with complete
+          # pinned raw receipts and exact discrepancy identities, no skip.
+          GODOT="$GODOT_BIN" python3 -B tests/container_oracle/run.py --observe-4.7-geometry | tee "$RUNNER_TEMP/native2-entis-geometry-47-observation.txt"
+          grep -Fx 'ENTIS_CSX_4_7_GEOMETRY_OBSERVATION=PASS cases=118 rgba_only_differences=58' "$RUNNER_TEMP/native2-entis-geometry-47-observation.txt"
+          GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --observe-4.8-execution | tee "$RUNNER_TEMP/native2-entis-execution-48-observation.txt"
+          grep -Fx 'ENTIS_CSX_4_8_EXECUTION_OBSERVATION=PASS cases=11204 abs_nan_sign_differences=2' "$RUNNER_TEMP/native2-entis-execution-48-observation.txt"
+          GODOT="$GODOT48_BIN" python3 -B tests/container_oracle/run.py --host-geometry | tee "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
+          grep -Fx 'ENTIS_CSX_HOST_GEOMETRY_DIFFERENTIAL=PASS cases=118 steps=6515 halted=118 frames=123 pixels=6960' "$RUNNER_TEMP/native2-entis-geometry-oracle.txt"
+          GODOT="$GODOT48_BIN" GODOT47="$GODOT_BIN" python3 -B tests/container_oracle/run_opacity_probe.py --observe-4.7 | tee "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+          grep -Fx 'ENTIS_SOURCE_OPACITY_PROBE=PASS cases=98304 rational_differences=20 stored_alpha=257 bitmap_cases=98304' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+          grep -Fx 'ENTIS_SOURCE_OPACITY_4_7_OBSERVATION=PASS op_differences=91917 stored_differences=128 bitmap_differences=94593' "$RUNNER_TEMP/native2-entis-opacity-oracle.txt"
+      - name: Require actual generated Hy old-source differential
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash hy/source_oracle/run.sh "$GODOT_BIN" "$GODOT48_BIN" | tee "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_SOURCE_DIFFERENTIAL=PASS families=21 cases=8983' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=650 opcode=0x14 signal=8 exit=SIGABRT' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE_CRASH=PASS godot=4.7 case=1183 opcode=0x15 signal=8 exit=SIGABRT' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE=PASS godot=4.7 defined=6931 isolated_overflow=2' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_ARITH_PROFILE=PASS godot=4.8 defined=6933' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_BRANCH selected=0 asset=110 text=ONE actor=0' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_BRANCH selected=2 asset=120 text=NEXT actor=1' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+          grep -Fx 'HY_GENERATED_CHOICE_DIFFERENTIAL=PASS branches=2 receipts=2' "$RUNNER_TEMP/native2-hy-source-oracle.txt"
+      - name: Require actual Vulkan and surfaceless GL software GPU witnesses
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-xdg.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 60s "$bin" gpu-smoke | tee "$RUNNER_TEMP/native2-vulkan.txt"
+          grep -E '^gpu PASS backend=Vulkan type=Cpu adapter=.*llvmpipe.* frames=3 pixels_checked=384$' "$RUNNER_TEMP/native2-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 60s "$bin" gpu-smoke | tee "$RUNNER_TEMP/native2-gl.txt"
+          grep -E '^gpu PASS backend=Gl type=Cpu adapter=.*llvmpipe.* frames=3 pixels_checked=384$' "$RUNNER_TEMP/native2-gl.txt"
+      - name: Require actual Entis generated Vulkan and surfaceless GL byte and scene witnesses
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-entis-gpu.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_blank_gpu -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-gpu-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 90s cargo +1.101.0 test --locked --test entis_blank_gpu -- --ignored --show-output | tee "$RUNNER_TEMP/native2-entis-gpu-gl.txt"
+          for backend in Vulkan Gl; do
+            log="$RUNNER_TEMP/native2-entis-gpu-${backend,,}.txt"
+            grep -Fx 'test generated_entis_blank_scene_gpu_owner_exact_legacy_pixels ... ok' "$log"
+            grep -Fx 'test generated_entis_opacity_gpu_exact_source_byte_probe ... ok' "$log"
+            grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out;' "$log"
+            grep -E "^ENTIS_BLANK_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* authored_redraws=8 submissions=8 pixels=462 physical_present=false$" "$log"
+            grep -E "^ENTIS_OPACITY_NATIVE_GPU=PASS backend=$backend type=Cpu adapter=.*llvmpipe.* generated_cases=196608 cpu_frame_upload=false$" "$log"
+          done
+      - name: Require actual miniaudio Null callback transport
+        run: |
+          set -euo pipefail
+          timeout --kill-after=5s 30s "$CARGO_TARGET_DIR/debug/urgal-native-runtime" audio-smoke null | tee "$RUNNER_TEMP/native2-null.txt"
+          grep -Fx 'audio PASS backend=Null rate=48000 frames=1024' "$RUNNER_TEMP/native2-null.txt"
+      - name: Lint and build the optional native desktop-window feature
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cargo +1.101.0 clippy --locked --all-targets --features desktop-window -- -D warnings
+          cargo +1.101.0 test --locked --features desktop-window --bin urgal-native-runtime \
+            window::bootstrap_tests::generated_hy_choice_input_is_one_edge_and_retires_without_replay \
+            -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-hy-choice-input.txt"
+          grep -Fx 'test window::bootstrap_tests::generated_hy_choice_input_is_one_edge_and_retires_without_replay ... ok' "$RUNNER_TEMP/native2-hy-choice-input.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-hy-choice-input.txt"
+          cargo +1.101.0 build --locked --features desktop-window
+      - name: Require real X11 Vulkan and GL window presentation and input receipts
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-window-xdg.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          # Every action is issued only after observed native receipts on a
+          # dedicated X11 display. No original data or physical GPU claim.
+          VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 45s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            bash spikes/window-smoke-x11.sh "$bin" vulkan | tee "$RUNNER_TEMP/native2-window-vulkan.txt"
+          grep -E '^window PASS backend=Vulkan type=Cpu adapter=.*llvmpipe.* presents=120 resizes=([2-9]|[1-9][0-9]+) confirm_edges=2 recoveries=[0-9]+$' "$RUNNER_TEMP/native2-window-vulkan.txt"
+          EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 45s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            bash spikes/window-smoke-x11.sh "$bin" gl | tee "$RUNNER_TEMP/native2-window-gl.txt"
+          grep -E '^window PASS backend=Gl type=Cpu adapter=.*llvmpipe.* presents=120 resizes=([2-9]|[1-9][0-9]+) confirm_edges=2 recoveries=[0-9]+$' "$RUNNER_TEMP/native2-window-gl.txt"
+      - name: Require actual generated player process lifecycle on both X11 backends
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          runtime_dir="$(mktemp -d -- "$RUNNER_TEMP/native2-player-xdg.XXXXXXXX")"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 120s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/window-player-x11.py "$bin" vulkan | tee "$RUNNER_TEMP/native2-player-vulkan.txt"
+          grep -Fx 'native2 player PASS backend=vulkan close=1 eof=1 refused=2' "$RUNNER_TEMP/native2-player-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 120s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-player-gl.txt"
+          grep -Fx 'native2 player PASS backend=gl close=1 eof=1 refused=2' "$RUNNER_TEMP/native2-player-gl.txt"
+
+      - name: Require actual generated Hy owner GPU and X11 full-frame/input witnesses
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s spikes -p test_hy_window_player_x11.py
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-hy-xdg.XXXXXXXX")"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 45s "$bin" hy-gpu-smoke | tee "$RUNNER_TEMP/native2-hy-gpu-vulkan.txt"
+          grep -E '^hy gpu encoder PASS backend=Vulkan type=Cpu adapter=.*llvmpipe.* frames=2 pixels_checked=184320 owner_reads=0 window_present=0$' "$RUNNER_TEMP/native2-hy-gpu-vulkan.txt"
+          WGPU_BACKEND=gl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 45s "$bin" hy-gpu-smoke | tee "$RUNNER_TEMP/native2-hy-gpu-gl.txt"
+          grep -E '^hy gpu encoder PASS backend=Gl type=Cpu adapter=.*llvmpipe.* frames=2 pixels_checked=184320 owner_reads=0 window_present=0$' "$RUNNER_TEMP/native2-hy-gpu-gl.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan EGL_PLATFORM=x11 \
+            VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" vulkan | tee "$RUNNER_TEMP/native2-hy-window-vulkan.txt"
+          grep -Fx 'native2 generated Hy player PASS backend=vulkan full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-hy-window-vulkan.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-hy-window-gl.txt"
+          grep -Fx 'native2 generated Hy player PASS backend=gl full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-hy-window-gl.txt"
+
+      - name: Require actual generated Hy choice branches on both owned X11 backends
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-hy-choice-xdg.XXXXXXXX")"
+          bin="$CARGO_TARGET_DIR/debug/urgal-native-runtime"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=vulkan EGL_PLATFORM=x11 \
+            VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}" \
+            timeout --kill-after=5s 100s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" vulkan choice | tee "$RUNNER_TEMP/native2-hy-choice-vulkan.txt"
+          grep -Fx 'native2 generated Hy choice PASS backend=vulkan branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2' "$RUNNER_TEMP/native2-hy-choice-vulkan.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 100s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-window-player-x11.py "$bin" gl choice | tee "$RUNNER_TEMP/native2-hy-choice-gl.txt"
+          grep -Fx 'native2 generated Hy choice PASS backend=gl branches=2 full_frames=11 pixels_checked=883200 reads=4 choices=2 stale_input=0 closed=2' "$RUNNER_TEMP/native2-hy-choice-gl.txt"
+
+      - name: Save exact test-only Godot 4.8 archive after successful canonical main
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.godot48_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-test-godot-4.8/Godot_v4.8-stable_linux.x86_64.zip
+          key: godot-4.8-linux-x86_64-df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+
+  public-native2-siglus-upstream:
+    name: Native2 clean upstream Siglus (embedded)
+    needs: scope
+    if: needs.scope.outputs.run_native2_siglus_upstream_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native/runtime2
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected independent engine route before tools
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, expected_groups, admit_caller
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          assert expected_groups(policy, plan)['native2_siglus_upstream'] is True
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          printf 'CARGO_TARGET_DIR=%s/native2-engine-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed public compiler and Mesa dependencies
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
+          apt_options=(
+            -o Dir::Etc::sourcelist="$source_list"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
+            libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
+      - name: Require selected clean upstream Siglus embedded dependency and generated witness
+        env:
+          CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+          RUN_SIGLUS_UPSTREAM: ${{ needs.scope.outputs.run_native2_siglus_upstream_group }}
+        run: |
+          set -euo pipefail
+          # Selected independent engine job: refuse missing, malformed or false scope.
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, '../../tools')
+          from ci_route import POLICY, expected_groups
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          assert expected_groups(policy, plan)['native2_siglus_upstream'] is True
+          assert os.environ['RUN_SIGLUS_UPSTREAM'] == str(plan['native2_features']['siglus_upstream']).lower()
+          PYTHON
+          [[ "$RUN_SIGLUS_UPSTREAM" == true ]]
+          # Cargo.lock identifies exactly the dependency that the adapter builds.
+          # No checkout of commercial titles or project data is involved.
+          revision=31dde36981d5ba94080603394c7d4df0d159e91e
+          metadata="$RUNNER_TEMP/native2-siglus-metadata.json"
+          cargo +1.101.0 metadata --locked --format-version 1 --features siglus-upstream             --filter-platform x86_64-unknown-linux-gnu > "$metadata"
+          export SIGLUS_REVISION="$revision" SIGLUS_METADATA="$metadata"
+          upstream="$(python3 -B - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          data = json.loads(Path(os.environ['SIGLUS_METADATA']).read_text())
+          packages = {p['id']: p for p in data['packages']}
+          nodes = data['resolve']['nodes']
+          siglus = [n for n in nodes if packages[n['id']]['name'] == 'siglus_scene_vm']
+          assert len(siglus) == 1
+          node = siglus[0]
+          package = packages[node['id']]
+          revision = os.environ['SIGLUS_REVISION']
+          assert package['source'] == f'git+https://github.com/xmoezzz/siglus_rs?rev={revision}#{revision}'
+          assert set(node['features']) == {'embedded', 'engine', 'g00', 'host-storage'}
+          names = {packages[n['id']]['name'] for n in nodes}
+          assert names.isdisjoint({'cpal', 'winit', 'gilrs', 'egui'})
+          wgpu = [packages[n['id']] for n in nodes if packages[n['id']]['name'] == 'wgpu']
+          assert len(wgpu) == 1 and wgpu[0]['version'] == '30.0.1'
+          print(Path(package['manifest_path']).resolve().parents[2])
+          PYTHON
+          )"
+          [[ "$(git -C "$upstream" rev-parse HEAD)" == "$revision" ]]
+          [[ -z "$(git -C "$upstream" status --porcelain --untracked-files=no)" ]]
+          test -s "$upstream/Cargo.lock"
+          cargo +1.101.0 check --locked --features siglus-upstream --all-targets
+          # Official generated public test creates its own Scene.pck,
+          # Gameexe.dat and synthetic PCM. No game archive or external audio.
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-siglus-xdg.XXXXXXXX")"
+          export WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}"
+          export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1
+          timeout --kill-after=5s 1200s cargo +1.101.0 test --locked             --manifest-path "$upstream/Cargo.toml" -p siglus_scene_vm --no-default-features             --features embedded --test embedded sessions_share_a_gpu_and_keep_separate_mixers             -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          grep -Fx 'test sessions_share_a_gpu_and_keep_separate_mixers ... ok' "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-embedded.txt"
+          echo 'Siglus clean embedded dependency and generated shared-device test passed.'
+          # Compile the actual downstream adapter with the upstream generated
+          # fixture builder as an unchanged source module. The wrapper only
+          # names the exact locked checkout's file and lives in runner scratch.
+          fixture="$upstream/crates/siglus_scene_vm/tests/support/scene_fixture.rs"
+          test -s "$fixture"
+          echo "9868ea9edd73240aea8e4e5d6aa15ab58a524c146aab5e7d854bf46db23230d5  $fixture" | sha256sum -c --strict
+          export SIGLUS_FIXTURE_SOURCE="$fixture"
+          export SIGLUS_FIXTURE_MODULE="$RUNNER_TEMP/native2-siglus-generated-module.rs"
+          python3 -B - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          fixture = Path(os.environ['SIGLUS_FIXTURE_SOURCE']).resolve(strict=True)
+          module = Path(os.environ['SIGLUS_FIXTURE_MODULE'])
+          module.write_text(f'#[path = {json.dumps(str(fixture), ensure_ascii=False)}]\nmod scene_fixture;\n')
+          PYTHON
+          timeout --kill-after=5s 1200s cargo +1.101.0 test --locked \
+            --features siglus-upstream-fixture --bin urgal-native-runtime \
+            siglus::direct::native2_direct_generated_sessions \
+            -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-siglus-direct.txt"
+          grep -Fx 'test siglus::direct::native2_direct_generated_sessions ... ok' "$RUNNER_TEMP/native2-siglus-direct.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-direct.txt"
+          echo 'Siglus native2 generated downstream direct host test passed.'
+          features=desktop-window,siglus-upstream-fixture
+          cargo +1.101.0 clippy --locked --all-targets --features "$features" -- -D warnings
+          for test in siglus::generated::tests::generated_save_roots_are_distinct_while_live \
+                      siglus::window::tests::generated_engine_target_blit_and_input_offscreen \
+                      siglus::window::tests::generated_pointer_uses_the_same_stretched_target_geometry; do
+            cargo +1.101.0 test --locked --features "$features" --bin urgal-native-runtime "$test" \
+              -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-siglus-window-tests.txt"
+          done
+          cargo +1.101.0 build --locked --features "$features"
+          URGAL2_GENERATED_XVFB=1 EGL_PLATFORM=x11 \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/siglus-window-player-x11.py "$CARGO_TARGET_DIR/debug/urgal-native-runtime" | tee "$RUNNER_TEMP/native2-siglus-window.txt"
+          grep -Fx 'native2 direct Siglus player PASS backend=vulkan target_pixels=57600 presented_window=1 input=2 saved=1 closed=1' "$RUNNER_TEMP/native2-siglus-window.txt"
+
+  public-native2-ethornell-upstream:
+    name: Native2 clean upstream Ethornell (embedded)
+    needs: scope
+    if: needs.scope.outputs.run_native2_ethornell_upstream_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native/runtime2
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected independent engine route before tools
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, expected_groups, admit_caller
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          assert expected_groups(policy, plan)['native2_ethornell_upstream'] is True
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          printf 'CARGO_TARGET_DIR=%s/native2-engine-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed public compiler and Mesa dependencies
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
+          apt_options=(
+            -o Dir::Etc::sourcelist="$source_list"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+            build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 fonts-noto-cjk fontconfig \
+            libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
+      - name: Require selected exact clean upstream and direct Ethornell fixture
+        env:
+          RUN_ETHORNELL_UPSTREAM: ${{ needs.scope.outputs.run_native2_ethornell_upstream_group }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ETHORNELL_UPSTREAM" == true ]]
+          python3 -B -m unittest discover -s ethornell-adapter -p test_ci_gate.py
+          python3 -B ethornell-adapter/ci_gate.py | tee "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          grep -Fx 'ETHORNELL_NATIVE2_GATE=PASS upstream=1bb067313b1d9b2460221fac26c205f69b6ee948 official=2 direct=1' "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          grep -Fx 'ETHORNELL_INTERACTIVE_GENERATED_PASS backend=Vulkan pixels=153600 input_to_store=1 closed=1' "$RUNNER_TEMP/native2-ethornell-embedded.txt"
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 && -s "${icds[0]}" ]]
+          export XDG_RUNTIME_DIR="$(mktemp -d -- "$RUNNER_TEMP/native2-ethornell-xdg.XXXXXXXX")"
+          export WGPU_BACKEND=vulkan VK_DRIVER_FILES="${icds[0]}" VK_ICD_FILENAMES="${icds[0]}"
+          export EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1
+          features=desktop-window,ethornell-upstream
+          cargo +1.101.0 clippy --locked --all-targets --features "$features" -- -D warnings
+          test=ethornell_window::tests::generated_ethornell_owner_stages_real_input_and_renders_directly
+          cargo +1.101.0 test --locked --features "$features" --bin urgal-native-runtime "$test" \
+            -- --exact --test-threads=1 | tee "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$RUNNER_TEMP/native2-ethornell-window-tests.txt"
+          cargo +1.101.0 test --locked --features ethornell-upstream --test android_direct_ethornell \
+            -- --test-threads=1 | tee "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          for test in direct_ethornell::tests::actual_encoded_upstream_frame_abandonment_is_not_retryable direct_ethornell::tests::generated_store_waits_for_authored_transition_and_real_owner_deadline; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          done
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/native2-ethornell-android-owner.txt"
+          cargo +1.101.0 build --locked --features "$features"
+          URGAL2_GENERATED_XVFB=1 EGL_PLATFORM=x11 \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/ethornell-window-player-x11.py "$CARGO_TARGET_DIR/debug/urgal-native-runtime" | tee "$RUNNER_TEMP/native2-ethornell-window.txt"
+          grep -Fx 'native2 direct Ethornell player PASS backend=vulkan presented_window=1 input_to_store=1 closed=1' "$RUNNER_TEMP/native2-ethornell-window.txt"
+
+  public-native2-flutter:
+    name: Native2 Flutter generated Linux bundle (real X11 player)
+    needs: scope
+    if: needs.scope.outputs.run_native2_flutter_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+      RUN_NATIVE2_FLUTTER: ${{ needs.scope.outputs.run_native2_flutter_group }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected independent Flutter route before tools
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, admit_caller, expected_groups
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          if os.environ['RUN_NATIVE2_FLUTTER'] != 'true' or not expected_groups(policy, plan)['native2_flutter']:
+              raise ValueError('Unselected or malformed Flutter route')
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+          git ls-files --error-unmatch apps/urgal2_flutter/pubspec.lock >/dev/null
+          test -s apps/urgal2_flutter/pubspec.lock
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed official Ubuntu GTK and X11 dependencies
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          bash apps/urgal2_flutter/ci_install_linux_deps.sh
+      - name: Build tracked-lock official Flutter Linux bundle and run actual X11 controls
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          [[ "$(rustc +1.101.0 --version)" == rustc\ 1.101.0\ * ]]
+          bash apps/urgal2_flutter/ci_linux.sh
+
+  public-native2-android:
+    name: Native2 generated Android (NDK dual ABI, Vulkan AVD lifecycle)
+    needs: scope
+    if: needs.scope.outputs.run_native2_android_group == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    defaults:
+      run:
+        working-directory: .
+    env:
+      CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+      RUN_NATIVE2_ANDROID: ${{ needs.scope.outputs.run_native2_android_group }}
+    steps:
+      - name: Check out exact source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Admit selected generated Android route before tools
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, admit_caller, expected_groups
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_caller(plan, os.environ)
+          if os.environ['RUN_NATIVE2_ANDROID'] != 'true' or not expected_groups(policy, plan)['native2_android']:
+              raise ValueError('Unselected or malformed native2 Android route')
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+          python3 -B tools/check_ci_layout.py
+          python3 -B -m unittest discover -s tools -p test_ci_route.py
+      - name: Install exact Rust 1.101.0 toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - name: Install signed official host build and image inspection tools
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
+          test -s "$source_list"
+          echo 'NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT'
+          apt_options=(
+            -o Dir::Etc::sourcelist="$source_list"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y build-essential libclang-dev python3-pil acl
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          /usr/bin/python3 -B native/runtime2/android-adapter/test_android_infra.py
+          cargo +1.101.0 fmt --manifest-path native/runtime2/android-adapter/Cargo.toml --all -- --check
+          rustc +1.101.0 --edition 2024 --test native/runtime2/android-adapter/src/lifetime.rs -o "$RUNNER_TEMP/android-lifetime-tests"
+          "$RUNNER_TEMP/android-lifetime-tests" | tee "$RUNNER_TEMP/android-lifetime.txt"
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$RUNNER_TEMP/android-lifetime.txt"
+      - name: Build exact official Flutter generated Android release and verify native APK
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/native/runtime2/android-adapter"
+          [[ "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 12582912 ]]
+          work="$(mktemp -d -- "$RUNNER_TEMP/native2-android.XXXXXXXX")"
+          archive="$work/flutter_linux_3.50.4-stable.tar.xz"
+          url='https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz'
+          curl --fail --silent --show-error --location --max-time 700 "$url" -o "$archive"
+          echo "42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468  $archive" | sha256sum -c --strict
+          tar -xJf "$archive" -C "$work"
+          export PATH="$work/flutter/bin:$JAVA_HOME_17_X64/bin:$PATH" JAVA_HOME="$JAVA_HOME_17_X64"
+          export FLUTTER_SDK_ARCHIVE="$archive" FLUTTER_SUPPRESS_ANALYTICS=true CI=true PUB_CACHE="$work/pub-cache"
+          bash "$here/prepare_android_sdk.sh"
+          bash "$here/build_generated_apk.sh" "$work/out" | tee "$work/build.txt"
+          mapfile -t apks < <(sed -n 's/^ANDROID_GENERATED_APK_PATH=//p' "$work/build.txt")
+          [[ ${#apks[@]} == 1 && "${apks[0]}" == "$work/out/"*'/build/app/outputs/flutter-apk/app-release.apk' ]]
+          grep -E '^ANDROID_GENERATED_APK=PASS abis=2 sha256=[0-9a-f]{64}$' "$work/build.txt"
+          [[ "$(grep -Fxc 'ANDROID_GENERATED_APK_JNI=PASS profile=ethornell-generated abis=2 symbols=6' "$work/build.txt")" == 1 ]]
+          mapfile -t apk_hashes < <(sed -nE 's/^ANDROID_GENERATED_APK=PASS abis=2 sha256=([0-9a-f]{64})$/\1/p' "$work/build.txt")
+          [[ ${#apk_hashes[@]} == 1 ]]
+          for abi in arm64-v8a x86_64; do
+            grep -E "^ANDROID_ADAPTER_BUILD=PASS abi=$abi api=24 ndk=28\.2\.13676358 sha256=[0-9a-f]{64}$" "$work/build.txt"
+          done
+          printf 'NATIVE2_ANDROID_APK=%s\nNATIVE2_ANDROID_APK_SHA256=%s\n' "${apks[0]}" "${apk_hashes[0]}" >> "$GITHUB_ENV"
+      - name: Require actual dedicated API36 Vulkan software AVD lifecycle
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          test -s "$NATIVE2_ANDROID_APK"
+          bash native/runtime2/android-adapter/start_generated_avd.sh "$NATIVE2_ANDROID_APK" "$RUNNER_TEMP/native2-android-avd"
+          grep -E '^ANDROID_AVD_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=20 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+          grep -E '^ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+$' "$RUNNER_TEMP/native2-android-avd/avd-witness.txt"
+      - name: Stage the same verified generated Android APK for download
+        if: success()
+        id: android_artifact
+        run: |
+          set -euo pipefail
+          test -f "$NATIVE2_ANDROID_APK" && test ! -L "$NATIVE2_ANDROID_APK"
+          [[ "$NATIVE2_ANDROID_APK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$NATIVE2_ANDROID_APK_SHA256" "$NATIVE2_ANDROID_APK" | sha256sum -c --strict
+          directory="$(mktemp -d -- "$RUNNER_TEMP/native2-android-artifact.XXXXXXXX")"
+          install -m 0644 -- "$NATIVE2_ANDROID_APK" "$directory/Urgal-Native2-Generated-Preview.apk"
+          printf '%s  Urgal-Native2-Generated-Preview.apk\n' "$NATIVE2_ANDROID_APK_SHA256" > "$directory/SHA256SUMS"
+          (cd "$directory" && sha256sum -c --strict SHA256SUMS)
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+      - name: Upload only the verified generated Android preview APK
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 3
+        with:
+          name: Urgal-Native2-generated-Android-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.android_artifact.outputs.directory }}/Urgal-Native2-Generated-Preview.apk
+            ${{ steps.android_artifact.outputs.directory }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   quick-guards:
     name: Quick safety guards
@@ -73,45 +962,39 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Require pinned actions and shared architecture boundaries
-        run: |
+      - name: Require every Quick safety guard
+        # Reused verbatim in each independently allocated heavy worker. The
+        # separate Quick job remains a required independent final result.
+        run: &runtime_quick_guards |
+          set -euo pipefail
+          # Require pinned actions and shared architecture boundaries.
           python3 -B ../../tools/check_ci_layout.py
           python3 -B -m unittest discover -s ../../tools -p test_ci_route.py
-
-      - name: Test canonical Entis Core staging
-        run: python3 ../../tests/test_prepare_entis.py
-
-      - name: Test asset-free CI input guards
-        run: ./godot_port/tests/asset_free_ci_guard_smoke.sh
-
-      - name: Test real-resource runner policy isolation guards
-        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --policy-only
-
-      - name: Test save runner failure guards
-        run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
-
-      - name: Test bounded Story lifecycle profiling with synthetic child processes
-        run: python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
-
-      - name: Test codec golden readers and evidence guards without original assets
-        run: python3 -B -m unittest discover -s godot_port/tests/codec_golden -v
-
-      - name: Test first-divergence reporting and incomplete capture rejection
-        run: python3 -B ./godot_port/tests/runtime_observations_smoke.py
-
-      - name: Test rendered-pixel asset-isolation guard
-        run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
-
-      - name: Test runtime CI scope selection with synthetic Git histories
-        run: ./godot_port/tests/runtime_ci_scope_smoke.sh
-
-      - name: Test Linux launcher argument and Godot selection contracts
-        run: ./godot_port/tests/play_launcher_smoke.sh
+          # Test canonical Entis Core staging.
+          python3 ../../tests/test_prepare_entis.py
+          # Test asset-free CI input guards.
+          ./godot_port/tests/asset_free_ci_guard_smoke.sh
+          # Test real-resource runner policy isolation guards.
+          ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --policy-only
+          # Test save runner failure guards.
+          ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
+          # Test bounded Story lifecycle profiling with synthetic child processes.
+          python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
+          # Test codec golden readers and evidence guards without original assets.
+          python3 -B -m unittest discover -s godot_port/tests/codec_golden -v
+          # Test first-divergence reporting and incomplete capture rejection.
+          python3 -B ./godot_port/tests/runtime_observations_smoke.py
+          # Test rendered-pixel asset-isolation guard.
+          ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
+          # Test runtime CI scope selection with synthetic Git histories.
+          ./godot_port/tests/runtime_ci_scope_smoke.sh
+          # Test Linux launcher argument and Godot selection contracts.
+          ./godot_port/tests/play_launcher_smoke.sh
 
   full-regression:
     name: Full runtime regression (Godot 4.7, no game resources)
-    needs: [scope, quick-guards]
-    if: needs.scope.outputs.run_full_regression == 'true' && needs.quick-guards.result == 'success'
+    needs: scope
+    if: needs.scope.outputs.run_full_regression == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -124,19 +1007,59 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Admit exact selected runtime phase before tools
+        working-directory: .
+        env:
+          CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+          CI_RUNTIME_FLAG: run_full_regression
+          CI_RUNTIME_SELECTED: ${{ needs.scope.outputs.run_full_regression }}
+        run: &runtime_phase_admit |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import json, os, sys
+          sys.path.insert(0, 'tools')
+          from ci_route import POLICY, admit_runtime_phase
+          policy = json.loads(POLICY.read_text())
+          plan = json.loads(os.environ['CI_SCOPE_JSON'])
+          admit_runtime_phase(policy, plan, os.environ['CI_RUNTIME_FLAG'], os.environ['CI_RUNTIME_SELECTED'])
+          PYTHON
+          bash tools/asset_free_ci_guard.sh
+
+      - name: Require the complete Quick suite locally before tools
+        run: *runtime_quick_guards
+
+      - name: Test signed public package-byte admission
+        working-directory: .
+        run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
+      - name: Prepare current signed Ubuntu Noble Mesa dependency plan
+        id: mesa_plan
+        timeout-minutes: 3
+        working-directory: .
+        run: bash tools/ci_wine32_apt.sh plan runtime-mesa
+      - name: Restore optional signed Mesa dependency byte candidates
+        id: mesa_cache
+        if: steps.mesa_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-runtime-mesa-apt-restore-v1
+          key: urgal-apt-noble-x64-runtime-mesa-debs-v1-${{ steps.mesa_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-runtime-mesa-debs-v1-
       - name: Install native build and Mesa/Xvfb dependencies
-        run: |
-          apt_options=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
-            -o Dir::Etc::sourceparts=-
-            -o Acquire::AllowInsecureRepositories=false
-            -o Acquire::AllowWeakRepositories=false
-            -o APT::Get::AllowUnauthenticated=false
-          )
-          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y \
-            build-essential binutils cmake curl git patch python3 unzip \
-            xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
+        id: mesa_install
+        timeout-minutes: 10
+        working-directory: .
+        env:
+          WINE_APT_WORK: ${{ steps.mesa_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.mesa_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-runtime-mesa-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-runtime-mesa-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mesa_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install runtime-mesa
 
       - name: Restore pinned Godot 4.7 archive cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -217,10 +1140,32 @@ jobs:
           test -s "$pack"
           python3 godot_port/tests/check_android_pack.py "$pack"
 
+      - name: Prepare verified Mesa bytes at the cache transport path
+        id: mesa_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mesa_plan.outputs.qualified == 'true' && steps.mesa_cache.outputs.cache-hit != 'true' && steps.mesa_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Only cache transport is optional.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-runtime-mesa-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-runtime-mesa-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified Mesa dependency bytes after all full runtime tests
+        if: steps.mesa_publish.outcome == 'success'
+        continue-on-error: true # Only cache transport is optional.
+        timeout-minutes: 2
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-runtime-mesa-apt-restore-v1
+          key: urgal-apt-noble-x64-runtime-mesa-debs-v1-${{ steps.mesa_plan.outputs.fingerprint }}
+
   codec-sanitizers:
     name: Codec ASan and UBSan (no game resources)
-    needs: [scope, quick-guards]
-    if: needs.scope.outputs.run_codec_sanitizers == 'true' && needs.quick-guards.result == 'success'
+    needs: scope
+    if: needs.scope.outputs.run_codec_sanitizers == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -232,6 +1177,17 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+
+      - name: Admit exact selected runtime phase before tools
+        working-directory: .
+        env:
+          CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+          CI_RUNTIME_FLAG: run_codec_sanitizers
+          CI_RUNTIME_SELECTED: ${{ needs.scope.outputs.run_codec_sanitizers }}
+        run: *runtime_phase_admit
+
+      - name: Require the complete Quick suite locally before tools
+        run: *runtime_quick_guards
 
       - name: Install native compiler and sanitizer runtimes
         run: |
@@ -361,13 +1317,16 @@ jobs:
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test, public-android, public-platform, public-siglus, public-ethornell, public-native-public, public-native2, public-native2-siglus-upstream, public-native2-ethornell-upstream, public-native2-flutter, public-native2-android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Require every selected phase to pass
+        id: runtime_outcome
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           RUN_QUICK_GUARDS: ${{ needs.scope.outputs.run_quick_guards }}
+          RUN_NATIVE2: ${{ needs.scope.outputs.run_native2_group }}
           RUN_FULL_REGRESSION: ${{ needs.scope.outputs.run_full_regression }}
           QUICK_GUARDS_RESULT: ${{ needs.quick-guards.result }}
           FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
@@ -383,28 +1342,48 @@ jobs:
             echo "Scope selection did not pass: $SCOPE_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_QUICK_GUARDS" == true && "$QUICK_GUARDS_RESULT" != success ]]; then
+          for selected in "$RUN_QUICK_GUARDS" "$RUN_FULL_REGRESSION" "$RUN_CODEC_SANITIZERS"; do
+            if [[ "$selected" != true && "$selected" != false ]]; then
+              echo "Scope selection did not produce complete boolean outputs" >&2
+              exit 1
+            fi
+          done
+          if [[ "$RUN_FULL_REGRESSION" == true && "$RUN_QUICK_GUARDS" != true ]] ||
+             [[ "$RUN_CODEC_SANITIZERS" == true && "$RUN_FULL_REGRESSION" != true ]]; then
+            echo "Scope selection produced inconsistent required phases" >&2
+            exit 1
+          fi
+          if [[ "$RUN_QUICK_GUARDS" == true && "$QUICK_GUARDS_RESULT" != success ]] ||
+             [[ "$RUN_QUICK_GUARDS" == false && "$QUICK_GUARDS_RESULT" != skipped ]]; then
             echo "Quick safety guards did not pass: $QUICK_GUARDS_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_FULL_REGRESSION" == true && "$FULL_REGRESSION_RESULT" != success ]]; then
+          if [[ "$RUN_FULL_REGRESSION" == true && "$FULL_REGRESSION_RESULT" != success ]] ||
+             [[ "$RUN_FULL_REGRESSION" == false && "$FULL_REGRESSION_RESULT" != skipped ]]; then
             echo "Full runtime regression did not pass: $FULL_REGRESSION_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_SANITIZERS_RESULT" != success ]]; then
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_SANITIZERS_RESULT" != success ]] ||
+             [[ "$RUN_CODEC_SANITIZERS" == false && "$CODEC_SANITIZERS_RESULT" != skipped ]]; then
             echo "Codec ASan and UBSan regression did not pass: $CODEC_SANITIZERS_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_ARM64_RESULT" != success ]]; then
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_ARM64_RESULT" != success ]] ||
+             [[ "$RUN_CODEC_SANITIZERS" == false && "$CODEC_ARM64_RESULT" != skipped ]]; then
             echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
             exit 1
           fi
-          if [[ "$BUILD_AND_TEST_RESULT" != success && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
-            echo "Build and dual-backend runtime tests did not pass: $BUILD_AND_TEST_RESULT" >&2
+          if [[ "$RUN_FULL_REGRESSION" == true && "$BUILD_AND_TEST_RESULT" != success ]] ||
+             [[ "$RUN_FULL_REGRESSION" == false && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
+            echo "Build and dual-backend runtime tests did not meet the selected scope: $BUILD_AND_TEST_RESULT" >&2
             exit 1
           fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
-            echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
+            if [[ "${RUN_NATIVE2:-false}" == true ]]; then
+              echo 'Independent native2 change: legacy Runtime CI phases were intentionally skipped.'
+            else
+              echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
+            fi
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Quick safety guards passed; full Runtime CI was not selected.'
           else
@@ -414,8 +1393,24 @@ jobs:
             echo 'Codec ASan/UBSan and native ARM64 comparisons passed.'
           fi
 
-  build-and-test:
-    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the complete typed public result
+        env:
+          CI_SCOPE_JSON: ${{ needs.scope.outputs.scope_json }}
+          CI_GROUP_RESULTS_JSON: >-
+            {"runtime":"${{ needs.scope.outputs.run_runtime_group == 'true' && steps.runtime_outcome.outcome || 'skipped' }}","android":"${{ needs.public-android.result }}","platform":"${{ needs.public-platform.result }}","siglus":"${{ needs.public-siglus.result }}","ethornell":"${{ needs.public-ethornell.result }}","native_public":"${{ needs.public-native-public.result }}","native2":"${{ needs.public-native2.result }}","native2_siglus_upstream":"${{ needs.public-native2-siglus-upstream.result }}","native2_ethornell_upstream":"${{ needs.public-native2-ethornell-upstream.result }}","native2_flutter":"${{ needs.public-native2-flutter.result }}","native2_android":"${{ needs.public-native2-android.result }}"}
+        run: python3 -B ../../tools/ci_route.py verify
+
+  build-and-test-shards:
+    name: Urgal runtime (${{ matrix.phase }})
+    needs: scope
+    if: needs.scope.outputs.run_full_regression == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [direct, generated-0, generated-1, generated-2, generated-3]
     defaults:
       run:
         working-directory: .
@@ -452,7 +1447,7 @@ jobs:
         timeout-minutes: 25
         env:
           APT_CACHE_DIR: ${{ runner.temp }}/urgal-noble-apt-debs-v1
-          SEED_APT_CACHE: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
+          SEED_APT_CACHE: ${{ matrix.phase == 'direct' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           # Download fixture dependencies only from the signed Ubuntu archives.
@@ -549,6 +1544,7 @@ jobs:
             echo "Using signed Ubuntu CMake and CTest $version."
           fi
       - name: Test the private comparison tool with synthetic media
+        if: matrix.phase == 'direct'
         run: |
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
@@ -565,8 +1561,11 @@ jobs:
           timeout 15s /usr/bin/python3 -B tools/sr_runtime_observer/test_owned_surface_epoch_stop.py
           /usr/bin/python3 -B apps/entis/godot_port/tests/compare_render_pixels_test.py
       - name: Build native code and run Urgal and Kogado asset-free checks
-        run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN"
+        env:
+          URGAL_RUNTIME_PHASE: ${{ matrix.phase }}
+        run: bash tools/run_urgal_asset_free_ci.sh "$GODOT_BIN" "$URGAL_RUNTIME_PHASE"
       - name: Verify Hy title mouse ownership on the X11 display backend
+        if: matrix.phase == 'direct'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           HY_REQUIRE_DISPLAY: "1"
@@ -575,8 +1574,10 @@ jobs:
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
       - name: Verify Hy desktop mode with a real X11 window manager
+        if: matrix.phase == 'direct'
         run: bash tools/run_hy_desktop_mode_x11.sh
       - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
+        if: matrix.phase == 'direct'
         run: |
           set -euo pipefail
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1 || true)"
@@ -614,9 +1615,81 @@ jobs:
           print(f"Real cross-backend parity (Vulkan Texture2DRD vs GLES SubViewport): shape={g.shape} MAE={mae:.6f}")
           assert mae < 0.025, f"Cross-backend MAE too high: {mae:.6f}"
           PYEOF
+      - name: Record successful runtime phase
+        env:
+          URGAL_RUNTIME_PHASE: ${{ matrix.phase }}
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/runtime-phase-complete"
+          mkdir -- "$receipt"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$URGAL_RUNTIME_PHASE" > "$receipt/pass"
+      - name: Preserve required runtime phase receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-phase-${{ github.run_id }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/runtime-phase-complete/pass
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+      - name: Stage verified public package seed after direct checks
+        if: success() && matrix.phase == 'direct' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-public-apt-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
+          if-no-files-found: error
+          retention-days: 1
+
+  # Preserve the original build-and-test name and Runtime CI result dependency:
+  # no check can become green before all five isolated phases pass.
+  build-and-test:
+    if: ${{ always() && needs.scope.result == 'success' && needs.scope.outputs.run_full_regression == 'true' }}
+    needs: [scope, build-and-test-shards]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every runtime shard
+        env:
+          SHARDS_RESULT: ${{ needs.build-and-test-shards.result }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          test "$SHARDS_RESULT" = success
+      - name: Collect required same-run runtime phase receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: runtime-phase-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/runtime-phase-receipts
+          merge-multiple: false
+      - name: Verify all five phases completed on this exact source
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/runtime-phase-receipts"
+          # A failed-job rerun can retain earlier successful receipts from
+          # this same exact run and source. Matrix result must still pass.
+          for phase in direct generated-0 generated-1 generated-2 generated-3; do
+            path="$root/runtime-phase-$GITHUB_RUN_ID-$phase/pass"
+            [[ -f "$path" && ! -L "$path" ]]
+            mapfile -t receipt < "$path"
+            [[ ${#receipt[@]} == 4 && "${receipt[0]}" == "$GITHUB_RUN_ID" &&
+               "${receipt[1]}" == "$GITHUB_SHA" && "${receipt[3]}" == "$phase" &&
+               "${receipt[2]}" =~ ^[1-9][0-9]*$ && ${receipt[2]} -le "$GITHUB_RUN_ATTEMPT" ]]
+          done
+      - name: Download optional same-run public package seed after all checks
+        id: apt_seed
+        if: github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runtime-public-apt-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
       - name: Save verified public package bytes after all build-and-test checks
-        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
-        continue-on-error: true # Never changes the actual test result.
+        if: success() && steps.apt_seed.outcome == 'success' && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         timeout-minutes: 3
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:

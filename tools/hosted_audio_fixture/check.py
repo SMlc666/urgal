@@ -85,14 +85,16 @@ def failure_shape(states, pcm, first, block):
         start = first * block * 2
         frame = pcm[start:start+block*2]
         mono = [(left + right) / 2 for left, right in zip(frame[::2], frame[1::2])]
-        split = block // 2
-        # Distinguish a steady qualifying tone from a truncated high-frequency
-        # pilot that happens to have the same total crossings in one window.
-        first_half_hz = tuple(
-            round(sum(a <= 0 < b for a, b in zip(half, half[1:])) * RATE / len(half))
-            for half in (mono[:split], mono[split:])
-        )
+        first_half_hz = tone_halves_hz(mono)
     return ",".join(runs), first_half_hz
+
+
+def tone_halves_hz(mono):
+    split = len(mono) // 2
+    return tuple(
+        round(sum(a <= 0 < b for a, b in zip(half, half[1:])) * RATE / len(half))
+        for half in (mono[:split], mono[split:])
+    )
 
 
 def signal_counts(raw, hz):
@@ -119,7 +121,13 @@ def signal_counts(raw, hz):
         mono = [(a + b) / 2 for a, b in zip(left, right)]
         rms = math.sqrt(sum(v*v for v in mono) / block)
         crosses = sum(a <= 0 < b for a, b in zip(mono, mono[1:]))
-        bins.append("t" if rms >= 500 and abs(crosses * 20 - hz) <= 40 else "?")
+        # A clipped, unscored 880 Hz pilot followed/preceded by silence can
+        # alias the intended 440 Hz tone in a single 50 ms crossing count.
+        # Require both halves to agree with the existing frequency tolerance;
+        # keep the original whole-bin RMS, crossing and quiet/run requirements.
+        steady = (rms >= 500 and abs(crosses * 20 - hz) <= 40
+                  and all(abs(half_hz - hz) <= 40 for half_hz in tone_halves_hz(mono)))
+        bins.append("t" if steady else "?")
     # Distinguish both a contiguous signal and quiet before/after it. Any
     # middle dropout breaks that run; this is still not sample-clock proof.
     states = "".join(bins)

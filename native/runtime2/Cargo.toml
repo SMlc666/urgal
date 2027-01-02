@@ -1,0 +1,33 @@
+[package]
+name = "urgal-native-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+exclude = ["ethornell-adapter"]
+
+[features]
+default = []
+desktop-window = ["dep:winit"]
+# Pinned upstream feature locked in Cargo.lock; compiles and passes generated
+# acceptance in public-native2-siglus-upstream.
+siglus-upstream = ["dep:siglus_scene_vm"]
+# Explicit generated test; its exact upstream fixture module is runner-provided.
+siglus-upstream-fixture = ["siglus-upstream"]
+ethornell-upstream = ["dep:urgal-ethornell-native-adapter", "urgal-ethornell-native-adapter/generated-player"]
+
+[dependencies]
+anyhow = "1"
+miniaudio = { package = "om-fork-miniaudio", version = "=0.12.2" }
+pollster = "0.4"
+rtrb = "0.3"
+sha2 = "0.10.9"
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11"], optional = true }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
+
+siglus_scene_vm = { git = "https://github.com/xmoezzz/siglus_rs", rev = "31dde36981d5ba94080603394c7d4df0d159e91e", default-features = false, features = ["embedded"], optional = true }
+
+urgal-ethornell-native-adapter = { path = "ethornell-adapter", default-features = false, optional = true }

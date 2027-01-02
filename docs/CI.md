@@ -1,7 +1,8 @@
 # CI entry points
 
-Use one of the five public, asset-free workflows. A one-time diagnostic belongs
-in an existing lane or a reproducible script, not a new persistent workflow.
+Runtime CI is the single automatic asset-free entry point. The workflows below
+retain targeted manual dispatches. Keep one-time diagnostics in an existing
+lane or a reproducible script, not a new persistent workflow.
 
 | Workflow | What it verifies |
 | --- | --- |
@@ -16,10 +17,11 @@ Ethornell's initial upstream integration retains its runtime behavior rather tha
 The existing approved workflows `manual-opening-draft.yml`,
 `native-runtime-profile.yml`, `seed-opening-original-cache.yml`,
 `verify-private-asset-release.yml` and `windows-original-opening.yml` retain
-their own owner/ref/preflight/environment boundaries. They are not required for asset-free runs. The native-profile
-workflow also keeps its generated cross-OS cache/contract preflight. Do not
-move original asset, credential, cache-warming or release checks into the
-unprivileged workflows.
+their own owner/ref/preflight/environment boundaries. They are not required
+for asset-free runs. The native profile's manual workflow and its contracts
+stay independent; its generated PR checks run through the public caller below.
+Do not move original assets, credentials, cache warming or release checks
+into the public caller.
 
 For a read-only Hy title check, select `hy-sr-title-census` and
 `hy_rhythm_source=cache`, with all other options at their defaults. The
@@ -55,6 +57,117 @@ rather than reporting an unsupported skip. Scans do not follow checkout symlinks
 Re-scanning after a compiler/editor run admits only the named build/cache
 outputs, not arbitrary game fixture filenames. Keep all original-game inputs
 out of the checkout.
+
+The existing Runtime build-and-test check now waits for five isolated jobs:
+the direct native, synthetic Python, headless, X11 and dual-backend checks,
+plus four generated Godot method shards. The 37 existing suite selectors
+remain the only list, and every method in a named class is discovered at
+runtime with its original per-case deadline. No baseline result is cached.
+Full local validation still runs all cases with at most two workers;
+`bash tools/run_urgal_asset_free_ci.sh <godot> generated-0` (through
+`generated-3`) or `direct` reproduces one phase. A clean checkout is required
+for each phase. The shard matrix fails if any selected job fails, cancels or
+does not finish; the original build-and-test check and Runtime CI result
+remain aggregate checks. Both the matrix and the preserved result name use
+the same merge-base scope output: Markdown-only or empty diffs skip the
+heavy build; manual quick selects guards only; full/code or unknown history
+requires every full build shard. Scope outputs must be complete booleans and
+control-plane route policy changes require codec sanitizers too. On a cold
+canonical-main package-cache seed,
+only the direct job may stage the signed public package bytes in a
+same-run artifact; cache publication still waits for successful completion
+of every shard, and future runs requalify each byte with the signed APT plan.
+
+The public `win32` platform lane keeps the same actual Wine32, X11 and Godot
+fixture. Signed Noble metadata has a 90-second bound; package planning,
+network acquisition and local installation have separate phase receipts and
+limits (30, 180 and 180 seconds respectively). The optional package-byte
+cache uses a normalized current SHA256 plan fingerprint, not a cached plan.
+Stale candidates must be requalified before APT installs missing bytes using
+its normal signed repositories. Only a successful canonical-main push may
+save one complete public package set for that plan. No test result is cached.
+A dependency timeout is a red provisioning failure, not a skipped test.
+
+## Public dependency route authority
+
+One exact cumulative PR merge-base or main push before/after comparison
+produces all Runtime, Android, Platform, Siglus, Ethornell and Native public
+selections. More than 300 modified paths, deletions and renames do not
+truncate the plan. Unknown source or missing comparison data selects the
+full asset-free inventory. Markdown-only or empty diffs run the selection
+and result gates, not heavy jobs. A child's job list is verified against
+its selected lanes; unexpected skips, cancellations and failures are red.
+The branch-protection context remains **Runtime CI result**.
+
+PR and canonical main push enter independent trusted-context checks with
+read-only contents permissions. The enclosing PR run cancels superseded
+revisions of that PR, not other PRs, pushes or manual runs. Do not cancel or
+skip a main run because a later push touches other paths: its before/after
+interval may be the only one that contains its changed lane. Main pushes
+apply the same PR dependency closure plus any main-only paths. Test only
+what the route selects, but do not count results from another run as
+acceptance. Call groups in parallel after the one scope checkout. Child
+route checkouts do not fetch history again. Siglus has no separate route
+runner: each worker revalidates the exact parent plan and caller immediately
+after checkout, and the group still requires the independent Rust core and
+three same-run GPU phase receipts. The final verifier revalidates the plan
+and the actual job outcomes. This removes one scheduling hop, not a test;
+whole-run latency still depends on runner availability. The single history
+job has a ten-minute limit to allow for GitHub checkout retries; manual scope
+selection needs only a shallow checkout.
+
+Dispatch Runtime CI with `public_routing_pilot: false` (default) to retain
+the quick or full **Runtime-only** options. For every asset-free group, the
+repository owner can dispatch on main with `regression_mode: full-regression`
+and `public_routing_pilot: true`. The caller and children reject non-owner,
+non-main or quick-mode full dispatch. No secrets are passed. Targeted
+Android package and Platform probe dispatches and Siglus/Ethornell
+dispatches still work independently, with their existing options. Fork PRs
+still do not gain access to the maintainer-only APK-build gate; if that
+required lane is selected, a suppressed APK is not treated as verified.
+Use a trusted same-repository revision for that package check.
+
+`native-public-contract.yml` is callable-only and exactly preserves the
+generated cross-OS seed/Windows steps, including the previous PR canary and
+creator-dispatch checks. The protected Native workflow retains its manual
+entry, jobs, cache guards and owner preflights. No public run calls it.
+The Android matrix independently builds the ordinary and Siglus modes
+when both are selected. The Platform route still invokes the generated
+private-bundle transport unit test without real content. Optional
+SAF/performance/Wine-relay diagnostics remain separate options.
+
+Local source tests and actionlint verify the route graph, not hosted tests.
+Qualify the exact transition in hosted Actions before merging a change to
+its automatic triggers.
+
+
+| Changed source | Required public consumers in the cumulative plan |
+| --- | --- |
+| Only Markdown or empty exact diff | Scope/admission and final result, no heavy group |
+| Missing/ambiguous history, unclassified source, CI control-plane edits | All public groups (including native codecs and ARM) |
+| Hy player/leaf | Full Runtime initially; applicable Windows/Hy and Android Urgal |
+| Entis source/codec | Full Runtime, applicable Entis Windows and Android exports; codec native/sanitizer/Bionic/LOT when relevant |
+| Siglus native leaf | Full Runtime, Siglus CPU/WGPU, generated native contract, Windows Siglus and Android Siglus package |
+| Ethornell native leaf | Full Runtime, Ethornell embedded/Linux/Windows/ARM and independent GPU; actual preview APK lane where configured |
+| Shared core/render/host/launcher | Every affected engine and package consumer, including shared Ethornell preview dependencies after that lane lands |
+| Unified manual quick/full | Quick guards only / every public group; existing named component manual choices remain available |
+
+These are complete base-to-head dependencies, not the most recent commit.
+Known source still runs the full Runtime inventory initially, including its
+cross-engine tests. Narrower runtime groups require a later audited
+dependency inventory; no prior method is removed. The `native_public`
+group represents only the generated canary and contract, not original
+launch or private resources. All real original/profile/release workflows
+remain separately dispatched under their existing owner/main boundaries.
+The ordinary Android package job keeps its current same-repository PR /
+explicit manual authorization; a reusable call must not turn an external
+fork into a trusted package source. A package consumer selected by the
+public plan but disallowed by that gate is partial, not a passing full
+result. To qualify it, maintainers can review and import the exact
+candidate tree into a normal same-repository integration branch/PR, then
+run the complete selected public acceptance on that branch. Do not grant
+private workflow privileges, use a stale receipt from another run, or
+treat an unauthorized skipped package as success.
 
 For workflow edits run [actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
 over all workflow YAML files. The Python layout checks and route tests are
@@ -324,7 +437,22 @@ the actual bytes, and restores the ordinary manifest. Default manual Urgal,
 Entis and local exports are unchanged. This lane does not launch Android,
 exercise SAF, or claim Siglus is playable on mobile.
 
+## Independent Siglus GPU acceptance phases
+
+The existing required `Upstream wgpu Oracle vs Godot 4.7 Renderer Diff` check waits for the renderer, production media/VFS/SAF, and ordinary frontier/message phases on separate Linux runners. The renderer builds the original WGPU-feature oracle/fixture binaries; both native consumers build the original feature-free production library and only the same WGPU-feature fixture binaries they actually use. Every previous test, timeout and exact frame criterion is unchanged. Fresh native host/Godot setup is repeated where necessary to avoid a serialized producer dependency or a shared mutable project. The ordinary Rust core job remains independent. Each phase proves its exact selected step inventory, and the aggregate requires all three same-run, exact-source successful receipts; earlier successful attempts are allowed only within the same run/source. No generated frames or test results are cached. All three phases restore the original dependency-only Rust cache prefix; one canonical main media phase can save it, without multiplying large cache keys. Signed public APT package seed is saved only after all three GPU acceptance phases pass.
+
+The build summary reports the cache action result, fresh/rebuilt Cargo artifact counts, and wall time separately for WGPU fixture binaries and the feature-free library. A restored key is not necessarily compiler reuse. Counts include Cargo compilation units (a crate may appear in more than one unit). Stderr diagnostics and the original command exit remain authoritative; the summary is never acceptance evidence. This version favors independent consumers over a serialized producer/download barrier. Measure end-to-end gate wall time, queue and cold/warm build durations before introducing shared binary artifacts or changing cache storage.
+
+The existing direct Siglus workflow can explicitly enable `fingerprint_diagnostics` on the canonical owner/main only to investigate restored dependencies that Cargo still rebuilds. The default and all automatic callers leave it off. The additional summary counts only fixed fingerprint-reason categories, never names, paths, values, or traces. A missing/unknown reason is not a correctness or cache claim, and the original Cargo status and acceptance gates still apply.
+
 ## Durable tool admissions
+
+- `tools/ci_cargo_fresh.py`: bounded Cargo compilation-unit summary; no Cargo JSON archive or untrusted field is emitted.
+- `tools/test_siglus_gpu_phases.py`: synthetic validation for independent GPU phases, feature-specific commands, and exact same-run acceptance.
+
+- `tools/ci_wine32_apt.sh`: bounded signed Ubuntu Wine32/X11 provisioning and optional public package-byte cache; the real fixture remains mandatory. The distinct `runtime-mesa` amd64 profile retains all thirteen existing native/Mesa/Xvfb dependency specifications without adding i386. Its separate cache admits fresh signed SHA256 matches only, uses the same path for restore and post-full-regression publication on canonical main, and bounds package acquisition at 360 seconds (a previously successful slow-mirror transfer took 226 seconds). No installed toolchain or fixture output is cached. The native RGB565 profile keeps the original five packages, no i386 or Wine, separate tiny opaque cache and 60/20/20/40/40s phase bounds. Its real generated fixture stays mandatory. The separate `wine-input` profile retains the pinned thirteen Wine/input package specifications and i386 architecture. Fresh signed metadata has the original 70s deadline, retrying only a real APT acquisition error within that same deadline; the 230s aggregate package-download budget permits a progressing acquisition. The Wine-input profile uses the direct canonical Ubuntu archive and security repositories in `tools/ci_wine_input.sources` throughout metadata, plan, download and installation, with all four Noble suites/components and the archive keyring explicit. This removes the mirror-list indirection from the path that stalled, without changing the signed metadata requirement or deadline; whether it prevents a future stall is a hosted measurement, not a proven root cause. Its separate exact-plan SHA256 package-byte cache is optional and may be published only after all three original generated Win32, Escape/panel and GDI/X11 witness steps pass on canonical main. The Siglus Oracle profile retains its exact 23 public package specifications, original mirror source/retry/transport policy, and requires a fresh signed current plan before restoring any v2 fingerprint-keyed cache. A legacy/prior v2 prefix is only an opaque candidate, with each byte revalidated; the canonical media job alone may provide a complete export for its exact fingerprint, published only after all three mandatory same-run GPU phase receipts. The existing 30-minute job limit and actual tests remain; the 180/30/30/720/180s dependency phase bounds accommodate observed 60s metadata and 488s package acquisition. This targets the observed 15/105 warm-cache coverage without claiming all future plans hit.
+- `tools/ci_wine_input.sources`: durable, source-only deb822 configuration shared by the Wine-input and CopyArea provisioning profiles and native2 hosted Linux gates for authenticated metadata, planning, download and installation; pins the four official Noble suites and archive keyring without mirror-list indirection. The signed package checks, 70-second metadata deadline and all runtime witnesses remain mandatory. CopyArea uses the same direct signed source for plan and install after the accepted main #2264 runner reached its 90-second metadata timeout before any fixture. Metadata is now quiet rather than silent (`-q`), without a new retry or deadline change. Its sixteen exact package specifications (including the pinned Wine trio), i386 checks, cache/witness ownership and 90/30/30/180/180-second phase bounds are unchanged; the transport root cause or speed improvement has not been proven.
+  Native2 foundation, upstream Siglus/Ethornell, Flutter Linux (`apps/urgal2_flutter/ci_install_linux_deps.sh`) and generated Android use this same canonical signed source for their existing bounded dependency steps. The accepted #2269 Siglus runner completed metadata in 52 seconds but exceeded the 180-second install deadline downloading libclang/Mesa from the hosted mirror. All packages, signed checks and witnesses are preserved; these five steps now pass `-o Acquire::Retries=2 -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45`, keep the 180-second metadata limit, raise the install limit to 360 seconds, and set step deadlines to 11 minutes for foundation, Siglus, Ethornell and Flutter Linux (`ci_install_linux_deps.sh`) and 12 minutes for Android. The transport/retry change is not proof that future hosted fetches succeed.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
@@ -353,7 +481,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/android_saf_probe/test_read_provider.gd`: pure opaque-tree and actual local FileAccess contracts, including sparse 64-bit seek and nonseekable negative; no Android acceptance.
 - `tools/android_saf_probe/test_witness.gd`: ordinary generated native C++ host and Siglus core through physical and delegated readers, wrong fixture marker/digest controls; not Android/stock parity.
 
-- `tools/ci_signed_apt_cache.py`: Runtime Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. One immutable cache key is seeded only by a complete validated canonical main build-and-test job; update the key when measured useful coverage declines. Full workflow status still governs merge.
+- `tools/ci_signed_apt_cache.py`: Runtime and Platform Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. The Runtime immutable key is seeded only by complete validated canonical-main build-and-test; update that key when measured useful coverage declines. Wine32 uses a separate current-plan fingerprint key and publishes only after the real canonical-main fixture passes. Full workflow status still governs merge.
 - `tools/test_ci_signed_apt_cache.py`: generated package-byte and plan admission controls covering same-size corruption, stale/missing data, path/link refusal, invalid or duplicate records and exact copied bytes. No package acquisition, installation or game resources.
 
 - `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.
@@ -481,7 +609,7 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/run_ethornell_native_ci.py`: source-authored BGI ARC20/BP test, exact reviewed synthetic PCM fixture, production native dynamic core and VFS, normal launcher, isolated saves/real input and enabled/disabled physical patch projection. No original game.
 - `tools/checkout_engine_ci_source.sh`: shared exact source-only gitlink materialization with separate audited Siglus and Ethornell source profiles.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
-- `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
+- `tools/ci_route.py`: Runtime CI computes the public route; called workflows verify job results.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
 - `tools/runtime_compare/drivers/hy_rhythm_render_trace.gd`: bounded Hy profile used by the natural/keyed SR01 port drivers and the generated renderer canary.
 - `tools/runtime_compare/hy_paired_evidence.py`: protected same-host Hy worker evidence, sealed separately by category using the existing authenticated AES256 helper.
@@ -504,5 +632,169 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/runtime_compare/test_hy_sr_canvas.py`: asset-free scalar wire and raw-byte exclusion tests for the original Hy adapter.
 - `tools/runtime_compare/siglus_publisher_replay.py`: bounded manual replay for an independently authenticated publisher archive.
 - `tools/runtime_compare/test_siglus_publisher_replay.py`: runtime regression tests for the publisher archive loader.
-- `tools/runtime_compare/windows_save_contract.ps1`: Platform Probes verifies Windows Reader and native save contracts. The selected `windows_siglus` route reuses this Godot 4.7 import and native bridge, builds the feature-free Windows Siglus DLL separately from a source-generated silent rectangle/wait fixture, and launches the ordinary graphical application. A temporary project override attaches only the generated test observer `tests/siglus/normal_launch_viewport_witness.gd` to the default main scene, requiring the same active native instance, bound generated game and the expected rectangle in two real root-viewport post-draw samples; the existing owned-client optical outcome is independently reported as visible or not observed (GPU client DCs can differ from the Godot viewport). The override is removed even on failure. The same build helper also builds the explicit configured-only production DLL and runs its ordinary launcher worker with generated plain resources and malformed explicit configuration; success and refusal must both be observed. No private game directory, original executable, recovered resource key or parity claim is involved. A separate owner/main-only `siglus_port_run` selection in the existing private Release workflow reuses the authenticated data staging and the same ordinary feature-free product build as the launcher, before any private inputs are staged. The configured-only build remains an explicit generated acceptance mode, not a substitute for that product test. The generated Windows lane exercises that same worker and independently verifies its generated unprotected inputs remain unchanged. Neither preparation mode handles game data; no custom key or license handling is introduced. The private worker exports only bounded scalar startup/optical status with `comparison=not_run` and removes the temporary installation and local logs.
+- `tools/runtime_compare/windows_save_contract.ps1`: Platform Probes verifies Windows Reader and native save contracts. The selected `windows_siglus` route requires the native save checks even on Siglus-only dispatch, the native Rust host and clock isolation checks, and both ordinary and configured-only graphical startup. Three independent fresh Windows producers build the silent rectangle/wait fixture, the feature-free production DLL and the explicit configured-only DLL in parallel; each uses its own Cargo target and deletes its build intermediates. The two graphical checks run in parallel after the producers, import pinned Godot, and build their own native bridge before exercising the transferred production DLLs. The ordinary graphical phase launches the ordinary graphical application with the feature-free Windows Siglus DLL and the source-generated silent fixture. A temporary project override attaches only the generated test observer `tests/siglus/normal_launch_viewport_witness.gd` to the default main scene, requiring the same active native instance, bound generated game and the expected rectangle in two real root-viewport post-draw samples; the existing owned-client optical outcome is independently reported as visible or not observed (GPU client DCs can differ from the Godot viewport). The override is removed even on failure. The configured-only phase runs its ordinary launcher worker with generated plain resources and malformed explicit configuration; success and refusal must both be observed. No private game directory, original executable, recovered resource key or parity claim is involved. A separate owner/main-only `siglus_port_run` selection in the existing private Release workflow reuses the authenticated data staging and the same ordinary feature-free product build as the launcher, before any private inputs are staged. The configured-only build remains an explicit generated acceptance mode, not a substitute for that product test. The generated Windows lane exercises that same worker and independently verifies its generated unprotected inputs remain unchanged. Neither preparation mode handles game data; no custom key or license handling is introduced. The private worker exports only bounded scalar startup/optical status with `comparison=not_run` and removes the temporary installation and local logs. Only the two generated input files and their receipt, or the selected source-built DLL and its receipt, are uploaded under this public run and attempt. `tools/ci_windows_siglus_artifact.py` verifies the exact checkout and Siglus pin, attempt, variant, allowed file names, sizes and SHA-256 before the DLL or fixture is used; the producer and consumer both check the DLL export. No cross-run binary cache is used. Retry a confirmed runner failure with a complete attempt if these inputs require rebuilding; a partial retry must not fall back to another attempt. The original Windows required check is a strict aggregate over all selected phases; exact generated receipts and scratch removal are mandatory. The old combined entry point and both private preparation switches remain unchanged in meaning.
+- `tools/ci_windows_siglus_artifact.py`: Seal or verify the fixed generated Windows Siglus fixture or production DLL at the same-run public CI boundary. Binds checkout, upstream pin, run, attempt, variant and exact bytes without admitting other files.
+- `tools/test_windows_native_phases.py`: Platform Probes controls for exact route phase selection, required aggregate result, independent generated contract receipts, production/fixture feature separation and preserved preparation cleanup.
 - `tools/test_ci_route.py`: Runtime CI tests route and admission policy.
+
+
+## Native runtime2 foundation
+
+The existing Runtime CI caller owns the mandatory native2 result alongside the
+six legacy groups. The independent `native/runtime2/` source-only workspace
+uses Rust 1.101.0, locked fmt/Clippy/tests/build, real lavapipe and llvmpipe
+three-frame pixel witnesses, and explicit miniaudio Null callback transport.
+The target directory and witness receipts stay in runner scratch. A missing
+backend or incorrect receipt is a failed job, not an optional skip. This does
+not prove a physical GPU, speaker output, or platform/device compatibility.
+
+An exact cumulative diff limited to this standalone workspace can select
+native2 only; legacy dependencies are unaffected. Mixed changes retain their
+existing legacy routes and require native2. Unknown/control changes select the
+entire public set, while Markdown-only and manual runtime-only scopes remain
+unchanged. Windows compilation and handset acceptance are follow-up gates.
+
+
+### Native2 embedded engine gates (P2)
+
+The independent `native2_siglus_upstream` and `native2_ethornell_upstream`
+results join the same typed public aggregate, not a second workflow.
+They start from the exact scope result independently of one another and P1.
+Exact Siglus/Ethornell adapter files select their independent engine lane and
+the consuming Flutter desktop bundle. Root Cargo/entry, shared foundation,
+unknown/history/CI controls select both; the shared native X11 test helper
+selects both engine lanes and the desktop bundle (not Android), as does the
+shared Flutter-side X11/color helper imported by both native test drivers. Every selected job must pass its exact pinned-source fixture
+receipts. A known legacy-only source edit need not compile either engine.
+Each independent lane includes strict locked native owner tests and an actual
+generated X11 player on signed Mesa Vulkan, before the separate integrated
+Flutter acceptance. Neither an upstream fixture nor software graphics proves full game or
+physical-device acceptance. P1's original foundation gate remains unchanged.
+
+
+### Native2 independent Hy and Entis semantics (P4)
+
+The same required native2 foundation job runs the Hy root integration tests
+and the separate Entis zero-dependency crate's locked offline generated
+image suite, with exact fresh named test receipts. The optional old-parser
+source differential remains test-only and is not a runtime Godot dependency.
+Exact reviewed isolated Hy/Entis files select the foundation-only
+`native2-semantics-only` route. Mixed legacy changes preserve all legacy
+routes; mixed shared native2 or other engine changes keep their P2 gates.
+Unrecognized files still take the conservative shared/full route. No
+upstream engine group can be skipped on a full or shared change merely
+because the cumulative diff also includes a P4 file. These are
+source-fidelity slices, not gameplay/VM/platform acceptance.
+
+The next P4 increment extends the same exact allowlist and foundation checks:
+Hy has fifteen mandatory named calendar/text/image tests; Entis has six
+image, five container and five pure storage tests, separately locked and
+offline with exact named receipts. The native2
+Siglus group additionally requires its downstream generated direct-host test
+while preserving the independent upstream embedded test. Neither fixture
+claims stock game parity.
+
+### Independent heavy Runtime admission
+
+Full runtime and codec sanitizer workers are allocated directly from the
+same selected parent scope, instead of waiting for a separate Quick guard
+runner allocation. Each checks its exact typed selected phase and actual
+asset-free checkout, then runs the identical complete Quick guard suite on
+its own checkout before package setup, cache restoration or Godot use.
+The independent Quick job still runs every check, and the existing strict
+final result requires its actual success and every selected heavy result.
+No test is removed; this trades a small duplicated local guard cost for less
+runner-queue dependency. It does not guarantee a particular wall time.
+
+### Native execution and generated-player lifecycle (next increment)
+
+The existing native2 foundation admits forty-eight Hy integration tests and
+four independently locked offline Entis suites (6 image, 5 container,
+5 storage, 31 execution), with exact named receipts. The foundation also requires test-only generated old-source storage (92 cases, 81 accepted/11 refused) and startup (15 cases, 178 receipts) differentials, using the existing pinned official Godot 4.7 archive strictly as the legacy oracle. No native player, shared Rust library or APK depends on Godot. The exact isolated
+source allowlist expands only for these reviewed VM paths. Shared player
+control and presentation paths continue to require both upstream groups.
+The generated desktop player protocol has two mandatory root unit tests;
+the same signed X11 Vulkan/GL foundation separately exercises real native
+player processes: exact first present READY, matching CLOSE and clean exit,
+EOF close and clean exit, wrong-ID and malformed CLOSE with nonzero exit.
+No extra protocol lines are accepted. Existing strict desktop smoke and
+offscreen GPU/Null checks remain separate, unchanged witnesses. This is
+generated-only lifecycle and VM semantics, not original-game acceptance.
+
+### Independent generated Flutter Linux bundle gate
+
+The unified public route uses typed plan version 5 and retains
+`native2_flutter` as a separate selected/required group. Reviewed exact shell
+files run native2 foundation and this group without forcing legacy or upstream
+engine checks, except the common X11/color helper used by both direct native
+engine drivers. Shared/unknown runtime2 source, root Cargo/entry changes and
+both direct upstream adapters select the bundle; isolated Hy/Entis VM paths
+do not require the SDK. Unknown files outside these reviewed dependency
+domains and public control-plane changes conservatively run all eleven groups.
+Existing runtime-only manual and Markdown scopes remain unchanged.
+
+The independent worker first admits its exact selected route and asset-free
+checkout, then installs pinned Rust and signed official Ubuntu dependencies.
+The GTK/X11 lane uses the same explicit canonical Ubuntu Noble archive and
+security configuration as Wine-input, avoiding the runner mirror-list path
+where metadata succeeded at 62.1 kB/s but a 101 MB package transfer exceeded
+the original install deadline. The four suites, archive keyring, dependency
+list, 180-second metadata and 240-second install limits are unchanged. This
+transport change is not proof of future hosted speed.
+The GTK embedder from the pinned Flutter SDK reads `org.gnome.desktop.interface`.
+The official signed `gsettings-desktop-schemas` package and exact `gsettings
+list-schemas` preflight prevent relying on ambient runner schemas. The #2270
+shell-exit failure also logged a missing GSettings object, but that warning
+alone does not prove the cause of the nonzero exit; exit zero and all real
+X11 controls remain mandatory.
+The tracked Flutter package lock is mandatory, and the official SDK archive
+SHA-256, framework commit and Dart version are verified before the actual
+locked analyzer, sixteen Flutter tests, strict combined native release Clippy
+and Linux release bundle build. The strict live Xvfb harness runs both
+configured Vulkan and GL controls, six actual generated sessions per backend
+(two each Demo/Siglus/Ethornell), real generated pixels and native input,
+one shell-close and one native-close for each engine, and three independently
+reopened histories with count two. Each backend is bounded to 240 seconds. It does not claim physical GPU, mobile or actual game
+acceptance. No SDK, generated bundle or game data is committed or shared
+across runs. The final strict result requires the selected Flutter job and
+all other selected groups, never treating a skipped or missing job as pass.
+
+### Independent generated Flutter Android gate
+
+The typed public plan adds `native2_android`, independently required in the
+same unified Runtime CI final result. Exact Android adapter and Flutter
+Android host paths select native2 foundation and this group, not Linux
+Flutter or the legacy product Android gate. Shared root GPU/owner/manifest
+changes select both native2 shells; the tracked Flutter package manifest and
+lock select both shells. Known unrelated desktop shell files, isolated Hy/Entis semantics, independent
+Siglus and independently executed Ethornell test/lock/oracle paths do not install
+Android SDKs. Shared Ethornell source/manifest and native owner select Android
+in addition to the independent engine and desktop consumer. The Android direct
+transaction source selects its exact offscreen owner witness and Android gate.
+Unclassified runtime2 paths conservatively run both shells and upstream
+checks; unclassified Flutter paths and control-plane changes run all groups.
+The eleven typed results must each be present, with selected groups successful
+and unselected ones skipped; old ten group requirements remain unchanged.
+
+The worker uses the verified official Flutter archive/framework/Dart, JDK17,
+Rust1.101, signed Ubuntu compiler/Pillow dependencies and Android SDK36,
+NDK28.2 API24. Both Android ABI libraries must be actual linked and byte-equal
+inside the inspected generated APK; signatures, 16 KiB segments, zip alignment
+and restricted generated package identity are checked. Dedicated uniquely
+named API36 x86_64 SwiftShader/Vulkan KVM AVD, not a physical device, exercises
+20 actual Demo UI tap, rotate, Home/relaunch and close cycles with generated color
+screenshots and native epoch/retire receipts. Two independent generated Ethornell
+cycles additionally require the true upstream authored blue/yellow 4:3 frame,
+ordinary input/store, rotation, Home/relaunch and close. Both ABI libraries must
+expose exactly six JNI methods with matching APK bytes. Each process is
+observed by a fresh bounded append-only sequenced receipt collector; finite
+ring snapshots only synchronize matching current suffixes, never replace
+or backfill collected history. After all 20+2 actual
+Vulkan cycles pass, the exact previously inspected APK is rehashed against its
+build receipt and uploaded as a short-lived CI artifact with only the
+generated preview APK and SHA256SUMS. Its generated preview/debug signer may
+differ between runners; it is not a production release or handset claim.
+No real game content, production signer, signing keys, logs, credentials or
+legacy storage privileges are published.
+The source-only host controls are not substitutes for actual Android build and
+lifecycle success.

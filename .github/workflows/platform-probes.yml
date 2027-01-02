@@ -1,9 +1,12 @@
 name: Platform Probes CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       probe:
@@ -24,6 +27,12 @@ on:
 
 permissions:
   contents: read
+
+# Superseded revisions of one PR no longer need runner time. Push and
+# manual dispatches remain independent, including owner-only profiles.
+concurrency:
+  group: platform-probes-${{ inputs.scope_json != '' && format('caller-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 jobs:
   route:
@@ -48,15 +57,22 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Match changed files and verify the routing policy
         id: select
         env:
           CI_LANE: ${{ inputs.probe }}
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
-          python3 -B tools/ci_route.py platform
+          python3 -B -m unittest discover -s tools -p test_windows_native_phases.py
+          if [[ -n "$CI_SCOPE_JSON" ]]; then
+            python3 -B tools/ci_route.py emit --lane-group platform --admit-caller
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            python3 -B tools/ci_route.py platform
+          fi
       - name: Verify generated private Release packer and transport
         if: steps.select.outputs.private_bundle == 'true'
         run: |
@@ -213,37 +229,44 @@ jobs:
   synthetic:
     needs: route
     if: ${{ needs.route.outputs.win32 == 'true' }}
-    concurrency:
-      group: synthetic-win32-godot-${{ github.ref }}
-      cancel-in-progress: true
     runs-on: ubuntu-24.04
-    # Wine32 package provisioning can exceed the original whole-job budget.
-    timeout-minutes: 35
+    # Fail bounded dependency provisioning independently of real fixture tests.
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
+      - name: Test signed public package-byte admission
+        run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
+      - name: Prepare current signed Ubuntu Noble Wine dependency plan
+        id: wine_plan
+        timeout-minutes: 3
+        run: bash tools/ci_wine32_apt.sh plan
+      - name: Restore optional signed Wine dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-wine32-debs-v1-
       - name: Install real i386 Wine and isolated X11 tools from Ubuntu Noble
-        timeout-minutes: 25
-        run: |
-          sudo dpkg --add-architecture i386
-          apt_sources=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
-            -o Dir::Etc::sourceparts=-
-            -o Acquire::AllowInsecureRepositories=false
-            -o Acquire::AllowWeakRepositories=false
-            -o APT::Get::AllowUnauthenticated=false
-            -o Acquire::Retries=2
-            -o Acquire::http::Timeout=45
-            -o Acquire::https::Timeout=45
-          )
-          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends \
-            wine wine32:i386 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils \
-            xdotool libx11-dev libgl1-mesa-dri libglx-mesa0
-          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}' wine32:i386)" = 'i386:ii '
+        id: wine_install
+        timeout-minutes: 7
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-wine32-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install
       - name: Install and verify pinned official Godot 4.7
         timeout-minutes: 4
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
@@ -252,23 +275,70 @@ jobs:
         env:
           SYNTHETIC_WIN32_ROLE_ORDER: ${{ inputs.win32_role_order || (github.event_name == 'pull_request' && 'omit-first' || 'normal-first') }}
         run: bash tools/hosted_synthetic/run.sh "$GODOT_BIN" "$SYNTHETIC_WIN32_ROLE_ORDER"
+      - name: Prepare verified Wine bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine32-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine32-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 2
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   copyarea:
     needs: route
     if: ${{ needs.route.outputs.copyarea == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify asset-free checkout and install the qualified Noble Wine revision
-        run: |
-          bash tools/asset_free_ci_guard.sh
-          sudo dpkg --add-architecture i386
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6 libxres1 libx11-dev libxext-dev
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble Wine dependency plan
+        id: wine_plan
+        timeout-minutes: 3
+        run: bash tools/ci_wine32_apt.sh plan copyarea
+      - name: Restore optional signed Wine dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-copyarea-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-wine32-copyarea-debs-v1-
+            urgal-apt-noble-x64-wine32-debs-v1-
+      - name: Install real i386 Wine and isolated X11 tools from Ubuntu Noble
+        id: wine_install
+        timeout-minutes: 7
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-wine32-copyarea-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install copyarea
       - name: Verify the actual generated Wine transfer route and independently read both windows
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           umask 077
@@ -286,42 +356,69 @@ jobs:
           i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -mwindows -DSYNTH_COPYAREA -o "$work/wine-gdi.exe" tools/hosted_synthetic/wine_gdi_fixture.c -luser32 -lgdi32
           file "$work/wine-gdi.exe" | grep -Eq 'PE32 executable .*Intel 80386'
           timeout --foreground --kill-after=25s 90s python3 -X faulthandler -B tools/hosted_synthetic/check_wine_gdi.py --copyarea "$work"
+      - name: Prepare verified Wine bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine32-copyarea-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine32-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 2
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine32-apt-restore-v1
+          key: urgal-apt-noble-x64-wine32-copyarea-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   synthetic-input:
     needs: route
     if: ${{ needs.route.outputs.wine_input == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    # Signed plan/restore/install (3+1+8m), the three existing bounded
+    # witnesses (4+12+3m), optional seed (2m), and checkout/cleanup (2m).
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble Wine input dependency plan
+        id: wine_plan
+        timeout-minutes: 3
+        run: bash tools/ci_wine32_apt.sh plan wine-input
+      - name: Restore optional signed Wine input dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 1
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          key: urgal-apt-noble-x64-wine-input-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-wine-input-debs-v1-
       - name: Install Ubuntu Wine32 and isolated X11 utilities
         id: install_wine
-        run: |
-          sudo dpkg --add-architecture i386
-          # Match the qualified Ubuntu 24.04 Wine build used by the other
-          # generated observers. The previous explicit mirror selector stalled
-          # before package transfer; use the runner's normal apt sources.
-          apt_limits=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
-          packages=(-y --no-install-recommends wine=9.0~repack-4build3 wine32:i386=9.0~repack-4build3 libwine:i386=9.0~repack-4build3 gcc-mingw-w64-i686-win32 xvfb xauth x11-utils xdotool libgl1-mesa-dri libglx-mesa0 python3-pil python3-numpy libxtst6)
-          sudo timeout --kill-after=5s 70s apt-get "${apt_limits[@]}" -o APT::Update::Error-Mode=any update -qq
-          for attempt in 1 2; do
-            echo "Wine input dependencies: download attempt $attempt/2."
-            if sudo timeout --kill-after=5s 115s apt-get "${apt_limits[@]}" install --download-only "${packages[@]}"; then
-              break
-            else
-              status=$?
-              case "$attempt:$status" in
-                1:100|1:124|1:137) continue ;;
-                *) echo 'Wine input dependencies: download failed; no install attempted.' >&2; exit "$status" ;;
-              esac
-            fi
-          done
-          sudo apt-get "${apt_limits[@]}" install --no-download "${packages[@]}"
-          test "$(dpkg-query -W -f='${Architecture}:${db:Status-Abbrev}:${Version}' wine32:i386)" = 'i386:ii :9.0~repack-4build3'
+        timeout-minutes: 8
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-wine-input-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install wine-input
       - name: Independently check Win32 receipt and the Wine trace
         run: |
           set -euo pipefail
@@ -389,22 +486,70 @@ jobs:
           else
             timeout --foreground --kill-after=35s 80s python3 -B tools/hosted_synthetic/check_wine_gdi.py "$work"
           fi
+      - name: Prepare verified Wine input bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.install_wine.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-wine-input-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-wine-input-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public Wine input dependency bytes after all witnesses succeed
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-wine-input-apt-restore-v1
+          key: urgal-apt-noble-x64-wine-input-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   rgb565-source:
     needs: route
     if: ${{ needs.route.outputs.rgb565 == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Plan + cache restore + install + witness + optional seed preparation/save
+    # each has its own cap (9m total); allow 1m for checkout/runner cleanup.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify asset-free checkout and install X11 fixtures
-        run: |
-          bash tools/asset_free_ci_guard.sh
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential libx11-dev xvfb xauth x11-utils
+      - name: Verify asset-free checkout
+        run: bash tools/asset_free_ci_guard.sh
+      - name: Prepare current signed Ubuntu Noble RGB565 dependency plan
+        id: wine_plan
+        timeout-minutes: 2
+        run: bash tools/ci_wine32_apt.sh plan rgb565
+      - name: Restore optional signed RGB565 dependency byte candidates
+        id: wine_cache
+        if: steps.wine_plan.outputs.qualified == 'true'
+        continue-on-error: true # Only package-byte transport is optional.
+        timeout-minutes: 1
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          key: urgal-apt-noble-x64-rgb565-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
+          restore-keys: |
+            urgal-apt-noble-x64-rgb565-debs-v1-
+      - name: Install original native RGB565 X11 build tools from Ubuntu Noble
+        id: wine_install
+        timeout-minutes: 3
+        env:
+          WINE_APT_WORK: ${{ steps.wine_plan.outputs.work }}
+          WINE_APT_QUALIFIED: ${{ steps.wine_plan.outputs.qualified }}
+          WINE_APT_CACHE_DIR: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          WINE_APT_SEED_DIR: ${{ runner.temp }}/urgal-rgb565-apt-seed-v1
+          WINE_APT_SEED: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_cache.outputs.cache-hit != 'true' }}
+        run: bash tools/ci_wine32_apt.sh install rgb565
       - name: Verify layout and complete versus unjoined generated source submissions
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
@@ -421,6 +566,28 @@ jobs:
               test "$rc" = 1
               "$1/witness" --generated-xvfb
             ' bash "$work"
+      - name: Prepare verified RGB565 bytes at the cache transport path
+        id: wine_publish
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.wine_plan.outputs.qualified == 'true' && steps.wine_cache.outputs.cache-hit != 'true' && steps.wine_install.outputs.cache_ready == 'true'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seed="$RUNNER_TEMP/urgal-rgb565-apt-seed-v1"
+          transport="$RUNNER_TEMP/urgal-rgb565-apt-restore-v1"
+          test -d "$seed"
+          test ! -L "$seed"
+          # Save/restore must use the same path for the cache version to match.
+          rm -rf -- "$transport"
+          mv -T -- "$seed" "$transport"
+      - name: Save verified public RGB565 dependency bytes after real fixture succeeds
+        if: steps.wine_publish.outcome == 'success'
+        continue-on-error: true # Cache transport cannot change a test result.
+        timeout-minutes: 1
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-rgb565-apt-restore-v1
+          key: urgal-apt-noble-x64-rgb565-debs-v1-${{ steps.wine_plan.outputs.fingerprint }}
 
   synthetic-pointer:
     needs: route
@@ -649,12 +816,16 @@ jobs:
         shell: pwsh
         run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke') -CheckSharedSave
 
-  windows-save:
+  windows-save-phases:
     needs: route
     if: ${{ needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true' }}
-    name: Windows Godot 4.7 native contracts (asset-free)
+    name: Windows native contracts (${{ matrix.phase }})
     runs-on: windows-2025
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: ${{ fromJSON(needs.route.outputs.windows_siglus == 'true' && '["saves","clock"]' || '["saves"]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -663,18 +834,197 @@ jobs:
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
       - name: Materialize the reviewed Siglus source only
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+        if: matrix.phase == 'clock'
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
-      - name: Install stable Rust for the separate production DLL
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+      - name: Install stable Rust for the independent clock test
+        if: matrix.phase == 'clock'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Verify independent Windows Rust host boundary
-        if: ${{ needs.route.outputs.windows_siglus == 'true' }}
+        if: matrix.phase == 'clock'
         shell: pwsh
         run: cargo test --locked --manifest-path native/cores/host/Cargo.toml --target-dir (Join-Path $env:RUNNER_TEMP 'urgal-core-host-rust')
-      - name: Verify native replacement and selected normal Siglus launch
+      - name: Verify selected independent generated Windows contract
         env:
-          CHECK_SIGLUS: ${{ needs.route.outputs.windows_siglus }}
+          CONTRACT_PHASE: ${{ matrix.phase }}
         shell: pwsh
-        run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-save-contract') -CheckSiglus:($env:CHECK_SIGLUS -ceq 'true')
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'urgal-save-contract'
+          $mode = @{}
+          switch -CaseSensitive ($env:CONTRACT_PHASE) {
+            'saves' { $prefix = 'WINDOWS_HY_SAVES=PASS LOCKED_DESTINATION=PRESERVED REAL_REPLACEMENT=PASSED ORIGINAL_DATA=NOT_RUN' }
+            'clock' { $mode.CheckSiglusClock = $true; $prefix = 'WINDOWS_SIGLUS_CLOCK=PASS' }
+            default { throw 'Unknown Windows native contract phase' }
+          }
+          ./tools/runtime_compare/windows_save_contract.ps1 -Scratch $scratch @mode | Tee-Object -Variable receipt
+          if (@($receipt | Where-Object { $_.ToString() -ceq $prefix }).Count -ne 1) { throw 'Missing or duplicate Windows native phase receipt' }
+          if (Test-Path -LiteralPath $scratch) { throw 'Windows contract scratch was not removed' }
+
+  windows-siglus-build:
+    needs: route
+    if: needs.route.outputs.windows_siglus == 'true'
+    name: Windows Siglus build (${{ matrix.phase }})
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [fixture, normal, configured]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Materialize the reviewed Siglus source only
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build and seal the selected current-run output
+        env:
+          BUILD_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $phase = $env:BUILD_PHASE
+          if ($phase -cnotin @('fixture', 'normal', 'configured')) { throw 'Unknown Windows Siglus build phase' }
+          $target = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-target-$phase"
+          $stage = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-output-$phase"
+          if ((Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $stage)) { throw 'Expected fresh build and artifact paths' }
+          try {
+            if ($phase -ceq 'fixture') {
+              & cargo build --locked --release --features test-fixtures --bin siglus_fixture_gen --manifest-path native/cores/siglus/Cargo.toml --target-dir $target
+              if ($LASTEXITCODE -ne 0) { throw 'Build separate Windows fixture generator failed' }
+              & (Join-Path $target 'release/siglus_fixture_gen.exe') --engine siglus_explore_silent --out $stage
+              if ($LASTEXITCODE -ne 0) { throw 'Create silent authored rectangle/wait fixture failed' }
+            } else {
+              $flags = @()
+              if ($phase -ceq 'configured') { $flags = @('--features', 'configured-only-resources') }
+              & cargo build --locked --release --no-default-features --lib --manifest-path native/cores/siglus/Cargo.toml --target-dir $target @flags
+              if ($LASTEXITCODE -ne 0) { throw 'Build production Windows Siglus DLL failed' }
+              New-Item -ItemType Directory -Path $stage | Out-Null
+              $dll = Join-Path $stage 'urgal_siglus_core.dll'
+              Copy-Item -LiteralPath (Join-Path $target 'release/urgal_siglus_core.dll') -Destination $dll
+              & py -3.12 -B -c 'import ctypes, sys; assert hasattr(ctypes.CDLL(sys.argv[1]), "urgal_core_get_api")' $dll
+              if ($LASTEXITCODE -ne 0) { throw 'Production Windows Siglus DLL export missing' }
+            }
+            & py -3.12 -B tools/ci_windows_siglus_artifact.py seal $phase $stage
+            if ($LASTEXITCODE -ne 0) { throw 'Could not seal generated Windows Siglus output' }
+          } finally {
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            if (Test-Path -LiteralPath $target) { throw 'Windows Siglus build intermediates not removed' }
+          }
+      - name: Upload exact-run generated fixture or product DLL
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/urgal-win-siglus-output-${{ matrix.phase }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove the local artifact stage
+        if: always()
+        env:
+          BUILD_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_PHASE -cnotin @('fixture', 'normal', 'configured')) { throw 'Unknown Windows Siglus build phase' }
+          $stage = Join-Path $env:RUNNER_TEMP "urgal-win-siglus-output-$env:BUILD_PHASE"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          if (Test-Path -LiteralPath $stage) { throw 'Windows Siglus artifact stage not removed' }
+
+  windows-siglus-gui:
+    needs: [route, windows-siglus-build]
+    if: needs.route.outputs.windows_siglus == 'true'
+    name: Windows Siglus graphical contract (${{ matrix.phase }})
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [normal, configured]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the source tree before native builds
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
+      - name: Download exact-run generated fixture
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-fixture
+          path: ${{ runner.temp }}/urgal-win-siglus-input/fixture
+      - name: Download exact-run production variant
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-siglus-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/urgal-win-siglus-input/${{ matrix.phase }}
+      - name: Verify actual graphical startup using hashed same-run inputs
+        env:
+          CONTRACT_PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'urgal-save-contract'
+          $inputs = Join-Path $env:RUNNER_TEMP 'urgal-win-siglus-input'
+          $mode = @{}
+          switch -CaseSensitive ($env:CONTRACT_PHASE) {
+            'normal' { $mode.GeneratedSiglusNormal = $true; $prefix = 'WINDOWS_SIGLUS_PRODUCT_PORT=PASS NORMAL=RUNNING FIXTURE_UNCHANGED=PASS ORIGINAL_DATA=NOT_RUN' }
+            'configured' { $mode.GeneratedSiglusConfigured = $true; $prefix = 'WINDOWS_SIGLUS_CONFIGURED_PORT=PASS NORMAL=RUNNING MALFORMED=REFUSED ORIGINAL_DATA=NOT_RUN' }
+            default { throw 'Unknown Windows Siglus graphical phase' }
+          }
+          ./tools/runtime_compare/windows_save_contract.ps1 -Scratch $scratch -GeneratedInputRoot $inputs @mode | Tee-Object -Variable receipt
+          if (@($receipt | Where-Object { $_.ToString() -ceq $prefix }).Count -ne 1) { throw 'Missing or duplicate graphical phase receipt' }
+          if (@($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_BUILD_INTERMEDIATES=REMOVED CORE_EXPORT=VERIFIED' }).Count -ne 1) { throw 'Missing or duplicate graphical cleanup receipt' }
+          if (Test-Path -LiteralPath $scratch) { throw 'Windows contract scratch was not removed' }
+      - name: Remove the verified input stage
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Join-Path $env:RUNNER_TEMP 'urgal-win-siglus-input'
+          if (Test-Path -LiteralPath $inputs) { Remove-Item -LiteralPath $inputs -Recurse -Force }
+          if (Test-Path -LiteralPath $inputs) { throw 'Windows Siglus input stage not removed' }
+
+  windows-save:
+    needs: [route, windows-save-phases, windows-siglus-build, windows-siglus-gui]
+    if: ${{ always() && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true') }}
+    name: Windows Godot 4.7 native contracts (asset-free)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected independent Windows phase
+        env:
+          ROUTE_RESULT: ${{ needs.route.result }}
+          PHASE_RESULT: ${{ needs.windows-save-phases.result }}
+          SIGLUS_SELECTED: ${{ needs.route.outputs.windows_siglus }}
+          BUILD_RESULT: ${{ needs.windows-siglus-build.result }}
+          GUI_RESULT: ${{ needs.windows-siglus-gui.result }}
+        run: |
+          set -euo pipefail
+          [[ "$ROUTE_RESULT" == success && "$PHASE_RESULT" == success ]]
+          case "$SIGLUS_SELECTED" in
+            true) [[ "$BUILD_RESULT" == success && "$GUI_RESULT" == success ]] ;;
+            false) [[ "$BUILD_RESULT" == skipped && "$GUI_RESULT" == skipped ]] ;;
+            *) exit 1 ;;
+          esac
+
+  reusable-result:
+    name: Require selected platform jobs
+    if: always() && inputs.scope_json != ''
+    needs: [route, hy-native, virtual-mixer, synthetic-glx, synthetic, copyarea, synthetic-input, rgb565-source, synthetic-pointer, diagnostic, canary, endpoint, codec, windows-save]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --admit-caller

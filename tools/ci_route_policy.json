@@ -25,14 +25,23 @@
           "tools/prepare_entis_player.py",
           "tools/stage_android_font.py",
           "tools/test_ci_route.py",
-          "urgal.gdextension"
+          "urgal.gdextension",
+          "apps/entis/godot_port/scripts/**",
+          "apps/entis/godot_port/shaders/**",
+          "apps/entis/godot_port/assets/fonts/**",
+          "apps/entis/godot_port/platform/android/art/**",
+          "apps/entis/godot_port/tools/codec/**",
+          "apps/entis/godot_port/tools/build_android_codec.sh",
+          "apps/entis/godot_port/tools/build_codec_extension.sh"
         ]
       },
       "workflow_dispatch": true
     },
     "siglus_packaging": {
       "pull_request": {
-        "branches": ["main"],
+        "branches": [
+          "main"
+        ],
         "paths": [
           "native/cores/siglus/build_android.sh",
           "native/cores/build_android_core.sh",
@@ -42,7 +51,8 @@
           "native/src/urgal_core_loader.cpp",
           "third_party/siglus_rs",
           "tools/checkout_siglus_ci_source.sh",
-          "tools/checkout_engine_ci_source.sh"
+          "tools/checkout_engine_ci_source.sh",
+          "native/cores/siglus/**"
         ]
       },
       "workflow_dispatch": true
@@ -78,7 +88,17 @@
           "tools/prepare_entis.py",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
-          "tools/test_ci_route.py"
+          "tools/test_ci_route.py",
+          "apps/entis/godot_port/scripts/**",
+          "apps/entis/godot_port/shaders/**",
+          "apps/entis/godot_port/assets/**",
+          "apps/entis/godot_port/platform/android/**",
+          "apps/entis/godot_port/project.godot",
+          "apps/entis/godot_port/export_presets.cfg",
+          "apps/entis/godot_port/tools/codec/**",
+          "apps/entis/godot_port/tools/build_android_codec.sh",
+          "apps/entis/godot_port/tools/build_codec_extension.sh",
+          "apps/entis/godot_port/tools/yzk_codec.gdextension"
         ]
       },
       "workflow_dispatch": true
@@ -174,8 +194,11 @@
           "tests/kogado_hy/test_hy_title_return.gd",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
+          "tools/ci_signed_apt_cache.py",
+          "tools/ci_wine32_apt.sh",
           "tools/hosted_synthetic/**",
-          "tools/test_ci_route.py"
+          "tools/test_ci_route.py",
+          "tools/test_ci_signed_apt_cache.py"
         ]
       },
       "pull_request": {
@@ -191,8 +214,11 @@
           "tests/kogado_hy/test_hy_title_return.gd",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
+          "tools/ci_signed_apt_cache.py",
+          "tools/ci_wine32_apt.sh",
           "tools/hosted_synthetic/**",
-          "tools/test_ci_route.py"
+          "tools/test_ci_route.py",
+          "tools/test_ci_signed_apt_cache.py"
         ]
       },
       "workflow_dispatch": true
@@ -421,7 +447,9 @@
     },
     "private_bundle": {
       "pull_request": {
-        "branches": ["main"],
+        "branches": [
+          "main"
+        ],
         "paths": [
           ".github/workflows/native-runtime-profile.yml",
           ".github/workflows/platform-probes.yml",
@@ -477,6 +505,8 @@
           "tools/ci_route_policy.json",
           "tools/test_ci_route.py",
           "tools/runtime_compare/windows_save_contract.ps1",
+          "tools/ci_windows_siglus_artifact.py",
+          "tools/test_windows_native_phases.py",
           "tools/install_ci_godot_windows.ps1",
           "tools/runtime_compare/run_siglus_inner_direct.py",
           "tools/private_release_assets.py",
@@ -488,6 +518,199 @@
         ]
       },
       "workflow_dispatch": true
+    }
+  },
+  "public": {
+    "control_plane_paths": [
+      ".github/workflows/**",
+      "tools/ci_route.py",
+      "tools/ci_route_policy.json",
+      "tools/check_ci_layout.py",
+      "tools/test_ci_route.py",
+      "apps/entis/godot_port/tools/runtime_ci_scope.sh",
+      "apps/entis/godot_port/tests/runtime_ci_scope_smoke.sh",
+      ".github/actions/**",
+      "tools/run_urgal_asset_free_ci.sh",
+      "tools/run_codec_coload_ci.sh",
+      "tools/run_codec_method_batch.py",
+      "tools/test_run_codec_method_batch.py",
+      "tools/ci_signed_apt_cache.py",
+      "tools/ci_wine32_apt.sh",
+      "tools/test_ci_signed_apt_cache.py"
+    ],
+    "runtime_codec_case_paths": [
+      ".github/workflows/asset-free-runtime.yml",
+      "godot_port/tools/runtime_ci_scope.sh",
+      "tools/ci_route.py",
+      "tools/ci_route_policy.json",
+      "tools/check_ci_layout.py",
+      "tools/test_ci_route.py",
+      "godot_port/tools/codec*",
+      "godot_port/tools/yzk_codec.cc",
+      "godot_port/tools/build_codec_extension.sh",
+      "godot_port/codec/*",
+      "godot_port/tests/run_asset_free_ci_smoke.sh",
+      "godot_port/tests/native_codec*",
+      "godot_port/tests/native_mei_background*",
+      "godot_port/tests/codec_decode_worker_test.cc",
+      "godot_port/tests/codec_mei_prefetch_test.cc",
+      "godot_port/tests/run_native_media_worker_smoke.sh",
+      "godot_port/tests/native_save_writer_smoke.gd",
+      "godot_port/tests/mio_pcm8_playback_smoke.gd*",
+      "godot_port/tests/codec_defined_integer_test.cc",
+      "godot_port/tests/codec_asan_loader.c",
+      "godot_port/tests/codec_mei_*_test.cc",
+      "godot_port/tests/codec_mei_highway_targets.h",
+      "godot_port/tests/codec_golden/*"
+    ],
+    "core_paths": {
+      "siglus": [
+        "native/cores/siglus/**",
+        "native/cores/host/**",
+        "native/CMakeLists.txt",
+        "third_party/siglus_rs",
+        ".gitmodules",
+        "native/include/urgal_core_api.h",
+        "native/include/urgal_core_loader.hpp",
+        "native/include/urgal_vfs_api.h",
+        "native/src/urgal_core_loader.cpp",
+        "native/tests/test_siglus_rust_core_bridge.cpp",
+        "native/tests/test_siglus_input_observation.cpp",
+        "native/tests/mock_urgal_core.cpp",
+        "tools/runtime_compare/drivers/siglus_native_input_probe.gd",
+        "tools/runtime_compare/siglus_mwnd_next_fixture.py",
+        "tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd",
+        "tools/runtime_compare/render_lockstep_diff.py",
+        "tools/runtime_compare/test_render_lockstep_diff.py",
+        "tools/runtime_compare/verify_siglus_lockstep_e2e.py",
+        "tools/runtime_compare/verify_siglus_global_wipe_controls.py",
+        "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py",
+        "tools/runtime_compare/run_godot_siglus_renderer.gd",
+        "tools/runtime_compare/run_urgal_siglus_launcher.gd",
+        "tests/test_native_render_texture_provenance.gd",
+        "tools/runtime_compare/compare.py",
+        "tools/runtime_compare/canvas_phase_window.py",
+        "tools/runtime_compare/owned_explorer_pipe.py",
+        "tools/runtime_compare/drivers/owned_explorer_wire.gd",
+        "tools/runtime_compare/drivers/owned_canvas_window.gd",
+        "tools/runtime_compare/drivers/owned_mixer_window.gd",
+        "tools/runtime_compare/drivers/siglus_generated_frontier.gd",
+        "tools/runtime_compare/drivers/siglus_native_observation.gd",
+        "tools/runtime_compare/drivers/siglus_owned_native.gd",
+        "tools/runtime_compare/adapters/siglus_port.py",
+        "tools/runtime_compare/profiles/siglus_generated_frontier.json",
+        "tools/runtime_compare/siglus_generated_frontier.py",
+        "tools/runtime_compare/test_siglus_generated_frontier.py",
+        "tools/runtime_compare/test_siglus_selbtn_frontier.py",
+        "tools/runtime_compare/run_siglus_paired_owned.py",
+        "tools/runtime_compare/test_siglus_paired_owned.py",
+        "tests/fixture_audio_retirement.gd",
+        "core/launcher/urgal_launcher.gd",
+        "scenes/urgal_main.tscn",
+        "engines/builtin_launcher.gd",
+        "project.godot",
+        "urgal.gdextension",
+        "engines/siglus/**",
+        "native/src/**",
+        "native/include/urgal_local_*.hpp",
+        "tests/siglus/**",
+        "tools/android_saf_probe/**",
+        "tools/run_siglus_mpeg_fixture.sh",
+        "tools/run_siglus_omv_fixture.sh",
+        "tools/write_generated_omv_fixture.py",
+        "tools/checkout_siglus_ci_source.sh",
+        "tools/checkout_engine_ci_source.sh",
+        "tools/ci_signed_apt_cache.py",
+        "tools/test_ci_signed_apt_cache.py",
+        "tools/ci_cargo_fresh.py",
+        "tools/test_siglus_gpu_phases.py",
+        "tools/asset_free_ci_guard.sh",
+        "apps/entis/godot_port/tests/asset_free_checkout_guard.sh",
+        "tools/runtime_compare/siglus_publisher_replay.py",
+        "tools/runtime_compare/test_siglus_publisher_replay.py",
+        "addons/urgal_core/vfs/**",
+        "addons/urgal_core/engine/**",
+        "addons/urgal_core/render/**",
+        "addons/urgal_core/audio/**",
+        "addons/urgal_core/input/**",
+        "tests/test_urgal_siglus_audio_input_loop.gd",
+        "tests/test_native_pointer_viewport.gd",
+        ".github/workflows/siglus-core-ci.yml"
+      ],
+      "ethornell": [
+        "third_party/ethornell-rs",
+        "native/cores/ethornell/**",
+        "native/cores/host/**",
+        "native/cores/build_android_core.sh",
+        "native/CMakeLists.txt",
+        "native/include/**",
+        "native/src/**",
+        "native/codecs/**",
+        "native/tests/test_ethornell_core_bridge.cpp",
+        "engines/ethornell/**",
+        "engines/builtin_launcher.gd",
+        "addons/urgal_core/**",
+        "core/launcher/**",
+        "scenes/urgal_main.tscn",
+        "project.godot",
+        "urgal.gdextension",
+        "tests/ethornell/**",
+        "tests/test_native_render_texture_provenance.gd",
+        "tests/fixture_audio_retirement.gd",
+        "tools/run_ethornell_native_ci.py",
+        "tools/install_ci_godot_windows.ps1",
+        "tools/prepare_entis_player.py",
+        "apps/entis/godot_port/tools/install_ci_godot.sh",
+        "tools/check_urgal_apk.py",
+        ".gitmodules",
+        "tools/checkout_engine_ci_source.sh",
+        "tools/asset_free_ci_guard.sh",
+        "apps/entis/godot_port/tests/asset_free_checkout_guard.sh",
+        "apps/entis/godot_port/tests/asset_free_ci_guard_smoke.sh",
+        ".github/workflows/ethornell-core-ci.yml"
+      ],
+      "native_public": [
+        ".github/workflows/native-runtime-profile.yml",
+        "tools/runtime_compare/**",
+        "native/**",
+        "urgal.gdextension"
+      ],
+      "native2": [
+        "native/runtime2/**"
+      ]
+    },
+    "runtime_only_paths": [
+      "tests/**",
+      "engines/kogado_hy/**",
+      "apps/entis/godot_port/**",
+      "tools/run_urgal_asset_free_ci.sh",
+      "tools/run_codec_coload_ci.sh",
+      "tools/run_hy_desktop_mode_x11.sh",
+      "tools/test_run_codec_method_batch.py",
+      "tools/run_codec_method_batch.py",
+      "tools/prepare_entis.py",
+      "tools/prepare_entis_player.py"
+    ],
+    "optional_android_consumers": {
+      "ethornell_preview": [
+        "native/cores/host/**",
+        "native/cores/build_android_core.sh",
+        "native/CMakeLists.txt",
+        "native/include/**",
+        "native/src/**",
+        "addons/urgal_core/engine/**",
+        "addons/urgal_core/render/**",
+        "addons/urgal_core/audio/**",
+        "addons/urgal_core/input/**",
+        "addons/urgal_core/vfs/**",
+        "core/launcher/**",
+        "engines/builtin_launcher.gd",
+        "scenes/urgal_main.tscn",
+        "project.godot",
+        "urgal.gdextension",
+        "export_presets.cfg",
+        "tools/checkout_engine_ci_source.sh"
+      ]
     }
   }
 }

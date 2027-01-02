@@ -1,7 +1,12 @@
 name: Android CI
 
 on:
-  pull_request:
+  workflow_call:
+    inputs:
+      scope_json:
+        description: "Validated typed public route plan"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       package:
@@ -23,8 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.package || 'pr' }}${{ inputs.perf_probe == true && '-perf' || '' }}${{ inputs.saf_probe == true && '-saf' || '' }}
-  cancel-in-progress: true
+  group: android-ci-${{ inputs.scope_json != '' && format('caller-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ inputs.scope_json == '' && github.event_name == 'pull_request' }}
 
 jobs:
   route:
@@ -37,10 +42,11 @@ jobs:
       ethornell_preview: ${{ steps.select.outputs.ethornell_preview }}
       entis: ${{ steps.select.outputs.entis }}
       bionic: ${{ steps.select.outputs.bionic }}
+      apk_matrix: ${{ steps.select.outputs.apk_matrix }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Reject unsupported optional diagnostic combinations
         if: github.event_name == 'workflow_dispatch'
@@ -61,27 +67,33 @@ jobs:
         id: select
         env:
           CI_LANE: ${{ inputs.package }}
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
           python3 -B -m unittest discover -s tools -p test_stage_android_font.py
           python3 -B -m unittest discover -s tools/android_saf_probe -p test_stage_export.py
-          python3 -B tools/ci_route.py android
+          if [[ -n "$CI_SCOPE_JSON" ]]; then
+            python3 -B tools/ci_route.py emit --lane-group android --admit-caller
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            python3 -B tools/ci_route.py android
+          fi
 
   debug-apk:
-    name: ${{ matrix.variant == 'ethornell' && 'Ethornell playable preview APK' || 'debug-apk' }}
+    name: ${{ matrix.package == 'ethornell_preview' && 'Ethornell playable preview APK' || (inputs.scope_json != '' && format('debug-apk ({0})', matrix.package) || 'debug-apk') }}
     needs: route
-    if: ${{ (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true' || needs.route.outputs.ethornell_preview == 'true') && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true' || needs.route.outputs.ethornell_preview == 'true') && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(needs.route.outputs.ethornell_preview == 'true' && (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true') && '["stock","ethornell"]' || needs.route.outputs.ethornell_preview == 'true' && '["ethornell"]' || '["stock"]') }}
+        package: ${{ fromJSON(needs.route.outputs.apk_matrix) }}
     env:
       YOSUGA_GAME_DIR: ''
       YOSUGA_BUILD_JOBS: '3'
-      SIGLUS_PACKAGING: ${{ matrix.variant == 'stock' && needs.route.outputs.siglus_packaging == 'true' }}
-      ETHORNELL_PREVIEW: ${{ matrix.variant == 'ethornell' }}
+      SIGLUS_PACKAGING: ${{ matrix.package == 'siglus_packaging' }}
+      ETHORNELL_PREVIEW: ${{ matrix.package == 'ethornell_preview' }}
       SAF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.saf_probe == true }}
     steps:
       - name: Authorize optional diagnostic build
@@ -668,3 +680,19 @@ jobs:
           nm -D --defined-only "$build/libyzk_codec.so" | awk '$NF=="yzk_codec_init"{found=1} END{exit !found}'
           test -s "$build/CMakeFiles/yzk_codec_core_objects.dir/core/lot_movie.cc.o"
           echo "Default LOT-enabled Godot extension linked for $CODEC_TARGET. Compile/link only; no Android device playback claim." >> "$GITHUB_STEP_SUMMARY"
+
+  reusable-result:
+    name: Require selected android jobs
+    if: always() && inputs.scope_json != ''
+    needs: [route, debug-apk, entis-debug-apk, ndk-build, native-run, lot-gdextension]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact selected job outcomes
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "debug-apk":"${{ needs.debug-apk.result }}", "entis-debug-apk":"${{ needs.entis-debug-apk.result }}", "ndk-build":"${{ needs.ndk-build.result }}", "native-run":"${{ needs.native-run.result }}", "lot-gdextension":"${{ needs.lot-gdextension.result }}"}'
+        run: python3 -B tools/ci_route.py verify-jobs --lane-group android --admit-caller

@@ -1,0 +1,25 @@
+[package]
+name = "urgal-ethornell-native-adapter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+default = []
+generated-player = []
+
+[[test]]
+name = "interactive_player"
+path = "tests/interactive_player.rs"
+required-features = ["generated-player"]
+
+[dependencies]
+ethornell-vm = { git = "https://github.com/xmoezzz/ethornell-rs.git", rev = "1bb067313b1d9b2460221fac26c205f69b6ee948", default-features = false, features = ["embedded"] }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
+
+[dev-dependencies]
+pollster = "0.4"

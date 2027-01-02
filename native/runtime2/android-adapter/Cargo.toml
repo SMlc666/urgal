@@ -1,0 +1,23 @@
+[package]
+name = "urgal-android-adapter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+ethornell-generated = ["urgal-native-runtime/ethornell-upstream"]
+
+[dependencies]
+urgal-native-runtime = { path = "..", default-features = false }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "vulkan"] }
+raw-window-handle = "=0.6.2"
+pollster = "0.4"
+anyhow = "1"

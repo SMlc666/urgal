@@ -161,4 +161,17 @@ monorepo_codec_sha="$(git -C "$repo" rev-parse HEAD)"
 run_case 'monorepo Entis codec change selects sanitizers' true true true \
   EVENT_NAME=pull_request PR_BASE_SHA="$codec_arm_test_sha" PR_HEAD_SHA="$monorepo_codec_sha"
 
-printf 'PASS Runtime CI scope smoke (18 cases)\n'
+# CI scope/route authority changes must never select only a documentation or
+# shallow check. Each control-plane path retains all native runtime gates.
+for policy in tools/ci_route.py tools/ci_route_policy.json tools/check_ci_layout.py tools/test_ci_route.py; do
+  git -C "$repo" checkout -q --detach "$base_sha"
+  mkdir -p "$repo/tools"
+  printf 'route policy fixture\n' > "$repo/$policy"
+  git -C "$repo" add "$policy"
+  git -C "$repo" commit -qm "policy change: $policy"
+  policy_sha="$(git -C "$repo" rev-parse HEAD)"
+  run_case "policy control change selects full: $policy" true true true \
+    EVENT_NAME=pull_request PR_BASE_SHA="$base_sha" PR_HEAD_SHA="$policy_sha"
+done
+
+printf 'PASS Runtime CI scope smoke (22 cases)\n'

@@ -79,6 +79,10 @@ class AudioFixtureTests(unittest.TestCase):
             raw = self.to_pcm(hz)
             hit, quiet = check.signal_counts(raw, hz)
             self.assertEqual((hit, quiet), (25, 15))
+            for invalid in (self.to_pcm(hz, lead=False), self.to_pcm(hz, tail=False),
+                            self.to_pcm(hz, anti=True)):
+                with self.subTest(hz=hz), self.assertRaises(check.SignalMissing):
+                    check.signal_counts(invalid, hz)
         a = self.to_pcm(440)
         with self.assertRaises(check.SignalMissing) as captured:
             check.signal_counts(bytes(len(a)), 440)
@@ -91,41 +95,116 @@ class AudioFixtureTests(unittest.TestCase):
                 check.signal_counts(bad, 440)
 
 
-    def test_identical_failure_totals_can_describe_different_phase_orders(self):
-        # Both in-memory controls match the overall failed Wine counts. They
-        # intentionally differ in whether the long test tone had a quiet lead.
-        # Neither is claimed to be the capture from the hosted job.
+    def pcm_recipe(self, recipe):
+        samples = array.array("h")
+        for hz, count, *phase in recipe:
+            offset = phase[0] if phase else 0
+            for i in range(count):
+                value = 0 if hz == 0 else int(9000 * math.sin(2 * math.pi * hz * (i + offset) / check.RATE))
+                samples.extend((value, value))
+        if sys.byteorder != "little":
+            samples.byteswap()
+        return samples.tobytes()
+
+    def test_clipped_unscored_pilot_cannot_alias_expected_tone(self):
         block = check.RATE // 20
         half = block // 2
-        clipped_pilot = [(0, half), (880, block - half)]
         pilot = [(880, 6 * block)]
         separating_quiet = [(0, 9 * block)]
         sustained_tone = [(440, 39 * block)]
         tail = [(0, 15 * block + (156086 - 70 * block))]
-        before = clipped_pilot + pilot + separating_quiet + sustained_tone + tail
-        after = pilot + sustained_tone + separating_quiet + clipped_pilot + tail
-        for recipe, runs, halves in (
-                (before, "T1,U6,Q9,T39,Q15", (0, 880)),
-                (after, "U6,T39,Q9,T1,Q15", (440, 440))):
-            with self.subTest(runs=runs):
-                samples = array.array("h")
-                for hz, count in recipe:
-                    for i in range(count):
-                        value = 0 if hz == 0 else int(9000 * math.sin(2 * math.pi * hz * i / check.RATE))
-                        samples.extend((value, value))
+        for clipped in ([(0, half), (880, block - half)],
+                        [(880, half), (0, block - half)]):
+            with self.subTest(clipped=clipped):
+                # An independent calculation of the old whole-bin classifier
+                # proves this incomplete pilot really aliased a 440 Hz bin.
+                raw = self.pcm_recipe(clipped)
+                pcm = array.array("h")
+                pcm.frombytes(raw)
                 if sys.byteorder != "little":
-                    samples.byteswap()
+                    pcm.byteswap()
+                mono = pcm[::2]
+                crosses = sum(a <= 0 < b for a, b in zip(mono, mono[1:]))
+                self.assertLessEqual(abs(crosses * 20 - 440), 40)
+                self.assertGreater(math.sqrt(sum(v*v for v in mono) / block), 500)
+                self.assertTrue(any(abs(hz - 440) > 40 for hz in check.tone_halves_hz(mono)))
+                # The true sustained tone has the independently authored quiet
+                # lead/tail. Only the unscored clipped pilot is now uncertain.
+                before = clipped + pilot + separating_quiet + sustained_tone + tail
+                self.assertEqual(check.signal_counts(self.pcm_recipe(before), 440), (39, 24))
+                # Same ingredients, but quiet after rather than before the
+                # sustained test tone: still strictly refused.
+                after = pilot + sustained_tone + separating_quiet + clipped + tail
                 with self.assertRaises(check.SignalMissing) as captured:
-                    check.signal_counts(samples.tobytes(), 440)
+                    check.signal_counts(self.pcm_recipe(after), 440)
                 failure = captured.exception
                 totals = {k: v for k, v in failure.receipt.items() if k != "peak_rms"}
                 self.assertEqual(totals,
-                                 {"frames": 156086, "tone": 40, "quiet": 24,
-                                  "uncertain": 6, "longest": 39, "quiet_lead": 0, "quiet_tail": 15})
-                self.assertAlmostEqual(failure.receipt["peak_rms"], 6375, delta=20)
-                self.assertEqual(failure.runs, runs)
-                for measured, expected in zip(failure.first_half_hz, halves):
-                    self.assertAlmostEqual(measured, expected, delta=2)
+                                 {"frames": 156086, "tone": 39, "quiet": 24,
+                                  "uncertain": 7, "longest": 39, "quiet_lead": 0, "quiet_tail": 24})
+                self.assertEqual(failure.runs, "U6,T39,Q9,U1,Q15")
+                for measured in failure.first_half_hz:
+                    self.assertAlmostEqual(measured, 440, delta=2)
+                # A pilot alone is never a scored tone, even with quiet on
+                # either side. Repetition cannot fabricate a contiguous tone.
+                raw = self.pcm_recipe([(0, 3 * block)] + clipped * 35 + [(0, 3 * block)])
+                with self.assertRaises(check.SignalMissing) as captured:
+                    check.signal_counts(raw, 440)
+                self.assertEqual(captured.exception.receipt["tone"], 0)
+
+    def test_hosted_failure_shape_has_one_false_first_tone(self):
+        # Scalar reconstruction, not hosted PCM: reproduce the exact old
+        # reported phase order, counts, and first-tone half frequencies.
+        block = check.RATE // 20
+        half = block // 2
+        recipe = [(880, 4 * block),
+                  (880, half, 1), (0, block - half),
+                  (0, 9 * block),
+                  (0, half), (440, block - half),
+                  (440, 39 * block),
+                  (440, half), (0, block - half),
+                  (0, 16 * block + (158384 - 71 * block))]
+        raw = self.pcm_recipe(recipe)
+        pcm = array.array("h")
+        pcm.frombytes(raw)
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        states = []
+        for start in range(0, len(pcm) - block * 2 + 1, block * 2):
+            mono = pcm[start:start + block * 2:2]
+            rms = math.sqrt(sum(v*v for v in mono) / block)
+            crossings = sum(a <= 0 < b for a, b in zip(mono, mono[1:]))
+            states.append("q" if rms < 25 else
+                          "t" if rms >= 500 and abs(crossings * 20 - 440) <= 40 else "?")
+        old = "".join(states)
+        self.assertEqual(old, "?"*4 + "t" + "q"*9 + "?" + "t"*39 + "?" + "q"*16)
+        self.assertEqual(check.failure_shape(old, pcm, old.index("t"), block),
+                         ("U4,T1,Q9,U1,T39,U1,Q16", (840, 0)))
+        self.assertEqual(check.signal_counts(raw, 440), (39, 25))
+
+    def test_steady_440_and_660_match_every_sample_phase_of_the_bin(self):
+        block = check.RATE // 20
+        for hz in (440, 660):
+            mono = [int(9000 * math.sin(2 * math.pi * hz * i / check.RATE))
+                    for i in range(2 * block)]
+            # Enumerate every offset of a full 50 ms bin (not only a fixed
+            # wave phase) without rebuilding a multisecond stream per offset.
+            for offset in range(block):
+                frame = mono[offset:offset + block]
+                crossings = sum(a <= 0 < b for a, b in zip(frame, frame[1:]))
+                self.assertLessEqual(abs(crossings * 20 - hz), 40, (hz, offset))
+                self.assertTrue(all(abs(half - hz) <= 40 for half in check.tone_halves_hz(frame)),
+                                (hz, offset))
+
+    def test_transient_interruptions_cannot_accumulate_a_qualifying_run(self):
+        block = check.RATE // 20
+        for hz in (440, 660):
+            recipe = [(0, 10 * block), (hz, 10 * block), (0, block),
+                      (hz, 10 * block), (0, 10 * block)]
+            with self.subTest(hz=hz), self.assertRaises(check.SignalMissing) as captured:
+                check.signal_counts(self.pcm_recipe(recipe), hz)
+            self.assertEqual(captured.exception.receipt["tone"], 20)
+            self.assertEqual(captured.exception.receipt["longest"], 10)
 
 
 if __name__ == "__main__":

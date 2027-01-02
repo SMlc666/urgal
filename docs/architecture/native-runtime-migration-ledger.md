@@ -1,0 +1,178 @@
+# Native runtime migration ledger (#927, P0)
+
+This is a source inventory and migration admission plan, not a claim that
+original-game parity is complete. As of Urgal
+`d954de0bdce580887a05534ebfe8bad0674a7b2a` (post-#940), `native/runtime2/` and
+`apps/urgal2_flutter/` are built and running generated desktop/Android witnesses
+in CI; original-game parity, physical Android Perfetto, and #51 checks remain open.
+Baseline: Urgal `d908dd0b0d92a4df660a773c86584c6b554e3c20`
+(tree `2150a93faf70bd130b07b22e5ba880e79ae89105`). Keep the existing
+launch/CI path until the new one passes the same gates independently.
+Do not reset, force-push or remove historical fork branches, change old
+gitlinks, or discard #51 records for the sake of this migration.
+
+## 1. Source ownership and retirement
+
+| Layer | Existing source | Migration decision |
+|---|---|---|
+| Stable native seam | `native/include/urgal_core_api.h`, `urgal_vfs_api.h`, `native/cores/host/src/{abi,instance,render,vfs}.rs`, `native/src/urgal_core_loader.cpp` | Keep for legacy/independent plugin clients; versioned ABI, instance lifecycle, typed event/clock, exact borrowed-view releases, VFS ownership and save-writer leases are useful semantics. Do not impose the entire ABI/IR on upstreams that have their own embedded host. |
+| Native codecs and storage | `native/codecs/{entis_gls,kogado_hy,mpeg1}`, `native/include/urgal_local_*.hpp`, `urgal_reader.hpp`, `urgal_rgba.hpp`, `urgal_codec_api.h` | Reuse codec kernels and bounded native I/O, audit portability and licenses; no Godot calls required for mathematical codec work. |
+| Godot bridge | `native/src/gdext/`, `native/src/urgal_gdext.cpp`, `urgal.gdextension` | Compatibility host only; replace bindings with native owners, not by translating Godot objects one-for-one. |
+| Shared presentation and services | `addons/urgal_core/render/` (IR decode, texture provenance, RD affine executor/resident targets, layers, shader/filter chain); `audio/urgal_pcm_generator_sink.gd`; `vfs/urgal_vfs.gd`; `save/save_sandbox.gd`; `input/`; `engine/` | Retain observable semantics and tests. Retire Godot RD nodes, PCM generator and GDScript service interfaces when equivalent native owners pass. Keep access scope, backpressure, texture/source lifetime, patch target identity, transactionality and explicit refusal; avoid a second translation renderer for upstream-native backends. |
+| App layer | `core/launcher/`, `engines/builtin_launcher.gd`, `scenes/`, `project.godot`, `addons/urgal_core/platform/android_tree_grant.gd` | Rebuild native session/platform boundary; launcher UI is replaceable, authorized SAF handle persistence, save namespaces and rollback ownership are not. Flutter UI must not drive the engine clock. |
+| Hy | `engines/kogado_hy/sr01_vm.gd`, `main_player.gd`, `hy_component_tree.gd`, rhythm/audio/title/profile/weather/form modules; `apps/kogado_hy/` | Actual GDScript VM and presentation, not a thin wrapper. Port module-by-module against authored resources, media and timed state traces; preserve save and menu/rhythm semantics. |
+| EntisGLS | `apps/entis/godot_port/scripts/{csx_vm,csx_host,csx_bytecode,adv_player,archive_vfs}.gd`, `engines/entis_gls/` | Actual GDScript VM/UI/media logic: migrate state/event and retained surfaces separately, reuse native codecs and validated saves; do not count adapter startup as implementation. |
+| Siglus/Ethornell | `native/cores/{siglus,ethornell}/`, `engines/siglus/`, `engines/ethornell/` | Existing pinned adapters are useful comparison witnesses. Prefer each upstream's own embedded VM, renderer and host input/event/audio APIs in the new runtime, not forced IR reimplementation. Thin common shell exposes title/input/save/storage/presentation capabilities. |
+
+Related existing contracts: [hosted-engine.md](hosted-engine.md),
+[core-module-lifetime.md](core-module-lifetime.md),
+[engine SDK](../engine_sdk_guide.md), [Siglus rendering](../SIGLUS_RENDER_MATRIX.md),
+[Ethornell rendering](../ETHORNELL_RENDER_MATRIX.md). A source inventory at
+this baseline finds 660 tracked `.gd` and 30 `.rs` files (including
+tests; 685 `.gd` and 109 `.rs` at `d954de0`); counts do not measure
+migration completion.
+
+## 2. Fork inventory (remote snapshot, 2027-01-01)
+
+| Repository | Upstream main and fork main (equal) | Downstream integration (behind/ahead) | Active Urgal gitlink |
+|---|---|---|---|
+| [Siglus](https://github.com/xmoezzz/siglus_rs), [fork](https://github.com/SMlc666/siglus_rs) | `31dde36981d5ba94080603394c7d4df0d159e91e` | `be3b48fe276e03197066b82ff0a9d05df862c61a` (0/78; 38 non-merges + 40 merges) | `a4651c94d20b6597ade698b026007f2365a88667`; one integration merge ahead of this pin |
+| [Ethornell](https://github.com/xmoezzz/ethornell-rs), [fork](https://github.com/SMlc666/ethornell-rs) | `1bb067313b1d9b2460221fac26c205f69b6ee948` | `d9bbf5ae2f30385631b0c81e0fdb96c162390787` (0/11; 7 non-merges + 4 merges) | `8f077691321c35e4468845ec1b1453a764de7bd4`; one integration merge ahead |
+
+Historical in-flight Ethornell exact-render branch
+`feat/urgal-exact-rgbx-render-20261230` at
+`ca53641b902aae15e359e84166cae5b00bc2a9d4` is 0/44 versus upstream,
+including the seven integration non-merge commits plus its 33 later
+non-merge commits and four merges. Keep this evidence, even if a new
+host can use native rendering without its host plan. Fork main equality
+does not establish behavioral equivalence of integration changes.
+
+### Direct upstream evidence (not just feature names)
+
+- Siglus at `31dde369`: [EMBEDDING.md](https://github.com/xmoezzz/siglus_rs/blob/31dde36981d5ba94080603394c7d4df0d159e91e/crates/siglus_scene_vm/EMBEDDING.md)
+  documents `default-features=false, features=["embedded"]`, caller-owned
+  wgpu 30.0.1 attachment/device/queue, non-sRGB native-byte blending,
+  `Renderer::for_host`, `SiglusHost::new_with_renderer_sync`,
+  `new_with_resources` with a provider and separate save root,
+  normal input/IME/host UI, `step(delta_ms)`, `render_host_pcm` (owner thread,
+  stereo 48k), target replacement, exit save and retained idle texture.
+  The crate includes `examples/embedded.rs` and `tests/embedded.rs`;
+  Cargo has `embedded=["engine","host-storage"]`, with device-audio,
+  desktop and FFI separately selectable. Engine still links wgpu by design.
+  Source `src/host.rs` exposes those methods; `src/render_plan/mod.rs`
+  exposes internal planner types privately to that crate, so we need not
+  force its planner public for a renderer replacement.
+- Ethornell at `1bb06731`: [Cargo.toml](https://github.com/xmoezzz/ethornell-rs/blob/1bb067313b1d9b2460221fac26c205f69b6ee948/crates/ethornell-vm/Cargo.toml)
+  has `embedded` independent of its desktop/device-audio runtime
+  features; embedded itself includes wgpu 30.0.1, media and native PCM
+  dependencies. [host_runtime.rs](https://github.com/xmoezzz/ethornell-rs/blob/1bb067313b1d9b2460221fac26c205f69b6ee948/crates/ethornell-vm/src/runtime/host_runtime.rs)
+  implements HostConfig, create_embedded/create_with_storage, attach_graphics,
+  render_to, attach_renderer, set_surface/resize/detach, step(now), input,
+  take_pcm, pause/clear_input, poll_event and complete_dialog/request.
+  [examples/embedded.rs](https://github.com/xmoezzz/ethornell-rs/blob/1bb067313b1d9b2460221fac26c205f69b6ee948/crates/ethornell-vm/examples/embedded.rs)
+  drives its caller clock with distinct game/save directories and no window
+  or speaker; `tests/embedded.rs` exists. This is source proof of the entry
+  point, not proof that GPU rendering, SAF, exact audio or every game works.
+
+### Downstream disposition (commit-level triage, no deletions)
+
+Codes: **R** genuine reusable semantic/performance correction or evidence
+to upstream/reapply if still missing; **U** upstream has an overlapping
+mechanism that is the preferred replacement candidate (run equivalent
+tests before dropping any fork change; not patch-equivalence); **G** only
+the Godot/foreign presentation bridge is planned for retirement once
+native equivalent tests pass; **?** mixed/unresolved, inspect source and
+measure. Merge commits are preservation/ancestry, not independent fixes:
+retain all and inspect conflict-resolution deltas if extracting a fix.
+No commit is certified safe to drop solely from subject or API availability.
+
+| Siglus non-merge commits (all 38) | Triage |
+|---|---|
+| `d9454dc eb4ffdb 9a4cc57` | U/? Embedded VFS, pull audio and desktop/controller feature split. Upstream embedded + host storage + host PCM are directly evidenced above; compare provider scope, UK2 refusal, PCM exact output, standalone feature contract before substituting. |
+| `541716e ca83d76 13eb0d2 f64b6cc f024120 90080a6 6d89a4c` | R/? Native resource decoding, typed VFS, sidecar save, owned stream/movie/Vorbis. VFS or asset formats are not Godot-specific: preserve provider denial, seek, overlay and save semantics. Upstream has host storage, not demonstrated equivalent. |
+| `eeeac56 909a58e 277e9aa ac073df 14ea355 7ae841f` | R/U? Clipping, G00/LZSS/caches/font; upstream `5a66aba` has src_clip propagation and `2e83bbb` font cache fast-path. Neither proves identical reconstruction, invalidation or exact raster reuse. |
+| `e62de8e 13abfcd 1b38352 875f302 cc8d926 480f1c3` | R/? Native decision/selector/message/group/MWND observation: preserve #51 exact typed identities and actual consumption; upstream ordinary host input does not prove equivalent observation tails. |
+| `cd0dfe6 8abe19f 892a078 6692fcd` | G/R? External planner seam can retire if native renderer is used; retain genuine E-mote scissor/alpha/backdrop correction and matrix coverage. Upstream has internal `render_plan/emote.rs`, not demonstrated equivalent. |
+| `214d3e1 7e9ff05 dcbd16b` | R/U? Audio stop/retirement, mixer lifecycle and prepared silence; upstream `e7759bd`, `8a0903c` cover related cleanup, no claim identical tail semantics. |
+| `51fba96 bfe0a6f` | R/? Explicit configured-only resources and per-VM clock isolation preserve resource authority and deterministic independent sessions. Upstream virtual clock feature is runtime-gated; do not infer owner-local production behavior. |
+| `b92b55f a0a374b 0184c12 8968455 fa22c01` | G/R/U? Public external wipe/geometry/cache handoff may retire; preserve pixel-center, quake and type215 semantics. Upstream `202c4e6 3f6146a` have native wipe changes requiring strict matrix comparison. |
+| `df32f40 e459320` | G: CI trigger-only commits, history retained, no runtime change to migrate. |
+
+| Ethornell integration non-merge commits (all 7) | Triage |
+|---|---|
+| `0a83ca0` | U/? New upstream embedded host already separates desktop/device audio; GPU-free feature split differs, relevant only if native shell needs CPU/headless fixtures. Test capability, no assumption equivalent. |
+| `23685df` | R: proportional/native monospace metrics test. |
+| `bfaac88` | R/? Retained immutable frame lease may be useful for legacy ABI, no mandatory full-frame copies in native GPU path. |
+| `18d309d 7e64437` | G/R? Foreign host-owned plan/compiler and generated checks: native renderer becomes default if same physical output; retain exact geometry/ownership tests and any native graph semantic fixes. |
+| `b0608e9 8f07769` | R: independent WGPU f32 scissor and authored timed Vulkan oracle retain as evidence. |
+
+Ethornell in-flight #5 render branch, additional 33 non-merges grouped by
+intent: **G/R?** host-plan routing plus exact source semantics
+(`028b6ff 624a9e5 3b24a6d e42a7c0 4b05d0b 35c4163 9f3174d ee57e4b 9b03f9f
+288b689 8a8d3cf 6842ca9 c6e5ba7 d216f6c ca8e150 326702c 424389b aa82558
+c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
+**R/?** native Window backing ownership, message semantics, fixed16
+arithmetic, calibration/test separation and console ordering
+(`51d0a85 96d8f44 326dcb0 28d7e9f 52d6b7c 7519dee`).
+Preserve every exact native operation case and negative assertion in
+[Ethornell rendering matrix](../ETHORNELL_RENDER_MATRIX.md); map them
+onto direct upstream renderer before deciding whether to upstream a
+missing correction or retire an adapter-only projection. This is a
+triage ledger, not a verified patch-by-patch equivalence proof.
+
+## 3. Phased exit gates
+
+1. **P0 inventory/policy**: preserve all branches and pins above; branch
+   new native runtime independently. Reuse existing engine contracts and
+   native codecs; isolate upstream checkouts by exact revision and lockfile,
+   keep real engine-origin evidence distinct.
+2. **P1 direct host smoke**: exercise upstream embedded examples/host APIs
+   with source-generated/authorized fixtures, a real stepping clock,
+   host-owned GPU attachment (test actual output, not merely boot),
+   ordinary input/host requests and PCM. Desktop first. Native ABI test
+   clients can coexist; no Godot dependency in new executable.
+3. **P2 semantics comparison**: use existing native bridge tests
+   (`native/tests/test_{siglus_rust_core_bridge,ethornell_core_bridge,vfs_api,
+   owned_read,render_texture_provenance,core_loader}.cpp`), independent
+   WGPU/Vulkan/source-generated matrices and `tools/run_ethornell_native_ci.py`
+   as separate comparisons, not simplistic code reuse. Keep exact pixel
+   outputs, accepted input, owned read/save identity, modal negatives,
+   audio timing, session ownership and failure gates. Add real-title
+   acceptance through authorized #51 routes; generated results never
+   count as original parity.
+4. **P3 native app/platform spike**: real desktop window and Android
+   presentation, independent save and storage handles, font/text and
+   lifecycle. See below.
+5. **P4 Hy and Entis migration**: keep old app path until VM/save,
+   authored UI, audio, effects and transitions, source-led traversal and
+   Android real device match. Port each semantic component and replay its
+   old fixtures independently. Retire Godot runtime, bindings, scene and
+   GDScript services only when no required supported engine path uses them.
+   Preserve tests/research even if the old implementation is archived.
+
+### Native presentation spike (unvalidated hardware contract)
+
+On Android consider Flutter
+[TextureRegistry.SurfaceProducer](https://api.flutter.dev/javadoc/io/flutter/view/TextureRegistry.SurfaceProducer.html)
+→ Java Surface → NDK
+[ANativeWindow_fromSurface](https://developer.android.com/ndk/reference/group/native-activity#anativewindow_fromsurface)
+→ [wgpu::Surface](https://docs.rs/wgpu/30.0.1/wgpu/enum.SurfaceTargetUnsafe.html).
+Compare exactly the same Rust renderer with an independent native SurfaceView
+baseline; neither transfers CPU pixels, but driver zero-copy is not assumed.
+Flutter supplies epoch/extent/native_target; Rust owns device/queue/surface,
+pacing and session. Revoke epoch before cleanup/release, stop on zero size,
+no stale submit or Dart-driven frame pacing. A desktop native Rust window is
+first; Flutter texture import later is backend-specific (Win D3D11/DXGI,
+Linux GL, macOS CVPixelBuffer), not a portable zero-copy promise.
+[Android platform-view tradeoffs](https://docs.flutter.dev/platform-integration/android/platform-views)
+are another baseline, not the chosen production path yet.
+Use generated color+frame-number+click, 60s rendering and 20 lifecycle
+cycles with [Perfetto frame timeline](https://perfetto.dev/docs/data-sources/frametimeline)
+p50/p95/p99 on physical hardware, verify no stale submits, zero CPU reads,
+SAF ownership and private saves. This validates presentation before
+migrating UI or engines; no hardware proof exists here.
+
+Since the P0 inventory baseline, upstream embedded build/linking and generated
+desktop/Android witnesses now run in CI; exact patch equivalence, physical
+Android Perfetto, and real-title #51 parity still need qualification. Ordinary
+public CI and all original/manual reference gates remain active throughout.

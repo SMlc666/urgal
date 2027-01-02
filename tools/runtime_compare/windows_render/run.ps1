@@ -55,17 +55,27 @@ try {
     Write-Output 'WINDOWS_RENDER_PHASE=register_device'
     & (Join-Path $build 'Release/register_cable.exe') "$inf"
     Require-Native 'register'
-    $missingStates = @('cable_inactive', 'no_render_endpoints', 'no_cable_match')
+    # Endpoint Builder may still enumerate a transient incomplete or duplicate
+    # vendor pair. Neither is accepted; only the original exact pair may select.
+    $settlingStates = @('cable_inactive', 'no_render_endpoints', 'no_cable_match', 'unexpected_vendor_endpoint_pair')
     $selection = 'pending'
     $counts = ''
     foreach ($phase in @('initial', 'services_refreshed')) {
+        $previous = ''
         foreach ($n in 1..24) {
             $selection = [UrgalRenderEndpoint]::SelectOneActiveCable([ref]$counts)
-            if ($selection -notin $missingStates) { break }
+            # C# supplies only a bounded status and aggregate endpoint counts,
+            # not device identifiers. Record changed observations once per phase.
+            $observation = "$selection $counts"
+            if ($observation -cne $previous) {
+                Write-Output "WINDOWS_RENDER_OBSERVATION=$selection phase=$phase sample=$n $counts"
+                $previous = $observation
+            }
+            if ($selection -notin $settlingStates) { break }
             Start-Sleep -Milliseconds 500
         }
         Write-Output "WINDOWS_RENDER_SELECTION=$selection phase=$phase $counts"
-        if ($phase -ne 'initial' -or $selection -notin $missingStates) { break }
+        if ($phase -ne 'initial' -or $selection -notin $settlingStates) { break }
 
         # Refresh enumeration once only, and only after the exact signed media
         # devnode is present and reports no PnP problem.
