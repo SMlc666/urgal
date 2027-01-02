@@ -1,6 +1,6 @@
 # Urgal 2.0 migration evidence audit
 
-[5545457c](https://github.com/SMlc666/urgal/commit/5545457c068e6a98287d235c45db732ae9f8a4a2) is the audited main revision after [#858](https://github.com/SMlc666/urgal/pull/858). The [roadmap](https://github.com/SMlc666/urgal/issues/927) contains 25 items. **8/25 satisfied**, 13 partial and 4 unmet. Each verdict covers the full item. Generated fixtures, Mesa software rendering, Null audio and Android AVD runs establish only the behavior observed in those environments. Real titles, physical devices and original-led comparisons require their own evidence.
+[5545457c](https://github.com/SMlc666/urgal/commit/5545457c068e6a98287d235c45db732ae9f8a4a2) is the audited main revision after [#858](https://github.com/SMlc666/urgal/pull/858). The [roadmap](https://github.com/SMlc666/urgal/issues/927) contains 25 items. **9/25 satisfied**, 12 partial and 4 unmet, including the P1.4 follow-up at 37da439f. Each verdict covers the full item. Generated fixtures, Mesa software rendering, Null audio and Android AVD runs establish only the behavior observed in those environments. Real titles, physical devices and original-led comparisons require their own evidence.
 
 The [first CI attempt](https://github.com/SMlc666/urgal/actions/runs/53265101692/attempts/1) passed the native lanes cited below. The Windows WGC canary failed on a future timestamp. The [failed-job rerun](https://github.com/SMlc666/urgal/actions/runs/53265101692/attempts/2) passed on the same PR head, 4892c995. The audit uses tracked source and existing results.
 
@@ -50,13 +50,11 @@ Add a wgpu host renderer/surface lifecycle and a deterministic headless fixture 
 
 Establish native rendering and shell boundaries. `src/gpu.rs`, `src/fixture_renderer.rs`, `src/target_gate.rs`, and `src/window.rs` implement deterministic pixel fixtures and an owner-local wgpu target/surface lifecycle. Android's narrow MethodChannel/JNI path documents owner-thread, epoch invalidation, handoff and drain rules in `native/runtime2/android-adapter/README.md`. The Flutter desktop shell uses the bounded process protocol in `src/player_protocol.rs` and `apps/urgal2_flutter/lib/session.dart`. The generated Vulkan AVD and desktop X11 gates passed, establishing these foundation interfaces and fixture execution. [Android CI](https://github.com/SMlc666/urgal/actions/runs/53265101692/job/164952708785) [Desktop X11](https://github.com/SMlc666/urgal/actions/runs/53265101692/job/164952708866)
 
-### P1.4 · PARTIAL
+### P1.4 · SATISFIED
 
 Validate crash/restart, pause/resume, resize, focus, save atomicity, audio transport and cleanup using actual native tests.
 
-Validate native lifecycle. Rust tests cover monotonic pause/resume, stale input/epochs and exact drop counts. X11 scripts require actual resize, focus/resume, input and orderly retirement observations. CI requires all 1,024 frames from the actual miniaudio Null callback; the Android observer checks HOME/relaunch lifecycle with survival of the same process. Flutter's harness has subprocess signal/fault-path tests, and Hy has stale-owner save tests. A full crash/restart and interrupted-save recovery test through an actual native player/storage route was not located. Inject abrupt child termination and failures before/during/after atomic replacement, reopen the same save identity, and assert complete old-or-new data, cleanup, and fresh-session admission.
-
-## P2 — Reconnect Siglus RS and Ethornell RS from upstream
+Rust session tests verify pause and resume timing, stale-input rejection, and resource cleanup. The hosted native foundation job exercised resize and focus recovery through X11, orderly player close, and 1,024 PCM frames through the miniaudio Null callback. The same job killed the generated Hy player before and after first publication of `SRSys.sav`, checked exact bytes and pending-file cleanup, and reopened the same profile in a fresh player. Local Xvfb and llvmpipe runs also covered both interruption boundaries for an existing SR10 save and for the UHR1 read ledger. Those runs verified complete old or new bytes, successful retry, and fresh admission. [Process-owned save locks](https://github.com/SMlc666/urgal/pull/945) · [Merged recovery gate](https://github.com/SMlc666/urgal/pull/946) · [Hosted native foundation](https://github.com/SMlc666/urgal/actions/runs/53275357367/job/164985484920)
 
 ### P2.1 · SATISFIED
 
@@ -170,17 +168,16 @@ Simplify the build/CI around the native runtime and Flutter application; retain 
 
 The first four items can advance through source review and hosted tests. Ordinary workflows require authorized game data for title-level acceptance. Physical performance, handset and original-led gates are blocked on input. Retirement depends on the corresponding product gates.
 
-1. P1.4 — Exercise crash/restart and interrupted atomic saves through the actual native player. Verify old or new complete data, cleanup and fresh ownership.
-2. P0.1 — Record and enforce the legacy reference boundary for new architecture changes.
-3. P0.4 — Resolve mixed fork changes and merge deltas into individually evidenced dispositions.
-4. P2.4 — Prove equivalence or carry forward each genuine fix on the pinned upstream adapters.
-5. P3.1 — Add ordinary library, settings and patch management through Flutter and verify the launch boundary.
-6. P1.2 — Integrate the existing codecs, VFS authority, input, audio and patch/save identities across engines.
-7. P3.2 — Verify ordinary SAF grant persistence, game identity, fonts, input and save/patch operations across Android and desktop.
-8. P4.1 and P4.2 — Complete the engine-specific Hy and Entis behavior gaps listed above with independent source evidence.
-9. P4.4 — Connect both engines to the shared host and Flutter, including the missing Entis player and engine-specific services.
-10. P3.3 and P3.4 — Measure physical performance and verify release artifacts on a handset.
-11. P2.5 and P4.5 — Run authorized titles against Windows originals on physical hardware.
-12. P5.1, P5.2 and P5.3 — Verify per-platform cutovers, complete four-engine acceptance, retire the legacy production paths and simplify CI with original-led coverage.
+1. P0.1 — Record and enforce the legacy reference boundary for new architecture changes.
+2. P0.4 — Resolve mixed fork changes and merge deltas into individually evidenced dispositions.
+3. P2.4 — Prove equivalence or carry forward each genuine fix on the pinned upstream adapters.
+4. P3.1 — Add ordinary library, settings and patch management through Flutter and verify the launch boundary.
+5. P1.2 — Integrate the existing codecs, VFS authority, input, audio and patch/save identities across engines.
+6. P3.2 — Verify ordinary SAF grant persistence, game identity, fonts, input and save/patch operations across Android and desktop.
+7. P4.1 and P4.2 — Complete the engine-specific Hy and Entis behavior gaps listed above with independent source evidence.
+8. P4.4 — Connect both engines to the shared host and Flutter, including the missing Entis player and engine-specific services.
+9. P3.3 and P3.4 — Measure physical performance and verify release artifacts on a handset.
+10. P2.5 and P4.5 — Run authorized titles against Windows originals on physical hardware.
+11. P5.1, P5.2 and P5.3 — Verify per-platform cutovers, complete four-engine acceptance, retire the legacy production paths and simplify CI with original-led coverage.
 
 Each follow-up must identify its roadmap item, the behavior it advances and the evidence required to close it.
