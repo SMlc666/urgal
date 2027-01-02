@@ -36,6 +36,7 @@ concurrency:
 
 jobs:
   route:
+    if: inputs.scope_json == '' && github.event_name == 'workflow_dispatch'
     name: Select asset-free lanes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -54,7 +55,7 @@ jobs:
       windows_entis: ${{ steps.select.outputs.windows_entis }}
       windows_save: ${{ steps.select.outputs.windows_save }}
       windows_siglus: ${{ steps.select.outputs.windows_siglus }}
-    steps:
+    steps: &platform_route_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 1
@@ -86,9 +87,16 @@ jobs:
           timeout --kill-after=5s 60s "$work/venv/bin/python" -I -B -m unittest discover \
             -s tools -p test_private_release_assets.py
 
+  route-tests:
+    name: Verify automatic Platform route and generated controls
+    if: inputs.scope_json != '' || github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps: *platform_route_steps
+
   hy-native:
     needs: route
-    if: ${{ needs.route.outputs.hypack == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.hypack == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.hypack == 'true'))) }}
     name: HyPack ASan and UBSan (${{ matrix.machine }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
@@ -107,6 +115,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane hypack
       - name: Build and run the asset-free native Hy codec tests
         env:
           EXPECTED_MACHINE: ${{ matrix.machine }}
@@ -122,13 +137,20 @@ jobs:
 
   virtual-mixer:
     needs: route
-    if: ${{ needs.route.outputs.audio == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.audio == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.audio == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane audio
       - name: Validate topology and PCM refusal controls
         run: |
           bash tools/asset_free_ci_guard.sh
@@ -202,13 +224,20 @@ jobs:
 
   synthetic-glx:
     needs: route
-    if: ${{ needs.route.outputs.glx == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.glx == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.glx == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane glx
       - name: Verify asset-free checkout and install X11 software renderer
         run: |
           bash tools/asset_free_ci_guard.sh
@@ -228,7 +257,7 @@ jobs:
 
   synthetic:
     needs: route
-    if: ${{ needs.route.outputs.win32 == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.win32 == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.win32 == 'true'))) }}
     runs-on: ubuntu-24.04
     # Fail bounded dependency provisioning independently of real fixture tests.
     timeout-minutes: 23
@@ -236,6 +265,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane win32
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
       - name: Test signed public package-byte admission
@@ -300,13 +336,20 @@ jobs:
 
   copyarea:
     needs: route
-    if: ${{ needs.route.outputs.copyarea == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.copyarea == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.copyarea == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane copyarea
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
       - name: Prepare current signed Ubuntu Noble Wine dependency plan
@@ -381,7 +424,7 @@ jobs:
 
   synthetic-input:
     needs: route
-    if: ${{ needs.route.outputs.wine_input == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.wine_input == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.wine_input == 'true'))) }}
     runs-on: ubuntu-24.04
     # Signed plan/restore/install (3+1+8m), the three existing bounded
     # witnesses (4+12+3m), optional seed (2m), and checkout/cleanup (2m).
@@ -390,6 +433,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane wine_input
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
       - name: Prepare current signed Ubuntu Noble Wine input dependency plan
@@ -436,7 +486,7 @@ jobs:
           wine --version
           timeout --foreground --kill-after=35s 165s python3 -B tools/hosted_synthetic/check_wine_input.py "$work"
       - name: Verify routed Escape and a stable generated panel on private Xvfb
-        if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') && steps.install_wine.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
@@ -459,7 +509,7 @@ jobs:
             timeout --foreground --kill-after=30s 100s /usr/bin/python3 -B tools/hosted_synthetic/check_escape_x11.py "$work/$arm" "$arm"
           done
       - name: Check the Win32 GDI API result against two independently bound X11 windows
-        if: ${{ !cancelled() && steps.install_wine.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') && steps.install_wine.outcome == 'success' }}
         env:
           SYNTH_GDI_RELAY: >-
             ${{ inputs.wine_gdi_relay == true ||
@@ -510,7 +560,7 @@ jobs:
 
   rgb565-source:
     needs: route
-    if: ${{ needs.route.outputs.rgb565 == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.rgb565 == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.rgb565 == 'true'))) }}
     runs-on: ubuntu-24.04
     # Plan + cache restore + install + witness + optional seed preparation/save
     # each has its own cap (9m total); allow 1m for checkout/runner cleanup.
@@ -519,6 +569,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane rgb565
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
       - name: Prepare current signed Ubuntu Noble RGB565 dependency plan
@@ -591,13 +648,20 @@ jobs:
 
   synthetic-pointer:
     needs: route
-    if: ${{ needs.route.outputs.xrecord == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.xrecord == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.xrecord == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: bash
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: python3 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane xrecord
       - name: Verify asset-free checkout
         run: bash tools/asset_free_ci_guard.sh
       - name: Install X11 utilities from the signed Ubuntu Noble archive
@@ -714,7 +778,7 @@ jobs:
 
   diagnostic:
     needs: route
-    if: ${{ needs.route.outputs.directsound == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.directsound == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.directsound == 'true'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -725,6 +789,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane directsound
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify x86 ABI and run the nonplaying DirectSound API probe
         timeout-minutes: 2
         shell: powershell
@@ -736,13 +809,22 @@ jobs:
 
   canary:
     needs: route
-    if: ${{ needs.route.outputs.windows_desktop == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_desktop == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_desktop == 'true'))) }}
     runs-on: windows-2025
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane windows_desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile the fixture and check synthetic rejection cases
         timeout-minutes: 1
         shell: cmd
@@ -764,72 +846,99 @@ jobs:
         shell: pwsh
         run: py -3.12 -B tools/sr_runtime_observer/windows_opening_desktop_smoke.py
       - name: Validate generated opening and cache fixtures
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') }}
         timeout-minutes: 2
         shell: pwsh
         run: py -3.12 -B -m unittest discover -s tools/sr_runtime_observer -p "test_windows_*.py"
       - name: Qualify owned title compositor source with no injected input
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') }}
         timeout-minutes: 2
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -WgcTitleGenerated
       - name: Verify one generated buffered keyboard receipt
-        if: ${{ !cancelled() && steps.owned_click.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') && steps.owned_click.outcome == 'success' }}
         timeout-minutes: 2
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1 -FirstLBufferedFixture
       - name: Compile the generated Win32 mouse-dequeue controls
         id: owned_dequeue_policy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') }}
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -DequeueGenerated -SelfcheckOnly
       - name: Verify marked mouse dequeue on the owned test window
-        if: ${{ !cancelled() && steps.owned_click.outcome == 'success' && steps.owned_dequeue_policy.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.scope_json == '' || steps.admit.outcome == 'success') && steps.owned_click.outcome == 'success' && steps.owned_dequeue_policy.outcome == 'success' }}
         timeout-minutes: 1
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -DequeueGenerated
 
   endpoint:
     needs: route
-    if: ${{ needs.route.outputs.windows_render == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_render == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_render == 'true'))) }}
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane windows_render
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify a driver-backed endpoint and stock DirectSound
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
 
   codec:
     needs: route
-    if: ${{ needs.route.outputs.windows_entis == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_entis == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_entis == 'true'))) }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane windows_entis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the x64 codec and decode generated media in Godot
         shell: pwsh
         run: ./tools/runtime_compare/windows_entis_codec/prepare.ps1 -Root (Join-Path $env:RUNNER_TEMP 'entis-codec-smoke') -CheckSharedSave
 
   windows-save-phases:
     needs: route
-    if: ${{ needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true' }}
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_save == true || fromJSON(inputs.scope_json).platform.windows_siglus == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true'))) }}
     name: Windows native contracts (${{ matrix.phase }})
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        phase: ${{ fromJSON(needs.route.outputs.windows_siglus == 'true' && '["saves","clock"]' || '["saves"]') }}
+        phase: ${{ fromJSON(((inputs.scope_json != '' && fromJSON(inputs.scope_json).platform.windows_siglus == true) || (inputs.scope_json == '' && needs.route.outputs.windows_siglus == 'true')) && '["saves","clock"]' || '["saves"]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane ${{ matrix.phase == 'clock' && 'windows_siglus' || 'windows_save,windows_siglus' }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the source tree before native builds
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
@@ -863,7 +972,7 @@ jobs:
 
   windows-siglus-build:
     needs: route
-    if: needs.route.outputs.windows_siglus == 'true'
+    if: ${{ !cancelled() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_siglus == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_siglus == 'true'))) }}
     name: Windows Siglus build (${{ matrix.phase }})
     runs-on: windows-2025
     timeout-minutes: 25
@@ -875,6 +984,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane windows_siglus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the source tree before native builds
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
@@ -925,7 +1043,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Remove the local artifact stage
-        if: always()
+        if: always() && (inputs.scope_json == '' || steps.admit.outcome == 'success')
         env:
           BUILD_PHASE: ${{ matrix.phase }}
         shell: pwsh
@@ -938,7 +1056,7 @@ jobs:
 
   windows-siglus-gui:
     needs: [route, windows-siglus-build]
-    if: needs.route.outputs.windows_siglus == 'true'
+    if: ${{ !cancelled() && needs.windows-siglus-build.result == 'success' && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_siglus == true)) || (inputs.scope_json == '' && needs.route.result == 'success' && (needs.route.outputs.windows_siglus == 'true'))) }}
     name: Windows Siglus graphical contract (${{ matrix.phase }})
     runs-on: windows-2025
     timeout-minutes: 15
@@ -950,6 +1068,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Admit exact selected automatic Platform lane
+        id: admit
+        if: inputs.scope_json != ''
+        shell: pwsh
+        env:
+          CI_SCOPE_JSON: ${{ inputs.scope_json }}
+        run: |
+          py -3.12 -B tools/ci_route.py emit --lane-group platform --admit-caller --require-any-lane windows_siglus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the source tree before native builds
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/asset_free_ci_guard.sh
@@ -982,7 +1109,7 @@ jobs:
           if (@($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_BUILD_INTERMEDIATES=REMOVED CORE_EXPORT=VERIFIED' }).Count -ne 1) { throw 'Missing or duplicate graphical cleanup receipt' }
           if (Test-Path -LiteralPath $scratch) { throw 'Windows contract scratch was not removed' }
       - name: Remove the verified input stage
-        if: always()
+        if: always() && (inputs.scope_json == '' || steps.admit.outcome == 'success')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -991,17 +1118,17 @@ jobs:
           if (Test-Path -LiteralPath $inputs) { throw 'Windows Siglus input stage not removed' }
 
   windows-save:
-    needs: [route, windows-save-phases, windows-siglus-build, windows-siglus-gui]
-    if: ${{ always() && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true') }}
+    needs: [route, route-tests, windows-save-phases, windows-siglus-build, windows-siglus-gui]
+    if: ${{ always() && ((inputs.scope_json != '' && (fromJSON(inputs.scope_json).platform.windows_save == true || fromJSON(inputs.scope_json).platform.windows_siglus == true)) || (inputs.scope_json == '' && (needs.route.outputs.windows_save == 'true' || needs.route.outputs.windows_siglus == 'true'))) }}
     name: Windows Godot 4.7 native contracts (asset-free)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every selected independent Windows phase
         env:
-          ROUTE_RESULT: ${{ needs.route.result }}
+          ROUTE_RESULT: ${{ inputs.scope_json != '' && needs.route-tests.result || needs.route.result }}
           PHASE_RESULT: ${{ needs.windows-save-phases.result }}
-          SIGLUS_SELECTED: ${{ needs.route.outputs.windows_siglus }}
+          SIGLUS_SELECTED: ${{ inputs.scope_json != '' && toJSON(fromJSON(inputs.scope_json).platform.windows_siglus) || needs.route.outputs.windows_siglus }}
           BUILD_RESULT: ${{ needs.windows-siglus-build.result }}
           GUI_RESULT: ${{ needs.windows-siglus-gui.result }}
         run: |
@@ -1015,8 +1142,8 @@ jobs:
 
   reusable-result:
     name: Require selected platform jobs
-    if: always() && inputs.scope_json != ''
-    needs: [route, hy-native, virtual-mixer, synthetic-glx, synthetic, copyarea, synthetic-input, rgb565-source, synthetic-pointer, diagnostic, canary, endpoint, codec, windows-save]
+    if: always() && (inputs.scope_json != '' || github.event_name != 'workflow_dispatch')
+    needs: [route-tests, hy-native, virtual-mixer, synthetic-glx, synthetic, copyarea, synthetic-input, rgb565-source, synthetic-pointer, diagnostic, canary, endpoint, codec, windows-save]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1026,5 +1153,5 @@ jobs:
       - name: Verify exact selected job outcomes
         env:
           CI_SCOPE_JSON: ${{ inputs.scope_json }}
-          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
+          CI_JOB_RESULTS_JSON: '{"route":"${{ needs.route-tests.result }}", "hy-native":"${{ needs.hy-native.result }}", "virtual-mixer":"${{ needs.virtual-mixer.result }}", "synthetic-glx":"${{ needs.synthetic-glx.result }}", "synthetic":"${{ needs.synthetic.result }}", "copyarea":"${{ needs.copyarea.result }}", "synthetic-input":"${{ needs.synthetic-input.result }}", "rgb565-source":"${{ needs.rgb565-source.result }}", "synthetic-pointer":"${{ needs.synthetic-pointer.result }}", "diagnostic":"${{ needs.diagnostic.result }}", "canary":"${{ needs.canary.result }}", "endpoint":"${{ needs.endpoint.result }}", "codec":"${{ needs.codec.result }}", "windows-save":"${{ needs.windows-save.result }}"}'
         run: python3 -B tools/ci_route.py verify-jobs --lane-group platform --admit-caller
