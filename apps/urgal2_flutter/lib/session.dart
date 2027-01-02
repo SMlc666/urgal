@@ -44,12 +44,19 @@ class NativeSessionChild implements SessionChild {
     final bundle = File(Platform.resolvedExecutable).parent;
     final executable = File('${bundle.path}/libexec/urgal-native-runtime');
     // No PATH lookup, arbitrary argument, user path, or shell evaluation.
-    final process = await Process.start(executable.absolute.path, [
-      'window-player',
-      '--session-id',
-      '$sessionId',
-      engine.argument,
-    ], runInShell: false);
+    final process = await Process.start(
+      executable.absolute.path,
+      ['window-player', '--session-id', '$sessionId', engine.argument],
+      environment: engine == GeneratedEngine.hy
+          ? {
+              'URGAL2_GENERATED_HY_READ_DIR': LibraryFile.linux(
+                Platform.environment,
+                engine: engine,
+              ).file.parent.uri.resolve('generated-hy/').toFilePath(),
+            }
+          : null,
+      runInShell: false,
+    );
     return NativeSessionChild(process);
   }
 }

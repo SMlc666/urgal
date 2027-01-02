@@ -247,6 +247,12 @@ impl GeneratedHy {
     pub fn state(&self) -> State {
         self.session.state()
     }
+    pub fn seed_reads(&mut self, reads: impl IntoIterator<Item = ReadKey>) {
+        self.host.reads.get_mut().extend(reads);
+    }
+    pub fn read_keys(&self) -> std::cell::Ref<'_, BTreeSet<ReadKey>> {
+        self.host.reads.borrow()
+    }
     pub fn read_count(&self) -> usize {
         self.host.reads.borrow().len()
     }

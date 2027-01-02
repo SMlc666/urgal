@@ -1,5 +1,10 @@
-//! Wire format for the Hy port's SRAuthoredRead-v1.dat ledger.
-use std::collections::BTreeSet;
+//! Wire format and profile storage for the Hy port's SRAuthoredRead-v1.dat ledger.
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
@@ -11,6 +16,108 @@ const HEADER_BYTES: usize = 8;
 const DIGEST_BYTES: usize = 32;
 const ENTRY_BYTES: usize = size_of::<ReadKey>();
 const MAX_ENTRIES: usize = 262_144;
+
+const FILE: &str = "SRAuthoredRead-v1.dat";
+const LOCK: &str = "SRAuthoredRead-v1.dat.lock";
+const MAX_BYTES: u64 = (HEADER_BYTES + MAX_ENTRIES * ENTRY_BYTES + DIGEST_BYTES) as u64;
+
+pub struct AuthoredReadLedger {
+    directory: PathBuf,
+    observed: Option<BTreeSet<ReadKey>>,
+}
+
+impl AuthoredReadLedger {
+    pub fn load(directory: PathBuf) -> Result<Self> {
+        ensure!(
+            directory.is_absolute(),
+            "Hy read ledger directory must be absolute"
+        );
+        let observed = snapshot(&directory.join(FILE))?;
+        Ok(Self {
+            directory,
+            observed,
+        })
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = ReadKey> + '_ {
+        self.observed.iter().flatten().copied()
+    }
+
+    pub fn commit(self, keys: &BTreeSet<ReadKey>) -> Result<()> {
+        if keys
+            .iter()
+            .all(|key| self.observed.as_ref().is_some_and(|old| old.contains(key)))
+        {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.directory)?;
+        let lock = self.directory.join(LOCK);
+        fs::create_dir(&lock)?;
+        let candidate = lock.join(FILE);
+        let result = self.commit_locked(keys, &candidate);
+        let cleanup = match fs::remove_file(&candidate) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+        let unlock = fs::remove_dir(&lock);
+        result?;
+        cleanup?;
+        unlock?;
+        Ok(())
+    }
+
+    fn commit_locked(&self, keys: &BTreeSet<ReadKey>, candidate: &Path) -> Result<()> {
+        let target = self.directory.join(FILE);
+        let disk = snapshot(&target)?;
+        if let Some(old) = &self.observed {
+            ensure!(
+                disk.as_ref().is_some_and(|current| old.is_subset(current)),
+                "Hy read ledger lost observed entries"
+            );
+        }
+        let mut merged = disk.clone().unwrap_or_default();
+        merged.extend(keys);
+        if disk.as_ref() == Some(&merged) {
+            return Ok(());
+        }
+        let bytes = encode(&merged)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(candidate)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        ensure!(
+            snapshot(&target)? == disk,
+            "Hy read ledger changed before commit"
+        );
+        fs::rename(candidate, target)?;
+        Ok(())
+    }
+}
+
+fn snapshot(path: &Path) -> Result<Option<BTreeSet<ReadKey>>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        meta.is_file()
+            && (HEADER_BYTES as u64 + DIGEST_BYTES as u64..=MAX_BYTES).contains(&meta.len()),
+        "invalid Hy read ledger file"
+    );
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == meta.len(),
+        "Hy read ledger size changed"
+    );
+    Ok(Some(decode(&bytes)?))
+}
 
 pub fn decode(bytes: &[u8]) -> Result<BTreeSet<ReadKey>> {
     ensure!(

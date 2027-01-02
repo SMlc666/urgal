@@ -2,6 +2,7 @@
 use std::{
     fmt,
     io::{self, Write},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -27,6 +28,7 @@ use urgal_native_runtime::{
         generated::{ChoiceDirection, GeneratedHy},
         vm::avg::CtrlSide,
     },
+    hy_read_ledger::AuthoredReadLedger,
 };
 
 const FRAME_LIMIT: u32 = 120;
@@ -158,6 +160,7 @@ struct Presentation {
     renderer: Option<FixtureRenderer>,
     hy_renderer: Option<HyFixtureRenderer>,
     hy: Option<GeneratedHy>,
+    hy_read_ledger: Option<AuthoredReadLedger>,
     hy_choice_input: HyChoiceInput,
     #[cfg(feature = "siglus-upstream-fixture")]
     siglus: Option<crate::siglus::window::GeneratedSiglus>,
@@ -290,6 +293,17 @@ impl Presentation {
         } else {
             None
         };
+        let hy_read_ledger = if matches!(mode, Mode::HyPlayer(_)) {
+            std::env::var_os("URGAL2_GENERATED_HY_READ_DIR")
+                .map(PathBuf::from)
+                .map(AuthoredReadLedger::load)
+                .transpose()?
+        } else {
+            None
+        };
+        if let (Some(hy), Some(ledger)) = (&mut hy, &hy_read_ledger) {
+            hy.seed_reads(ledger.keys());
+        }
         let mut gate = TargetGate::new();
         gate.attach(1, size, surface)
             .map_err(|_| anyhow::anyhow!("initial surface attach rejected"))?;
@@ -313,6 +327,7 @@ impl Presentation {
             renderer,
             hy_renderer,
             hy,
+            hy_read_ledger,
             hy_choice_input: HyChoiceInput::default(),
             #[cfg(feature = "siglus-upstream-fixture")]
             siglus,
@@ -1114,7 +1129,17 @@ pub(crate) fn ethornell_player(raw_id: &str) -> Result<()> {
 }
 
 fn finish_player(id: u64, mode: Mode) -> Result<()> {
-    match run(mode) {
+    let finished = run(mode).and_then(|mut owner| {
+        if let Some(presentation) = &mut owner
+            && let (Some(hy), Some(ledger)) = (&presentation.hy, presentation.hy_read_ledger.take())
+        {
+            ledger
+                .commit(&hy.read_keys())
+                .context("commit generated Hy reads")?;
+        }
+        Ok(owner)
+    });
+    match finished {
         Ok(owner) => {
             drop(owner);
             receipt(format_args!("URGAL/1 CLOSED {id}"))
