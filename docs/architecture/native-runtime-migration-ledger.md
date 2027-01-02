@@ -136,9 +136,11 @@ c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
   upstream two-source integer bitmap test for truncation and transparency.
   The upstream bitmap operation calls that kernel. For mode 1 graph
   presentation, upstream materializes a blended image, while the fork’s
-  host plan can carry two source textures to the compositor. Retain the
-  fork’s transition contract and verify direct-renderer pixel equivalence
-  before retiring it.
+  host plan can carry two source textures to the compositor. A one-pixel
+  CPU comparison using the pinned bitmap kernels produced `[110, 2, 2, 0]`
+  for cached format-2 interpolation followed by mode 1 over RGBX, versus
+  `[111, 2, 2, 0]` for the fused operation. Preserve the two-source contract
+  and use this rounding difference when qualifying the direct renderer.
 - `51d0a85` — R. Preserve straight Window backing and format provenance
   for clipped bitmap copies. The fork’s regression checks exact RGBA for
   cropped and padded destinations and verifies that the source is preserved.
