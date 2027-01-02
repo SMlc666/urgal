@@ -893,10 +893,10 @@ class CiRoutes(unittest.TestCase):
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
         common = "build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 "
         lanes = {
-            "public-native2": ("native/runtime2", 7, common + "xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
-            "public-native2-siglus-upstream": ("native/runtime2", 7, common + "libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
-            "public-native2-ethornell-upstream": ("native/runtime2", 7, common + "fonts-noto-cjk fontconfig libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
-            "public-native2-android": (".", 8, "build-essential libclang-dev python3-pil acl"),
+            "public-native2": ("native/runtime2", 11, common + "xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
+            "public-native2-siglus-upstream": ("native/runtime2", 11, common + "libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-ethornell-upstream": ("native/runtime2", 11, common + "fonts-noto-cjk fontconfig libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
+            "public-native2-android": (".", 12, "build-essential libclang-dev python3-pil acl"),
         }
         self.assertEqual(workflow.count("NATIVE2_APT_SOURCE=CANONICAL_NOBLE_DIRECT"), 4)
         self.assertEqual(workflow.count("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources"), 2)
@@ -920,10 +920,14 @@ class CiRoutes(unittest.TestCase):
                     expected_auth = ["-o", f"Dir::Etc::sourcelist={root / 'tools/ci_wine_input.sources'}",
                                      "-o", "Dir::Etc::sourceparts=-", "-o", "Acquire::AllowInsecureRepositories=false",
                                      "-o", "Acquire::AllowWeakRepositories=false", "-o", "APT::Get::AllowUnauthenticated=false",
-                                     "-o", "Acquire::Languages=none"]
-                    prefix = ["timeout", "--kill-after=5s", "180s", "apt-get", *expected_auth]
-                    expected_update = [*prefix, "-o", "APT::Update::Error-Mode=any", "update"]
-                    expected_install = [*prefix, "install", "--no-install-recommends", "-y", *specs.split()]
+                                     "-o", "Acquire::Languages=none",
+                                     "-o", "Acquire::Retries=2",
+                                     "-o", "Acquire::http::Timeout=45",
+                                     "-o", "Acquire::https::Timeout=45"]
+                    update_prefix = ["timeout", "--kill-after=5s", "180s", "apt-get", *expected_auth]
+                    install_prefix = ["timeout", "--kill-after=5s", "360s", "apt-get", *expected_auth]
+                    expected_update = [*update_prefix, "-o", "APT::Update::Error-Mode=any", "update"]
+                    expected_install = [*install_prefix, "install", "--no-install-recommends", "-y", *specs.split()]
                     for status in (0, 124):
                         log.write_text("")
                         env = {**os.environ, "PATH": str(temporary) + os.pathsep + os.environ["PATH"],
@@ -1269,6 +1273,7 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("bash tools/asset_free_ci_guard.sh", lane)
         self.assertIn("toolchain: 1.101.0", lane)
         self.assertIn("bash apps/urgal2_flutter/ci_install_linux_deps.sh", lane)
+        self.assertIn("timeout-minutes: 11", lane.split("      - name: Install signed official Ubuntu GTK and X11 dependencies", 1)[1].split("      - name:", 1)[0])
         self.assertIn("bash apps/urgal2_flutter/ci_linux.sh", lane)
         self.assertNotIn("continue-on-error", lane)
         self.assertNotIn("secrets.", lane)
@@ -1284,9 +1289,12 @@ class CiRoutes(unittest.TestCase):
         self.assertIn('Dir::Etc::sourceparts=-', install)
         self.assertIn('Acquire::AllowInsecureRepositories=false', install)
         self.assertIn('Acquire::AllowWeakRepositories=false', install)
+        self.assertIn('Acquire::Retries=2', install)
+        self.assertIn('Acquire::http::Timeout=45', install)
+        self.assertIn('Acquire::https::Timeout=45', install)
         self.assertNotIn('/etc/apt/sources.list.d/ubuntu.sources', install)
         self.assertIn('180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update', install)
-        self.assertIn('240s apt-get "${apt_options[@]}" install --no-install-recommends -y', install)
+        self.assertIn('360s apt-get "${apt_options[@]}" install --no-install-recommends -y', install)
         packages = install.split('install --no-install-recommends -y', 1)[1].split('\n# The direct Ethornell fixture', 1)[0].replace(chr(92), '').split()
         self.assertEqual(packages, ('build-essential clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev liblzma-dev '
                                    'mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libx11-6 libxkbcommon-x11-0 '

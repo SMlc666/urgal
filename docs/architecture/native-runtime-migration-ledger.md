@@ -1,7 +1,10 @@
 # Native runtime migration ledger (#927, P0)
 
 This is a source inventory and migration admission plan, not a claim that
-the replacement runtime is built or original-game parity is complete.
+original-game parity is complete. As of Urgal
+`d954de0bdce580887a05534ebfe8bad0674a7b2a` (post-#940), `native/runtime2/` and
+`apps/urgal2_flutter/` are built and running generated desktop/Android witnesses
+in CI; original-game parity, physical Android Perfetto, and #51 checks remain open.
 Baseline: Urgal `d908dd0b0d92a4df660a773c86584c6b554e3c20`
 (tree `2150a93faf70bd130b07b22e5ba880e79ae89105`). Keep the existing
 launch/CI path until the new one passes the same gates independently.
@@ -26,7 +29,8 @@ Related existing contracts: [hosted-engine.md](hosted-engine.md),
 [engine SDK](../engine_sdk_guide.md), [Siglus rendering](../SIGLUS_RENDER_MATRIX.md),
 [Ethornell rendering](../ETHORNELL_RENDER_MATRIX.md). A source inventory at
 this baseline finds 660 tracked `.gd` and 30 `.rs` files (including
-tests); counts do not measure migration completion.
+tests; 685 `.gd` and 109 `.rs` at `d954de0`); counts do not measure
+migration completion.
 
 ## 2. Fork inventory (remote snapshot, 2027-01-01)
 
@@ -168,7 +172,7 @@ p50/p95/p99 on physical hardware, verify no stale submits, zero CPU reads,
 SAF ownership and private saves. This validates presentation before
 migrating UI or engines; no hardware proof exists here.
 
-P0 remains an inventory stage: upstream build/library linking, exact
-patch equivalence and actual native/physical test execution still need
-qualification. Ordinary public CI and all original/manual reference gates
-remain active throughout.
+Since the P0 inventory baseline, upstream embedded build/linking and generated
+desktop/Android witnesses now run in CI; exact patch equivalence, physical
+Android Perfetto, and real-title #51 parity still need qualification. Ordinary
+public CI and all original/manual reference gates remain active throughout.

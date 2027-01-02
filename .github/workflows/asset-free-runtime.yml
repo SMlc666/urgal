@@ -148,7 +148,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Install signed public compiler and Mesa dependencies
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
@@ -161,9 +161,12 @@ jobs:
             -o Acquire::AllowWeakRepositories=false
             -o APT::Get::AllowUnauthenticated=false
             -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
             xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils
       - name: Format, lint, test and build the locked native workspace
@@ -550,7 +553,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Install signed public compiler and Mesa dependencies
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
@@ -563,9 +566,12 @@ jobs:
             -o Acquire::AllowWeakRepositories=false
             -o APT::Get::AllowUnauthenticated=false
             -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
             libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
       - name: Require selected clean upstream Siglus embedded dependency and generated witness
@@ -705,7 +711,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Install signed public compiler and Mesa dependencies
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
@@ -718,9 +724,12 @@ jobs:
             -o Acquire::AllowWeakRepositories=false
             -o APT::Get::AllowUnauthenticated=false
             -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y \
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 fonts-noto-cjk fontconfig \
             libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps
       - name: Require selected exact clean upstream and direct Ethornell fixture
@@ -800,7 +809,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Install signed official Ubuntu GTK and X11 dependencies
-        timeout-minutes: 8
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           bash apps/urgal2_flutter/ci_install_linux_deps.sh
@@ -851,7 +860,7 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Install signed official host build and image inspection tools
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           source_list="${GITHUB_WORKSPACE:?}/tools/ci_wine_input.sources"
@@ -864,9 +873,12 @@ jobs:
             -o Acquire::AllowWeakRepositories=false
             -o APT::Get::AllowUnauthenticated=false
             -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
           )
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" install --no-install-recommends -y build-essential libclang-dev python3-pil acl
+          sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y build-essential libclang-dev python3-pil acl
           test -c /dev/kvm
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
