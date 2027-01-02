@@ -15,7 +15,8 @@ enum GeneratedEngine {
     'Generated Ethornell',
     'Ethornell (F3)',
     'library-ethornell-v1.json',
-  );
+  ),
+  hy('--generated-hy', 'Generated Hy', 'Hy (F4)', 'library-hy-v1.json');
 
   const GeneratedEngine(
     this.argument,
@@ -34,6 +35,7 @@ enum GeneratedEngine {
 String? generatedDiagnostic(GeneratedEngine engine, String line) {
   switch (engine) {
     case GeneratedEngine.demo:
+    case GeneratedEngine.hy:
       return null;
     case GeneratedEngine.siglus:
       final frame = RegExp(
