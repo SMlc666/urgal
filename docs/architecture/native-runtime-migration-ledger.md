@@ -132,8 +132,13 @@ c185c5f 09915e5 9d83963 71b3022 be146f3 a645ce6 d3b3651 ea2fefa ca53641`);
   the fork’s clipped pair and tail test. The fork and upstream `1bb0673`
   bitmap modules are byte-identical after removing that test. The extracted
   upstream module passed the unmodified fork test on Linux arm64 with a
-  minimal decoded image type. Retain the test and the fork’s two-source
-  transition contract until the direct renderer can verify equivalent pixels.
+  minimal decoded image type. The same harness also passed the pinned
+  upstream two-source integer bitmap test for truncation and transparency.
+  The upstream bitmap operation calls that kernel. For mode 1 graph
+  presentation, upstream materializes a blended image, while the fork’s
+  host plan can carry two source textures to the compositor. Retain the
+  fork’s transition contract and verify direct-renderer pixel equivalence
+  before retiring it.
 - `51d0a85` — R. Preserve straight Window backing and format provenance
   for clipped bitmap copies. The fork’s regression checks exact RGBA for
   cropped and padded destinations and verifies that the source is preserved.
