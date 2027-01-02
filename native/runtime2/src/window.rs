@@ -29,6 +29,7 @@ use urgal_native_runtime::{
         vm::avg::CtrlSide,
     },
     hy_read_ledger::AuthoredReadLedger,
+    hy_system_save::SystemSave,
 };
 
 const FRAME_LIMIT: u32 = 120;
@@ -161,6 +162,7 @@ struct Presentation {
     hy_renderer: Option<HyFixtureRenderer>,
     hy: Option<GeneratedHy>,
     hy_read_ledger: Option<AuthoredReadLedger>,
+    hy_system_save: Option<SystemSave>,
     hy_choice_input: HyChoiceInput,
     #[cfg(feature = "siglus-upstream-fixture")]
     siglus: Option<crate::siglus::window::GeneratedSiglus>,
@@ -283,21 +285,22 @@ impl Presentation {
         let hy_renderer = mode
             .is_hy()
             .then(|| HyFixtureRenderer::new(&device, config.format));
+        let profile = if matches!(mode, Mode::HyPlayer(_)) {
+            std::env::var_os("URGAL2_GENERATED_HY_READ_DIR").map(PathBuf::from)
+        } else {
+            None
+        };
+        let hy_read_ledger = profile.clone().map(AuthoredReadLedger::load).transpose()?;
+        let hy_system_save = profile.map(SystemSave::load).transpose()?;
         let mut hy = if mode.is_hy() {
             let generated = if mode.is_hy_choice() {
                 GeneratedHy::new_choice()
+            } else if let Some(save) = &hy_system_save {
+                GeneratedHy::with_system_flags(save.flags())
             } else {
                 GeneratedHy::new()
             };
             Some(generated.map_err(|e| anyhow::anyhow!("generated Hy startup: {e:?}"))?)
-        } else {
-            None
-        };
-        let hy_read_ledger = if matches!(mode, Mode::HyPlayer(_)) {
-            std::env::var_os("URGAL2_GENERATED_HY_READ_DIR")
-                .map(PathBuf::from)
-                .map(AuthoredReadLedger::load)
-                .transpose()?
         } else {
             None
         };
@@ -328,6 +331,7 @@ impl Presentation {
             hy_renderer,
             hy,
             hy_read_ledger,
+            hy_system_save,
             hy_choice_input: HyChoiceInput::default(),
             #[cfg(feature = "siglus-upstream-fixture")]
             siglus,
@@ -1136,6 +1140,9 @@ fn finish_player(id: u64, mode: Mode) -> Result<()> {
             ledger
                 .commit(&hy.read_keys())
                 .context("commit generated Hy reads")?;
+        }
+        if let Some(save) = owner.as_mut().and_then(|p| p.hy_system_save.take()) {
+            save.commit().context("commit generated Hy system flags")?;
         }
         Ok(owner)
     });

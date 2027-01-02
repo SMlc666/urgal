@@ -1,7 +1,14 @@
 //! Lossless SR10/URS1 system-save envelope for generated Hy profiles.
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
+
+use crate::hy::vm::SystemFlags;
 
 const STATE_BYTES: usize = 0x3470;
 const MAX_RAW: usize = 8 * 1024 * 1024;
@@ -13,6 +20,108 @@ const MAX_INTERVALS: usize = 262_144;
 pub enum Format {
     Native,
     Wide,
+}
+
+const FILE: &str = "SRSys.sav";
+const LOCK: &str = "SRSys.sav.lock";
+const MAX_FILE: u64 = (8 + MAX_COMPRESSED) as u64;
+
+pub struct SystemSave {
+    directory: PathBuf,
+    original: Option<Vec<u8>>,
+    format: Format,
+    raw: Vec<u8>,
+    flags: SystemFlags,
+}
+
+impl SystemSave {
+    pub fn load(directory: PathBuf) -> Result<Self> {
+        ensure!(
+            directory.is_absolute(),
+            "Hy system save directory must be absolute"
+        );
+        let original = snapshot(&directory.join(FILE))?;
+        let (format, raw) = if let Some(bytes) = &original {
+            decode(bytes)?
+        } else {
+            let mut raw = vec![0; STATE_BYTES];
+            raw[0x3459] = 1; // Default first unlocked BGM.
+            raw.extend_from_slice(&8u32.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            (Format::Native, raw)
+        };
+        let flags = SystemFlags::new(u64::from_le_bytes(raw[..8].try_into()?), false);
+        Ok(Self {
+            directory,
+            original,
+            format,
+            raw,
+            flags,
+        })
+    }
+
+    pub fn flags(&self) -> SystemFlags {
+        self.flags.clone()
+    }
+
+    pub fn commit(mut self) -> Result<()> {
+        let (bits, dirty) = self.flags.snapshot();
+        if !dirty {
+            return Ok(());
+        }
+        self.raw[..8].copy_from_slice(&bits.to_le_bytes());
+        let bytes = encode(self.format, &self.raw)?;
+        fs::create_dir_all(&self.directory)?;
+        let lock = self.directory.join(LOCK);
+        fs::create_dir(&lock)?;
+        let candidate = lock.join(FILE);
+        let target = self.directory.join(FILE);
+        let result = (|| -> Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            ensure!(
+                snapshot(&target)? == self.original,
+                "Hy system save changed before commit"
+            );
+            fs::rename(&candidate, &target)?;
+            Ok(())
+        })();
+        let cleanup = match fs::remove_file(candidate) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+        let unlock = fs::remove_dir(lock);
+        result?;
+        cleanup?;
+        unlock?;
+        Ok(())
+    }
+}
+
+fn snapshot(path: &Path) -> Result<Option<Vec<u8>>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file() && (13..=MAX_FILE).contains(&metadata.len()),
+        "invalid Hy system save file"
+    );
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == metadata.len(),
+        "Hy system save size changed"
+    );
+    Ok(Some(bytes))
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(Format, Vec<u8>)> {
@@ -328,5 +437,45 @@ mod tests {
             encoded.pop();
             assert!(decode(&encoded).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn persist_flags_preserves_opaque_state_and_rejects_stale_owners() -> Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("urgal-hy-system-{}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let path = directory.join(FILE);
+        let first = SystemSave::load(directory.clone())?;
+        first.commit()?;
+        assert!(!path.exists());
+        let mut raw = vec![0; STATE_BYTES];
+        raw[0x418] = 77;
+        raw.extend_from_slice(&[8, 0, 0, 0, 0, 0, 0, 0]);
+        fs::write(&path, encode(Format::Wide, &raw)?)?;
+        let mut owner = SystemSave::load(directory.clone())?;
+        let mut stale = SystemSave::load(directory.clone())?;
+        owner.flags = SystemFlags::new(1 << 63, true);
+        owner.commit()?;
+        let saved = fs::read(&path)?;
+        raw[..8].copy_from_slice(&(1u64 << 63).to_le_bytes());
+        assert_eq!(decode(&saved)?, (Format::Wide, raw));
+        assert_eq!(
+            SystemSave::load(directory.clone())?.flags().snapshot(),
+            (1 << 63, false)
+        );
+        stale.flags = SystemFlags::new(7, true);
+        assert!(stale.commit().is_err());
+        assert_eq!(fs::read(&path)?, saved);
+        assert!(!directory.join(LOCK).exists());
+        fs::write(&path, b"bad")?;
+        assert!(SystemSave::load(directory.clone()).is_err());
+        assert_eq!(fs::read(&path)?, b"bad");
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 }

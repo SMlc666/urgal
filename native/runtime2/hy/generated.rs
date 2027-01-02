@@ -192,22 +192,35 @@ pub struct GeneratedHy {
 }
 impl GeneratedHy {
     pub fn new() -> Result<Self, Error> {
-        Self::with_target(&fixture::TARGET, fixture::TARGET_SHA)
+        Self::with_system_flags(vm::SystemFlags::new(0, false))
+    }
+    pub fn with_system_flags(flags: vm::SystemFlags) -> Result<Self, Error> {
+        Self::with_target(&fixture::TARGET, fixture::TARGET_SHA, flags)
     }
     /// Independent authored neutral choice program; same source/runtime owner.
     pub fn new_choice() -> Result<Self, Error> {
-        Self::with_target(&fixture::CHOICE, fixture::CHOICE_SHA)
+        Self::with_target(
+            &fixture::CHOICE,
+            fixture::CHOICE_SHA,
+            vm::SystemFlags::new(0, false),
+        )
     }
-    fn with_target(target: &'static [u8], digest: [u8; 32]) -> Result<Self, Error> {
+    fn with_target(
+        target: &'static [u8],
+        digest: [u8; 32],
+        flags: vm::SystemFlags,
+    ) -> Result<Self, Error> {
         let image = ScriptImage::parse(&fixture::ROOT).ok_or(Error::Admission)?;
         let date = Date::new(11, 28, 12, 0).ok_or(Error::Admission)?;
         let calendar = Calendar::new(date, 0, None).ok_or(Error::Admission)?;
+        let mut vm = Vm::with_text(
+            image,
+            calendar,
+            TextSession::new(Some(fixture::ROOT_SHA), false, false),
+        );
+        vm.bind_system_flags(flags);
         let mut owner = Self {
-            session: Session::new(Vm::with_text(
-                image,
-                calendar,
-                TextSession::new(Some(fixture::ROOT_SHA), false, false),
-            )),
+            session: Session::new(vm),
             host: Host::default(),
             view: RetainedView::default(),
             reveal: RevealClock::default(),
