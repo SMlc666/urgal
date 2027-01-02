@@ -168,7 +168,7 @@ jobs:
           sudo timeout --kill-after=5s 180s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=5s 360s apt-get "${apt_options[@]}" install --no-install-recommends -y \
             build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
-            xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils
+            strace xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils
       - name: Format, lint, test and build the locked native workspace
         run: |
           set -euo pipefail
@@ -486,6 +486,9 @@ jobs:
             timeout --kill-after=5s 60s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
             python3 -B spikes/hy-window-player-x11.py "$bin" gl | tee "$RUNNER_TEMP/native2-hy-window-gl.txt"
           grep -Fx 'native2 generated Hy player PASS backend=gl full_frames=3 pixels_checked=268800 reads=2 clicks=2 focus_resume=1 resize=1 stale_input=0 closed=1' "$RUNNER_TEMP/native2-hy-window-gl.txt"
+          URGAL2_GENERATED_XVFB=1 WGPU_BACKEND=gl EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 85s xvfb-run -a --server-args='-screen 0 800x600x24 -nolisten tcp' \
+            python3 -B spikes/hy-system-recovery-x11.py "$bin"
 
       - name: Require actual generated Hy choice branches on both owned X11 backends
         timeout-minutes: 4

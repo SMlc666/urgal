@@ -658,7 +658,8 @@ class CiRoutes(unittest.TestCase):
             for path in (root / prefix).rglob("*")
             if path.is_file() and not path.name.endswith(".md") and "target" not in path.parts
         } | {"native/runtime2/tests/hy_calendar.rs", "native/runtime2/tests/hy_generated.rs",
-             "native/runtime2/spikes/hy-window-player-x11.py", "native/runtime2/spikes/test_hy_window_player_x11.py",
+             "native/runtime2/spikes/hy-window-player-x11.py",
+             "native/runtime2/spikes/hy-system-recovery-x11.py", "native/runtime2/spikes/test_hy_window_player_x11.py",
              "native/runtime2/tests/entis_blank_gpu.rs",
              "native/runtime2/spikes/install-test-godot48.sh"})
         engines = {"native2_siglus_upstream", "native2_ethornell_upstream"}
@@ -956,7 +957,7 @@ class CiRoutes(unittest.TestCase):
         workflow = (root / ".github/workflows/asset-free-runtime.yml").read_text()
         common = "build-essential libclang-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 "
         lanes = {
-            "public-native2": ("native/runtime2", 11, common + "xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
+            "public-native2": ("native/runtime2", 11, common + "strace xvfb xauth xdotool libx11-6 libxkbcommon-x11-0 curl unzip x11-apps x11-utils"),
             "public-native2-siglus-upstream": ("native/runtime2", 11, common + "libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
             "public-native2-ethornell-upstream": ("native/runtime2", 11, common + "fonts-noto-cjk fontconfig libx11-6 libxkbcommon-x11-0 xvfb xauth xdotool x11-apps"),
             "public-native2-android": (".", 12, "build-essential libclang-dev python3-pil acl"),
@@ -1052,6 +1053,7 @@ class CiRoutes(unittest.TestCase):
                      "malformed_overlap_partial_and_long_input_are_refused"):
             self.assertIn(f"test player_protocol::tests::{name} ... ok", lane)
         self.assertEqual(lane.count("timeout --kill-after=5s 120s xvfb-run -a"), 2)
+        self.assertIn('spikes/hy-system-recovery-x11.py "$bin"', lane)
         for backend in ("vulkan", "gl"):
             self.assertIn(f'python3 -B spikes/window-player-x11.py "$bin" {backend} | tee', lane)
             self.assertIn(f"native2 player PASS backend={backend} close=1 eof=1 refused=2", lane)

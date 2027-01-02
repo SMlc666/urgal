@@ -176,6 +176,7 @@ NATIVE2_SEMANTICS_FILES = frozenset({
     "native/runtime2/hy/stage.rs",
     "native/runtime2/hy/view.rs",
     "native/runtime2/spikes/hy-window-player-x11.py",
+    "native/runtime2/spikes/hy-system-recovery-x11.py",
     "native/runtime2/spikes/test_hy_window_player_x11.py",
     "native/runtime2/tests/hy_generated.rs",
     "native/runtime2/entis-adapter/src/host_scene.rs",
