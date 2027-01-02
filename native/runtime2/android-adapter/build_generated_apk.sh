@@ -86,7 +86,7 @@ android {
 GRADLE
 export CARGO_TARGET_DIR="$stage/native-target"
 for abi in arm64-v8a x86_64; do
-  "$here/build_android.sh" "$abi" "$stage/android/app/src/main/jniLibs" ethornell-generated
+  "$here/build_android.sh" "$abi" "$stage/android/app/src/main/jniLibs" combined-generated
 done
 (
   cd "$stage"
@@ -98,5 +98,5 @@ done
 )
 apk="$stage/build/app/outputs/flutter-apk/app-release.apk"
 test -s "$apk"
-python3 -B "$here/check_generated_apk.py" --apk "$apk" --libs "$stage/android/app/src/main/jniLibs" --sdk "$ANDROID_HOME" --profile ethornell-generated
+python3 -B "$here/check_generated_apk.py" --apk "$apk" --libs "$stage/android/app/src/main/jniLibs" --sdk "$ANDROID_HOME" --profile combined-generated
 printf 'ANDROID_GENERATED_APK_PATH=%s\n' "$apk"

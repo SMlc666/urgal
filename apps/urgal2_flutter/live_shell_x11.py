@@ -7,6 +7,8 @@ separate physical software-backend smoke is the adapter identity proof.
 from __future__ import annotations
 
 import ctypes
+import functools
+import importlib.util
 import json
 import math
 import os
@@ -26,6 +28,7 @@ PLAYER_TITLE = r"^Urgal native generated player$"
 DIRECT = {
     "siglus": ("F2", "--generated-siglus", r"^Urgal native generated Siglus player$", 57600, "library-siglus-v1.json"),
     "ethornell": ("F3", "--generated-ethornell", r"^Urgal native generated Ethornell player$", 76800, "library-ethornell-v1.json"),
+    "entis": ("F5", "--generated-entis", r"^Urgal native generated Entis player$", None, "library-entis-v1.json"),
 }
 BLACK = (0, 0, 0)
 
@@ -458,6 +461,28 @@ def history(path: Path, count: int) -> None:
                              entry["lastCompletedUtc"]) is not None, "wrong durable history")
 
 
+def history_paths(root: Path) -> dict[str, Path]:
+    paths = {engine: root / spec[4] for engine, spec in DIRECT.items()}
+    paths.update(demo=root / "library-v1.json", hy=root / "library-hy-v1.json")
+    return paths
+
+
+def history_snapshot(paths: dict[str, Path], active: str | None) -> dict[str, bytes | None]:
+    snapshot = {}
+    for engine, path in paths.items():
+        if engine == active:
+            continue
+        require(not path.is_symlink(), "unexpected generated history symlink")
+        try:
+            with path.open("rb") as source:
+                value = source.read(65537)  # Match the typed shell's 64 KiB bound.
+            require(len(value) <= 65536, "generated history exceeds byte bound")
+        except FileNotFoundError:
+            value = None
+        snapshot[engine] = value
+    return snapshot
+
+
 def select_engine(shell: Shell, wid: str, engine: str, history_count: int, previous_id: int) -> None:
     selected = f"SELECTED {engine}"
     library = f"LIBRARY {history_count}"
@@ -492,8 +517,33 @@ def siglus_motion(shell: Shell, executable: Path, session_id: int, wid: str, pid
         shell.wait(receipt,minimum=prior+1)
 
 
+@functools.lru_cache(maxsize=1)
+def entis_witness():
+    # Reuse the native Entis acceptance's independent generated-pixel oracle
+    # and full TrueColor parser. Lazy import avoids the native Siglus helper's
+    # reciprocal import of this module for its existing sample parser.
+    path = Path(__file__).resolve().parents[2] / "native/runtime2/spikes/entis-window-player-x11.py"
+    spec = importlib.util.spec_from_file_location("shell_entis_pixels", path)
+    require(spec is not None and spec.loader is not None, "missing generated Entis witness")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def wait_entis_pixels(wid: str, stage: int) -> None:
+    witness = entis_witness()
+    # The fixed generated native player starts at 320x240. Require the full
+    # exact RGB image, not a coincidental center pixel or a diagnostic alone.
+    expected = witness.expected_pixels(320, 240, stage)
+    def observed():
+        result = command("xwd", "-silent", "-id", wid, check=False)
+        return result.returncode == 0 and witness.hy.exact_rgb_xwd(result.stdout, 320, 240, expected)
+    poll(observed, f"generated Entis stage {stage} full window pixels", 8)
+
+
 def run_direct_choices(shell: Shell,wid: str,executable: Path,history_root: Path,backend: str) -> None:
-    paths={engine:history_root / spec[4] for engine,spec in DIRECT.items()}
+    paths=history_paths(history_root)
+    counts={engine:0 for engine in DIRECT}
     previous_id=2
     expected_backend="Vulkan" if backend=="vulkan" else "Gl"
     for engine in DIRECT:
@@ -501,6 +551,7 @@ def run_direct_choices(shell: Shell,wid: str,executable: Path,history_root: Path
         history(paths[engine],0)
         for iteration in (1,2):
             session_id=previous_id+1
+            inactive=history_snapshot(paths,engine)
             key(wid,"Return")
             shell.wait(f"STARTING {session_id}")
             shell.wait(f"READY {session_id}")
@@ -508,18 +559,38 @@ def run_direct_choices(shell: Shell,wid: str,executable: Path,history_root: Path
             player=poll(lambda:unique_window(DIRECT[engine][2]),"direct native player window")
             direct_window(shell,executable,session_id,engine,player,pid)
             history(paths[engine],iteration-1)
-            frame_marker=f"ENGINE {session_id} {engine} FRAME {DIRECT[engine][3]} {expected_backend}"
+            frame_marker=(f"ENGINE {session_id} entis TARGET {expected_backend}" if engine=="entis"
+                          else f"ENGINE {session_id} {engine} FRAME {DIRECT[engine][3]} {expected_backend}")
             shell.wait(frame_marker)
-            focus(player)
-            wait_colors(player,(BLACK,BLACK))
-            if engine=="siglus":
-                siglus_motion(shell,executable,session_id,player,pid)
-            else:
-                receipt=f"ENGINE {session_id} ethornell INPUT_STORED"
-                require(shell.seen(receipt)==0,"generated Ethornell stored before input")
+            if engine=="entis":
+                # Attempt to leave the active Entis generation from its
+                # shell. The same native child and history owner must remain.
+                selected_demo=shell.seen("SELECTED demo")
+                key(wid,"F1")
                 direct_window(shell,executable,session_id,engine,player,pid)
-                key(player,"Return")
-                shell.wait(receipt)
+                history(paths[engine],iteration-1)
+                focus(player)
+                shell.wait(f"ENGINE {session_id} entis STAGE 0")
+                wait_entis_pixels(player,0)
+                for stage in (1,2):
+                    receipt=f"ENGINE {session_id} entis STAGE {stage}"
+                    require(shell.seen(receipt)==0,"Entis stage arrived before input")
+                    direct_window(shell,executable,session_id,engine,player,pid)
+                    key(player,"Return")
+                    shell.wait(receipt)
+                    wait_entis_pixels(player,stage)
+                require(shell.seen("SELECTED demo")==selected_demo,"active Entis selection changed")
+            else:
+                focus(player)
+                wait_colors(player,(BLACK,BLACK))
+                if engine=="siglus":
+                    siglus_motion(shell,executable,session_id,player,pid)
+                else:
+                    receipt=f"ENGINE {session_id} ethornell INPUT_STORED"
+                    require(shell.seen(receipt)==0,"generated Ethornell stored before input")
+                    direct_window(shell,executable,session_id,engine,player,pid)
+                    key(player,"Return")
+                    shell.wait(receipt)
             direct_window(shell,executable,session_id,engine,player,pid)
             if iteration==1:
                 shell.wait(f"CLOSE_FOCUSED {session_id}")
@@ -529,16 +600,20 @@ def run_direct_choices(shell: Shell,wid: str,executable: Path,history_root: Path
                 key(player,"alt+F4")
             shell.wait(f"COMPLETED {session_id} {iteration}")
             shell.wait(f"IDLE {session_id}")
-            marker="SAVED" if engine=="siglus" else "CLOSED"
+            marker="SAVED" if engine=="siglus" else "RETIRED 2" if engine=="entis" else "CLOSED"
             shell.wait(f"ENGINE {session_id} {engine} {marker}")
             poll(lambda:not windows(DIRECT[engine][2]) and not native_child(shell.proc.pid,executable,session_id,engine),"direct native retirement")
-            history(paths[engine],iteration)
+            counts[engine]=iteration
+            for choice,count in counts.items():
+                history(paths[choice],count)
             history(history_root/"library-v1.json",2)
-            other="ethornell" if engine=="siglus" else "siglus"
-            history(paths[other],0 if engine=="siglus" else 2)
+            history(history_root/"library-hy-v1.json",0)
+            require(history_snapshot(paths,engine)==inactive,"inactive generated history bytes changed")
             exact=(f"STARTING {session_id}",f"READY {session_id}",f"COMPLETED {session_id} {iteration}",f"IDLE {session_id}",frame_marker,f"ENGINE {session_id} {engine} {marker}")
             if engine=="ethornell":
                 exact += (f"ENGINE {session_id} ethornell INPUT_STORED",)
+            if engine=="entis":
+                exact += tuple(f"ENGINE {session_id} entis STAGE {stage}" for stage in (0,1,2))
             for receipt in exact:
                 require(shell.seen(receipt)==1,f"duplicate or missing direct lifecycle {receipt}")
             require(shell.seen(f"CLOSE_REQUESTED {session_id}")== (1 if iteration==1 else 0),"wrong direct close ownership")
@@ -597,7 +672,9 @@ def run(bundle: Path, backend: str) -> None:
             wid = poll(lambda: unique_window(SHELL_TITLE), "Flutter window")
             associated_window(wid, shell.proc.pid)
             history(path, 0)
+            paths = history_paths(path.parent)
             for session_id in (1, 2):
+                inactive = history_snapshot(paths, "demo")
                 key(wid, "Return")
                 shell.wait(f"STARTING {session_id}")
                 shell.wait(f"READY {session_id}")
@@ -624,6 +701,8 @@ def run(bundle: Path, backend: str) -> None:
                 poll(lambda: not windows(PLAYER_TITLE) and
                       not native_child(shell.proc.pid, executable, session_id), "native retirement")
                 history(path, session_id)
+                require(history_snapshot(paths, "demo") == inactive,
+                        "inactive generated history bytes changed")
                 for receipt in (f"STARTING {session_id}", f"READY {session_id}",
                                 f"COMPLETED {session_id} {session_id}", f"IDLE {session_id}"):
                     require(shell.seen(receipt) == 1, f"duplicate or missing lifecycle {receipt}")
@@ -633,7 +712,8 @@ def run(bundle: Path, backend: str) -> None:
                     shell.wait("PLAY_FOCUSED 1")
             shell.wait("PLAY_FOCUSED 2")
             run_direct_choices(shell,wid,executable,path.parent,backend)
-            shell.retire(wid, "initial-six-sessions")
+            finished_history = history_snapshot(paths, None)
+            shell.retire(wid, "initial-eight-sessions")
             shell.cleanup(expect_retired=True)
             shell = Shell(shell_exe, env, groups)
             shell.wait("LIBRARY 2")
@@ -646,9 +726,12 @@ def run(bundle: Path, backend: str) -> None:
                 select_engine(shell,wid,engine,2,0)
                 history(path.parent/DIRECT[engine][4],2)
             select_engine(shell,wid,"demo",2,0)
+            history(path.parent/"library-hy-v1.json",0)
             shell.retire(wid, "reopened-shelf")
             shell.cleanup(expect_retired=True)
             history(path, 2)
+            require(history_snapshot(paths, None) == finished_history,
+                    "generated history bytes changed on read-only shelf reopen")
         finally:
             groups.cleaning = True
             signal.setitimer(signal.ITIMER_REAL, 0)
@@ -664,6 +747,7 @@ def run(bundle: Path, backend: str) -> None:
     print(f"urgal2 shell PASS configured_backend={backend} starts=2 input_flips=2 "
           "shell_close=1 native_close=1 reopened_count=2")
     print(f"urgal2 direct shells PASS configured_backend={backend} siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2")
+    print(f"urgal2 Entis shell PASS configured_backend={backend} starts=2 full_frames=6 pixels_checked=460800 shell_close=1 native_close=1 reopened_count=2 inactive_history=unchanged selection_refused=2")
 
 
 if __name__ == "__main__":

@@ -2,15 +2,17 @@
 # Build only the generated native Android adapter, no game/script/media data.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
-abi="${1:?usage: build_android.sh <arm64-v8a|x86_64> <output-directory> [ethornell-generated]}"
+abi="${1:?usage: build_android.sh <arm64-v8a|x86_64> <output-directory> [ethornell-generated|combined-generated]}"
 out="${2:?expected explicit output directory}"
 [[ $# -eq 2 || $# -eq 3 ]]
 profile=demo
 features=()
 if [[ $# -eq 3 ]]; then
-  [[ "$3" == ethornell-generated ]]
-  profile=ethornell-generated
-  features=(--features ethornell-generated)
+  case "$3" in
+    ethornell-generated) profile=ethornell-generated; features=(--features ethornell-generated) ;;
+    combined-generated) profile=combined-generated; features=(--features ethornell-generated,entis-generated) ;;
+    *) exit 2 ;;
+  esac
 fi
 case "$abi" in
   arm64-v8a) target=aarch64-linux-android ;;
@@ -49,7 +51,7 @@ cargo +1.101.0 build --locked --release --lib --target "$target" --target-dir "$
 built="$target_dir/$target/release/liburgal_android_adapter.so"
 test -s "$built"
 python3 -B "$here/check_generated_apk.py" --elf "$abi" "$built"
-# Exact five Demo-only or six combined generated JNI methods. No hidden
+# Exact five Demo-only, six Ethornell or seven combined generated JNI methods. No hidden
 # alternate entrypoint or compatibility path is inferred from a successful link.
 "$toolchain/bin/llvm-nm" -D --defined-only "$built" | python3 -B "$here/check_generated_apk.py" --jni "$profile"
 # Only Android public system libraries are allowed; no desktop DSO or

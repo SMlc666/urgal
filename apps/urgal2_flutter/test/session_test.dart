@@ -129,7 +129,7 @@ void main() {
       final stores = {
         for (final engine in GeneratedEngine.values) engine: MemoryLibrary(),
       };
-      final children = [FakeChild(), FakeChild()];
+      final children = [FakeChild(), FakeChild(), FakeChild()];
       final launches = <GeneratedEngine>[];
       final receipts = <String>[];
       await tester.pumpWidget(
@@ -207,6 +207,51 @@ void main() {
           'SHELL/1 ENGINE 2 ethornell CLOSED',
         ]),
       );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Generated Entis'), findsOneWidget);
+      await tester.tap(find.text('Play Generated Entis'));
+      await tester.pump();
+      expect(launches, [
+        GeneratedEngine.siglus,
+        GeneratedEngine.ethornell,
+        GeneratedEngine.entis,
+      ]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f4);
+      await tester.pump();
+      expect(find.text('Generated Entis'), findsOneWidget);
+      children[2].status('URGAL/1 READY 3\n');
+      children[2].err.add(
+        ascii.encode(
+          'entis TARGET backend=Gl type=Cpu adapter="llvmpipe fixture"\n'
+          'entis PRESENTED revision=1 stage=0 redraw=true first_ready=true executed=39\n'
+          'ETHORNELL_GENERATED_CLOSED\n',
+        ),
+      );
+      await tester.pump();
+      expect(stores[GeneratedEngine.entis]!.saves, 0);
+      expect(
+        receipts,
+        containsAll([
+          'SHELL/1 ENGINE 3 entis TARGET Gl',
+          'SHELL/1 ENGINE 3 entis STAGE 0',
+        ]),
+      );
+      expect(receipts, isNot(contains('SHELL/1 ENGINE 3 entis CLOSED')));
+      children[2].status('URGAL/1 CLOSED 3\n');
+      children[2].err.add(
+        ascii.encode('entis RETIRED stage=2 executed=79\n'),
+      );
+      children[2].finish(0);
+      await tester.pump();
+      expect(stores[GeneratedEngine.entis]!.value.completedSessions, 1);
+      expect(stores[GeneratedEngine.siglus]!.value.completedSessions, 1);
+      expect(stores[GeneratedEngine.ethornell]!.value.completedSessions, 1);
+      expect(stores[GeneratedEngine.hy]!.saves, 0);
+      expect(stores[GeneratedEngine.demo]!.saves, 0);
+      expect(receipts, contains('SHELL/1 ENGINE 3 entis RETIRED 2'));
     },
   );
 
@@ -256,6 +301,35 @@ void main() {
         generatedDiagnostic(
           GeneratedEngine.ethornell,
           'ETHORNELL_GENERATED_PRESENT width=320 height=240 backend=Vulkan type=DiscreteGpu adapter="llvmpipe fake"',
+        ),
+        isNull,
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.entis,
+          'entis TARGET backend=Vulkan type=Cpu adapter="llvmpipe fixture"',
+        ),
+        'TARGET Vulkan',
+      );
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.entis,
+          'entis PRESENTED revision=3 stage=2 redraw=true first_ready=false executed=79',
+        ),
+        'STAGE 2',
+      );
+      for (final line in [
+        'entis TARGET backend=Gl type=DiscreteGpu adapter="llvmpipe fake"',
+        'entis PRESENTED revision=2 stage=2 redraw=true first_ready=false executed=79',
+        'entis RETIRED stage=2 executed=80',
+        'ETHORNELL_GENERATED_CLOSED',
+      ]) {
+        expect(generatedDiagnostic(GeneratedEngine.entis, line), isNull);
+      }
+      expect(
+        generatedDiagnostic(
+          GeneratedEngine.hy,
+          'entis RETIRED stage=2 executed=79',
         ),
         isNull,
       );

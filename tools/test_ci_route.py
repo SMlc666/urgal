@@ -15,7 +15,7 @@ from check_ci_layout import APPROVED_ORIGINAL, BUDGETS, CORE, new_tool_errors, s
 
 from check_ci_layout import NATIVE_RUNTIME_LOCKS, native_runtime_dependency_errors
 
-from ci_route import (POLICY, NATIVE2_SEMANTICS_FILES, NATIVE2_FLUTTER_FILES, NATIVE2_ANDROID_FILES, NATIVE2_ANDROID_HOST_FILES, NATIVE2_ANDROID_ADAPTER_FILES, NATIVE2_SHARED_SHELL_FILES, comparison_paths, expected_groups, glob_matches,
+from ci_route import (android_entis_dependency, POLICY, NATIVE2_SEMANTICS_FILES, NATIVE2_FLUTTER_FILES, NATIVE2_FLUTTER_ENTIS_WITNESS, NATIVE2_ANDROID_FILES, NATIVE2_ANDROID_HOST_FILES, NATIVE2_ANDROID_ADAPTER_FILES, NATIVE2_SHARED_SHELL_FILES, comparison_paths, expected_groups, glob_matches,
                       admit_caller, admit_runtime_phase, apk_modes, group_rules, public_plan, selected_jobs, selects, validate_group_results, validate_job_results)
 
 
@@ -673,25 +673,35 @@ class CiRoutes(unittest.TestCase):
                    "native/runtime2/tests/unknown.rs",
                    "native/runtime2/src/session.rs")
         for event, ref in (("pull_request", "refs/pull/123/merge"), ("push", "refs/heads/main")):
-            for path in sorted(reviewed):
+            for path in sorted(reviewed - NATIVE2_FLUTTER_ENTIS_WITNESS):
                 with self.subTest(event=event, path=path):
                     plan = public_plan(self.rules, event, "main", [path, "docs/CI.md"])
-                    self.assertEqual(plan["scope"], "native2-semantics-only")
+                    shipping = android_entis_dependency(path)
+                    self.assertEqual(plan["scope"], "native2-only" if shipping else "native2-semantics-only")
                     flags = expected_groups(self.rules, plan)
-                    self.assertEqual({g for g, enabled in flags.items() if enabled}, {"native2"})
+                    expected_groups_for_path = {"native2", "native2_android"} if shipping else {"native2"}
+                    self.assertEqual({g for g, enabled in flags.items() if enabled}, expected_groups_for_path)
                     exact = {g: "success" if enabled else "skipped" for g, enabled in flags.items()}
                     validate_group_results(self.rules, plan, exact)
                     admit_caller(plan, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
                                        "GITHUB_REPOSITORY": "SMlc666/urgal"})
-                    for group in engines | {"native2"}:
-                        for bad in ("failure", "cancelled", "", "success" if group in engines else "skipped"):
+                    tested_groups = engines | {"native2"} | ({"native2_android"} if shipping else set())
+                    for group in tested_groups:
+                        for bad in ("failure", "cancelled", "", "skipped" if flags[group] else "success"):
                             with self.assertRaises(ValueError):
                                 validate_group_results(self.rules, plan, {**exact, group: bad})
                         with self.assertRaises(ValueError):
                             validate_group_results(self.rules, plan, {k: v for k, v in exact.items() if k != group})
                     for legacy in ("native/cores/siglus/src/lib.rs", "apps/entis/godot_port/scripts/csx_host.gd"):
-                        self.assertEqual(public_plan(self.rules, event, "main", [path, legacy]),
-                                         public_plan(self.rules, event, "main", [legacy]))
+                        mixed = public_plan(self.rules, event, "main", [path, legacy])
+                        prior = public_plan(self.rules, event, "main", [legacy])
+                        if shipping:
+                            self.assertTrue(expected_groups(self.rules, mixed)["native2_android"])
+                            self.assertEqual(
+                                {g:v for g,v in expected_groups(self.rules, mixed).items() if g != "native2_android"},
+                                {g:v for g,v in expected_groups(self.rules, prior).items() if g != "native2_android"})
+                        else:
+                            self.assertEqual(mixed, prior)
             for path in unknown:
                 plan = public_plan(self.rules, event, "main", [path, *reviewed])
                 self.assertEqual(plan["scope"], "native2-only")
@@ -701,11 +711,11 @@ class CiRoutes(unittest.TestCase):
                 self.assertEqual(full["scope"], "full")
                 self.assertTrue(all(expected_groups(self.rules, full).values()))
             for path, expected in (
-                    ("native/runtime2/src/siglus.rs", { "native2", "native2_siglus_upstream", "native2_flutter" }),
+                    ("native/runtime2/src/siglus.rs", { "native2", "native2_siglus_upstream", "native2_flutter", "native2_android" }),
                     ("native/runtime2/ethornell-adapter/src/lib.rs", { "native2", "native2_ethornell_upstream", "native2_flutter", "native2_android" })):
                 plan = public_plan(self.rules, event, "main", [path, *reviewed])
                 self.assertEqual({g for g, enabled in expected_groups(self.rules, plan).items() if enabled}, expected)
-            semantics = public_plan(self.rules, event, "main", list(reviewed))
+            semantics = public_plan(self.rules, event, "main", [p for p in reviewed - NATIVE2_FLUTTER_ENTIS_WITNESS if not android_entis_dependency(p)])
             for feature in semantics["native2_features"]:
                 malformed = copy.deepcopy(semantics)
                 malformed["native2_features"][feature] = True
@@ -716,6 +726,30 @@ class CiRoutes(unittest.TestCase):
                 malformed[group][lane] = not malformed[group][lane]
                 with self.assertRaises(ValueError):
                     expected_groups(self.rules, malformed)
+
+    def test_native2_entis_shell_witness_reuses_exact_native_fixture_routes(self):
+        self.assertTrue(NATIVE2_FLUTTER_ENTIS_WITNESS <= NATIVE2_SEMANTICS_FILES)
+        self.assertEqual(len(NATIVE2_FLUTTER_ENTIS_WITNESS), 4)
+        for event, ref in (("pull_request", "refs/pull/123/merge"), ("push", "refs/heads/main")):
+            for path in sorted(NATIVE2_FLUTTER_ENTIS_WITNESS):
+                with self.subTest(event=event, path=path):
+                    plan = public_plan(self.rules, event, "main", [path])
+                    self.assertEqual(plan["scope"], "native2-only")
+                    flags = expected_groups(self.rules, plan)
+                    required = {"native2", "native2_flutter"}
+                    if android_entis_dependency(path):
+                        required.add("native2_android")
+                    self.assertEqual({g for g, v in flags.items() if v}, required)
+                    exact = {g: "success" if v else "skipped" for g, v in flags.items()}
+                    validate_group_results(self.rules, plan, exact)
+                    admit_caller(plan, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+                                       "GITHUB_REPOSITORY": "SMlc666/urgal"})
+                    for group in required:
+                        for bad in ("failure", "cancelled", "skipped", ""):
+                            with self.assertRaises(ValueError):
+                                validate_group_results(self.rules, plan, {**exact, group: bad})
+                        with self.assertRaises(ValueError):
+                            validate_group_results(self.rules, plan, {k: v for k, v in exact.items() if k != group})
 
     def test_native2_p4_foundation_requires_exact_same_run_test_receipts(self):
         workflow = (POLICY.parents[1] / ".github/workflows/asset-free-runtime.yml").read_text()
@@ -1265,9 +1299,9 @@ class CiRoutes(unittest.TestCase):
                 extra_groups = {"native2_android"} | ({"native2_ethornell_upstream"} if path == "native/runtime2/android-adapter/src/direct_ethornell.rs" else set())
                 self.assertEqual({g:v for g,v in expected_groups(self.rules, mixed).items() if g not in extra_groups},
                                  {g:v for g,v in expected_groups(self.rules, prior).items() if g not in extra_groups})
-            for path in ("apps/urgal2_flutter/pubspec.lock", "native/runtime2/src/lib.rs", "native/runtime2/src/session.rs", "native/runtime2/src/fixture_renderer.rs", "native/runtime2/Cargo.lock", "native/runtime2/android-adapter/unknown.rs", "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/ethornell-adapter/src/generated_player.rs", "native/runtime2/src/ethornell_player.rs", "native/runtime2/ethornell-adapter/Cargo.toml"):
+            for path in ("apps/urgal2_flutter/pubspec.lock", "native/runtime2/src/lib.rs", "native/runtime2/src/session.rs", "native/runtime2/src/fixture_renderer.rs", "native/runtime2/Cargo.lock", "native/runtime2/android-adapter/unknown.rs", "native/runtime2/ethornell-adapter/src/lib.rs", "native/runtime2/ethornell-adapter/src/generated_player.rs", "native/runtime2/src/ethornell_player.rs", "native/runtime2/ethornell-adapter/Cargo.toml", "native/runtime2/entis-adapter/src/storage.rs", "native/runtime2/entis-adapter/src/host_scene.rs", "native/runtime2/entis-adapter/Cargo.toml", "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.hex", "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.rgba.hex"):
                 self.assertTrue(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_android"])
-            for path in ("apps/urgal2_flutter/lib/main.dart", "native/runtime2/hy/calendar.rs", "native/runtime2/entis-adapter/src/storage.rs", "native/runtime2/ethornell-adapter/tests/interactive_player.rs", "native/runtime2/ethornell-adapter/Cargo.lock", "native/runtime2/src/ethornell_window.rs", "native/runtime2/src/siglus_direct.rs", "native/cores/siglus/src/lib.rs"):
+            for path in ("apps/urgal2_flutter/lib/main.dart", "native/runtime2/hy/calendar.rs", "native/runtime2/ethornell-adapter/tests/interactive_player.rs", "native/runtime2/ethornell-adapter/Cargo.lock", "native/runtime2/src/ethornell_window.rs", "native/runtime2/src/siglus_direct.rs", "native/cores/siglus/src/lib.rs"):
                 self.assertFalse(expected_groups(self.rules, public_plan(self.rules, event, "main", [path]))["native2_android"])
             self.assertEqual({g for g,v in expected_groups(self.rules, public_plan(self.rules, event, "main", ["native/runtime2/tests/android_direct_ethornell.rs"])).items() if v},
                              {"native2", "native2_ethornell_upstream", "native2_android"})
@@ -1302,10 +1336,12 @@ class CiRoutes(unittest.TestCase):
         self.assertIn('emu avd name', (source / "start_generated_avd.sh").read_text())
         self.assertIn('verify_avd_name', (source / "observe_generated_avd.py").read_text())
         self.assertIn('timeout 20m', (source / "start_generated_avd.sh").read_text())
-        self.assertIn("ANDROID_GENERATED_APK_JNI=PASS profile=ethornell-generated abis=2 symbols=6", lane)
+        self.assertIn("ANDROID_GENERATED_APK_JNI=PASS profile=combined-generated abis=2 symbols=7", lane)
         self.assertIn("ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2", lane)
         self.assertIn('--engine ethornell --cycles 2', (source / "start_generated_avd.sh").read_text())
-        self.assertIn("timeout-minutes: 32", lane)
+        self.assertIn('--engine entis --cycles 2', (source / "start_generated_avd.sh").read_text())
+        self.assertIn("ANDROID_AVD_ENTIS_GENERATED_VULKAN=PASS api=36 abi=x86_64 cycles=2 receipts=[0-9]+ screen_frames=10 logical_cells=480$", lane)
+        self.assertIn("timeout-minutes: 38", lane)
 
     def test_native2_android_artifact_requires_same_hash_and_only_two_files_after_avd(self):
         from hashlib import sha256
@@ -1316,6 +1352,7 @@ class CiRoutes(unittest.TestCase):
         upload = lane.split("      - name: Upload only the verified generated Android preview APK\n", 1)[1]
         self.assertLess(lane.index("ANDROID_AVD_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
         self.assertLess(lane.index("ANDROID_AVD_ETHORNELL_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
+        self.assertLess(lane.index("ANDROID_AVD_ENTIS_GENERATED_VULKAN=PASS"), lane.index("Stage the same verified generated Android APK for download"))
         self.assertIn("if: success()", stage)
         self.assertIn("if: success()", upload)
         self.assertIn("NATIVE2_ANDROID_APK_SHA256=%s", lane)
@@ -1428,6 +1465,7 @@ class CiRoutes(unittest.TestCase):
         self.assertIn("starts=2 input_flips=2 shell_close=1 native_close=1 reopened_count=2", actual)
         self.assertIn("timeout --kill-after=5s 240s xvfb-run -a", actual)
         self.assertIn("siglus=2 ethornell=2 shell_close=2 native_close=2 reopened_counts=2,2,2", actual)
+        self.assertIn("starts=2 full_frames=6 pixels_checked=460800 shell_close=1 native_close=1 reopened_count=2 inactive_history=unchanged selection_refused=2", actual)
 
     def test_unified_route_preserves_core_filters_and_adds_package_consumers(self):
         for lane, paths in {"siglus": ["native/cores/siglus/**", "third_party/siglus_rs"],

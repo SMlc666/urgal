@@ -44,10 +44,12 @@ def command(args):
 
 
 def check_jni_symbols(nm_output, profile):
-    require(profile in {"demo", "ethornell-generated"}, "unknown JNI build profile")
+    require(profile in {"demo", "ethornell-generated", "combined-generated"}, "unknown JNI build profile")
     methods = ["Close", "Draw", "Invalidate", "Retire", "Start"]
-    if profile == "ethornell-generated":
+    if profile in {"ethornell-generated", "combined-generated"}:
         methods.append("StartEthornell")
+    if profile == "combined-generated":
+        methods.append("StartEntis")
     prefix = "Java_org_urgal_player_preview_native2_NativeGeneratedBridge_native"
     expected = sorted(prefix + method for method in methods)
     actual = sorted(line.split()[-1] for line in nm_output.splitlines()
@@ -94,14 +96,14 @@ def check_apk(apk, libs, sdk, profile="demo"):
         require(selected == set(MACHINES), "missing native adapter ABI")
         for abi in MACHINES:
             require(f"lib/{abi}/libflutter.so" in names and f"lib/{abi}/libapp.so" in names, f"missing release Flutter libraries for {abi}")
-    print(f"ANDROID_GENERATED_APK_JNI=PASS profile={profile} abis=2 symbols={6 if profile == 'ethornell-generated' else 5}")
+    print(f"ANDROID_GENERATED_APK_JNI=PASS profile={profile} abis=2 symbols={ {'demo': 5, 'ethornell-generated': 6, 'combined-generated': 7}[profile] }")
     print(f"ANDROID_GENERATED_APK=PASS abis=2 sha256={sha256(apk.read_bytes()).hexdigest()}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--jni", choices=("demo", "ethornell-generated"))
-    parser.add_argument("--profile", choices=("demo", "ethornell-generated"), default="demo")
+    parser.add_argument("--jni", choices=("demo", "ethornell-generated", "combined-generated"))
+    parser.add_argument("--profile", choices=("demo", "ethornell-generated", "combined-generated"), default="demo")
     parser.add_argument("--elf", nargs=2, metavar=("ABI", "PATH"))
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--libs", type=Path)

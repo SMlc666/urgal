@@ -223,4 +223,67 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets(
+    'mocked Entis receipt admits two advances and refuses a third',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 800);
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      const channel = MethodChannel('org.urgal/native2-generated');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'start') return {'sessionId': 7, 'textureId': 11};
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(const GeneratedAndroidApp(nativeAvailable: true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('generated-native-engine')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Entis generated').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start generated Entis'));
+      await tester.pumpAndSettle();
+      final start = calls.singleWhere((c) => c.method == 'start');
+      final args = start.arguments as Map;
+      expect(args.keys.toSet(), {'engine', 'width', 'height'});
+      expect(args['engine'], 'entis');
+      expect(
+        (args['width'] as int) / (args['height'] as int),
+        closeTo(4 / 3, .02),
+      );
+      expect(
+        find.byKey(const ValueKey('generated-native-engine')),
+        findsNothing,
+      );
+      final viewport = find.byKey(const ValueKey('generated-native-viewport'));
+      await tester.tap(viewport);
+      await tester.pumpAndSettle();
+      expect(find.text('Native Entis stage 1 presented'), findsOneWidget);
+      await tester.tap(viewport);
+      await tester.pumpAndSettle();
+      expect(find.text('Native Entis stage 2 presented'), findsOneWidget);
+      await tester.tap(viewport);
+      await tester.pumpAndSettle();
+      final confirms = calls.where((c) => c.method == 'confirm').toList();
+      expect(confirms.length, 2);
+      expect(confirms.map((c) => c.arguments), everyElement({'sessionId': 7}));
+      await tester.tap(find.text('Close native owner'));
+      await tester.pumpAndSettle();
+      expect(calls.where((c) => c.method == 'close').length, 1);
+      expect(
+        find.byKey(const ValueKey('generated-native-engine')),
+        findsOneWidget,
+      );
+      expect(find.text('Start generated Entis'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

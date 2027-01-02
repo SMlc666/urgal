@@ -29,6 +29,9 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private const val DIRECT_CLOSED_POISONED = 6
         private const val DIRECT_CLOSE_UNVERIFIED = 7
         private const val DIRECT_INPUT_STORED = 8
+        private const val ENTIS_STAGE_ZERO = 9
+        private const val ENTIS_STAGE_ONE = 10
+        private const val ENTIS_STAGE_TWO = 11
         private const val GPU_ERROR = -2
         private const val BRIDGE_ERROR = -6
         private const val DEADLINE_MS = 25_000L
@@ -46,7 +49,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private val processPoisoned = AtomicBoolean(false)
     }
 
-    private enum class Engine { DEMO, ETHORNELL }
+    private enum class Engine { DEMO, ETHORNELL, ENTIS }
     private enum class Phase { START_NATIVE, WAITING, DRAWING, READY, RETIRING, CLOSING }
     private enum class Action { CONFIRM, RESIZE, PAUSE, RESUME }
     private data class Extent(val width: Int, val height: Int) {
@@ -82,6 +85,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         var replacements = 0
         var followups = 0
         var directStored = false
+        var entisStage = 0
         var closing = false
         var poisoned = false
         var control: Control? = null
@@ -116,7 +120,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         hostFocused = false
         val a = active
         if (a != null) {
-            if (a.engine == Engine.ETHORNELL && a.control?.action == Action.CONFIRM) {
+            if (a.engine != Engine.DEMO && a.control?.action == Action.CONFIRM) {
                 poison(a, "direct_input_interrupted", "Engine detached during direct input")
             }
             a.start.error("cancelled", "Engine detached")
@@ -157,6 +161,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             val engine = when (args?.get("engine")) {
                 "demo" -> Engine.DEMO
                 "ethornell" -> Engine.ETHORNELL
+                "entis" -> Engine.ENTIS
                 else -> null
             }
             if (size == null || engine == null) return result.error("invalid", "Invalid engine or extent", null)
@@ -183,6 +188,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         when (call.method) {
             "confirm" -> {
                 if (a.engine == Engine.ETHORNELL && a.directStored) return reply.error("already_stored", "Generated input already stored")
+                if (a.engine == Engine.ENTIS && a.entisStage >= 2) return reply.error("end_of_fixture", "Generated Entis advances complete")
                 if (a.phase != Phase.READY || a.control != null || !eligible(a)) return reply.error("busy", "Not ready")
                 a.control = Control(Action.CONFIRM, reply)
                 a.retries = 0
@@ -246,7 +252,13 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         active = a
         arm(a)
-        postOwner(a, { if (a.engine == Engine.DEMO) a.bridge.nativeStart(a.id) else a.bridge.nativeStartEthornell(a.id) }) { status ->
+        postOwner(a, {
+            when (a.engine) {
+                Engine.DEMO -> a.bridge.nativeStart(a.id)
+                Engine.ETHORNELL -> a.bridge.nativeStartEthornell(a.id)
+                Engine.ENTIS -> a.bridge.nativeStartEntis(a.id)
+            }
+        }) { status ->
             if (status != OK) {
                 // Start failure never grants an owner slot. Panic/quarantine
                 // cannot be retried in this process; nativeClose is not called.
@@ -334,6 +346,10 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             if (!a.epochActive || a.epoch != epoch || a.phase != Phase.DRAWING) return@postOwner
             when (status) {
                 OK -> {
+                    if (a.engine == Engine.ENTIS) {
+                        fail(a, "entis_missing_stage", "Entis frame has no actual stage receipt")
+                        return@postOwner
+                    }
                     if (a.engine == Engine.ETHORNELL && (confirm || a.control?.action == Action.CONFIRM)) {
                         fail(a, "direct_missing_store", "Direct input has no actual store receipt")
                         return@postOwner
@@ -379,6 +395,26 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     control.reply.success(); a.control = null
                     disarm(a)
                 }
+                ENTIS_STAGE_ZERO, ENTIS_STAGE_ONE, ENTIS_STAGE_TWO -> {
+                    val stage = status - ENTIS_STAGE_ZERO
+                    val control = a.control
+                    val expected = a.entisStage + if (confirm) 1 else 0
+                    if (a.engine != Engine.ENTIS || stage != expected ||
+                        (confirm && (a.start.pending || control?.action != Action.CONFIRM)) ||
+                        (!confirm && control?.action == Action.CONFIRM)) {
+                        fail(a, "entis_stage_mismatch", "Entis stage has no matching actual frame owner")
+                        return@postOwner
+                    }
+                    a.entisStage = stage
+                    a.phase = Phase.READY
+                    a.retries = 0; a.replacements = 0; a.followups = 0
+                    record(Log.INFO, "PRESENTED session=${a.id} epoch=$epoch confirm=${if (confirm) 1 else 0} width=${extent.width} height=${extent.height}")
+                    record(Log.INFO, "ENTIS_STAGE session=${a.id} epoch=$epoch stage=$stage revision=${stage + 1}")
+                    if (a.start.pending) record(Log.INFO, "READY session=${a.id} epoch=$epoch texture=${p.id()}")
+                    a.start.success(mapOf("sessionId" to a.id, "textureId" to p.id()))
+                    control?.reply?.success(); a.control = null
+                    disarm(a)
+                }
                 RETRY -> {
                     if (++a.retries > 2) { fail(a, "native_retry", "Native present retry exhausted"); return@postOwner }
                     a.phase = Phase.WAITING
@@ -394,7 +430,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     if (++a.replacements > 2) { fail(a, "native_replace", "Surface replacement exhausted"); return@postOwner }
                     // Never replay an input edge across epochs. The replacement
                     // presents a fresh unconfirmed generated frame.
-                    if (confirm || a.engine == Engine.ETHORNELL && a.control?.action == Action.CONFIRM) cancelVisualControl(a, "surface_replaced", "Input cancelled by replacement")
+                    if (confirm || a.engine != Engine.DEMO && a.control?.action == Action.CONFIRM) cancelVisualControl(a, "surface_replaced", "Input cancelled by replacement")
                     a.forceSurface = true
                     retire(a)
                 }
@@ -407,7 +443,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private fun cancelVisualControl(a: Active, code: String, message: String) {
         // An interrupted direct input may already have mutated the upstream
         // game. Do not advertise a recoverable second input or next epoch.
-        if (a.engine == Engine.ETHORNELL && a.control?.action == Action.CONFIRM) {
+        if (a.engine != Engine.DEMO && a.control?.action == Action.CONFIRM) {
             poison(a, "direct_input_interrupted", message)
             return
         }
@@ -461,7 +497,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         // owner cleanup. Direct status5 proves target retirement but
         // prohibits replacement; the remaining owner must still be closed.
         postOwner(a, { a.bridge.nativeRetire(a.id, epoch) }) { retired ->
-            val directPoisoned = a.engine == Engine.ETHORNELL && retired == DIRECT_RETIRED_POISONED
+            val directPoisoned = a.engine != Engine.DEMO && retired == DIRECT_RETIRED_POISONED
             if (retired != OK && !directPoisoned) { poison(a, "native_retire", "Native retire status $retired"); return@postOwner }
             record(Log.INFO, "RETIRED session=${a.id} epoch=$epoch")
             if (directPoisoned) poison(a, "direct_retire_poisoned", "Direct target retired after interrupted play")
@@ -485,7 +521,7 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun requestClose(a: Active, source: String = "app") {
         if (!live(a)) return
-        if (a.engine == Engine.ETHORNELL && a.control?.action == Action.CONFIRM) {
+        if (a.engine != Engine.DEMO && a.control?.action == Action.CONFIRM) {
             poison(a, "direct_input_interrupted", "Session closed during direct input")
         }
         a.closing = true
@@ -502,7 +538,8 @@ class GeneratedNativePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         a.phase = Phase.CLOSING
         arm(a)
         postOwner(a, { a.bridge.nativeClose(a.id) }) { status ->
-            val directDropped = a.engine == Engine.ETHORNELL && status in setOf(DIRECT_CLOSED_POISONED, DIRECT_CLOSE_UNVERIFIED)
+            val directDropped = (a.engine == Engine.ETHORNELL && status in setOf(DIRECT_CLOSED_POISONED, DIRECT_CLOSE_UNVERIFIED)) ||
+                (a.engine == Engine.ENTIS && status == DIRECT_CLOSED_POISONED)
             if (status != OK && !directDropped) { poison(a, "native_close", "Native close status $status"); return@postOwner }
             if (directDropped) poison(a, "direct_close_unverified", "Direct owner dropped with unverified play/close")
             // Actual owner close is the proof; never release the producer or

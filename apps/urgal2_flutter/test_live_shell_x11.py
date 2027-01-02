@@ -49,10 +49,41 @@ class CaptureParser(unittest.TestCase):
 class NativeChoice(unittest.TestCase):
     def test_exact_generated_args_and_unknown_refusal(self):
         executable=Path('/generated/native-player')
-        for engine,flag in [('demo',b'--generated'),('siglus',b'--generated-siglus'),('ethornell',b'--generated-ethornell')]:
+        for engine,flag in [('demo',b'--generated'),('siglus',b'--generated-siglus'),('ethornell',b'--generated-ethornell'),('entis',b'--generated-entis')]:
             self.assertEqual(native_argv(executable,17,engine),[b'/generated/native-player',b'window-player',b'--session-id',b'17',flag])
         with self.assertRaises(RuntimeError):
             native_argv(executable,17,'--arbitrary')
+
+    def test_reuses_exact_native_entis_pixel_witness(self):
+        witness = live_shell_x11.entis_witness()
+        frames = [witness.expected_pixels(320, 240, stage) for stage in (0,1,2)]
+        self.assertEqual(len(set(frames)), 3)
+        for stage,frame in enumerate(frames):
+            self.assertEqual(len(frame), 320 * 240 * 3)
+            self.assertEqual(frame[:3], b'\0\0\0')
+            center = (120 * 320 + 160) * 3
+            self.assertEqual(frame[center:center+3], bytes(((144,48,32),(48,96,96),(64,112,96))[stage]))
+
+
+class HistoryWitness(unittest.TestCase):
+    def test_inactive_history_bytes_include_absence_and_detect_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = live_shell_x11.history_paths(Path(directory))
+            self.assertEqual(set(paths), {"demo", "hy", "siglus", "ethornell", "entis"})
+            paths["demo"].write_bytes(b'{"completedSessions":2}')
+            before = live_shell_x11.history_snapshot(paths, "entis")
+            self.assertEqual(before, {
+                "demo": b'{"completedSessions":2}',
+                "hy": None, "siglus": None, "ethornell": None,
+            })
+            # Active history is excluded; same-count inactive rewrite is not.
+            paths["entis"].write_bytes(b"active completion")
+            self.assertEqual(live_shell_x11.history_snapshot(paths, "entis"), before)
+            paths["demo"].write_bytes(b'{ "completedSessions":2 }')
+            self.assertNotEqual(live_shell_x11.history_snapshot(paths, "entis"), before)
+            paths["demo"].write_bytes(before["demo"])
+            paths["hy"].write_bytes(b"")
+            self.assertNotEqual(live_shell_x11.history_snapshot(paths, "entis"), before)
 
 
 class ShellRetirement(unittest.TestCase):

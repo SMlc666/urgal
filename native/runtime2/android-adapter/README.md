@@ -148,7 +148,7 @@ the right-color screenshot is bracketed by the same newest live native
 session/epoch/extent. Transient successors are still checked for complete
 invalidation/retirement; no earlier or retired target can supply acceptance.
 The existing pixel geometry/95% color thresholds and 20 Demo cycles are unchanged.
-The combined APK also requires the six exact JNI symbols in each ABI, and two
+The combined APK additionally requires exact seven JNI symbols in each ABI, and two
 separate generated Ethornell cycles with actual upstream authored 4:3 blue/yellow
 pixels, an ordinary input edge and actual store receipt, rotation, Home/relaunch
 and clean closure. Actual blue/yellow pixels are not painted by a host overlay.
@@ -168,7 +168,7 @@ PID-scoped logcat stream, with process-wide receipt sequences from one.
 Current finite ring snapshots only qualify matching typed suffix fences;
 a pruned historical prefix is never used to replace the retained stream.
 Gaps, duplicates, malformed/error records, stale fences, EOF, bounds and
-unobserved final receipts fail closed in both phases.
+unobserved final receipts fail closed in all phases.
 Seven hosted Flutter controls include the physical extent, compact layout and direct engine selection
 regression. Native receipts are
 checked for generation ordering, overlap, stale presents and matched
@@ -241,3 +241,26 @@ Device/AVD/Vulkan/Android UI acceptance is not established by the source or
 Linux software-GPU controls. The opt-in build still requires exact JNI symbol,
 ABI, lock, APK and native surface lifecycle gates before an Android choice can
 be enabled.
+
+### Generated Entis native surface owner
+
+The combined-generated profile enables both the existing Ethornell feature
+and `entis-generated`. It requires the seventh exact JNI entry
+`nativeStartEntis(session)`. The generated neutral Entis CSX fixture runs in
+the shared `GeneratedEntis` VM and its GPU-only `WindowRenderer` (the same
+SceneEncoder and retained logical target used by desktop). The Android owner
+alone submits/presents; status 9/10/11 records actual presented stage 0/1/2
+only after both renderer and game commit. The paired stage and revision
+receipt proves two authored advances, never an upstream save. A retained
+non-input draw cannot advance the stage. The owner retains the VM and logical
+texture through valid surface epochs and drains before final close; abandoned
+mutations quarantine the existing owner rather than replaying input.
+
+The existing Demo 20-cycle and Ethornell two-cycle AVD tests remain required.
+Two additional Entis cycles must independently observe exact RGB across all
+48 logical cell interiors (including the black rim) from the tracked source
+oracle, stage 1 by tap, retained stage 1 across rotation, stage 2 by Return,
+third-edge refusal, Home retirement/resume with retained stage 2, and clean
+close. This replaces neither native offscreen GPU pixel tests nor actual
+handset/commercial acceptance. Source review and host-only checks do not
+establish an Android build or device result.

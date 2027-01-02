@@ -13,7 +13,8 @@ enum GeneratedEngine {
     'Start generated Ethornell',
     4 / 3,
     96,
-  );
+  ),
+  entis('entis', 'Entis generated', 'Start generated Entis', 4 / 3, 96);
 
   const GeneratedEngine(
     this.wireName,
@@ -114,6 +115,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
   ({int width, int height})? _sent;
   GeneratedEngine _engine = GeneratedEngine.demo;
   bool _stored = false;
+  int _entisStage = 0;
   int? _sessionId;
   int? _textureId;
   bool _busy = false;
@@ -223,10 +225,13 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       setState(() {
         _sessionId = id;
         _stored = false;
+        _entisStage = 0;
         _textureId = texture;
         _sent = size;
         _sentPause = false;
-        _status = 'Native generated frame presented';
+        _status = engine == GeneratedEngine.entis
+            ? 'Native Entis stage 0 presented'
+            : 'Native generated frame presented';
       });
       _focus.requestFocus();
     } catch (e) {
@@ -270,6 +275,9 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
         if (name == 'confirm' && _engine == GeneratedEngine.ethornell) {
           _stored = true;
         }
+        if (name == 'confirm' && _engine == GeneratedEngine.entis) {
+          _entisStage++;
+        }
         if (name == 'pause') _sentPause = true;
         if (name == 'resume') _sentPause = false;
         if (name == 'resize')
@@ -283,6 +291,8 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
             ? 'Native target retired'
             : name == 'confirm' && _stored
             ? 'Native authored input stored'
+            : _engine == GeneratedEngine.entis
+            ? 'Native Entis stage $_entisStage presented'
             : 'Native generated frame presented';
       });
     } catch (e) {
@@ -300,7 +310,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       // Direct authored input is one-shot. An interrupted edge cannot be
       // replayed across native surface generations.
       if (name == 'confirm' &&
-          _engine == GeneratedEngine.ethornell &&
+          _engine != GeneratedEngine.demo &&
           code != 'busy') {
         recoverable = false;
       }
@@ -343,6 +353,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
         !_fatal &&
         _textureId != null &&
         !_stored &&
+        (_engine != GeneratedEngine.entis || _entisStage < 2) &&
         _wanted == _sent) {
       unawaited(_command('confirm', const {}));
     }
@@ -363,6 +374,7 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
       setState(() {
         _sessionId = null;
         _stored = false;
+        _entisStage = 0;
         _textureId = null;
         _sent = null;
         _sentPause = false;
@@ -537,14 +549,16 @@ class _GeneratedAndroidShelfState extends State<GeneratedAndroidShelf>
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(
-        _engine == GeneratedEngine.demo
-            ? 'Urgal / Generated Android demo'
-            : 'Urgal / Generated Android Ethornell',
+        switch (_engine) {
+          GeneratedEngine.demo => 'Urgal / Generated Android demo',
+          GeneratedEngine.ethornell => 'Urgal / Generated Android Ethornell',
+          GeneratedEngine.entis => 'Urgal / Generated Android Entis',
+        },
       ),
     ),
     body: SafeArea(
       child: Padding(
-        padding: EdgeInsets.all(_engine == GeneratedEngine.ethornell ? 12 : 16),
+        padding: EdgeInsets.all(_engine != GeneratedEngine.demo ? 12 : 16),
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth > constraints.maxHeight) {

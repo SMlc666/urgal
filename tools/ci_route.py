@@ -34,6 +34,15 @@ NATIVE2_FLUTTER_FILES = frozenset({
     "apps/urgal2_flutter/test/session_test.dart",
     "apps/urgal2_flutter/test_live_shell_x11.py",
 })
+# The actual Flutter Entis witness reuses these exact native-generated
+# inputs. Their own native2 gate remains mandatory, and changing them must
+# also replay the shell witness. Other source-only semantic files stay isolated.
+NATIVE2_FLUTTER_ENTIS_WITNESS = frozenset({
+    "native/runtime2/spikes/entis-window-player-x11.py",
+    "native/runtime2/spikes/hy-window-player-x11.py",
+    "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.hex",
+    "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.rgba.hex",
+})
 # Exact generated Android host and separate adapter inputs. Unknown additions
 # remain conservative; shared root GPU/session/manifest and Flutter lock cover
 # both shells. No legacy product Android lane is selected by these exact files.
@@ -64,6 +73,17 @@ def android_ethornell_dependency(path: str) -> bool:
     return (path == NATIVE2_SHARED_ETHORNELL_OWNER or
             path.startswith("native/runtime2/ethornell-adapter/src/") or
             path == "native/runtime2/ethornell-adapter/Cargo.toml")
+def android_entis_dependency(path: str) -> bool:
+    # Native2 Android embeds the shared Entis VM and generated owner scene;
+    # the independent AVD oracle reads the expected frame bytes, too.
+    return (path.startswith("native/runtime2/entis-adapter/src/") or
+            path in {
+                "native/runtime2/entis-adapter/Cargo.toml",
+                "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.hex",
+                "native/runtime2/entis-adapter/tests/fixtures/native_owner_scene.rgba.hex",
+            })
+
+
 NATIVE2_SHARED_SHELL_FILES = frozenset({"apps/urgal2_flutter/pubspec.yaml", "apps/urgal2_flutter/pubspec.lock"})
 # Exact isolated, dependency-free P4 paths; an unclassified future file
 # must still select the shared upstream gates rather than guessing isolation.
@@ -380,10 +400,10 @@ def public_plan(policy: dict, event: str, branch: str, paths: list[str] | None,
                  selects(rule, "pull_request", branch, legacy_non_docs, "", lane)))
     native2_source = [path for path in non_docs if matches_any(path, native2_paths)]
     upstream_source = [path for path in native2_source if path not in NATIVE2_SEMANTICS_FILES | NATIVE2_ANDROID_ADAPTER_FILES | NATIVE2_DIRECT_ANDROID_OWNER]
-    flutter_source = [path for path in non_docs if path in NATIVE2_FLUTTER_FILES]
+    flutter_source = [path for path in non_docs if path in NATIVE2_FLUTTER_FILES | NATIVE2_FLUTTER_ENTIS_WITNESS]
     android_source = [path for path in non_docs
                       if path in NATIVE2_ANDROID_FILES | NATIVE2_SHARED_SHELL_FILES | NATIVE2_DIRECT_ANDROID_OWNER
-                      or android_ethornell_dependency(path)]
+                      or android_ethornell_dependency(path) or android_entis_dependency(path)]
     semantics_only = native2_only and not upstream_source and not flutter_source and not android_source
     # The desktop bundles both direct engine adapters. Exact engine-only
     # files select their own lane and the desktop consumer. Shared Ethornell
